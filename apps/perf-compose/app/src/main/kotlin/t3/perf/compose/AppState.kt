@@ -17,6 +17,7 @@ import t3.perf.core.RpcSocket
 import t3.perf.core.Session
 import t3.perf.core.StreamingMarkdown
 import t3.perf.core.T3Auth
+import t3.perf.core.environmentId
 import t3.perf.core.T3Sync
 import t3.perf.core.ThreadRow
 import java.util.concurrent.ConcurrentHashMap
@@ -90,7 +91,7 @@ class AppState(private val context: Context) {
     val rows = store.readItems(id, FIRST_PAINT_ROWS)
     replaceTimeline(rows)
     Perf.info("store thread=$id rows=${rows.size} readMs=${ms(t0)}")
-    Perf.threadOpening(id)
+    Perf.threadOpening(id, prefs.getString("environmentId", null) ?: "-")
     screen = Screen.Thread(id)
     prefs.edit().putString("lastThread", id).apply()
     sync?.openThread(id)
@@ -132,8 +133,9 @@ class AppState(private val context: Context) {
         } else {
           val t0 = SystemClock.elapsedRealtimeNanos()
           T3Auth.pair(http, link).also {
+            val environmentId = T3Auth.environmentId(http, it.httpBase)
             prefs.edit().putString("httpBase", it.httpBase).putString("token", it.accessToken)
-              .putString("pairedWith", link.credential).apply()
+              .putString("pairedWith", link.credential).putString("environmentId", environmentId).apply()
             Perf.info("paired ${it.httpBase} in ${ms(t0)} ms")
           }
         }
@@ -168,7 +170,7 @@ class AppState(private val context: Context) {
       main.post { threads = rows }
     }
 
-    override fun onShellSynchronized() = Perf.info("shell synchronized")
+    override fun onShellSynchronized() { Perf.info("shell synchronized") }
 
     override fun onTimelineReplaced(threadId: String, rows: List<ItemRow>) {
       rows.filter { it.streaming }.forEach { streamDoc(it) }
@@ -190,7 +192,7 @@ class AppState(private val context: Context) {
       }
     }
 
-    override fun onThreadSynchronized(threadId: String) = Perf.info("thread synchronized $threadId")
+    override fun onThreadSynchronized(threadId: String) { Perf.info("thread synchronized $threadId") }
   }
 
   private fun streamDoc(row: ItemRow): MdDoc {
@@ -210,7 +212,8 @@ class AppState(private val context: Context) {
   private fun flushItems() {
     flushPosted = false
     val batch = HashMap(pendingItems)
-    batch.keys.forEach { pendingItems.remove(it) }
+    // Remove only what we copied, so an update written meanwhile stays queued.
+    batch.forEach { (id, update) -> pendingItems.remove(id, update) }
     for ((id, update) in batch) {
       val (row, doc) = update
       if (row.threadId != timelineThreadId) continue
@@ -223,11 +226,13 @@ class AppState(private val context: Context) {
         var index = timeline.size
         while (index > 0 && timeline[index - 1].row.position > row.position) index--
         timeline.add(index, ui)
+        if (!row.streaming && doc != null) Perf.streamDone(row)
       } else {
+        val wasStreaming = existing.row.streaming || existing.streamDoc != null
         existing.row = row
         existing.streamDoc = if (row.streaming) doc else null
+        if (wasStreaming && !row.streaming) Perf.streamDone(row)
       }
-      if (!row.streaming && doc != null) Perf.streamDone(row)
     }
   }
 

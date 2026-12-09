@@ -16,7 +16,8 @@ class PerfApp : Application() {
 /**
  * Launch extras (all optional):
  *  - `pairingUrl`: `http://host:port/#token=<credential>`; pairs once, then the saved session is reused.
- *  - `threadId`: open this thread; or data `t3perfcompose://thread/<id>`.
+ *    Also as a link: `t3perfcompose://connections/new?pairingUrl=<encoded>` (the harness's form).
+ *  - `threadId`: open this thread; or a link `t3perfcompose://threads/<environmentId>/<threadId>`.
  *  - `restoreLastThread` (boolean): reopen the last open thread from SQLite on cold start.
  *  - `hermes` (boolean): run the headless-Hermes spike alongside (see HermesSpike).
  */
@@ -32,6 +33,9 @@ class MainActivity : ComponentActivity() {
       val target = threadFrom(intent)
         ?: if (intent.getBooleanExtra("restoreLastThread", false)) state.lastThreadId() else null
       target?.let { state.openThread(it) }
+    } else if (state.timelineThreadId == null) {
+      // Recreated after the system killed the process: restore the screen the user left, from SQLite.
+      savedInstanceState?.getString(OPEN_THREAD)?.let { state.openThread(it) }
     }
     setContent { App(state) }
     Perf.info(
@@ -41,15 +45,29 @@ class MainActivity : ComponentActivity() {
     state.startSync(intent.getStringExtra("pairingUrl") ?: pairingFrom(intent.data))
   }
 
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    (application as PerfApp).state.timelineThreadId?.let { outState.putString(OPEN_THREAD, it) }
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     val state = (application as PerfApp).state
-    intent.getStringExtra("pairingUrl")?.let { state.startSync(it) }
+    (intent.getStringExtra("pairingUrl") ?: pairingFrom(intent.data))?.let { state.startSync(it) }
     threadFrom(intent)?.let { state.openThread(it) }
   }
 
   private fun threadFrom(intent: Intent): String? =
-    intent.getStringExtra("threadId") ?: intent.data?.takeIf { it.host == "thread" }?.lastPathSegment
+    intent.getStringExtra("threadId")
+      ?: intent.data?.takeIf { it.host == "threads" || it.host == "thread" }?.lastPathSegment
 
-  private fun pairingFrom(data: Uri?): String? = data?.takeIf { it.host == "pair" }?.getQueryParameter("url")
+  private fun pairingFrom(data: Uri?): String? = when (data?.host) {
+    "connections" -> data.getQueryParameter("pairingUrl")
+    "pair" -> data.getQueryParameter("url")
+    else -> null
+  }
+
+  private companion object {
+    const val OPEN_THREAD = "openThread"
+  }
 }

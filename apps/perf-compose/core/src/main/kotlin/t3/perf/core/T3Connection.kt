@@ -67,6 +67,12 @@ object T3Auth {
   }
 }
 
+/** The environment id from the public descriptor (`GET /.well-known/t3/environment`). */
+fun T3Auth.environmentId(http: OkHttpClient, httpBase: String): String? = runCatching {
+  val request = Request.Builder().url(httpBase.trimEnd('/') + "/.well-known/t3/environment").build()
+  http.newCall(request).execute().use { Json.parseToJsonElement(it.body?.string().orEmpty())["environmentId"].str() }
+}.getOrNull()
+
 /**
  * Effect RPC over one WebSocket, JSON serialization (the server uses `RpcSerialization.layerJson`).
  * Client frames: Request / Ack / Interrupt / Ping. Server frames: Chunk / Exit / Defect / Pong.

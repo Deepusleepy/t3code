@@ -26,14 +26,17 @@ object Perf {
     mark("home-rows", "-")
   }
 
-  fun threadOpening(id: String) { threadMarkedFor = null; pendingThread = id }
+  fun threadOpening(id: String, environmentId: String) {
+    threadMarkedFor = null; pendingThread = id; pendingEnvironment = environmentId
+  }
   private var pendingThread: String? = null
+  private var pendingEnvironment = "-"
 
   /** First drawn frame that holds a timeline row of the thread just opened. */
   fun threadRowDrawn(id: String, rows: Int) {
     if (pendingThread != id || threadMarkedFor == id) return
     threadMarkedFor = id
-    mark("thread-rows", id)
+    mark("thread-rows", "$pendingEnvironment:$id")
     info("thread-rows $id rows=$rows")
   }
 
