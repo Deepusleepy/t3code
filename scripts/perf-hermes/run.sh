@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs every benchmark in hermes (bytecode, hermesc -O), node --jitless and node.
-# Usage: run.sh [threadCache|markdown|mdStages|startup|boot|all]
+# Usage: run.sh [threadCache|markdown|mdStages|startup|boot|intlStub|all]
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -67,6 +67,20 @@ if [[ $what == boot || $what == all ]]; then
         node) node "$js" ;;
       esac | sed "s/^/{\"engine\":\"$engine\",\"label\":\"run$i\"} /" | tee -a "$RES/boot.txt" | cut -c1-200
     done
+  done
+fi
+
+# Host check of the Intl stand-in the Android CLI needs (intlStub.js forced on): boot and startup.
+if [[ $what == intlStub || $what == all ]]; then
+  HBC=$(ls $OUT/expo-export/_expo/static/js/android/*.hbc)
+  (echo 'globalThis.__FORCE_INTL_STUB=true;'; cat "$HERE/intlStub.js"; cat "$OUT/data/shell-200.data.js"; echo 'globalThis.__T0 = (typeof __hrnow==="function"?__hrnow():performance.now());'; cat "$OUT/benchBoot.js") > "$OUT/run/boot-intlstub.js"
+  (echo 'globalThis.__FORCE_INTL_STUB=true;'; cat "$HERE/intlStub.js"; echo "globalThis.__BUNDLE_PATH=\"$HBC\"; globalThis.__EXPO_CONFIG=$(cat $OUT/expo-config.json); globalThis.__APPREGISTRY_ID=347;"; cat "$HERE/startupPrelude.js") > "$OUT/run/startup-intlstub.js"
+  for n in boot-intlstub startup-intlstub; do "$H/hermesc" -O -w -emit-binary -out "$OUT/run/$n.hbc" "$OUT/run/$n.js"; done
+  for i in $(seq 1 21); do
+    "$H/hermes" $HFLAGS "$OUT/run/boot-intlstub.hbc" | sed "s/^/{\"engine\":\"hermes\",\"label\":\"intlStub\/run$i\"} /" | tee -a "$RES/boot.txt" | cut -c1-200
+  done
+  for i in $(seq 1 21); do
+    "$H/hermes" -Xhermes-internal-test-methods $HFLAGS "$OUT/run/startup-intlstub.hbc" | sed "s/^/{\"engine\":\"hermes\",\"label\":\"expo-export-intlStub\/run$i\"} /" | tee -a "$RES/startup.txt" | cut -c1-200
   done
 fi
 

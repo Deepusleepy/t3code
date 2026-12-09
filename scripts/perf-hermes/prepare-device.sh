@@ -20,7 +20,8 @@ for spec in threadFeed:agent noFileEmbeds:agent memoTail:agent skipJs:agent thre
   v=${spec%%:*}; c=${spec##*:}
   (cat "$OUT/data/markdown.data.js"; echo "globalThis.__PERF_VARIANT=\"$v\"; globalThis.__PERF_CONTENT=\"$c\";"; cat "$OUT/benchMarkdown.js") > "$OUT/src/md__${v}__${c}.js"
 done
-(cat "$OUT/data/shell-200.data.js"; echo 'globalThis.__T0 = (typeof __hrnow==="function"?__hrnow():performance.now());'; cat "$OUT/benchBoot.js") > "$OUT/src/boot__shell200.js"
+# intlStub.js installs only where Intl is missing (the Android CLI); it runs before __T0.
+(cat "$HERE/intlStub.js"; cat "$OUT/data/shell-200.data.js"; echo 'globalThis.__T0 = (typeof __hrnow==="function"?__hrnow():performance.now());'; cat "$OUT/benchBoot.js") > "$OUT/src/boot__shell200.js"
 for js in "$OUT"/src/*.js; do
   n=$(basename "${js%.js}")
   "$HC" -O -w -emit-binary -out "$OUT/device/$n.hbc" "$js"
@@ -31,7 +32,7 @@ if [[ -n "$APP_HBC" && -f "$OUT/expo-config.json" ]]; then
   cp "$APP_HBC" "$OUT/device/app.hbc"
   for where in device:/data/local/tmp/perf/app.hbc host:$APP_HBC; do
     w=${where%%:*}; p=${where#*:}
-    (echo "globalThis.__BUNDLE_PATH=\"$p\"; globalThis.__EXPO_CONFIG=$(cat "$OUT/expo-config.json"); globalThis.__APPREGISTRY_ID=${APPREGISTRY_ID:-347};"; cat "$HERE/startupPrelude.js") > "$OUT/startup-$w.js"
+    (cat "$HERE/intlStub.js"; echo "globalThis.__BUNDLE_PATH=\"$p\"; globalThis.__EXPO_CONFIG=$(cat "$OUT/expo-config.json"); globalThis.__APPREGISTRY_ID=${APPREGISTRY_ID:-347};"; cat "$HERE/startupPrelude.js") > "$OUT/startup-$w.js"
     "$HC" -O -w -emit-binary -out "$OUT/startup__$w.hbc" "$OUT/startup-$w.js"
   done
   mv "$OUT/startup__device.hbc" "$OUT/device/startup__app.hbc"

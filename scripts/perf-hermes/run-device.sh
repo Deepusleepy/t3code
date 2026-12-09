@@ -5,6 +5,11 @@ F="-Xmicrotask-queue -Xes6-proxy"
 echo "DEVICE $(getprop ro.product.model) abi=$(getprop ro.product.cpu.abi) sdk=$(getprop ro.build.version.sdk)"
 grep -m1 "model name" /proc/cpuinfo
 echo "LOAD start $(cat /proc/loadavg)"
+# A freshly booted emulator does minutes of background work (load avg ~30 on 4 cores in run
+# 48223908225): wait until the 1-minute load average is below 1.5, at most 15 minutes.
+w=0
+while ! awk '{exit !($1 < 1.5)}' /proc/loadavg && [ $w -lt 900 ]; do sleep 10; w=$((w+10)); done
+echo "SETTLE waited ${w}s LOAD $(cat /proc/loadavg)"
 for f in tc__*.hbc md__*.hbc; do
   echo "LOAD $f $(cat /proc/loadavg)"
   ./hermes $F "$f" 2>&1 | sed "s/^/{\"engine\":\"hermes-android-emulator\",\"label\":\"$f\"} /"

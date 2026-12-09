@@ -101,6 +101,9 @@ jobs:
           for f in perf-out/device/tc__3000lean__decodeFull.hbc perf-out/device/tc__400__decodeFull.hbc perf-out/device/boot__shell200.hbc perf-out/device/md__memoTail__agent.hbc perf-out/device/md__threadFeed__agent.hbc; do
             hermes-host/bin/hermes -Xmicrotask-queue -Xes6-proxy "$f" | sed "s|^|{\"engine\":\"hermes-runner-host\",\"label\":\"$(basename $f)\"} |"
           done | tee perf-out/host-results.txt
+          for i in $(seq 1 20); do
+            hermes-host/bin/hermes -Xmicrotask-queue -Xes6-proxy perf-out/device/boot__shell200.hbc | sed "s|^|{\"engine\":\"hermes-runner-host\",\"label\":\"boot/run$((i+1))\"} |"
+          done | tee -a perf-out/host-results.txt
           if [ -f perf-out/startup__host.hbc ]; then
             for i in $(seq 1 21); do
               hermes-host/bin/hermes -Xhermes-internal-test-methods -Xmicrotask-queue -Xes6-proxy perf-out/startup__host.hbc \
