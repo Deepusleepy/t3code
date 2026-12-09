@@ -25,7 +25,7 @@ interface Raw {
 }
 
 const raws: Raw[] = [];
-for (const name of ["mobile", "nitro", "mobile-variant", "compose", "compose-hermes"]) {
+for (const name of ["mobile", "nitro", "mobile-variant", "compose", "compose-bounded", "compose-hermes"]) {
   const file = NodePath.join(dir, name, "raw.json");
   if (NodeFS.existsSync(file)) raws.push({ ...JSON.parse(NodeFS.readFileSync(file, "utf8")), app: name });
 }
@@ -158,6 +158,25 @@ for (const row of rows) {
   lines.push(`| ${row.label}${row.unit ? ` [${row.unit}]` : ""} | ${cells.join(" | ")} |`);
 }
 if (misses.length > 0) lines.push("", ...misses.map((miss) => `- ${miss}`));
+
+// Thread-snapshot decodes mix 4-row and 3,000-row frames, so also split them by rows decoded.
+for (const raw of raws) {
+  const decoded = raw.samples.hermes_thread_decoded ?? [];
+  if (decoded.length === 0) continue;
+  const byRows = new Map<number, Sample[]>();
+  for (const sample of decoded) {
+    const rowCount = Number(pick(sample, "result.rows"));
+    (byRows.get(rowCount) ?? byRows.set(rowCount, []).get(rowCount)!).push(sample);
+  }
+  lines.push("", `## Headless Hermes thread-snapshot decode by size (${raw.app})`, "", "| Rows | Frame KB | first call ms | Schema decode ms | warm call ms | JS heap MB |", "| --- | --- | --- | --- | --- | --- |");
+  const cell = (samples: Sample[], path: string, scale = 1) => {
+    const result = stats(samples.map((sample) => { const value = pick(sample, path); return typeof value === "number" ? value / scale : value; }));
+    return result.n === 0 ? "—" : `${fmt(result.median, "MB")} / ${fmt(result.p90, "MB")} / ${fmt(result.min, "MB")}–${fmt(result.max, "MB")} (${result.n})`;
+  };
+  for (const [rowCount, samples] of [...byRows.entries()].sort((a, b) => a[0] - b[0])) {
+    lines.push(`| ${rowCount} | ${cell(samples, "result.bytes", 1024)} | ${cell(samples, "callMs")} | ${cell(samples, "result.decodeMs")} | ${cell(samples, "warmCallMs")} | ${cell(samples, "heapBytes", 1024 * 1024)} |`);
+  }
+}
 
 lines.push("", "## Other observations", "");
 for (const raw of raws) {

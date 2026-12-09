@@ -154,7 +154,9 @@ class AppState(private val context: Context) {
   private fun startWith(http: okhttp3.OkHttpClient, session: Session) {
     if (sync != null) return
     val tap: ((String) -> Unit)? = if (HermesSpike.enabled) HermesSpike::onFrame else null
-    val s = T3Sync(http, session, store, SyncListener(), log = { Perf.info("sync: $it") }, frameTap = tap)
+    val bounded = prefs.getBoolean("bounded", false)
+    Perf.info("sync mode: ${if (bounded) "bounded thread snapshots" else "whole-thread snapshots"}")
+    val s = T3Sync(http, session, store, SyncListener(), log = { Perf.info("sync: $it") }, frameTap = tap, boundedSnapshots = bounded)
     sync = s
     s.start()
     timelineThreadId?.let { s.openThread(it) }

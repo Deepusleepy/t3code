@@ -5,7 +5,8 @@ import t3.perf.core.ItemRow
 
 /**
  * Benchmark markers. The text matches the harness on perf-rn (`T3PERF <event> <detail>`, read
- * with logcat's own timestamps); see apps/perf-compose/README.md for where each one fires.
+ * with logcat's own timestamps). home-rows: first drawn frame holding a Home row (Ui.kt,
+ * drawWithContent). thread-rows <env>:<id>: first drawn timeline row after each open (Ui.kt).
  */
 object Perf {
   const val TAG = "T3PerfCompose"

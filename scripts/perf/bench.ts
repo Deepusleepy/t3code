@@ -40,6 +40,12 @@ APPS["compose-hermes"] = {
   ...APPS.compose,
   pairLink: (url) => `t3perfcompose://connections/new?pairingUrl=${encodeURIComponent(url)}&hermes=1`,
 };
+// compose-bounded: same APK; bounded=1 makes thread subscriptions ask for the server's newest window
+// (acceptBoundedSnapshot), the data volume apps/mobile gets, instead of the whole thread.
+APPS["compose-bounded"] = {
+  ...APPS.compose,
+  pairLink: (url) => `t3perfcompose://connections/new?pairingUrl=${encodeURIComponent(url)}&bounded=1`,
+};
 
 function arg(name: string, fallback?: string): string {
   const index = process.argv.indexOf(`--${name}`);

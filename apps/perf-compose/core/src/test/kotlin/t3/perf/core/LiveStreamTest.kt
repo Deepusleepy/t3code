@@ -35,7 +35,7 @@ class LiveStreamTest {
         if (row.type == "assistant_message" && !row.streaming && row.text.length > 10_000) done.countDown()
       }
       override fun onThreadSynchronized(threadId: String) { synced[threadId]?.countDown() }
-    }, log = { println("log: $it"); if (it.contains("resync")) resyncs++ })
+    }, log = { println("log: $it"); if (it.contains("resync")) resyncs++ }, boundedSnapshots = System.getenv("T3_BOUNDED") == "1")
     sync.start()
     assertTrue(shell.await(20, TimeUnit.SECONDS))
     val threads = info["threads"]!!

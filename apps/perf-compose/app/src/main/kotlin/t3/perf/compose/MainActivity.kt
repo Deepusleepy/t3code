@@ -21,6 +21,8 @@ class PerfApp : Application() {
  *  - `restoreLastThread` (boolean): reopen the last open thread from SQLite on cold start.
  *  - `hermes` (boolean): run the headless-Hermes spike alongside (see HermesSpike). A pairing link with
  *    `&hermes=1` turns it on for every later launch.
+ *  - A pairing link with `&bounded=1` makes every later thread subscription ask for the server's bounded
+ *    snapshot (newest window) instead of the whole thread; there is no history paging in that mode.
  */
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,6 +33,8 @@ class MainActivity : ComponentActivity() {
     val prefs = getSharedPreferences("perf-compose", MODE_PRIVATE)
     // The harness's "compose-hermes" variant adds hermes=1 to its pairing link; later launches keep it.
     if (intent.data?.getQueryParameter("hermes") == "1") prefs.edit().putBoolean("hermes", true).commit()
+    // "compose-bounded" adds bounded=1: thread snapshots are the server's newest window, as apps/mobile asks.
+    if (intent.data?.getQueryParameter("bounded") == "1") prefs.edit().putBoolean("bounded", true).commit()
     if (firstLaunch && (intent.getBooleanExtra("hermes", false) || prefs.getBoolean("hermes", false))) {
       HermesSpike.enabled = true
     }

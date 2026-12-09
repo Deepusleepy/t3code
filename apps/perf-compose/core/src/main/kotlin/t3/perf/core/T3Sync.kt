@@ -22,6 +22,12 @@ class T3Sync(
   private val listener: Listener,
   private val log: (String) -> Unit = {},
   private val frameTap: ((String) -> Unit)? = null,
+  /**
+   * Ask for the server's bounded thread snapshot (newest window, like client-runtime's
+   * acceptBoundedSnapshot + acceptPrunedOffWindowMessages) instead of the whole thread. The spike
+   * has no history paging, so older rows past that window are never fetched in this mode.
+   */
+  private val boundedSnapshots: Boolean = false,
 ) {
   interface Listener {
     fun onConnection(state: String) {}
@@ -208,6 +214,7 @@ class T3Sync(
       if (after != null && state.rows.isNotEmpty()) put("afterSequence", after)
       put("requestCompletionMarker", true)
       put("acceptTextDeltas", true)
+      if (boundedSnapshots) { put("acceptBoundedSnapshot", true); put("acceptPrunedOffWindowMessages", true) }
     }
     state.request = s.request("orchestration.subscribeThread", payload, object : RpcSocket.Stream {
       override fun onChunk(values: JsonArray) = executor.execute { applyThread(state, values) }
@@ -225,6 +232,7 @@ class T3Sync(
     val s = socket ?: return
     state.request = s.request("orchestration.subscribeThread", buildJsonObject {
       put("threadId", state.id); put("requestCompletionMarker", true); put("acceptTextDeltas", true)
+      if (boundedSnapshots) { put("acceptBoundedSnapshot", true); put("acceptPrunedOffWindowMessages", true) }
     }, object : RpcSocket.Stream {
       override fun onChunk(values: JsonArray) = executor.execute { applyThread(state, values) }
       override fun onExit(exit: JsonElement) = Unit

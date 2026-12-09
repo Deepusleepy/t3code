@@ -18,5 +18,8 @@ tasks.test {
   useJUnitPlatform()
   // Live tests run only when a dev server pairing URL is given.
   System.getenv("T3_PAIRING_URL")?.let { environment("T3_PAIRING_URL", it) }
+  System.getenv("T3_CONTROL")?.let { environment("T3_CONTROL", it) }
+  System.getenv("T3_BOUNDED")?.let { environment("T3_BOUNDED", it) }
+  outputs.upToDateWhen { false }
   testLogging { showStandardStreams = true; events("passed", "failed") }
 }
