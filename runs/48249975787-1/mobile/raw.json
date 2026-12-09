@@ -1,0 +1,106 @@
+{
+  "app": "mobile",
+  "pkg": "com.t3tools.t3code",
+  "apk": "mobile.apk",
+  "apkBytes": 112865306,
+  "startedAt": "2026-12-09T07:16:34.805Z",
+  "samples": {
+    "warmup_cold_start": [
+      {
+        "label": "warmup",
+        "totalTime": 4163,
+        "waitTime": 4165,
+        "launchState": "COLD",
+        "homeContentMs": 3162,
+        "homeContentFromProcMs": 3113,
+        "homeSeen": true,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_cold_home": [
+      {
+        "rep": 1,
+        "visualMs": 5885,
+        "captures": 29,
+        "intervalMs": 212,
+        "firstCaptureMs": -482,
+        "markerMs": 2674,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 6855,
+        "captures": 29,
+        "intervalMs": 187,
+        "firstCaptureMs": -508,
+        "markerMs": 3144,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 6566,
+        "captures": 33,
+        "intervalMs": 173,
+        "firstCaptureMs": -510,
+        "markerMs": 2729,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 6507,
+        "captures": 32,
+        "intervalMs": 176,
+        "firstCaptureMs": -503,
+        "markerMs": 2971,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 6979,
+        "captures": 29,
+        "intervalMs": 249,
+        "firstCaptureMs": -523,
+        "markerMs": 2965,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ]
+  },
+  "notes": [
+    "error: ReferenceError: threadKeys is not defined"
+  ],
+  "component": "com.t3tools.t3code/.MainActivity",
+  "server": {
+    "environmentId": "bb73e704-16d6-43f6-aaa1-6abcd1940d00",
+    "origin": "http://127.0.0.1:3773",
+    "port": 3773,
+    "projectId": "6d42053e-9549-40f2-9bbb-75a7cd77c4f2",
+    "threads": {
+      "short": "perf-short",
+      "rows400": "perf-rows-400",
+      "rows3000": "perf-rows-3000",
+      "markdown": "perf-markdown",
+      "stream": "47d6e4e1-4e15-48a0-9092-0fcdf0ebda7a"
+    },
+    "messageCounts": {
+      "short": 4,
+      "rows400": 20,
+      "rows3000": 20,
+      "markdown": 2,
+      "stream": 2
+    }
+  },
+  "capture": {
+    "width": 1080,
+    "height": 2340,
+    "rowBytes": 4320,
+    "row0": 328,
+    "rows": 1544
+  },
+  "finishedAt": "2026-12-09T07:18:41.552Z"
+}

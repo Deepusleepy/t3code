@@ -1,0 +1,442 @@
+         1796800745.207   686  2453 W ActivityTaskManager: callingPackage for (uid=2000, pid=7079) has no WPC
+         1796800745.213   686  2453 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3nitro://connections/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.nitrotrial cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800745.251   686   717 I ActivityManager: Start proc 7083:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800745.251   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800745.482  7083  7096 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796800745.574  1109  1242 W Looper  : Slow delivery took 34ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@eaece88 m=0
+         1796800746.363  7083  7083 I T3Startup: phase=JavaScript globals installing t=286989
+         1796800746.534  7083  7083 I T3Startup: phase=Connection catalog read started t=287160
+         1796800746.534  7083  7083 I T3Startup: phase=Connection catalog read finished t=287160
+         1796800746.534  7083  7083 I T3Startup: phase=Connection catalog decoded t=287160
+         1796800746.558  7083  7083 I T3Startup: phase=Intl polyfills installed t=287184
+         1796800746.563  7083  7083 I T3Startup: phase=App import started t=287189
+         1796800746.626  7083  7083 I T3Startup: phase=App module evaluated t=287252
+         1796800746.730   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +1s519ms
+         1796800746.868  7083  7083 I T3Startup: phase=Clerk restore started t=287494
+         1796800746.947  7083  7083 I T3Startup: phase=Clerk restore finished t=287573
+         1796800747.322  7083  7083 I T3Startup: phase=Environment descriptor requested #1 t=287948
+         1796800747.864  7083  7083 I Choreographer: Skipped 30 frames!  The application may be doing too much work on its main thread.
+         1796800748.401  7083  7083 I T3Startup: phase=Environment descriptor received #1 t=289027
+         1796800748.405  7083  7083 I T3Startup: phase=Environment descriptor body started #1 t=289031
+         1796800748.406  7083  7083 I T3Startup: phase=Environment descriptor body finished #1 t=289032
+         1796800748.479  7083  7083 I T3Startup: phase=DPoP signature started t=289105
+         1796800748.480  7083  7083 I T3Startup: phase=DPoP signature finished t=289106
+         1796800748.596  7083  7083 I T3Startup: phase=Environment descriptor requested #2 t=289222
+         1796800748.882  7083  7083 I T3Startup: phase=Environment descriptor received #2 t=289508
+         1796800748.882  7083  7083 I T3Startup: phase=Environment descriptor body started #2 t=289508
+         1796800749.047  7083  7083 I T3Startup: phase=Environment descriptor body finished #2 t=289673
+         1796800749.074  7083  7083 I T3Startup: phase=DPoP signature started t=289700
+         1796800749.075  7083  7083 I T3Startup: phase=DPoP signature finished t=289701
+         1796800749.076  7083  7083 I T3Startup: phase=WebSocket ticket requested #3 t=289702
+         1796800749.288  7083  7083 I T3Startup: phase=WebSocket ticket received #3 t=289914
+         1796800749.288  7083  7083 I T3Startup: phase=WebSocket ticket body started #3 t=289914
+         1796800749.354  7083  7083 I T3Startup: phase=WebSocket ticket body finished #3 t=289981
+         1796800749.356  7083  7083 I T3Startup: phase=DPoP signature started t=289982
+         1796800749.356  7083  7083 I T3Startup: phase=DPoP signature finished t=289982
+         1796800749.379  7083  7083 I T3Startup: phase=WebSocket opening #1 t=290005
+         1796800749.915  7083  7083 I T3Startup: phase=WebSocket opened #1 t=290541
+         1796800749.915  7083  7083 I T3Startup: phase=WebSocket first send #1 t=290541
+         1796800749.915  7083  7083 I T3Startup: phase=WebSocket shell subscription sent #1 t=290541
+         1796800749.955  7083  7083 I T3Startup: phase=WebSocket first message #1 t=290581
+         1796800749.971  7083  7083 I T3Startup: phase=Initial server config decoded t=290597
+         1796800749.992  7083  7083 I T3Startup: phase=DPoP signature started t=290618
+         1796800749.993  7083  7083 I T3Startup: phase=DPoP signature finished t=290619
+         1796800749.993  7083  7083 I T3Startup: phase=Auth session requested #4 t=290619
+         1796800750.077  7083  7083 I T3Startup: phase=Auth session received #4 t=290703
+         1796800772.044  7203  7203 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+         1796800772.047  7203  7203 I AndroidRuntime: Using default boot image
+         1796800772.047  7203  7203 I AndroidRuntime: Leaving lock profiling enabled
+         1796800772.142  7203  7203 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+         1796800773.203  7203  7203 D AndroidRuntime: Shutting down VM
+         1796800774.087   686  1196 I ActivityManager: Killing 7083:com.t3tools.nitrotrial/u0a217 (adj 0): stop com.t3tools.nitrotrial due to from pid 7246
+         1796800774.089   686  1196 W ActivityTaskManager: Force removing ActivityRecord{93224832 u0 com.t3tools.nitrotrial/.MainActivity t16 f}}: app died, no saved state
+         1796800774.158   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800774.411   686  1196 W ActivityTaskManager: callingPackage for (uid=2000, pid=7246) has no WPC
+         1796800774.472   686  1196 I ActivityTaskManager: Add Task{58579b9 #16 type=standard A=10217:com.t3tools.nitrotrial} to hidden list because adding Task{f72e5a4 #17 type=standard A=10217:com.t3tools.nitrotrial}
+         1796800774.498   686  1196 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800774.502   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800774.559   686   717 I ActivityManager: Start proc 7251:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800774.579   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800774.826  7251  7265 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796800775.261  1109  1109 I Choreographer: Skipped 50 frames!  The application may be doing too much work on its main thread.
+         1796800775.667  1416  1416 I Choreographer: Skipped 41 frames!  The application may be doing too much work on its main thread.
+         1796800775.821  7251  7251 I Choreographer: Skipped 60 frames!  The application may be doing too much work on its main thread.
+         1796800776.017  7251  7251 I T3Startup: phase=JavaScript globals installing t=316643
+         1796800776.899  7251  7251 I T3Startup: phase=Connection catalog read started t=317525
+         1796800776.899  7251  7251 I T3Startup: phase=Connection catalog read finished t=317525
+         1796800776.899  7251  7251 I T3Startup: phase=Connection catalog decoded t=317525
+         1796800777.099  7251  7251 I T3Startup: phase=Intl polyfills installed t=317726
+         1796800777.109  7251  7251 I T3Startup: phase=Environment descriptor requested #1 t=317735
+         1796800777.129  7251  7251 I T3Startup: phase=Environment descriptor requested #2 t=317755
+         1796800777.132  7251  7251 I T3Startup: phase=Environment descriptor received #1 t=317758
+         1796800777.132  7251  7251 I T3Startup: phase=Environment descriptor received #2 t=317758
+         1796800777.133  7251  7251 I T3Startup: phase=Environment descriptor body started #1 t=317759
+         1796800777.133  7251  7251 I T3Startup: phase=Environment descriptor body started #2 t=317759
+         1796800777.133  7251  7251 I T3Startup: phase=Environment descriptor body finished #1 t=317759
+         1796800777.133  7251  7251 I T3Startup: phase=Environment descriptor body finished #2 t=317759
+         1796800777.140  7251  7251 I T3Startup: phase=Environment descriptor requested #3 t=317767
+         1796800777.151  7251  7251 I T3Startup: phase=App import started t=317777
+         1796800777.266  7251  7251 I T3Startup: phase=App module evaluated t=317892
+         1796800777.271  7251  7251 I Choreographer: Skipped 84 frames!  The application may be doing too much work on its main thread.
+         1796800777.409   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +3s28ms
+         1796800777.551  7251  7251 I T3Startup: phase=T3PERF home-rows - t=318177
+         1796800777.551  7251  7251 I T3Startup: phase=First Chats thread rows submitted t=318177
+         1796800777.674  7251  7251 I T3Startup: phase=Clerk restore started t=318300
+         1796800778.464  7251  7251 I T3Startup: phase=Clerk restore finished t=319090
+         1796800778.503  7251  7251 I Choreographer: Skipped 35 frames!  The application may be doing too much work on its main thread.
+         1796800778.589  7251  7251 I T3Startup: phase=Environment descriptor received #3 t=319215
+         1796800778.590  7251  7251 I T3Startup: phase=Environment descriptor body started #3 t=319216
+         1796800778.749  7251  7251 I T3Startup: phase=Environment descriptor body finished #3 t=319375
+         1796800778.773  7251  7251 I T3Startup: phase=DPoP signature started t=319399
+         1796800778.773  7251  7251 I T3Startup: phase=DPoP signature finished t=319399
+         1796800778.777  7251  7251 I T3Startup: phase=WebSocket ticket requested #4 t=319403
+         1796800778.954  7251  7251 I T3Startup: phase=WebSocket ticket received #4 t=319580
+         1796800778.955  7251  7251 I T3Startup: phase=WebSocket ticket body started #4 t=319581
+         1796800778.958  7251  7251 I T3Startup: phase=WebSocket ticket body finished #4 t=319584
+         1796800778.959  7251  7251 I T3Startup: phase=DPoP signature started t=319585
+         1796800778.959  7251  7251 I T3Startup: phase=DPoP signature finished t=319585
+         1796800778.981  7251  7251 I T3Startup: phase=WebSocket opening #1 t=319607
+         1796800779.091  7251  7251 I T3Startup: phase=WebSocket opened #1 t=319717
+         1796800779.091  7251  7251 I T3Startup: phase=WebSocket first send #1 t=319717
+         1796800779.091  7251  7251 I T3Startup: phase=WebSocket shell subscription sent #1 t=319717
+         1796800779.144  7251  7251 I T3Startup: phase=WebSocket first message #1 t=319770
+         1796800779.225  7251  7251 I T3Startup: phase=Initial server config decoded t=319851
+         1796800779.264  7251  7251 I T3Startup: phase=DPoP signature started t=319890
+         1796800779.267  7251  7251 I T3Startup: phase=DPoP signature finished t=319893
+         1796800779.267  7251  7251 I T3Startup: phase=Auth session requested #5 t=319894
+         1796800779.308  7251  7251 I T3Startup: phase=Environment shell submitted (BearerConnectionTarget) t=319934
+         1796800779.310  7251  7251 I T3Startup: phase=Live thread shell submitted t=319936
+         1796800783.329   686  1196 I ActivityManager: Killing 7251:com.t3tools.nitrotrial/u0a217 (adj 0): stop com.t3tools.nitrotrial due to from pid 7323
+         1796800783.330   686  1196 W ActivityTaskManager: Force removing ActivityRecord{152947767 u0 com.t3tools.nitrotrial/.MainActivity t17 f}}: app died, no saved state
+         1796800783.403   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800783.617   686  1196 W ActivityTaskManager: callingPackage for (uid=2000, pid=7323) has no WPC
+         1796800783.638   686  1196 I ActivityTaskManager: Add Task{f72e5a4 #17 type=standard A=10217:com.t3tools.nitrotrial} to hidden list because adding Task{5b73ef9 #18 type=standard A=10217:com.t3tools.nitrotrial}
+         1796800783.646   686  1196 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800783.723   686   717 I ActivityManager: Start proc 7327:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800783.723   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800783.970  7327  7341 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796800784.219   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800785.044  1109  1242 W Looper  : Slow delivery took 110ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@eaece88 m=0
+         1796800785.144  7327  7327 I T3Startup: phase=JavaScript globals installing t=325770
+         1796800785.782  7327  7327 I T3Startup: phase=Connection catalog read started t=326408
+         1796800785.782  7327  7327 I T3Startup: phase=Connection catalog read finished t=326408
+         1796800785.783  7327  7327 I T3Startup: phase=Connection catalog decoded t=326409
+         1796800785.814  7327  7327 I T3Startup: phase=Intl polyfills installed t=326440
+         1796800785.816  7327  7327 I T3Startup: phase=Environment descriptor requested #1 t=326442
+         1796800785.816  7327  7327 I T3Startup: phase=Environment descriptor requested #2 t=326443
+         1796800785.818  7327  7327 I T3Startup: phase=Environment descriptor received #1 t=326444
+         1796800785.818  7327  7327 I T3Startup: phase=Environment descriptor received #2 t=326444
+         1796800785.818  7327  7327 I T3Startup: phase=Environment descriptor body started #1 t=326445
+         1796800785.819  7327  7327 I T3Startup: phase=Environment descriptor body started #2 t=326445
+         1796800785.819  7327  7327 I T3Startup: phase=Environment descriptor body finished #1 t=326445
+         1796800785.819  7327  7327 I T3Startup: phase=Environment descriptor body finished #2 t=326445
+         1796800785.820  7327  7327 I T3Startup: phase=Environment descriptor requested #3 t=326446
+         1796800785.821  7327  7327 I T3Startup: phase=App import started t=326447
+         1796800785.892  7327  7327 I T3Startup: phase=App module evaluated t=326518
+         1796800785.896  7327  7327 I Choreographer: Skipped 58 frames!  The application may be doing too much work on its main thread.
+         1796800785.997   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +2s378ms
+         1796800786.174  7327  7327 I T3Startup: phase=T3PERF home-rows - t=326800
+         1796800786.174  7327  7327 I T3Startup: phase=First Chats thread rows submitted t=326800
+         1796800786.949  7327  7327 I T3Startup: phase=Clerk restore started t=327575
+         1796800787.002  7327  7327 I Choreographer: Skipped 31 frames!  The application may be doing too much work on its main thread.
+         1796800787.055  7327  7327 I T3Startup: phase=Clerk restore finished t=327681
+         1796800787.102  7327  7327 I T3Startup: phase=Environment descriptor received #3 t=327728
+         1796800787.103  7327  7327 I T3Startup: phase=Environment descriptor body started #3 t=327729
+         1796800787.399  7327  7327 I T3Startup: phase=Environment descriptor body finished #3 t=328025
+         1796800787.491  7327  7327 I T3Startup: phase=DPoP signature started t=328117
+         1796800787.491  7327  7327 I T3Startup: phase=DPoP signature finished t=328117
+         1796800787.516  7327  7327 I T3Startup: phase=WebSocket ticket requested #4 t=328142
+         1796800787.621  7327  7327 I T3Startup: phase=WebSocket ticket received #4 t=328247
+         1796800787.622  7327  7327 I T3Startup: phase=WebSocket ticket body started #4 t=328248
+         1796800787.623  7327  7327 I T3Startup: phase=WebSocket ticket body finished #4 t=328249
+         1796800787.632  7327  7327 I T3Startup: phase=DPoP signature started t=328258
+         1796800787.632  7327  7327 I T3Startup: phase=DPoP signature finished t=328259
+         1796800787.677  7327  7327 I T3Startup: phase=WebSocket opening #1 t=328303
+         1796800788.206  7327  7327 I T3Startup: phase=WebSocket opened #1 t=328832
+         1796800788.206  7327  7327 I T3Startup: phase=WebSocket first send #1 t=328832
+         1796800788.206  7327  7327 I T3Startup: phase=WebSocket shell subscription sent #1 t=328832
+         1796800788.229  7327  7327 I T3Startup: phase=WebSocket first message #1 t=328855
+         1796800788.306  7327  7327 I T3Startup: phase=Initial server config decoded t=328932
+         1796800788.326  7327  7327 I T3Startup: phase=DPoP signature started t=328952
+         1796800788.331  7327  7327 I T3Startup: phase=DPoP signature finished t=328957
+         1796800788.332  7327  7327 I T3Startup: phase=Auth session requested #5 t=328958
+         1796800788.402  7327  7327 I T3Startup: phase=Environment shell submitted (BearerConnectionTarget) t=329028
+         1796800788.403  7327  7327 I T3Startup: phase=Live thread shell submitted t=329029
+         1796800790.687   686  2331 I ActivityManager: Killing 7327:com.t3tools.nitrotrial/u0a217 (adj 0): stop com.t3tools.nitrotrial due to from pid 7398
+         1796800790.695   686  2331 W ActivityTaskManager: Force removing ActivityRecord{75698624 u0 com.t3tools.nitrotrial/.MainActivity t18 f}}: app died, no saved state
+         1796800790.735   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800790.892   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800791.466  1109  1109 I Choreographer: Skipped 36 frames!  The application may be doing too much work on its main thread.
+         1796800793.266   686  1411 W ActivityTaskManager: callingPackage for (uid=2000, pid=7428) has no WPC
+         1796800793.274   686  1411 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800793.287   686   717 I ActivityManager: Start proc 7441:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800793.296   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800794.061  1109  1109 I Choreographer: Skipped 38 frames!  The application may be doing too much work on its main thread.
+         1796800794.518  7441  7441 I Choreographer: Skipped 63 frames!  The application may be doing too much work on its main thread.
+         1796800794.650  7441  7441 I T3Startup: phase=JavaScript globals installing t=335276
+         1796800794.970  7441  7441 I T3Startup: phase=Connection catalog read started t=335596
+         1796800794.970  7441  7441 I T3Startup: phase=Connection catalog read finished t=335597
+         1796800794.971  7441  7441 I T3Startup: phase=Connection catalog decoded t=335597
+         1796800795.005  7441  7441 I T3Startup: phase=Intl polyfills installed t=335631
+         1796800795.007  7441  7441 I T3Startup: phase=Environment descriptor requested #1 t=335633
+         1796800795.008  7441  7441 I T3Startup: phase=Environment descriptor requested #2 t=335634
+         1796800795.010  7441  7441 I T3Startup: phase=Environment descriptor received #1 t=335636
+         1796800795.010  7441  7441 I T3Startup: phase=Environment descriptor received #2 t=335636
+         1796800795.010  7441  7441 I T3Startup: phase=Environment descriptor body started #1 t=335637
+         1796800795.011  7441  7441 I T3Startup: phase=Environment descriptor body started #2 t=335637
+         1796800795.011  7441  7441 I T3Startup: phase=Environment descriptor body finished #1 t=335637
+         1796800795.011  7441  7441 I T3Startup: phase=Environment descriptor body finished #2 t=335637
+         1796800795.013  7441  7441 I T3Startup: phase=Environment descriptor requested #3 t=335639
+         1796800795.014  7441  7441 I T3Startup: phase=App import started t=335640
+         1796800795.129  7441  7441 I T3Startup: phase=App module evaluated t=335755
+         1796800795.138  7441  7441 I Choreographer: Skipped 32 frames!  The application may be doing too much work on its main thread.
+         1796800795.282   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +2s12ms
+         1796800795.497  7441  7441 I T3Startup: phase=T3PERF home-rows - t=336123
+         1796800795.500  7441  7441 I T3Startup: phase=First Chats thread rows submitted t=336126
+         1796800795.658  7441  7441 I T3Startup: phase=Clerk restore started t=336284
+         1796800796.533  7441  7441 I T3Startup: phase=Clerk restore finished t=337156
+         1796800796.705  7441  7441 I T3Startup: phase=Environment descriptor received #3 t=337331
+         1796800796.706  7441  7441 I T3Startup: phase=Environment descriptor body started #3 t=337332
+         1796800796.707  7441  7441 I T3Startup: phase=Environment descriptor body finished #3 t=337333
+         1796800796.714  7441  7441 I T3Startup: phase=DPoP signature started t=337340
+         1796800796.715  7441  7441 I T3Startup: phase=DPoP signature finished t=337341
+         1796800796.719  7441  7441 I T3Startup: phase=WebSocket ticket requested #4 t=337345
+         1796800796.720  7441  7441 I Choreographer: Skipped 50 frames!  The application may be doing too much work on its main thread.
+         1796800797.195  7441  7441 I T3Startup: phase=WebSocket ticket received #4 t=337822
+         1796800797.197  7441  7441 I T3Startup: phase=WebSocket ticket body started #4 t=337823
+         1796800797.198  7441  7441 I T3Startup: phase=WebSocket ticket body finished #4 t=337824
+         1796800797.200  7441  7441 I T3Startup: phase=DPoP signature started t=337827
+         1796800797.201  7441  7441 I T3Startup: phase=DPoP signature finished t=337827
+         1796800797.208  7441  7441 I T3Startup: phase=WebSocket opening #1 t=337834
+         1796800797.834  7441  7441 I T3Startup: phase=WebSocket opened #1 t=338460
+         1796800797.834  7441  7441 I T3Startup: phase=WebSocket first send #1 t=338460
+         1796800797.835  7441  7441 I T3Startup: phase=WebSocket shell subscription sent #1 t=338461
+         1796800797.882  7441  7441 I T3Startup: phase=WebSocket first message #1 t=338508
+         1796800798.024  7441  7441 I T3Startup: phase=Initial server config decoded t=338650
+         1796800798.035  7441  7441 I T3Startup: phase=DPoP signature started t=338661
+         1796800798.035  7441  7441 I T3Startup: phase=DPoP signature finished t=338661
+         1796800798.036  7441  7441 I T3Startup: phase=Auth session requested #5 t=338662
+         1796800798.098  7441  7441 I T3Startup: phase=Environment shell submitted (BearerConnectionTarget) t=338725
+         1796800798.099  7441  7441 I T3Startup: phase=Live thread shell submitted t=338725
+         1796800804.647   686  1656 I ActivityManager: Killing 7441:com.t3tools.nitrotrial/u0a217 (adj 0): stop com.t3tools.nitrotrial due to from pid 7659
+         1796800804.648   686  1656 W ActivityTaskManager: Force removing ActivityRecord{185510871 u0 com.t3tools.nitrotrial/.MainActivity t19 f}}: app died, no saved state
+         1796800804.726   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800805.054   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800807.482   686  1202 W ActivityTaskManager: callingPackage for (uid=2000, pid=7689) has no WPC
+         1796800807.498   686  1202 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800807.563   686   717 I ActivityManager: Start proc 7702:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800807.631   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800807.748  7702  7719 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796800808.546  7702  7702 I Choreographer: Skipped 47 frames!  The application may be doing too much work on its main thread.
+         1796800808.714  7702  7702 I T3Startup: phase=JavaScript globals installing t=349340
+         1796800809.125  7702  7702 I T3Startup: phase=Connection catalog read started t=349751
+         1796800809.126  7702  7702 I T3Startup: phase=Connection catalog read finished t=349752
+         1796800809.127  7702  7702 I T3Startup: phase=Connection catalog decoded t=349753
+         1796800809.160  7702  7702 I T3Startup: phase=Intl polyfills installed t=349787
+         1796800809.162  7702  7702 I T3Startup: phase=Environment descriptor requested #1 t=349788
+         1796800809.163  7702  7702 I T3Startup: phase=Environment descriptor requested #2 t=349789
+         1796800809.165  7702  7702 I T3Startup: phase=Environment descriptor received #1 t=349791
+         1796800809.165  7702  7702 I T3Startup: phase=Environment descriptor received #2 t=349791
+         1796800809.166  7702  7702 I T3Startup: phase=Environment descriptor body started #1 t=349792
+         1796800809.166  7702  7702 I T3Startup: phase=Environment descriptor body started #2 t=349792
+         1796800809.166  7702  7702 I T3Startup: phase=Environment descriptor body finished #1 t=349792
+         1796800809.166  7702  7702 I T3Startup: phase=Environment descriptor body finished #2 t=349792
+         1796800809.168  7702  7702 I T3Startup: phase=Environment descriptor requested #3 t=349794
+         1796800809.169  7702  7702 I T3Startup: phase=App import started t=349795
+         1796800809.290  7702  7702 I T3Startup: phase=App module evaluated t=349916
+         1796800809.297  7702  7702 I Choreographer: Skipped 43 frames!  The application may be doing too much work on its main thread.
+         1796800809.438   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +1s952ms
+         1796800809.703  7702  7702 I T3Startup: phase=T3PERF home-rows - t=350329
+         1796800809.703  7702  7702 I T3Startup: phase=First Chats thread rows submitted t=350329
+         1796800809.745  7702  7702 I T3Startup: phase=Clerk restore started t=350371
+         1796800810.000  7702  7702 I T3Startup: phase=Clerk restore finished t=350626
+         1796800810.862  7702  7702 I Choreographer: Skipped 50 frames!  The application may be doing too much work on its main thread.
+         1796800810.895  7702  7702 I T3Startup: phase=Environment descriptor received #3 t=351522
+         1796800810.897  7702  7702 I T3Startup: phase=Environment descriptor body started #3 t=351523
+         1796800811.075  7702  7702 I T3Startup: phase=Environment descriptor body finished #3 t=351701
+         1796800811.098  7702  7702 I T3Startup: phase=DPoP signature started t=351724
+         1796800811.099  7702  7702 I T3Startup: phase=DPoP signature finished t=351725
+         1796800811.113  7702  7702 I T3Startup: phase=WebSocket ticket requested #4 t=351739
+         1796800811.335  7702  7702 I T3Startup: phase=WebSocket ticket received #4 t=351961
+         1796800811.336  7702  7702 I T3Startup: phase=WebSocket ticket body started #4 t=351962
+         1796800811.341  7702  7702 I T3Startup: phase=WebSocket ticket body finished #4 t=351967
+         1796800811.349  7702  7702 I T3Startup: phase=DPoP signature started t=351975
+         1796800811.350  7702  7702 I T3Startup: phase=DPoP signature finished t=351976
+         1796800811.367  7702  7702 I T3Startup: phase=WebSocket opening #1 t=351993
+         1796800811.900  7702  7702 I T3Startup: phase=WebSocket opened #1 t=352526
+         1796800811.900  7702  7702 I T3Startup: phase=WebSocket first send #1 t=352527
+         1796800811.972  7702  7702 I T3Startup: phase=WebSocket shell subscription sent #1 t=352598
+         1796800812.196  7702  7702 I T3Startup: phase=WebSocket first message #1 t=352822
+         1796800812.259  7702  7702 I T3Startup: phase=Initial server config decoded t=352885
+         1796800812.295  7702  7702 I T3Startup: phase=DPoP signature started t=352921
+         1796800812.295  7702  7702 I T3Startup: phase=DPoP signature finished t=352921
+         1796800812.296  7702  7702 I T3Startup: phase=Auth session requested #5 t=352922
+         1796800812.446  7702  7702 I T3Startup: phase=Environment shell submitted (BearerConnectionTarget) t=353072
+         1796800812.446  7702  7702 I T3Startup: phase=Live thread shell submitted t=353072
+         1796800818.470   686  1202 I ActivityManager: Killing 7702:com.t3tools.nitrotrial/u0a217 (adj 0): stop com.t3tools.nitrotrial due to from pid 7907
+         1796800818.474   686  1202 W ActivityTaskManager: Force removing ActivityRecord{186403128 u0 com.t3tools.nitrotrial/.MainActivity t20 f}}: app died, no saved state
+         1796800818.521   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800818.894   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800821.190   686  1191 W ActivityTaskManager: callingPackage for (uid=2000, pid=7954) has no WPC
+         1796800821.212   686  1191 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800821.265   686   717 I ActivityManager: Start proc 7967:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800821.270   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800821.429  7967  7981 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796800821.679  1109  1242 W Looper  : Slow dispatch took 30ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@eaece88 m=0
+         1796800822.641  7967  7967 I T3Startup: phase=JavaScript globals installing t=363267
+         1796800822.960  7967  7967 I T3Startup: phase=Connection catalog read started t=363586
+         1796800822.960  7967  7967 I T3Startup: phase=Connection catalog read finished t=363586
+         1796800822.961  7967  7967 I T3Startup: phase=Connection catalog decoded t=363587
+         1796800823.018  7967  7967 I T3Startup: phase=Intl polyfills installed t=363645
+         1796800823.022  7967  7967 I T3Startup: phase=Environment descriptor requested #1 t=363648
+         1796800823.023  7967  7967 I T3Startup: phase=Environment descriptor requested #2 t=363649
+         1796800823.027  7967  7967 I T3Startup: phase=Environment descriptor received #1 t=363653
+         1796800823.027  7967  7967 I T3Startup: phase=Environment descriptor received #2 t=363653
+         1796800823.027  7967  7967 I T3Startup: phase=Environment descriptor body started #1 t=363654
+         1796800823.028  7967  7967 I T3Startup: phase=Environment descriptor body started #2 t=363654
+         1796800823.028  7967  7967 I T3Startup: phase=Environment descriptor body finished #1 t=363654
+         1796800823.028  7967  7967 I T3Startup: phase=Environment descriptor body finished #2 t=363654
+         1796800823.030  7967  7967 I T3Startup: phase=Environment descriptor requested #3 t=363656
+         1796800823.032  7967  7967 I T3Startup: phase=App import started t=363658
+         1796800823.119  7967  7967 I T3Startup: phase=App module evaluated t=363745
+         1796800823.125  7967  7967 I Choreographer: Skipped 40 frames!  The application may be doing too much work on its main thread.
+         1796800823.259   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +2s66ms
+         1796800823.509  7967  7967 I T3Startup: phase=T3PERF home-rows - t=364135
+         1796800823.509  7967  7967 I T3Startup: phase=First Chats thread rows submitted t=364135
+         1796800823.612  7967  7967 I T3Startup: phase=Clerk restore started t=364238
+         1796800824.489  7967  7967 I T3Startup: phase=Clerk restore finished t=365115
+         1796800824.545  7967  7967 I Choreographer: Skipped 38 frames!  The application may be doing too much work on its main thread.
+         1796800824.616  7967  7967 I T3Startup: phase=Environment descriptor received #3 t=365242
+         1796800824.617  7967  7967 I T3Startup: phase=Environment descriptor body started #3 t=365243
+         1796800824.818  7967  7967 I T3Startup: phase=Environment descriptor body finished #3 t=365444
+         1796800824.841  7967  7967 I T3Startup: phase=DPoP signature started t=365467
+         1796800824.841  7967  7967 I T3Startup: phase=DPoP signature finished t=365467
+         1796800824.850  7967  7967 I T3Startup: phase=WebSocket ticket requested #4 t=365476
+         1796800825.079  7967  7967 I T3Startup: phase=WebSocket ticket received #4 t=365706
+         1796800825.096  7967  7967 I T3Startup: phase=WebSocket ticket body started #4 t=365722
+         1796800825.115  7967  7967 I T3Startup: phase=WebSocket ticket body finished #4 t=365741
+         1796800825.122  7967  7967 I T3Startup: phase=DPoP signature started t=365748
+         1796800825.122  7967  7967 I T3Startup: phase=DPoP signature finished t=365749
+         1796800825.137  7967  7967 I T3Startup: phase=WebSocket opening #1 t=365763
+         1796800825.727  7967  7967 I T3Startup: phase=WebSocket opened #1 t=366353
+         1796800825.728  7967  7967 I T3Startup: phase=WebSocket first send #1 t=366354
+         1796800825.729  7967  7967 I T3Startup: phase=WebSocket shell subscription sent #1 t=366355
+         1796800825.778  7967  7967 I T3Startup: phase=WebSocket first message #1 t=366404
+         1796800825.854  7967  7967 I T3Startup: phase=Initial server config decoded t=366480
+         1796800825.877  7967  7967 I T3Startup: phase=DPoP signature started t=366503
+         1796800825.878  7967  7967 I T3Startup: phase=DPoP signature finished t=366504
+         1796800825.878  7967  7967 I T3Startup: phase=Auth session requested #5 t=366504
+         1796800825.967  7967  7967 I T3Startup: phase=Environment shell submitted (BearerConnectionTarget) t=366593
+         1796800825.967  7967  7967 I T3Startup: phase=Live thread shell submitted t=366594
+         1796800832.622   686  1651 I ActivityManager: Killing 7967:com.t3tools.nitrotrial/u0a217 (adj 0): stop com.t3tools.nitrotrial due to from pid 8188
+         1796800832.626   686  1651 W ActivityTaskManager: Force removing ActivityRecord{136471833 u0 com.t3tools.nitrotrial/.MainActivity t21 f}}: app died, no saved state
+         1796800832.699   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800833.222   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800835.279   686  1651 W ActivityTaskManager: callingPackage for (uid=2000, pid=8218) has no WPC
+         1796800835.295   686  1651 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800835.327   686   717 I ActivityManager: Start proc 8231:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800835.327   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800835.704  8231  8249 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796800835.815  1109  1242 W Looper  : Slow dispatch took 48ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@eaece88 m=0
+         1796800836.149  1109  1109 I Choreographer: Skipped 38 frames!  The application may be doing too much work on its main thread.
+         1796800836.664  8231  8231 I T3Startup: phase=JavaScript globals installing t=377291
+         1796800836.879  8231  8231 I T3Startup: phase=Connection catalog read started t=377505
+         1796800836.879  8231  8231 I T3Startup: phase=Connection catalog read finished t=377505
+         1796800836.879  8231  8231 I T3Startup: phase=Connection catalog decoded t=377505
+         1796800836.932  8231  8231 I T3Startup: phase=Intl polyfills installed t=377558
+         1796800836.934  8231  8231 I T3Startup: phase=Environment descriptor requested #1 t=377560
+         1796800836.935  8231  8231 I T3Startup: phase=Environment descriptor requested #2 t=377561
+         1796800836.937  8231  8231 I T3Startup: phase=Environment descriptor received #1 t=377563
+         1796800836.937  8231  8231 I T3Startup: phase=Environment descriptor received #2 t=377564
+         1796800836.938  8231  8231 I T3Startup: phase=Environment descriptor body started #1 t=377564
+         1796800836.938  8231  8231 I T3Startup: phase=Environment descriptor body started #2 t=377564
+         1796800836.938  8231  8231 I T3Startup: phase=Environment descriptor body finished #1 t=377564
+         1796800836.938  8231  8231 I T3Startup: phase=Environment descriptor body finished #2 t=377564
+         1796800836.940  8231  8231 I T3Startup: phase=Environment descriptor requested #3 t=377566
+         1796800836.941  8231  8231 I T3Startup: phase=App import started t=377567
+         1796800837.036  8231  8231 I T3Startup: phase=App module evaluated t=377662
+         1796800837.040  8231  8231 I Choreographer: Skipped 31 frames!  The application may be doing too much work on its main thread.
+         1796800837.196   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +1s903ms
+         1796800837.464  8231  8231 I T3Startup: phase=T3PERF home-rows - t=378090
+         1796800837.464  8231  8231 I T3Startup: phase=First Chats thread rows submitted t=378090
+         1796800837.498  8231  8231 I T3Startup: phase=Clerk restore started t=378125
+         1796800837.780  8231  8231 I T3Startup: phase=Clerk restore finished t=378406
+         1796800838.597  8231  8231 I Choreographer: Skipped 47 frames!  The application may be doing too much work on its main thread.
+         1796800838.655  8231  8231 I T3Startup: phase=Environment descriptor received #3 t=379281
+         1796800838.658  8231  8231 I T3Startup: phase=Environment descriptor body started #3 t=379284
+         1796800838.849  8231  8231 I T3Startup: phase=Environment descriptor body finished #3 t=379475
+         1796800838.894  8231  8231 I T3Startup: phase=DPoP signature started t=379520
+         1796800838.895  8231  8231 I T3Startup: phase=DPoP signature finished t=379521
+         1796800838.905  8231  8231 I T3Startup: phase=WebSocket ticket requested #4 t=379531
+         1796800839.117  8231  8231 I T3Startup: phase=WebSocket ticket received #4 t=379744
+         1796800839.118  8231  8231 I T3Startup: phase=WebSocket ticket body started #4 t=379744
+         1796800839.129  8231  8231 I T3Startup: phase=WebSocket ticket body finished #4 t=379756
+         1796800839.132  8231  8231 I T3Startup: phase=DPoP signature started t=379758
+         1796800839.132  8231  8231 I T3Startup: phase=DPoP signature finished t=379759
+         1796800839.153  8231  8231 I T3Startup: phase=WebSocket opening #1 t=379779
+         1796800839.697  8231  8231 I T3Startup: phase=WebSocket opened #1 t=380323
+         1796800839.697  8231  8231 I T3Startup: phase=WebSocket first send #1 t=380323
+         1796800839.698  8231  8231 I T3Startup: phase=WebSocket shell subscription sent #1 t=380324
+         1796800839.838  8231  8231 I T3Startup: phase=WebSocket first message #1 t=380464
+         1796800839.873  8231  8231 I T3Startup: phase=Initial server config decoded t=380499
+         1796800839.894  8231  8231 I T3Startup: phase=DPoP signature started t=380520
+         1796800839.894  8231  8231 I T3Startup: phase=DPoP signature finished t=380520
+         1796800839.895  8231  8231 I T3Startup: phase=Auth session requested #5 t=380521
+         1796800840.074  8231  8231 I T3Startup: phase=Environment shell submitted (BearerConnectionTarget) t=380700
+         1796800840.080  8231  8231 I T3Startup: phase=Live thread shell submitted t=380706
+         1796800842.700  2530  2689 W libc    : Access denied finding property "persist.adb.tls_server.enable"
+         1796800842.700  2530  2689 W libc    : Access denied finding property "service.adb.tls.port"
+         1796800846.642   686  1651 I ActivityManager: Killing 8231:com.t3tools.nitrotrial/u0a217 (adj 0): stop com.t3tools.nitrotrial due to from pid 8466
+         1796800846.645   686  1651 W ActivityTaskManager: Force removing ActivityRecord{88635625 u0 com.t3tools.nitrotrial/.MainActivity t22 f}}: app died, no saved state
+         1796800846.721   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800847.187   686   711 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.nitrotrial: no app thread
+         1796800849.332   686  1200 W ActivityTaskManager: callingPackage for (uid=2000, pid=8498) has no WPC
+         1796800849.346   686  1200 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.nitrotrial/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796800849.390   686   717 I ActivityManager: Start proc 8511:com.t3tools.nitrotrial/u0a217 for next-top-activity {com.t3tools.nitrotrial/com.t3tools.nitrotrial.MainActivity}
+         1796800849.390   686   717 I ActivityManager: ProcessObserver broadcast disabled
+         1796800849.819  8511  8525 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796800850.690  8511  8511 I T3Startup: phase=JavaScript globals installing t=391317
+         1796800850.981  8511  8511 I T3Startup: phase=Connection catalog read started t=391607
+         1796800850.982  8511  8511 I T3Startup: phase=Connection catalog read finished t=391608
+         1796800850.983  8511  8511 I T3Startup: phase=Connection catalog decoded t=391609
+         1796800851.031  8511  8511 I T3Startup: phase=Intl polyfills installed t=391657
+         1796800851.033  8511  8511 I T3Startup: phase=Environment descriptor requested #1 t=391659
+         1796800851.034  8511  8511 I T3Startup: phase=Environment descriptor requested #2 t=391660
+         1796800851.035  8511  8511 I T3Startup: phase=Environment descriptor received #1 t=391661
+         1796800851.035  8511  8511 I T3Startup: phase=Environment descriptor received #2 t=391662
+         1796800851.036  8511  8511 I T3Startup: phase=Environment descriptor body started #1 t=391662
+         1796800851.036  8511  8511 I T3Startup: phase=Environment descriptor body started #2 t=391662
+         1796800851.036  8511  8511 I T3Startup: phase=Environment descriptor body finished #1 t=391662
+         1796800851.036  8511  8511 I T3Startup: phase=Environment descriptor body finished #2 t=391662
+         1796800851.044  8511  8511 I T3Startup: phase=Environment descriptor requested #3 t=391670
+         1796800851.045  8511  8511 I T3Startup: phase=App import started t=391671
+         1796800851.150  8511  8511 I T3Startup: phase=App module evaluated t=391776
+         1796800851.158  8511  8511 I Choreographer: Skipped 32 frames!  The application may be doing too much work on its main thread.
+         1796800851.299   686   707 I ActivityTaskManager: Displayed com.t3tools.nitrotrial/.MainActivity for user 0: +1s966ms
+         1796800851.380  8511  8511 I T3Startup: phase=Environment descriptor received #3 t=392006
+         1796800851.380  8511  8511 I T3Startup: phase=Environment descriptor body started #3 t=392006
+         1796800851.423  8511  8511 I T3Startup: phase=T3PERF home-rows - t=392050
+         1796800851.431  8511  8511 I T3Startup: phase=First Chats thread rows submitted t=392057
+         1796800851.592  8511  8511 I T3Startup: phase=Environment descriptor body finished #3 t=392218
+         1796800851.603  8511  8511 I T3Startup: phase=DPoP signature started t=392229
+         1796800851.603  8511  8511 I T3Startup: phase=DPoP signature finished t=392229
+         1796800851.611  8511  8511 I T3Startup: phase=WebSocket ticket requested #4 t=392237
+         1796800851.869  8511  8511 I T3Startup: phase=Clerk restore started t=392495
+         1796800852.571  8511  8511 I Choreographer: Skipped 41 frames!  The application may be doing too much work on its main thread.
+         1796800852.595  8511  8511 I T3Startup: phase=Clerk restore finished t=393221
+         1796800852.643  8511  8511 I T3Startup: phase=WebSocket ticket received #4 t=393269
+         1796800852.644  8511  8511 I T3Startup: phase=WebSocket ticket body started #4 t=393271
+         1796800852.847  8511  8511 I T3Startup: phase=WebSocket ticket body finished #4 t=393473
+         1796800852.894  8511  8511 I T3Startup: phase=DPoP signature started t=393520
+         1796800852.894  8511  8511 I T3Startup: phase=DPoP signature finished t=393520
+         1796800852.902  8511  8511 I T3Startup: phase=WebSocket opening #1 t=393528
+         1796800853.444  8511  8511 I T3Startup: phase=WebSocket opened #1 t=394070
+         1796800853.445  8511  8511 I T3Startup: phase=WebSocket first send #1 t=394071
+         1796800853.445  8511  8511 I T3Startup: phase=WebSocket shell subscription sent #1 t=394071
+         1796800853.515  8511  8511 I T3Startup: phase=WebSocket first message #1 t=394141
+         1796800853.627  8511  8511 I T3Startup: phase=Initial server config decoded t=394253
+         1796800853.720  8511  8511 I T3Startup: phase=DPoP signature started t=394346
+         1796800853.730  8511  8511 I T3Startup: phase=DPoP signature finished t=394356
+         1796800853.731  8511  8511 I T3Startup: phase=Auth session requested #5 t=394357
+         1796800853.804  8511  8511 I T3Startup: phase=Environment shell submitted (BearerConnectionTarget) t=394430
+         1796800853.804  8511  8511 I T3Startup: phase=Live thread shell submitted t=394430

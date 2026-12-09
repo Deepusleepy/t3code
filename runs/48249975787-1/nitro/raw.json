@@ -1,0 +1,106 @@
+{
+  "app": "nitro",
+  "pkg": "com.t3tools.nitrotrial",
+  "apk": "nitro.apk",
+  "apkBytes": 78607663,
+  "startedAt": "2026-12-09T07:19:02.011Z",
+  "samples": {
+    "warmup_cold_start": [
+      {
+        "label": "warmup",
+        "totalTime": 2378,
+        "waitTime": 2406,
+        "launchState": "COLD",
+        "homeContentMs": 2528,
+        "homeContentFromProcMs": 2451,
+        "homeSeen": true,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_cold_home": [
+      {
+        "rep": 1,
+        "visualMs": 4909,
+        "captures": 33,
+        "intervalMs": 161,
+        "firstCaptureMs": -479,
+        "markerMs": 2223,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 5107,
+        "captures": 31,
+        "intervalMs": 155,
+        "firstCaptureMs": -552,
+        "markerMs": 2205,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 4947,
+        "captures": 34,
+        "intervalMs": 147,
+        "firstCaptureMs": -556,
+        "markerMs": 2297,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 5290,
+        "captures": 33,
+        "intervalMs": 164,
+        "firstCaptureMs": -542,
+        "markerMs": 2169,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 4888,
+        "captures": 33,
+        "intervalMs": 149,
+        "firstCaptureMs": -546,
+        "markerMs": 2077,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ]
+  },
+  "notes": [
+    "error: ReferenceError: threadKeys is not defined"
+  ],
+  "component": "com.t3tools.nitrotrial/.MainActivity",
+  "server": {
+    "environmentId": "b09b9312-0c03-4c80-b93d-04a12e963a00",
+    "origin": "http://127.0.0.1:3773",
+    "port": 3773,
+    "projectId": "033a0493-4779-469e-b2ae-8410b3ee12fc",
+    "threads": {
+      "short": "perf-short",
+      "rows400": "perf-rows-400",
+      "rows3000": "perf-rows-3000",
+      "markdown": "perf-markdown",
+      "stream": "6a31d604-b5f3-41e3-89f9-d1d76409500b"
+    },
+    "messageCounts": {
+      "short": 4,
+      "rows400": 20,
+      "rows3000": 20,
+      "markdown": 2,
+      "stream": 2
+    }
+  },
+  "capture": {
+    "width": 1080,
+    "height": 2340,
+    "rowBytes": 4320,
+    "row0": 328,
+    "rows": 1544
+  },
+  "finishedAt": "2026-12-09T07:21:01.630Z"
+}

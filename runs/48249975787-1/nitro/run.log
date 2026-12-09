@@ -1,0 +1,14 @@
+[bench nitro 2026-12-09T07:19:02.012Z] installing /home/runner/work/t3code/t3code/perf-apks/apk-nitro/nitro.apk
+[bench nitro 2026-12-09T07:19:03.034Z] Performing Streamed Install
+Success
+[bench nitro 2026-12-09T07:19:03.124Z] component com.t3tools.nitrotrial/.MainActivity
+[bench nitro 2026-12-09T07:19:05.011Z] pairing attempt 1
+[bench nitro 2026-12-09T07:19:39.160Z] paired (home rows seen; during link: false)
+[bench nitro 2026-12-09T07:19:47.195Z] warmup_cold_start {"label":"warmup","totalTime":2378,"waitTime":2406,"launchState":"COLD","homeContentMs":2528,"homeContentFromProcMs":2451,"homeSeen":true,"focus":"com.t3tools.nitrotrial","focusApp":true}
+[bench nitro 2026-12-09T07:20:03.465Z] visual_cold_home {"rep":1,"visualMs":4909,"captures":33,"intervalMs":161,"firstCaptureMs":-479,"markerMs":2223,"focus":"com.t3tools.nitrotrial","focusApp":true}
+[bench nitro 2026-12-09T07:20:17.289Z] visual_cold_home {"rep":2,"visualMs":5107,"captures":31,"intervalMs":155,"firstCaptureMs":-552,"markerMs":2205,"focus":"com.t3tools.nitrotrial","focusApp":true}
+[bench nitro 2026-12-09T07:20:31.440Z] visual_cold_home {"rep":3,"visualMs":4947,"captures":34,"intervalMs":147,"firstCaptureMs":-556,"markerMs":2297,"focus":"com.t3tools.nitrotrial","focusApp":true}
+[bench nitro 2026-12-09T07:20:45.461Z] visual_cold_home {"rep":4,"visualMs":5290,"captures":33,"intervalMs":164,"firstCaptureMs":-542,"markerMs":2169,"focus":"com.t3tools.nitrotrial","focusApp":true}
+[bench nitro 2026-12-09T07:20:59.317Z] visual_cold_home {"rep":5,"visualMs":4888,"captures":33,"intervalMs":149,"firstCaptureMs":-546,"markerMs":2077,"focus":"com.t3tools.nitrotrial","focusApp":true}
+[bench nitro 2026-12-09T07:21:01.320Z] ERROR ReferenceError: threadKeys is not defined
+    at main (file:///home/runner/work/t3code/t3code/scripts/perf/bench.ts:833:23)

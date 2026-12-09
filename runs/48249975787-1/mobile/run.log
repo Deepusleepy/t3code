@@ -1,0 +1,14 @@
+[bench mobile 2026-12-09T07:16:34.806Z] installing /home/runner/work/t3code/t3code/perf-apks/apk-mobile/mobile.apk
+[bench mobile 2026-12-09T07:16:36.201Z] Performing Streamed Install
+Success
+[bench mobile 2026-12-09T07:16:36.294Z] component com.t3tools.t3code/.MainActivity
+[bench mobile 2026-12-09T07:16:38.170Z] pairing attempt 1
+[bench mobile 2026-12-09T07:17:17.436Z] paired (home rows seen; during link: true)
+[bench mobile 2026-12-09T07:17:27.056Z] warmup_cold_start {"label":"warmup","totalTime":4163,"waitTime":4165,"launchState":"COLD","homeContentMs":3162,"homeContentFromProcMs":3113,"homeSeen":true,"focus":"com.t3tools.t3code","focusApp":true}
+[bench mobile 2026-12-09T07:17:43.082Z] visual_cold_home {"rep":1,"visualMs":5885,"captures":29,"intervalMs":212,"firstCaptureMs":-482,"markerMs":2674,"focus":"com.t3tools.t3code","focusApp":true}
+[bench mobile 2026-12-09T07:17:57.057Z] visual_cold_home {"rep":2,"visualMs":6855,"captures":29,"intervalMs":187,"firstCaptureMs":-508,"markerMs":3144,"focus":"com.t3tools.t3code","focusApp":true}
+[bench mobile 2026-12-09T07:18:11.264Z] visual_cold_home {"rep":3,"visualMs":6566,"captures":33,"intervalMs":173,"firstCaptureMs":-510,"markerMs":2729,"focus":"com.t3tools.t3code","focusApp":true}
+[bench mobile 2026-12-09T07:18:25.327Z] visual_cold_home {"rep":4,"visualMs":6507,"captures":32,"intervalMs":176,"firstCaptureMs":-503,"markerMs":2971,"focus":"com.t3tools.t3code","focusApp":true}
+[bench mobile 2026-12-09T07:18:39.248Z] visual_cold_home {"rep":5,"visualMs":6979,"captures":29,"intervalMs":249,"firstCaptureMs":-523,"markerMs":2965,"focus":"com.t3tools.t3code","focusApp":true}
+[bench mobile 2026-12-09T07:18:41.250Z] ERROR ReferenceError: threadKeys is not defined
+    at main (file:///home/runner/work/t3code/t3code/scripts/perf/bench.ts:833:23)

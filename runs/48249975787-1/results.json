@@ -1,0 +1,2625 @@
+{
+  "meta": {
+    "runner": "Linux 7.0.0-1020-azure x86_64, 4 vCPU, 15 GB RAM",
+    "runId": "48249975787",
+    "sha": "f56a519b3b7a6383920111b5bfe1bf6bdac2c868",
+    "emulator": "sdk_gphone64_x86_64 API 36 x86_64, Physical size: 1440x3120 Override size: 1080x2340 , Physical density: 560 Override density: 420 ",
+    "gpu": "emulation / ",
+    "emulatorCores": "4",
+    "emulatorMemKb": "4013808",
+    "refreshRate": "fps=60.000004"
+  },
+  "apps": {
+    "mobile": {
+      "cold_start.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.homeContentMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.homeContentFromProcMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_short.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows400.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows3000.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_markdown.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.jankyPercent": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.p50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.p90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.p99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.totalFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsFps": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "fps",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsJankPct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiOver16Pct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsRenderP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsRenderP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsGpuP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsGpuP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.jankyPercent": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.p50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.p90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.p99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.totalFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_stream.streamMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_stream.fsFps": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "fps",
+        "values": []
+      },
+      "jank_stream.fsJankPct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.fsUiOver16Pct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.fsTotalP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsTotalP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsTotalP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsRenderP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsRenderP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsGpuP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsGpuP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_background_10s.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.threadRowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.homeRowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_cold_home.visualMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 6566,
+        "p90": 6979,
+        "min": 5885,
+        "max": 6979,
+        "unit": "ms",
+        "values": [
+          5885,
+          6855,
+          6566,
+          6507,
+          6979
+        ]
+      },
+      "visual_cold_home.markerMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2965,
+        "p90": 3144,
+        "min": 2674,
+        "max": 3144,
+        "unit": "ms",
+        "values": [
+          2674,
+          3144,
+          2729,
+          2971,
+          2965
+        ]
+      },
+      "visual_thread_first_short.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_short.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_short.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows400.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_rows3000.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows3000.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows3000.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_markdown.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_rows400.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_markdown.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_cold_home.intervalMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 187,
+        "p90": 249,
+        "min": 173,
+        "max": 249,
+        "unit": "ms",
+        "values": [
+          212,
+          187,
+          173,
+          176,
+          249
+        ]
+      },
+      "visual_thread_cached_rows400.intervalMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.pssHomeKb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      },
+      "pss_after_scroll.kb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      },
+      "pss_after_stream.kb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      }
+    },
+    "nitro": {
+      "cold_start.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.homeContentMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.homeContentFromProcMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_short.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows400.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows3000.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_markdown.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.jankyPercent": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.p50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.p90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.p99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.totalFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsFps": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "fps",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsJankPct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiOver16Pct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsRenderP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsRenderP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsGpuP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsGpuP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.jankyPercent": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.p50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.p90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.p99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.totalFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_stream.streamMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_stream.fsFps": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "fps",
+        "values": []
+      },
+      "jank_stream.fsJankPct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.fsUiOver16Pct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.fsTotalP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsTotalP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsTotalP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsRenderP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsRenderP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsGpuP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsGpuP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_background_10s.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.threadRowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.homeRowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_cold_home.visualMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 4947,
+        "p90": 5290,
+        "min": 4888,
+        "max": 5290,
+        "unit": "ms",
+        "values": [
+          4909,
+          5107,
+          4947,
+          5290,
+          4888
+        ]
+      },
+      "visual_cold_home.markerMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2205,
+        "p90": 2297,
+        "min": 2077,
+        "max": 2297,
+        "unit": "ms",
+        "values": [
+          2223,
+          2205,
+          2297,
+          2169,
+          2077
+        ]
+      },
+      "visual_thread_first_short.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_short.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_short.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows400.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_rows3000.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows3000.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows3000.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_markdown.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_rows400.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_markdown.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_cold_home.intervalMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 155,
+        "p90": 164,
+        "min": 147,
+        "max": 164,
+        "unit": "ms",
+        "values": [
+          161,
+          155,
+          147,
+          164,
+          149
+        ]
+      },
+      "visual_thread_cached_rows400.intervalMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.pssHomeKb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      },
+      "pss_after_scroll.kb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      },
+      "pss_after_stream.kb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      }
+    },
+    "mobile-variant": {
+      "cold_start.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.homeContentMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.homeContentFromProcMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_first_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_cached_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_short.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows400.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_markdown.rowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_short.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows400.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_rows3000.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "thread_open_killed_markdown.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.jankyPercent": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.p50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.p90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.p99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.totalFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsFps": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "fps",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsJankPct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiOver16Pct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsTotalP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsUiP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsRenderP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsRenderP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsGpuP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_scroll_rows3000.fsGpuP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.jankyPercent": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.p50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.p90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.p99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.totalFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_stream.streamMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsFrames": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "",
+        "values": []
+      },
+      "jank_stream.fsFps": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "fps",
+        "values": []
+      },
+      "jank_stream.fsJankPct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.fsUiOver16Pct": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": []
+      },
+      "jank_stream.fsTotalP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsTotalP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsTotalP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsUiP99": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsRenderP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsRenderP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsGpuP50": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "jank_stream.fsGpuP90": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_background_10s.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.totalTime": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.threadRowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "resume_after_kill.homeRowsMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_cold_home.visualMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 5847,
+        "p90": 6133,
+        "min": 5712,
+        "max": 6133,
+        "unit": "ms",
+        "values": [
+          6133,
+          5847,
+          6051,
+          5843,
+          5712
+        ]
+      },
+      "visual_cold_home.markerMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2713,
+        "p90": 2864,
+        "min": 2608,
+        "max": 2864,
+        "unit": "ms",
+        "values": [
+          2864,
+          2755,
+          2713,
+          2680,
+          2608
+        ]
+      },
+      "visual_thread_first_short.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_short.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_short.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows400.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_rows3000.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows3000.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_rows3000.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_first_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_cached_markdown.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_rows400.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_rows400.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_markdown.visualMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_thread_killed_markdown.markerMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "visual_cold_home.intervalMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 179,
+        "p90": 186,
+        "min": 168,
+        "max": 186,
+        "unit": "ms",
+        "values": [
+          179,
+          178,
+          181,
+          186,
+          168
+        ]
+      },
+      "visual_thread_cached_rows400.intervalMs": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": []
+      },
+      "cold_start.pssHomeKb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      },
+      "pss_after_scroll.kb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      },
+      "pss_after_stream.kb": {
+        "n": 0,
+        "missing": 0,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "MB",
+        "values": []
+      }
+    }
+  },
+  "framestatsPooled": {}
+}
