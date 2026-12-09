@@ -1,0 +1,1194 @@
+{
+  "app": "nitro",
+  "pkg": "com.t3tools.nitrotrial",
+  "apk": "nitro.apk",
+  "apkBytes": 78607663,
+  "startedAt": "2026-12-09T04:54:37.427Z",
+  "samples": {
+    "warmup_cold_start": [
+      {
+        "label": "warmup",
+        "totalTime": 1871,
+        "waitTime": 1998,
+        "launchState": "COLD",
+        "homeContentMs": 1986,
+        "homeContentFromProcMs": 1960,
+        "homeSeen": true
+      }
+    ],
+    "cold_start": [
+      {
+        "label": "cold-1",
+        "totalTime": 2014,
+        "waitTime": 2027,
+        "launchState": "COLD",
+        "homeContentMs": 2269,
+        "homeContentFromProcMs": 2203,
+        "homeSeen": true,
+        "pssHomeKb": 156453
+      },
+      {
+        "label": "cold-2",
+        "totalTime": 2499,
+        "waitTime": 2500,
+        "launchState": "COLD",
+        "homeContentMs": 2621,
+        "homeContentFromProcMs": 2604,
+        "homeSeen": true,
+        "pssHomeKb": 156095
+      },
+      {
+        "label": "cold-3",
+        "totalTime": 2276,
+        "waitTime": 2277,
+        "launchState": "COLD",
+        "homeContentMs": 2505,
+        "homeContentFromProcMs": 2480,
+        "homeSeen": true,
+        "pssHomeKb": 155909
+      },
+      {
+        "label": "cold-4",
+        "totalTime": 2466,
+        "waitTime": 2471,
+        "launchState": "COLD",
+        "homeContentMs": 2597,
+        "homeContentFromProcMs": 2571,
+        "homeSeen": true,
+        "pssHomeKb": 155307
+      },
+      {
+        "label": "cold-5",
+        "totalTime": 2437,
+        "waitTime": 2439,
+        "launchState": "COLD",
+        "homeContentMs": 2562,
+        "homeContentFromProcMs": 2531,
+        "homeSeen": true,
+        "pssHomeKb": 156500
+      },
+      {
+        "label": "cold-6",
+        "totalTime": 2595,
+        "waitTime": 2598,
+        "launchState": "COLD",
+        "homeContentMs": 2725,
+        "homeContentFromProcMs": 2688,
+        "homeSeen": true,
+        "pssHomeKb": 156541
+      },
+      {
+        "label": "cold-7",
+        "totalTime": 2394,
+        "waitTime": 2396,
+        "launchState": "COLD",
+        "homeContentMs": 2576,
+        "homeContentFromProcMs": 2550,
+        "homeSeen": true,
+        "pssHomeKb": 155867
+      },
+      {
+        "label": "cold-8",
+        "totalTime": 1870,
+        "waitTime": 1882,
+        "launchState": "COLD",
+        "homeContentMs": 2068,
+        "homeContentFromProcMs": 2041,
+        "homeSeen": true,
+        "pssHomeKb": 156284
+      },
+      {
+        "label": "cold-9",
+        "totalTime": 2011,
+        "waitTime": 2019,
+        "launchState": "COLD",
+        "homeContentMs": 2125,
+        "homeContentFromProcMs": 2093,
+        "homeSeen": true,
+        "pssHomeKb": 156191
+      },
+      {
+        "label": "cold-10",
+        "totalTime": 2458,
+        "waitTime": 2462,
+        "launchState": "COLD",
+        "homeContentMs": 2575,
+        "homeContentFromProcMs": 2512,
+        "homeSeen": true,
+        "pssHomeKb": 156010
+      },
+      {
+        "label": "cold-11",
+        "totalTime": 1904,
+        "waitTime": 1925,
+        "launchState": "COLD",
+        "homeContentMs": 2328,
+        "homeContentFromProcMs": 2318,
+        "homeSeen": true,
+        "pssHomeKb": 156100
+      },
+      {
+        "label": "cold-12",
+        "totalTime": 2260,
+        "waitTime": 2262,
+        "launchState": "COLD",
+        "homeContentMs": 2545,
+        "homeContentFromProcMs": 2517,
+        "homeSeen": true,
+        "pssHomeKb": 156858
+      }
+    ],
+    "thread_open_first_short": [
+      {
+        "round": 1,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 467,
+        "seen": true
+      },
+      {
+        "round": 2,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 79,
+        "seen": true
+      },
+      {
+        "round": 3,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 98,
+        "seen": true
+      },
+      {
+        "round": 4,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 113,
+        "seen": true
+      },
+      {
+        "round": 5,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 86,
+        "seen": true
+      }
+    ],
+    "thread_open_cached_short": [
+      {
+        "round": 1,
+        "rep": 1,
+        "totalTime": 0,
+        "waitTime": 5,
+        "launchState": "UNKNOWN",
+        "rowsMs": 25,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 2,
+        "totalTime": 0,
+        "waitTime": 2,
+        "launchState": "UNKNOWN",
+        "rowsMs": 20,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 3,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 15,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 4,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 16,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 5,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 18,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 6,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 15,
+        "seen": true
+      }
+    ],
+    "thread_open_first_rows400": [
+      {
+        "round": 1,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 218,
+        "seen": true
+      },
+      {
+        "round": 2,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 118,
+        "seen": true
+      },
+      {
+        "round": 3,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 104,
+        "seen": true
+      },
+      {
+        "round": 4,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 118,
+        "seen": true
+      },
+      {
+        "round": 5,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 110,
+        "seen": true
+      }
+    ],
+    "thread_open_cached_rows400": [
+      {
+        "round": 1,
+        "rep": 1,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 18,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 2,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 16,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 3,
+        "totalTime": 0,
+        "waitTime": 2,
+        "launchState": "UNKNOWN",
+        "rowsMs": 15,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 4,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 16,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 5,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 18,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 6,
+        "totalTime": 0,
+        "waitTime": 5,
+        "launchState": "UNKNOWN",
+        "rowsMs": 19,
+        "seen": true
+      }
+    ],
+    "thread_open_first_rows3000": [
+      {
+        "round": 1,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 320,
+        "seen": true
+      },
+      {
+        "round": 2,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 79,
+        "seen": true
+      },
+      {
+        "round": 3,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 111,
+        "seen": true
+      },
+      {
+        "round": 4,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 106,
+        "seen": true
+      },
+      {
+        "round": 5,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 102,
+        "seen": true
+      }
+    ],
+    "thread_open_cached_rows3000": [
+      {
+        "round": 1,
+        "rep": 1,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 16,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 2,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 17,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 3,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 14,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 4,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 16,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 5,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 16,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 6,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 15,
+        "seen": true
+      }
+    ],
+    "thread_open_first_markdown": [
+      {
+        "round": 1,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 170,
+        "seen": true
+      },
+      {
+        "round": 2,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 105,
+        "seen": true
+      },
+      {
+        "round": 3,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 76,
+        "seen": true
+      },
+      {
+        "round": 4,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 4,
+        "launchState": "UNKNOWN",
+        "rowsMs": 126,
+        "seen": true
+      },
+      {
+        "round": 5,
+        "rep": 0,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 96,
+        "seen": true
+      }
+    ],
+    "thread_open_cached_markdown": [
+      {
+        "round": 1,
+        "rep": 1,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 24,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 2,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 16,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 3,
+        "totalTime": 0,
+        "waitTime": 2,
+        "launchState": "UNKNOWN",
+        "rowsMs": 17,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 4,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 18,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 5,
+        "totalTime": 0,
+        "waitTime": 3,
+        "launchState": "UNKNOWN",
+        "rowsMs": 18,
+        "seen": true
+      },
+      {
+        "round": 1,
+        "rep": 6,
+        "totalTime": 0,
+        "waitTime": 6,
+        "launchState": "UNKNOWN",
+        "rowsMs": 12,
+        "seen": true
+      }
+    ],
+    "thread_open_killed_short": [
+      {
+        "rep": 1,
+        "totalTime": 1498,
+        "waitTime": 1503,
+        "launchState": "COLD",
+        "rowsMs": 2354,
+        "rowsFromProcMs": 2293,
+        "seen": true
+      },
+      {
+        "rep": 2,
+        "totalTime": 1809,
+        "waitTime": 1811,
+        "launchState": "COLD",
+        "rowsMs": 2731,
+        "rowsFromProcMs": 2691,
+        "seen": true
+      },
+      {
+        "rep": 3,
+        "totalTime": 1456,
+        "waitTime": 1459,
+        "launchState": "COLD",
+        "rowsMs": 2298,
+        "rowsFromProcMs": 2272,
+        "seen": true
+      },
+      {
+        "rep": 4,
+        "totalTime": 1863,
+        "waitTime": 1872,
+        "launchState": "COLD",
+        "rowsMs": 2799,
+        "rowsFromProcMs": 2740,
+        "seen": true
+      },
+      {
+        "rep": 5,
+        "totalTime": 1731,
+        "waitTime": 1732,
+        "launchState": "COLD",
+        "rowsMs": 2619,
+        "rowsFromProcMs": 2485,
+        "seen": true
+      },
+      {
+        "rep": 6,
+        "totalTime": 1831,
+        "waitTime": 1832,
+        "launchState": "COLD",
+        "rowsMs": 2678,
+        "rowsFromProcMs": 2586,
+        "seen": true
+      }
+    ],
+    "thread_open_killed_rows400": [
+      {
+        "rep": 1,
+        "totalTime": 1753,
+        "waitTime": 1760,
+        "launchState": "COLD",
+        "rowsMs": 2685,
+        "rowsFromProcMs": 2638,
+        "seen": true
+      },
+      {
+        "rep": 2,
+        "totalTime": 1832,
+        "waitTime": 1835,
+        "launchState": "COLD",
+        "rowsMs": 2824,
+        "rowsFromProcMs": 2771,
+        "seen": true
+      },
+      {
+        "rep": 3,
+        "totalTime": 1735,
+        "waitTime": 1738,
+        "launchState": "COLD",
+        "rowsMs": 2645,
+        "rowsFromProcMs": 2600,
+        "seen": true
+      },
+      {
+        "rep": 4,
+        "totalTime": 1771,
+        "waitTime": 1774,
+        "launchState": "COLD",
+        "rowsMs": 2754,
+        "rowsFromProcMs": 2686,
+        "seen": true
+      },
+      {
+        "rep": 5,
+        "totalTime": 1772,
+        "waitTime": 1773,
+        "launchState": "COLD",
+        "rowsMs": 2679,
+        "rowsFromProcMs": 2590,
+        "seen": true
+      },
+      {
+        "rep": 6,
+        "totalTime": 1476,
+        "waitTime": 1479,
+        "launchState": "COLD",
+        "rowsMs": 2351,
+        "rowsFromProcMs": 2318,
+        "seen": true
+      }
+    ],
+    "thread_open_killed_rows3000": [
+      {
+        "rep": 1,
+        "totalTime": 1561,
+        "waitTime": 1565,
+        "launchState": "COLD",
+        "rowsMs": 2478,
+        "rowsFromProcMs": 2450,
+        "seen": true
+      },
+      {
+        "rep": 2,
+        "totalTime": 1597,
+        "waitTime": 1599,
+        "launchState": "COLD",
+        "rowsMs": 2437,
+        "rowsFromProcMs": 2387,
+        "seen": true
+      },
+      {
+        "rep": 3,
+        "totalTime": 1815,
+        "waitTime": 1817,
+        "launchState": "COLD",
+        "rowsMs": 2739,
+        "rowsFromProcMs": 2710,
+        "seen": true
+      },
+      {
+        "rep": 4,
+        "totalTime": 2087,
+        "waitTime": 2089,
+        "launchState": "COLD",
+        "rowsMs": 3026,
+        "rowsFromProcMs": 2865,
+        "seen": true
+      },
+      {
+        "rep": 5,
+        "totalTime": 1576,
+        "waitTime": 1579,
+        "launchState": "COLD",
+        "rowsMs": 2478,
+        "rowsFromProcMs": 2318,
+        "seen": true
+      },
+      {
+        "rep": 6,
+        "totalTime": 1524,
+        "waitTime": 1525,
+        "launchState": "COLD",
+        "rowsMs": 2469,
+        "rowsFromProcMs": 2420,
+        "seen": true
+      }
+    ],
+    "thread_open_killed_markdown": [
+      {
+        "rep": 1,
+        "totalTime": 1894,
+        "waitTime": 1895,
+        "launchState": "COLD",
+        "rowsMs": 2707,
+        "rowsFromProcMs": 2682,
+        "seen": true
+      },
+      {
+        "rep": 2,
+        "totalTime": 1956,
+        "waitTime": 1959,
+        "launchState": "COLD",
+        "rowsMs": 2657,
+        "rowsFromProcMs": 2590,
+        "seen": true
+      },
+      {
+        "rep": 3,
+        "totalTime": 1899,
+        "waitTime": 1900,
+        "launchState": "COLD",
+        "rowsMs": 2827,
+        "rowsFromProcMs": 2798,
+        "seen": true
+      },
+      {
+        "rep": 4,
+        "totalTime": 1594,
+        "waitTime": 1598,
+        "launchState": "COLD",
+        "rowsMs": 2471,
+        "rowsFromProcMs": 2438,
+        "seen": true
+      },
+      {
+        "rep": 5,
+        "totalTime": 1746,
+        "waitTime": 1746,
+        "launchState": "COLD",
+        "rowsMs": 2666,
+        "rowsFromProcMs": 2637,
+        "seen": true
+      },
+      {
+        "rep": 6,
+        "totalTime": 1608,
+        "waitTime": 1611,
+        "launchState": "COLD",
+        "rowsMs": 2523,
+        "rowsFromProcMs": 2441,
+        "seen": true
+      }
+    ],
+    "jank_scroll_rows3000": [
+      {
+        "rep": 1,
+        "totalFrames": 132,
+        "jankyFrames": 128,
+        "jankyPercent": 96.97,
+        "p50": 109,
+        "p90": 150,
+        "p95": 200,
+        "p99": 300,
+        "missedVsync": 75,
+        "slowUiThread": 50,
+        "slowDraw": 128,
+        "frameDeadlineMissed": 128,
+        "fsFrames": 132,
+        "fsFps": 7.919366450683945,
+        "fsJankPct": 99.24242424242425,
+        "fsUiOver16Pct": 59.09090909090909,
+        "fsTotalP50": 170.301028,
+        "fsTotalP90": 250.197208,
+        "fsTotalP99": 357.435706,
+        "fsUiP50": 33.909586,
+        "fsUiP90": 75.595708,
+        "fsUiP99": 132.455199,
+        "fsRenderP50": 8.607455,
+        "fsRenderP90": 24.417078,
+        "fsGpuP50": 55.197446,
+        "fsGpuP90": 79.889567
+      },
+      {
+        "rep": 2,
+        "totalFrames": 134,
+        "jankyFrames": 130,
+        "jankyPercent": 97.01,
+        "p50": 109,
+        "p90": 150,
+        "p95": 200,
+        "p99": 400,
+        "missedVsync": 78,
+        "slowUiThread": 48,
+        "slowDraw": 130,
+        "frameDeadlineMissed": 130,
+        "fsFrames": 134,
+        "fsFps": 7.932279642455455,
+        "fsJankPct": 99.25373134328358,
+        "fsUiOver16Pct": 60.44776119402985,
+        "fsTotalP50": 168.8692,
+        "fsTotalP90": 254.670334,
+        "fsTotalP99": 602.947782,
+        "fsUiP50": 36.853548,
+        "fsUiP90": 80.607775,
+        "fsUiP99": 163.846172,
+        "fsRenderP50": 9.345402,
+        "fsRenderP90": 26.131674,
+        "fsGpuP50": 56.980839,
+        "fsGpuP90": 78.680888
+      },
+      {
+        "rep": 3,
+        "totalFrames": 110,
+        "jankyFrames": 108,
+        "jankyPercent": 98.18,
+        "p50": 101,
+        "p90": 150,
+        "p95": 200,
+        "p99": 250,
+        "missedVsync": 57,
+        "slowUiThread": 38,
+        "slowDraw": 108,
+        "frameDeadlineMissed": 108,
+        "fsFrames": 110,
+        "fsFps": 6.761740840914679,
+        "fsJankPct": 99.0909090909091,
+        "fsUiOver16Pct": 52.72727272727273,
+        "fsTotalP50": 156.284643,
+        "fsTotalP90": 235.873631,
+        "fsTotalP99": 391.895529,
+        "fsUiP50": 22.523012,
+        "fsUiP90": 71.786416,
+        "fsUiP99": 190.507216,
+        "fsRenderP50": 8.733193,
+        "fsRenderP90": 27.338735,
+        "fsGpuP50": 57.00172,
+        "fsGpuP90": 72.149905
+      },
+      {
+        "rep": 4,
+        "totalFrames": 140,
+        "jankyFrames": 136,
+        "jankyPercent": 97.14,
+        "p50": 105,
+        "p90": 150,
+        "p95": 150,
+        "p99": 250,
+        "missedVsync": 81,
+        "slowUiThread": 49,
+        "slowDraw": 136,
+        "frameDeadlineMissed": 136,
+        "fsFrames": 140,
+        "fsFps": 8.35421888053467,
+        "fsJankPct": 98.57142857142857,
+        "fsUiOver16Pct": 60,
+        "fsTotalP50": 167.138908,
+        "fsTotalP90": 250.163048,
+        "fsTotalP99": 316.797516,
+        "fsUiP50": 38.003942,
+        "fsUiP90": 71.498218,
+        "fsUiP99": 136.039815,
+        "fsRenderP50": 8.05781,
+        "fsRenderP90": 26.558759,
+        "fsGpuP50": 53.971155,
+        "fsGpuP90": 75.887222
+      },
+      {
+        "rep": 5,
+        "totalFrames": 134,
+        "jankyFrames": 134,
+        "jankyPercent": 100,
+        "p50": 109,
+        "p90": 150,
+        "p95": 150,
+        "p99": 350,
+        "missedVsync": 81,
+        "slowUiThread": 49,
+        "slowDraw": 134,
+        "frameDeadlineMissed": 134,
+        "fsFrames": 134,
+        "fsFps": 8.093253608745545,
+        "fsJankPct": 100,
+        "fsUiOver16Pct": 60.44776119402985,
+        "fsTotalP50": 172.391382,
+        "fsTotalP90": 250.207988,
+        "fsTotalP99": 485.238071,
+        "fsUiP50": 37.124877,
+        "fsUiP90": 78.78472,
+        "fsUiP99": 139.298774,
+        "fsRenderP50": 9.635688,
+        "fsRenderP90": 25.025206,
+        "fsGpuP50": 57.615112,
+        "fsGpuP90": 76.390474
+      }
+    ],
+    "pss_after_scroll": [
+      {
+        "kb": 163361
+      }
+    ],
+    "jank_stream": [
+      {
+        "rep": 1,
+        "streamMs": 23212,
+        "totalFrames": 155,
+        "jankyFrames": 152,
+        "jankyPercent": 98.06,
+        "p50": 48,
+        "p90": 85,
+        "p95": 121,
+        "p99": 150,
+        "missedVsync": 10,
+        "slowUiThread": 14,
+        "slowDraw": 152,
+        "frameDeadlineMissed": 152,
+        "fsFrames": 155,
+        "fsFps": 6.267944518581422,
+        "fsJankPct": 98.70967741935483,
+        "fsUiOver16Pct": 7.096774193548387,
+        "fsTotalP50": 55.317489,
+        "fsTotalP90": 109.838653,
+        "fsTotalP99": 266.907657,
+        "fsUiP50": 1.474058,
+        "fsUiP90": 8.703143,
+        "fsUiP99": 113.732699,
+        "fsRenderP50": 3.592764,
+        "fsRenderP90": 12.470776,
+        "fsGpuP50": 42.58519,
+        "fsGpuP90": 63.27905
+      },
+      {
+        "rep": 2,
+        "streamMs": 22924,
+        "totalFrames": 146,
+        "jankyFrames": 138,
+        "jankyPercent": 94.52,
+        "p50": 48,
+        "p90": 81,
+        "p95": 101,
+        "p99": 200,
+        "missedVsync": 9,
+        "slowUiThread": 15,
+        "slowDraw": 138,
+        "frameDeadlineMissed": 138,
+        "fsFrames": 146,
+        "fsFps": 5.973569002904955,
+        "fsJankPct": 97.94520547945206,
+        "fsUiOver16Pct": 7.534246575342466,
+        "fsTotalP50": 55.367178,
+        "fsTotalP90": 103.309488,
+        "fsTotalP99": 269.002745,
+        "fsUiP50": 1.487268,
+        "fsUiP90": 11.58478,
+        "fsUiP99": 131.928752,
+        "fsRenderP50": 3.278843,
+        "fsRenderP90": 13.35269,
+        "fsGpuP50": 42.732468,
+        "fsGpuP90": 58.074295
+      },
+      {
+        "rep": 3,
+        "streamMs": 22920,
+        "totalFrames": 153,
+        "jankyFrames": 150,
+        "jankyPercent": 98.04,
+        "p50": 53,
+        "p90": 85,
+        "p95": 121,
+        "p99": 200,
+        "missedVsync": 13,
+        "slowUiThread": 17,
+        "slowDraw": 150,
+        "frameDeadlineMissed": 150,
+        "fsFrames": 152,
+        "fsFps": 6.219567085396293,
+        "fsJankPct": 100,
+        "fsUiOver16Pct": 9.868421052631579,
+        "fsTotalP50": 66.801307,
+        "fsTotalP90": 131.570772,
+        "fsTotalP99": 271.123119,
+        "fsUiP50": 2.068148,
+        "fsUiP90": 12.510459,
+        "fsUiP99": 121.23714,
+        "fsRenderP50": 3.868659,
+        "fsRenderP90": 15.090555,
+        "fsGpuP50": 45.724293,
+        "fsGpuP90": 60.501009
+      },
+      {
+        "rep": 4,
+        "streamMs": 23160,
+        "totalFrames": 146,
+        "jankyFrames": 143,
+        "jankyPercent": 97.95,
+        "p50": 53,
+        "p90": 93,
+        "p95": 133,
+        "p99": 250,
+        "missedVsync": 13,
+        "slowUiThread": 17,
+        "slowDraw": 143,
+        "frameDeadlineMissed": 143,
+        "fsFrames": 146,
+        "fsFps": 5.915960938449694,
+        "fsJankPct": 99.31506849315069,
+        "fsUiOver16Pct": 8.904109589041095,
+        "fsTotalP50": 67.22945,
+        "fsTotalP90": 122.862159,
+        "fsTotalP99": 320.273131,
+        "fsUiP50": 2.3406,
+        "fsUiP90": 13.177091,
+        "fsUiP99": 152.563241,
+        "fsRenderP50": 3.810131,
+        "fsRenderP90": 20.338475,
+        "fsGpuP50": 47.429156,
+        "fsGpuP90": 68.304882
+      },
+      {
+        "rep": 5,
+        "streamMs": 22630,
+        "totalFrames": 150,
+        "jankyFrames": 143,
+        "jankyPercent": 95.33,
+        "p50": 48,
+        "p90": 81,
+        "p95": 93,
+        "p99": 250,
+        "missedVsync": 6,
+        "slowUiThread": 12,
+        "slowDraw": 143,
+        "frameDeadlineMissed": 143,
+        "fsFrames": 150,
+        "fsFps": 6.212209061542285,
+        "fsJankPct": 98.66666666666667,
+        "fsUiOver16Pct": 4.666666666666667,
+        "fsTotalP50": 55.594052,
+        "fsTotalP90": 100.206364,
+        "fsTotalP99": 300.270075,
+        "fsUiP50": 2.079119,
+        "fsUiP90": 6.212436,
+        "fsUiP99": 140.565464,
+        "fsRenderP50": 3.293305,
+        "fsRenderP90": 11.145075,
+        "fsGpuP50": 43.119159,
+        "fsGpuP90": 63.837124
+      }
+    ],
+    "pss_after_stream": [
+      {
+        "kb": 209372
+      }
+    ],
+    "resume_background_10s": [
+      {
+        "rep": 1,
+        "totalTime": 375,
+        "waitTime": 377,
+        "launchState": "HOT",
+        "samePid": true
+      },
+      {
+        "rep": 2,
+        "totalTime": 705,
+        "waitTime": 714,
+        "launchState": "HOT",
+        "samePid": true
+      },
+      {
+        "rep": 3,
+        "totalTime": 328,
+        "waitTime": 348,
+        "launchState": "HOT",
+        "samePid": true
+      },
+      {
+        "rep": 4,
+        "totalTime": 478,
+        "waitTime": 492,
+        "launchState": "HOT",
+        "samePid": true
+      },
+      {
+        "rep": 5,
+        "totalTime": 363,
+        "waitTime": 369,
+        "launchState": "HOT",
+        "samePid": true
+      }
+    ],
+    "resume_after_kill": [
+      {
+        "rep": 1,
+        "killed": true,
+        "totalTime": 1315,
+        "waitTime": 1317,
+        "launchState": "COLD",
+        "reopenedThread": false,
+        "threadRowsMs": null,
+        "otherThreadRows": false,
+        "homeRowsMs": 1424
+      },
+      {
+        "rep": 2,
+        "killed": true,
+        "totalTime": 1406,
+        "waitTime": 1410,
+        "launchState": "COLD",
+        "reopenedThread": false,
+        "threadRowsMs": null,
+        "otherThreadRows": false,
+        "homeRowsMs": 1536
+      },
+      {
+        "rep": 3,
+        "killed": true,
+        "totalTime": 1582,
+        "waitTime": 1585,
+        "launchState": "COLD",
+        "reopenedThread": false,
+        "threadRowsMs": null,
+        "otherThreadRows": false,
+        "homeRowsMs": 1687
+      },
+      {
+        "rep": 4,
+        "killed": true,
+        "totalTime": 1410,
+        "waitTime": 1412,
+        "launchState": "COLD",
+        "reopenedThread": false,
+        "threadRowsMs": null,
+        "otherThreadRows": false,
+        "homeRowsMs": 1556
+      },
+      {
+        "rep": 5,
+        "killed": true,
+        "totalTime": 1351,
+        "waitTime": 1352,
+        "launchState": "COLD",
+        "reopenedThread": false,
+        "threadRowsMs": null,
+        "otherThreadRows": false,
+        "homeRowsMs": 1483
+      }
+    ]
+  },
+  "notes": [],
+  "component": "com.t3tools.nitrotrial/.MainActivity",
+  "server": {
+    "environmentId": "21b8292c-0094-4e87-9701-2bd06afcbb78",
+    "origin": "http://127.0.0.1:3773",
+    "port": 3773,
+    "projectId": "d4cff7fc-3cf4-4105-ae29-6942581f039e",
+    "threads": {
+      "short": "perf-short",
+      "rows400": "perf-rows-400",
+      "rows3000": "perf-rows-3000",
+      "markdown": "perf-markdown",
+      "stream": "88e9862a-d110-4727-ae0c-745e996caf9d"
+    },
+    "messageCounts": {
+      "short": 4,
+      "rows400": 20,
+      "rows3000": 20,
+      "markdown": 2,
+      "stream": 2
+    }
+  },
+  "finishedAt": "2026-12-09T05:13:56.126Z"
+}
