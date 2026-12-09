@@ -1,0 +1,800 @@
+
+===== scroll-1
+Applications Graphics Acceleration Info:
+Uptime: 912947 Realtime: 912947
+
+** Graphics info for pid 12984 [com.t3tools.t3code] **
+
+Stats since: 893047503047ns
+Total frames rendered: 279
+Janky frames: 271 (97.13%)
+Janky frames (legacy): 279 (100.00%)
+50th percentile: 97ms
+90th percentile: 150ms
+95th percentile: 150ms
+99th percentile: 200ms
+Number Missed Vsync: 165
+Number High input latency: 14
+Number Slow UI thread: 155
+Number Slow bitmap uploads: 15
+Number Slow issue draw commands: 271
+Number Frame deadline missed: 271
+Number Frame deadline missed (legacy): 273
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=1 24ms=0 25ms=0 26ms=0 27ms=0 28ms=0 29ms=0 30ms=0 31ms=0 32ms=11 34ms=5 36ms=2 38ms=0 40ms=1 42ms=1 44ms=5 46ms=2 48ms=6 53ms=15 57ms=10 61ms=7 65ms=9 69ms=11 73ms=6 77ms=4 81ms=11 85ms=5 89ms=12 93ms=7 97ms=9 101ms=11 105ms=7 109ms=13 113ms=12 117ms=10 121ms=9 125ms=6 129ms=7 133ms=12 150ms=46 200ms=5 250ms=0 300ms=1 350ms=0 400ms=0 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=1 22ms=0 23ms=0 24ms=0 25ms=1 4950ms=277
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 131.41 KB (1 entry)
+  Glyph Count: 37 
+Total CPU memory usage:
+  134560 bytes, 131.41 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 55.59 KB (1 entry)
+    Buffer Object: 2.50 KB (4 entries)
+    StencilAttachment: 96.00 KB (2 entries)
+  Image:
+    Texture: 311.21 KB (26 entries)
+  Scratch:
+    RenderTarget: 72.00 KB (3 entries)
+    Texture: 2.03 MB (6 entries)
+    Buffer Object: 238.00 KB (7 entries)
+Total GPU memory usage:
+  2923860 bytes, 2.79 MB (497.00 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa3ea0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa5fe0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa6ad0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:876, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:875, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:874, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@e7b0cc4 (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@e7b0cc4
+  308 views, 577.70 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 308
+Total RenderNode     : 577.70 kB (used) / 1810.76 kB (capacity)
+
+
+===== scroll-2
+Applications Graphics Acceleration Info:
+Uptime: 943532 Realtime: 943532
+
+** Graphics info for pid 13405 [com.t3tools.t3code] **
+
+Stats since: 923467054994ns
+Total frames rendered: 290
+Janky frames: 283 (97.59%)
+Janky frames (legacy): 290 (100.00%)
+50th percentile: 97ms
+90th percentile: 150ms
+95th percentile: 150ms
+99th percentile: 200ms
+Number Missed Vsync: 174
+Number High input latency: 12
+Number Slow UI thread: 167
+Number Slow bitmap uploads: 14
+Number Slow issue draw commands: 283
+Number Frame deadline missed: 283
+Number Frame deadline missed (legacy): 285
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=0 24ms=0 25ms=0 26ms=0 27ms=0 28ms=0 29ms=0 30ms=0 31ms=0 32ms=7 34ms=8 36ms=2 38ms=1 40ms=0 42ms=2 44ms=1 46ms=5 48ms=15 53ms=5 57ms=11 61ms=7 65ms=12 69ms=6 73ms=10 77ms=11 81ms=5 85ms=8 89ms=11 93ms=10 97ms=10 101ms=15 105ms=7 109ms=17 113ms=7 117ms=15 121ms=10 125ms=9 129ms=10 133ms=9 150ms=37 200ms=6 250ms=1 300ms=0 350ms=0 400ms=0 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=0 24ms=0 25ms=2 4950ms=288
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 130.56 KB (1 entry)
+  Glyph Count: 37 
+Total CPU memory usage:
+  133698 bytes, 130.56 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 68.14 KB (1 entry)
+    Buffer Object: 2.50 KB (4 entries)
+    StencilAttachment: 96.00 KB (2 entries)
+  Image:
+    Texture: 329.14 KB (30 entries)
+  Scratch:
+    RenderTarget: 80.00 KB (4 entries)
+    Texture: 2.00 MB (3 entries)
+    Buffer Object: 238.00 KB (7 entries)
+Total GPU memory usage:
+  2931492 bytes, 2.80 MB (492.04 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa0160 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa2540 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aadc20 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:887, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:886, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:885, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@e96a53d (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@e96a53d
+  315 views, 595.43 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 315
+Total RenderNode     : 595.43 kB (used) / 1855.09 kB (capacity)
+
+
+===== scroll-3
+Applications Graphics Acceleration Info:
+Uptime: 972017 Realtime: 972017
+
+** Graphics info for pid 13781 [com.t3tools.t3code] **
+
+Stats since: 952090290798ns
+Total frames rendered: 281
+Janky frames: 272 (96.80%)
+Janky frames (legacy): 281 (100.00%)
+50th percentile: 105ms
+90th percentile: 150ms
+95th percentile: 150ms
+99th percentile: 200ms
+Number Missed Vsync: 178
+Number High input latency: 16
+Number Slow UI thread: 168
+Number Slow bitmap uploads: 20
+Number Slow issue draw commands: 272
+Number Frame deadline missed: 272
+Number Frame deadline missed (legacy): 274
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=0 24ms=0 25ms=0 26ms=0 27ms=1 28ms=1 29ms=0 30ms=0 31ms=0 32ms=9 34ms=2 36ms=2 38ms=1 40ms=1 42ms=0 44ms=2 46ms=3 48ms=10 53ms=4 57ms=6 61ms=7 65ms=7 69ms=12 73ms=6 77ms=5 81ms=9 85ms=7 89ms=11 93ms=9 97ms=12 101ms=13 105ms=11 109ms=11 113ms=7 117ms=16 121ms=13 125ms=9 129ms=6 133ms=9 150ms=53 200ms=5 250ms=0 300ms=0 350ms=0 400ms=0 450ms=0 500ms=1 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=1 22ms=0 23ms=0 24ms=1 25ms=1 4950ms=278
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 116.86 KB (1 entry)
+  Glyph Count: 36 
+Total CPU memory usage:
+  119664 bytes, 116.86 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 72.16 KB (1 entry)
+    Buffer Object: 2.50 KB (4 entries)
+    StencilAttachment: 32.00 KB (1 entry)
+  Image:
+    Texture: 355.70 KB (35 entries)
+  Scratch:
+    Buffer Object: 238.00 KB (7 entries)
+    Texture: 2.00 MB (3 entries)
+    RenderTarget: 76.00 KB (4 entries)
+Total GPU memory usage:
+  2893168 bytes, 2.76 MB (450.59 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa4610 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa55d0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa5720 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:897, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:896, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:895, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@789dabf (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@789dabf
+  315 views, 595.43 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 315
+Total RenderNode     : 595.43 kB (used) / 1855.09 kB (capacity)
+
+
+===== scroll-4
+Applications Graphics Acceleration Info:
+Uptime: 1000516 Realtime: 1000516
+
+** Graphics info for pid 14155 [com.t3tools.t3code] **
+
+Stats since: 980848819262ns
+Total frames rendered: 277
+Janky frames: 269 (97.11%)
+Janky frames (legacy): 277 (100.00%)
+50th percentile: 97ms
+90th percentile: 150ms
+95th percentile: 150ms
+99th percentile: 200ms
+Number Missed Vsync: 163
+Number High input latency: 15
+Number Slow UI thread: 154
+Number Slow bitmap uploads: 16
+Number Slow issue draw commands: 269
+Number Frame deadline missed: 269
+Number Frame deadline missed (legacy): 270
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=1 22ms=0 23ms=1 24ms=0 25ms=1 26ms=0 27ms=0 28ms=0 29ms=0 30ms=0 31ms=0 32ms=5 34ms=5 36ms=3 38ms=0 40ms=3 42ms=0 44ms=3 46ms=4 48ms=10 53ms=8 57ms=6 61ms=12 65ms=13 69ms=6 73ms=7 77ms=13 81ms=9 85ms=4 89ms=16 93ms=8 97ms=9 101ms=7 105ms=9 109ms=9 113ms=9 117ms=15 121ms=8 125ms=11 129ms=7 133ms=8 150ms=42 200ms=3 250ms=0 300ms=0 350ms=1 400ms=1 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=1 21ms=1 22ms=1 23ms=0 24ms=1 25ms=0 4950ms=273
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 115.84 KB (1 entry)
+  Glyph Count: 36 
+Total CPU memory usage:
+  118619 bytes, 115.84 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 68.14 KB (1 entry)
+    Buffer Object: 2.50 KB (4 entries)
+    StencilAttachment: 32.00 KB (1 entry)
+  Image:
+    Texture: 288.23 KB (21 entries)
+  Scratch:
+    Texture: 2.06 MB (14 entries)
+    Buffer Object: 238.00 KB (7 entries)
+    RenderTarget: 72.00 KB (3 entries)
+Total GPU memory usage:
+  2876088 bytes, 2.74 MB (437.93 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa24d0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa27e0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aac8e0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:907, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:906, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:905, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@b52cd09 (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@b52cd09
+  315 views, 595.43 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 315
+Total RenderNode     : 595.43 kB (used) / 1855.09 kB (capacity)
+
+
+===== scroll-5
+Applications Graphics Acceleration Info:
+Uptime: 1031009 Realtime: 1031009
+
+** Graphics info for pid 14523 [com.t3tools.t3code] **
+
+Stats since: 1010805717238ns
+Total frames rendered: 296
+Janky frames: 282 (95.27%)
+Janky frames (legacy): 296 (100.00%)
+50th percentile: 97ms
+90th percentile: 150ms
+95th percentile: 150ms
+99th percentile: 250ms
+Number Missed Vsync: 184
+Number High input latency: 25
+Number Slow UI thread: 172
+Number Slow bitmap uploads: 13
+Number Slow issue draw commands: 282
+Number Frame deadline missed: 282
+Number Frame deadline missed (legacy): 285
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=1 24ms=0 25ms=1 26ms=0 27ms=0 28ms=0 29ms=0 30ms=0 31ms=0 32ms=9 34ms=6 36ms=1 38ms=2 40ms=0 42ms=1 44ms=3 46ms=5 48ms=10 53ms=4 57ms=5 61ms=5 65ms=13 69ms=10 73ms=11 77ms=12 81ms=10 85ms=12 89ms=9 93ms=9 97ms=13 101ms=10 105ms=14 109ms=14 113ms=8 117ms=8 121ms=14 125ms=11 129ms=7 133ms=7 150ms=46 200ms=2 250ms=2 300ms=0 350ms=1 400ms=0 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=3 23ms=0 24ms=0 25ms=0 4950ms=293
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 133.49 KB (1 entry)
+  Glyph Count: 37 
+Total CPU memory usage:
+  136691 bytes, 133.49 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 79.27 KB (1 entry)
+    Buffer Object: 2.50 KB (4 entries)
+    StencilAttachment: 104.00 KB (3 entries)
+  Image:
+    Texture: 351.85 KB (35 entries)
+  Scratch:
+    RenderTarget: 86.00 KB (5 entries)
+    Texture: 2.00 MB (3 entries)
+    Buffer Object: 238.00 KB (7 entries)
+Total GPU memory usage:
+  2980476 bytes, 2.84 MB (520.75 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa1c80 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa38f0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa3b90 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:917, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:916, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:915, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@661e7e (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@661e7e
+  315 views, 595.43 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 315
+Total RenderNode     : 595.43 kB (used) / 1855.09 kB (capacity)
+
+
+===== stream-1
+Applications Graphics Acceleration Info:
+Uptime: 1066088 Realtime: 1066088
+
+** Graphics info for pid 14907 [com.t3tools.t3code] **
+
+Stats since: 1040964923446ns
+Total frames rendered: 242
+Janky frames: 236 (97.52%)
+Janky frames (legacy): 242 (100.00%)
+50th percentile: 81ms
+90th percentile: 150ms
+95th percentile: 200ms
+99th percentile: 350ms
+Number Missed Vsync: 109
+Number High input latency: 9
+Number Slow UI thread: 102
+Number Slow bitmap uploads: 10
+Number Slow issue draw commands: 236
+Number Frame deadline missed: 236
+Number Frame deadline missed (legacy): 239
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=1 24ms=0 25ms=0 26ms=0 27ms=2 28ms=1 29ms=0 30ms=0 31ms=0 32ms=14 34ms=12 36ms=3 38ms=2 40ms=1 42ms=1 44ms=1 46ms=2 48ms=24 53ms=9 57ms=6 61ms=7 65ms=16 69ms=7 73ms=6 77ms=5 81ms=8 85ms=4 89ms=4 93ms=5 97ms=3 101ms=4 105ms=6 109ms=11 113ms=8 117ms=8 121ms=1 125ms=7 129ms=3 133ms=9 150ms=25 200ms=5 250ms=5 300ms=3 350ms=2 400ms=1 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=1 20ms=0 21ms=1 22ms=1 23ms=1 24ms=0 25ms=3 4950ms=235
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 305.55 KB (1 entry)
+  Glyph Count: 53 
+Total CPU memory usage:
+  312883 bytes, 305.55 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 94.75 KB (1 entry)
+    Buffer Object: 38.50 KB (5 entries)
+    StencilAttachment: 96.00 KB (2 entries)
+  Image:
+    Texture: 257.26 KB (14 entries)
+  Scratch:
+    RenderTarget: 56.00 KB (2 entries)
+    Texture: 2.00 MB (1 entry)
+    Buffer Object: 206.00 KB (6 entries)
+Total GPU memory usage:
+  2863632 bytes, 2.73 MB (429.07 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa3180 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa5c60 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aac330 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:927, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:926, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:925, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@2e1cccf (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@2e1cccf
+  888 views, 1659.22 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 888
+Total RenderNode     : 1659.22 kB (used) / 4884.51 kB (capacity)
+
+
+===== stream-2
+Applications Graphics Acceleration Info:
+Uptime: 1101865 Realtime: 1101865
+
+** Graphics info for pid 15233 [com.t3tools.t3code] **
+
+Stats since: 1077250127828ns
+Total frames rendered: 233
+Janky frames: 223 (95.71%)
+Janky frames (legacy): 233 (100.00%)
+50th percentile: 73ms
+90th percentile: 150ms
+95th percentile: 200ms
+99th percentile: 250ms
+Number Missed Vsync: 84
+Number High input latency: 18
+Number Slow UI thread: 84
+Number Slow bitmap uploads: 24
+Number Slow issue draw commands: 223
+Number Frame deadline missed: 223
+Number Frame deadline missed (legacy): 225
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=1 24ms=0 25ms=1 26ms=0 27ms=1 28ms=1 29ms=1 30ms=0 31ms=0 32ms=9 34ms=9 36ms=8 38ms=1 40ms=1 42ms=4 44ms=6 46ms=1 48ms=24 53ms=10 57ms=3 61ms=9 65ms=10 69ms=8 73ms=12 77ms=6 81ms=4 85ms=6 89ms=3 93ms=5 97ms=7 101ms=2 105ms=3 109ms=5 113ms=5 117ms=9 121ms=2 125ms=4 129ms=0 133ms=7 150ms=31 200ms=8 250ms=6 300ms=0 350ms=0 400ms=0 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=1 19ms=0 20ms=2 21ms=0 22ms=2 23ms=1 24ms=1 25ms=3 4950ms=223
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 314.08 KB (1 entry)
+  Glyph Count: 55 
+Total CPU memory usage:
+  321623 bytes, 314.08 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 112.84 KB (1 entry)
+    Buffer Object: 38.50 KB (5 entries)
+    StencilAttachment: 96.00 KB (2 entries)
+  Image:
+    Texture: 257.26 KB (14 entries)
+  Scratch:
+    RenderTarget: 56.00 KB (2 entries)
+    Texture: 2.00 MB (1 entry)
+    Buffer Object: 206.00 KB (6 entries)
+Total GPU memory usage:
+  2882160 bytes, 2.75 MB (429.07 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa60c0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa64b0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa6e50 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:938, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:937, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x0, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:936, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@ffaba9d (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@ffaba9d
+  1462 views, 2722.78 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 1462
+Total RenderNode     : 2722.78 kB (used) / 7958.48 kB (capacity)
+
+
+===== stream-3
+Applications Graphics Acceleration Info:
+Uptime: 1138221 Realtime: 1138221
+
+** Graphics info for pid 15516 [com.t3tools.t3code] **
+
+Stats since: 1113610519095ns
+Total frames rendered: 238
+Janky frames: 231 (97.06%)
+Janky frames (legacy): 238 (100.00%)
+50th percentile: 77ms
+90th percentile: 150ms
+95th percentile: 200ms
+99th percentile: 250ms
+Number Missed Vsync: 96
+Number High input latency: 14
+Number Slow UI thread: 91
+Number Slow bitmap uploads: 12
+Number Slow issue draw commands: 231
+Number Frame deadline missed: 231
+Number Frame deadline missed (legacy): 231
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=1 24ms=1 25ms=1 26ms=1 27ms=1 28ms=1 29ms=0 30ms=2 31ms=1 32ms=12 34ms=10 36ms=1 38ms=1 40ms=2 42ms=3 44ms=1 46ms=6 48ms=19 53ms=10 57ms=6 61ms=8 65ms=11 69ms=11 73ms=8 77ms=7 81ms=12 85ms=6 89ms=3 93ms=0 97ms=6 101ms=5 105ms=7 109ms=2 113ms=5 117ms=3 121ms=3 125ms=5 129ms=4 133ms=2 150ms=38 200ms=6 250ms=4 300ms=2 350ms=0 400ms=0 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=1 16ms=0 17ms=0 18ms=0 19ms=0 20ms=4 21ms=1 22ms=0 23ms=2 24ms=1 25ms=2 4950ms=227
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 303.98 KB (1 entry)
+  Glyph Count: 54 
+Total CPU memory usage:
+  311277 bytes, 303.98 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 101.14 KB (1 entry)
+    Buffer Object: 38.50 KB (5 entries)
+    StencilAttachment: 96.00 KB (2 entries)
+  Image:
+    Texture: 261.91 KB (15 entries)
+  Scratch:
+    RenderTarget: 56.00 KB (2 entries)
+    Texture: 2.00 MB (1 entry)
+    Buffer Object: 206.00 KB (6 entries)
+Total GPU memory usage:
+  2874936 bytes, 2.74 MB (429.07 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa48b0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa5aa0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aad6e0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:948, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:947, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x0, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:946, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@1e72c25 (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@1e72c25
+  1476 views, 2750.54 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 1476
+Total RenderNode     : 2750.54 kB (used) / 8049.96 kB (capacity)
+
+
+===== stream-4
+Applications Graphics Acceleration Info:
+Uptime: 1174732 Realtime: 1174732
+
+** Graphics info for pid 15788 [com.t3tools.t3code] **
+
+Stats since: 1150390292301ns
+Total frames rendered: 234
+Janky frames: 232 (99.15%)
+Janky frames (legacy): 234 (100.00%)
+50th percentile: 85ms
+90th percentile: 150ms
+95th percentile: 200ms
+99th percentile: 250ms
+Number Missed Vsync: 101
+Number High input latency: 4
+Number Slow UI thread: 103
+Number Slow bitmap uploads: 29
+Number Slow issue draw commands: 232
+Number Frame deadline missed: 232
+Number Frame deadline missed (legacy): 232
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=0 24ms=0 25ms=0 26ms=1 27ms=1 28ms=0 29ms=1 30ms=2 31ms=0 32ms=11 34ms=9 36ms=6 38ms=2 40ms=0 42ms=3 44ms=2 46ms=1 48ms=17 53ms=11 57ms=7 61ms=6 65ms=8 69ms=2 73ms=13 77ms=2 81ms=10 85ms=11 89ms=5 93ms=3 97ms=4 101ms=7 105ms=8 109ms=6 113ms=3 117ms=7 121ms=6 125ms=4 129ms=3 133ms=6 150ms=33 200ms=7 250ms=4 300ms=1 350ms=1 400ms=0 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=1 22ms=0 23ms=1 24ms=4 25ms=1 4950ms=227
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 304.42 KB (1 entry)
+  Glyph Count: 54 
+Total CPU memory usage:
+  311730 bytes, 304.42 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 119.09 KB (1 entry)
+    Buffer Object: 38.50 KB (5 entries)
+    StencilAttachment: 96.00 KB (2 entries)
+  Image:
+    Texture: 287.10 KB (19 entries)
+  Scratch:
+    RenderTarget: 56.00 KB (2 entries)
+    Texture: 2.00 MB (1 entry)
+    Buffer Object: 206.00 KB (6 entries)
+Total GPU memory usage:
+  2919112 bytes, 2.78 MB (429.07 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa3ce0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa6fa0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa7160 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:957, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x0, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:958, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:956, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@700ad00 (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@700ad00
+  2176 views, 4048.60 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 2176
+Total RenderNode     : 4048.60 kB (used) / 11833.59 kB (capacity)
+
+
+===== stream-5
+Applications Graphics Acceleration Info:
+Uptime: 1211879 Realtime: 1211879
+
+** Graphics info for pid 16049 [com.t3tools.t3code] **
+
+Stats since: 1187459461340ns
+Total frames rendered: 231
+Janky frames: 226 (97.84%)
+Janky frames (legacy): 231 (100.00%)
+50th percentile: 85ms
+90th percentile: 150ms
+95th percentile: 200ms
+99th percentile: 250ms
+Number Missed Vsync: 103
+Number High input latency: 9
+Number Slow UI thread: 101
+Number Slow bitmap uploads: 58
+Number Slow issue draw commands: 226
+Number Frame deadline missed: 226
+Number Frame deadline missed (legacy): 227
+HISTOGRAM: 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=1 23ms=1 24ms=0 25ms=0 26ms=0 27ms=2 28ms=0 29ms=1 30ms=2 31ms=0 32ms=8 34ms=7 36ms=6 38ms=0 40ms=1 42ms=0 44ms=2 46ms=1 48ms=20 53ms=11 57ms=14 61ms=8 65ms=6 69ms=4 73ms=8 77ms=8 81ms=3 85ms=9 89ms=3 93ms=6 97ms=3 101ms=6 105ms=2 109ms=5 113ms=8 117ms=5 121ms=8 125ms=2 129ms=6 133ms=4 150ms=37 200ms=7 250ms=5 300ms=1 350ms=0 400ms=0 450ms=0 500ms=0 550ms=0 600ms=0 650ms=0 700ms=0 750ms=0 800ms=0 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=0 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+GPU HISTOGRAM: 1ms=0 2ms=0 3ms=0 4ms=0 5ms=0 6ms=0 7ms=0 8ms=0 9ms=0 10ms=0 11ms=0 12ms=0 13ms=0 14ms=0 15ms=0 16ms=0 17ms=0 18ms=4 19ms=0 20ms=0 21ms=3 22ms=0 23ms=1 24ms=1 25ms=1 4950ms=221
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 2527200
+  Max resource usage: 121.31MB (x48)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 1 (stopped = 0)
+CPU Caches:
+  Glyph Cache: 310.08 KB (1 entry)
+  Glyph Count: 53 
+Total CPU memory usage:
+  317519 bytes, 310.08 KB (0.00 bytes is purgeable)
+GPU Caches:
+  Other:
+    Other: 97.03 KB (1 entry)
+    Buffer Object: 38.50 KB (5 entries)
+    StencilAttachment: 96.00 KB (2 entries)
+  Image:
+    Texture: 312.15 KB (23 entries)
+  Scratch:
+    RenderTarget: 56.00 KB (2 entries)
+    Texture: 2.00 MB (1 entry)
+    Buffer Object: 206.00 KB (6 entries)
+Total GPU memory usage:
+  2922176 bytes, 2.79 MB (429.07 KB is purgeable)
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+    0x793321aa25b0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aa55d0 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+    0x793321aaf510 |      unknown | 1080 (   0) x 2340 |      1 |        1 | 0x     b00 | VRI[MainActivity]#0(BLAST Consumer)0
+Total allocated by GraphicBufferAllocator (estimate): 0.00 KB
+Imported gralloc buffers:
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:968, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:967, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x8810000, compressed: false
++ name:VRI[MainActivity]#0(BLAST Consumer)0, id:966, size:9872.19KiB, w/h:1080x2340, usage: 0xb00, req fmt:1, fourcc/mod:875708993/0, dataspace: 0x0, compressed: false
+Total imported by gralloc: 29616.56KiB
+
+Profile data in ms:
+
+	com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@d22bc5f (visibility=0)
+View hierarchy:
+
+  com.t3tools.t3code/com.t3tools.t3code.MainActivity/android.view.ViewRootImpl@d22bc5f
+  2870 views, 5328.69 kB of render nodes
+
+
+Total ViewRootImpl   : 1
+Total attached Views : 2870
+Total RenderNode     : 5328.69 kB (used) / 15575.41 kB (capacity)
+
