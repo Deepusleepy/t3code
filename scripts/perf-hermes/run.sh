@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs every benchmark in hermes (bytecode, hermesc -O), node --jitless and node.
-# Usage: run.sh [threadCache|markdown|startup|boot|all]
+# Usage: run.sh [threadCache|markdown|mdStages|startup|boot|all]
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -79,5 +79,18 @@ if [[ $what == startup || $what == all ]]; then
     for i in $(seq 1 21); do
       "$H/hermes" -Xhermes-internal-test-methods $HFLAGS "$OUT/run/startup-$label.hbc" | sed "s/^/{\"engine\":\"hermes\",\"label\":\"$label\/run$i\"} /" | tee -a "$RES/startup.txt" | cut -c1-200
     done
+  done  # node / node --jitless references: same prelude, minified JS bundle via vm.runInThisContext.
+  js=$(ls $OUT/expo-export-js/_expo/static/js/android/*.js)
+  for engine in node-jitless node; do
+    flag=; [[ $engine == node-jitless ]] && flag=--jitless
+    for i in $(seq 1 21); do
+      node $flag "$HERE/startupNode.cjs" "$js" "$OUT/expo-config.json" 2>/dev/null | sed "s/^/{\"engine\":\"$engine\",\"label\":\"minified-js-vm\/run$i\"} /" | tee -a "$RES/startup.txt" | cut -c1-200
+    done
   done
+fi
+if [[ $what == mdStages || $what == all ]]; then
+  node "$HERE/build.mjs" "$HERE/benchMdStages.ts" "$OUT/benchMdStages.js" hermes 2>/dev/null
+  : > "$RES/mdStages.txt"
+  (cat "$OUT/data/markdown.data.js"; cat "$OUT/benchMdStages.js") > "$OUT/run/mdstages.js"
+  for engine in hermes node-jitless node; do run_js mdStages $engine "$OUT/run/mdstages.js" | tee -a "$RES/mdStages.txt" | cut -c1-200; done
 fi
