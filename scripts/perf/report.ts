@@ -618,10 +618,19 @@ for (const row of rows) {
     lines.push("", `## ${section}`, "", header, divider);
   }
   const cells = raws.map((raw) => {
-    const values = (raw.samples[row.metric] ?? []).map((sample) => {
-      const value = sample[row.field];
-      return typeof value === "number" && row.transform ? row.transform(value) : value;
-    });
+    const all = raw.samples[row.metric] ?? [];
+    // A sample whose focused window was not the app (a system dialog on top) is listed, not used.
+    const covered = all.filter((sample) => sample.focusApp === false).length;
+    if (covered > 0)
+      misses.push(
+        `${raw.app}: ${row.label}: ${covered} of ${all.length} samples excluded (focused window was not the app: ${[...new Set(all.filter((sample) => sample.focusApp === false).map((sample) => String(sample.focus)))].join(", ")})`,
+      );
+    const values = all
+      .filter((sample) => sample.focusApp !== false)
+      .map((sample) => {
+        const value = sample[row.field];
+        return typeof value === "number" && row.transform ? row.transform(value) : value;
+      });
     const result = stats(values);
     ((json.apps as Record<string, Record<string, unknown>>)[raw.app] ??= {})[
       `${row.metric}.${row.field}`
@@ -699,8 +708,11 @@ for (const raw of raws) {
   const killed = resume.filter((sample) => sample.killed === true).length;
   const bg = raw.samples.resume_background_10s ?? [];
   const samePid = bg.filter((sample) => sample.samePid === true).length;
+  const pauseTimeouts = [...bg, ...resume].filter(
+    (sample) => sample.launcherPauseTimeout === true,
+  ).length;
   lines.push(
-    `- ${raw.app}: APK ${(raw.apkBytes / 1024 / 1024).toFixed(1)} MB; after am kill the launcher reopened the same thread ${reopened}/${resume.length} times (process confirmed dead ${killed}/${resume.length}); 10 s background resume kept the same process ${samePid}/${bg.length} times.`,
+    `- ${raw.app}: APK ${(raw.apkBytes / 1024 / 1024).toFixed(1)} MB; after am kill the launcher reopened the same thread ${reopened}/${resume.length} times (process confirmed dead ${killed}/${resume.length}); 10 s background resume kept the same process ${samePid}/${bg.length} times; launcher pause timeouts (up to 500 ms added by the system) in ${pauseTimeouts}/${bg.length + resume.length} resume samples.`,
   );
   for (const note of raw.notes ?? []) lines.push(`  - note: ${note}`);
 }

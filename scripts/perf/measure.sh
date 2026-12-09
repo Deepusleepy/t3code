@@ -12,6 +12,10 @@ adb shell settings put system screen_off_timeout 2147483647
 adb shell svc power stayon true
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard || true
+# A busy runner makes Pixel Launcher ANR; its "isn't responding" dialog then covers the app under test
+# (run 48229312013). hide_error_dialogs stops ANR/crash dialogs; bench.ts also records the focused
+# window with every sample. Set before the display override, whose config change re-reads it.
+adb shell settings put global hide_error_dialogs 1
 # swiftshader renders every pixel on the runner's CPUs; 1440x3120 saturates it (run 48222403539: every
 # frame janky in both apps). 1080x2340 at 420 dpi keeps pixel_7_pro's 411x891 dp layout with 56% of
 # the pixels. Set PERF_WM_SIZE=native to keep the AVD's own size.

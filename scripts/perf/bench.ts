@@ -81,7 +81,7 @@ interface LogLine {
 const lines: LogLine[] = [];
 const keptLog = NodeFS.createWriteStream(NodePath.join(out, "logcat.txt"));
 const KEEP =
-  /T3PERF|ActivityTaskManager|ActivityManager: (Start proc|Killing|Process)|AndroidRuntime|FATAL|ReactNativeJS|T3Startup|libc\s|DEBUG\s|Choreographer/;
+  /T3PERF|ActivityTaskManager|ActivityManager: (Start proc|Killing|Process|ANR)|AndroidRuntime|FATAL|ReactNativeJS|T3Startup|libc\s|DEBUG\s|Choreographer/;
 adb(["logcat", "-c"]);
 const logcat = NodeChildProcess.spawn("adb", ["logcat", "-v", "epoch"], {
   stdio: ["ignore", "pipe", "ignore"],
@@ -124,6 +124,9 @@ const HOME_RE = /T3PERF home-rows/;
 const threadRe = (env: string, thread: string) =>
   new RegExp(`T3PERF thread-rows ${escapeRe(env)}:${escapeRe(thread)}`);
 const ANY_THREAD_RE = /T3PERF thread-rows/;
+// The system waits up to 500 ms for a launcher that does not pause before it starts the app.
+const LAUNCHER_PAUSE_TIMEOUT_RE =
+  /Activity pause timeout for ActivityRecord\{\S+ u0 com\.google\.android\.apps\.nexuslauncher/;
 
 let component = "";
 function resolveComponent(): string {
@@ -341,7 +344,19 @@ const results: Record<string, unknown> = {
 };
 const samples = results.samples as Record<string, Array<Record<string, unknown>>>;
 const notes = results.notes as string[];
+/** The package of the focused window, so samples taken under a system dialog can be told apart. */
+function focusedPackage(): string {
+  const text = shell("dumpsys window | grep -m1 mCurrentFocus");
+  const match =
+    /u0 ([\w.]+)\//.exec(text) ?? /(Application Not Responding|isn't responding)/.exec(text);
+  return match ? match[1]! : text.trim().slice(0, 80);
+}
 const add = (metric: string, sample: Record<string, unknown>) => {
+  const focus = focusedPackage();
+  // Unknown (no mCurrentFocus line) is kept as unknown rather than counted as covered.
+  sample = { ...sample, focus, focusApp: focus === "" ? undefined : focus === app.pkg };
+  if (focus !== "" && focus !== app.pkg)
+    log(`WARNING ${metric}: focused window is ${focus}, not ${app.pkg}`);
   (samples[metric] ??= []).push(sample);
   log(`${metric} ${JSON.stringify(sample)}`);
   NodeFS.writeFileSync(NodePath.join(out, "raw.json"), JSON.stringify(results, null, 2));
@@ -725,9 +740,15 @@ async function main() {
       home();
       await sleep(10_000);
       const before = pid();
+      const fromResume = cursor();
       const am = launchLauncher();
       await sleep(2_000);
-      add("resume_background_10s", { rep, ...am, samePid: before !== "" && before === pid() });
+      add("resume_background_10s", {
+        rep,
+        ...am,
+        samePid: before !== "" && before === pid(),
+        launcherPauseTimeout: findAfter(LAUNCHER_PAUSE_TIMEOUT_RE, fromResume) !== null,
+      });
       if (rep === 1) screenshot("resume-background");
       await sleep(2_000);
     }
@@ -762,6 +783,7 @@ async function main() {
         threadRowsMs: sinceStart(from, threadLine),
         otherThreadRows: anyThread !== null && threadLine === null,
         homeRowsMs: sinceStart(from, homeLine),
+        launcherPauseTimeout: findAfter(LAUNCHER_PAUSE_TIMEOUT_RE, from) !== null,
       });
       if (rep === 1) screenshot("resume-after-kill");
     }
