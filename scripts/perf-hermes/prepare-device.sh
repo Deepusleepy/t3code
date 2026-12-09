@@ -1,0 +1,29 @@
+#!/bin/bash
+# Builds data + bundles and compiles every benchmark to .hbc (hermesc -O) into $OUT/device/,
+# with run-device.sh, for running with a hermes CLI on an Android device/emulator.
+# Usage: prepare-device.sh <hermesc> <out-dir>
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+HC=$1; OUT=$2
+mkdir -p "$OUT/data" "$OUT/device" "$OUT/src"
+node "$HERE/build.mjs" "$HERE/genData.ts" "$OUT/genData.mjs" node
+node "$OUT/genData.mjs" "$OUT/data"
+node "$HERE/build.mjs" "$HERE/genShell.ts" "$OUT/genShell.mjs" node
+node "$OUT/genShell.mjs" "$OUT/data" 200
+for b in benchThreadCache benchMarkdown benchBoot; do node "$HERE/build.mjs" "$HERE/$b.ts" "$OUT/$b.js" hermes 2>/dev/null; done
+for size in 50 400 3000lean 3000; do
+  for op in decodeFull jsonParseFull decodeWindow80 perRowLast80 perRowLast80ParseOnly; do
+    (cat "$OUT/data/thread-$size.data.js"; echo "globalThis.__PERF_OP=\"$op\";"; cat "$OUT/benchThreadCache.js") > "$OUT/src/tc__${size}__${op}.js"
+  done
+done
+for spec in threadFeed:agent noFileEmbeds:agent memoTail:agent skipJs:agent threadFeed:prose memoTail:prose; do
+  v=${spec%%:*}; c=${spec##*:}
+  (cat "$OUT/data/markdown.data.js"; echo "globalThis.__PERF_VARIANT=\"$v\"; globalThis.__PERF_CONTENT=\"$c\";"; cat "$OUT/benchMarkdown.js") > "$OUT/src/md__${v}__${c}.js"
+done
+(cat "$OUT/data/shell-200.data.js"; echo 'globalThis.__T0 = (typeof __hrnow==="function"?__hrnow():performance.now());'; cat "$OUT/benchBoot.js") > "$OUT/src/boot__shell200.js"
+for js in "$OUT"/src/*.js; do
+  n=$(basename "${js%.js}")
+  "$HC" -O -w -emit-binary -out "$OUT/device/$n.hbc" "$js"
+done
+cp "$HERE/run-device.sh" "$OUT/device/"
+ls -la "$OUT/device"

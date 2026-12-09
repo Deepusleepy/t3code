@@ -1,0 +1,117 @@
+name: perf-hermes (Hermes V1 CLI on Android x86_64 emulator)
+
+# Builds the Hermes CLI at the tag React Native 0.88.1 pins (hermes-v260318099.0.5) for the host
+# and for Android x86_64, compiles the benchmarks in scripts/perf-hermes to bytecode with
+# hermesc -O, and runs them on an API 36 x86_64 emulator. Results go to the job log and an artifact.
+# No secrets, no publishing.
+on:
+  push:
+    branches: [perf-hermes]
+    paths:
+      - ".github/workflows/perf-hermes.yml"
+      - "scripts/perf-hermes/**"
+      - "!scripts/perf-hermes/results/**"
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      HERMES_TAG: hermes-v260318099.0.5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --filter=@t3tools/mobile...
+              - --filter=@t3tools/client-runtime...
+
+      - name: Build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libicu-dev ninja-build
+
+      - name: Restore Hermes builds
+        id: hermes-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            hermes-host/bin
+            hermes-android/bin
+          key: hermes-${{ env.HERMES_TAG }}-${{ hashFiles('scripts/perf-hermes/hermes-hrnow.patch') }}-v1
+
+      - name: Build Hermes (host and Android x86_64)
+        if: steps.hermes-cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q hermes-src
+          git -C hermes-src fetch -q --depth 1 https://github.com/facebook/hermes.git "refs/tags/$HERMES_TAG"
+          git -C hermes-src checkout -q FETCH_HEAD
+          git -C hermes-src log -1 --format='hermes commit %H %s'
+          git -C hermes-src apply "$PWD/scripts/perf-hermes/hermes-hrnow.patch"
+          cmake -S hermes-src -B hermes-host -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DHERMES_ENABLE_TEST_SUITE=OFF -DHERMES_SLOW_DEBUG=OFF -DHERMES_ENABLE_INTL=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          ninja -C hermes-host hermes hermesc
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK $NDK"
+          cmake -S hermes-src -B hermes-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static \
+            -DIMPORT_HOST_COMPILERS="$PWD/hermes-host/ImportHostCompilers.cmake" \
+            -DHERMES_ENABLE_TEST_SUITE=OFF -DHERMES_SLOW_DEBUG=OFF -DHERMES_ENABLE_INTL=OFF \
+            -DHERMES_UNICODE_LITE=ON
+          ninja -C hermes-android hermes
+          file hermes-android/bin/hermes
+
+      - name: Compile benchmarks to bytecode
+        run: |
+          hermes-host/bin/hermes -version | head -8
+          bash scripts/perf-hermes/prepare-device.sh "$PWD/hermes-host/bin/hermesc" "$PWD/perf-out"
+
+      - name: Host reference run (same runner, x86_64 Linux)
+        run: |
+          grep -m1 "model name" /proc/cpuinfo; nproc
+          for f in perf-out/device/tc__3000lean__decodeFull.hbc perf-out/device/tc__400__decodeFull.hbc perf-out/device/boot__shell200.hbc; do
+            hermes-host/bin/hermes -Xmicrotask-queue -Xes6-proxy "$f" | sed "s|^|{\"engine\":\"hermes-runner-host\",\"label\":\"$(basename $f)\"} |"
+          done | tee perf-out/host-results.txt
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          script: bash scripts/perf-hermes/emulator-run.sh "$PWD/perf-out" "$PWD/hermes-android/bin/hermes"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-hermes-results
+          path: |
+            perf-out/emulator-results.txt
+            perf-out/host-results.txt
+          if-no-files-found: warn

@@ -1,0 +1,39 @@
+diff --git a/lib/ConsoleHost/ConsoleHost.cpp b/lib/ConsoleHost/ConsoleHost.cpp
+index 123a51e..914a59e 100644
+--- a/lib/ConsoleHost/ConsoleHost.cpp
++++ b/lib/ConsoleHost/ConsoleHost.cpp
+@@ -1,3 +1,4 @@
++#include <chrono>
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  *
+@@ -176,6 +177,13 @@ static vm::CallResult<vm::HermesValue> loadSegment(
+   return HermesValue::encodeUndefinedValue();
+ }
+ 
++// perf-lab patch: high-resolution monotonic clock for benchmarks (host only, not part of the VM).
++static vm::CallResult<vm::HermesValue> perfLabHrNow(void *, vm::Runtime &) {
++  auto t = std::chrono::steady_clock::now().time_since_epoch();
++  return vm::HermesValue::encodeUntrustedNumberValue(
++      std::chrono::duration<double, std::milli>(t).count());
++}
++
+ static vm::CallResult<vm::HermesValue> setTimeout(
+     void *ctx,
+     vm::Runtime &runtime) {
+@@ -485,6 +493,15 @@ void installConsoleBindings(
+       reinterpret_cast<void *>(const_cast<std::string *>(filename)),
+       2);
+ 
++  defineGlobalFunc(
++      runtime
++          .ignoreAllocationFailure(runtime.getIdentifierTable().getSymbolHandle(
++              runtime, llvh::createASCIIRef("__hrnow")))
++          .get(),
++      perfLabHrNow,
++      nullptr,
++      0);
++
+   defineGlobalFunc(
+       runtime
+           .ignoreAllocationFailure(runtime.getIdentifierTable().getSymbolHandle(
