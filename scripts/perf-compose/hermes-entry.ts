@@ -22,6 +22,7 @@ function decodeFrame(text: string, decode: (u: unknown) => unknown) {
   const t1 = now();
   let threads = 0;
   let rows = 0;
+  let snapshots = 0;
   for (const message of messages) {
     for (const value of message.values ?? []) {
       const item = decode(value) as {
@@ -29,12 +30,13 @@ function decodeFrame(text: string, decode: (u: unknown) => unknown) {
         snapshot?: { threads: unknown[] };
         projection?: { visibleTurnItems: unknown[] };
       };
+      if (item.kind === "snapshot") snapshots++;
       if (item.kind === "snapshot" && item.snapshot) threads += item.snapshot.threads.length;
       if (item.kind === "snapshot" && item.projection) rows += item.projection.visibleTurnItems.length;
     }
   }
   const t2 = now();
-  return JSON.stringify({ parseMs: t1 - t0, decodeMs: t2 - t1, threads, rows, bytes: text.length });
+  return JSON.stringify({ parseMs: t1 - t0, decodeMs: t2 - t1, snapshots, threads, rows, bytes: text.length });
 }
 
 const g = globalThis as Record<string, unknown>;

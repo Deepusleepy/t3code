@@ -21,7 +21,6 @@ object HermesSpike {
   private var runtime = 0L
   private var ready = false
   private val queued = ArrayList<String>()
-  private var shellDone = false
   private var threadFrames = 0
   private var busyFrames: FrameRecorder? = null
 
@@ -57,9 +56,15 @@ object HermesSpike {
           """"init":${json(init)},"heapBytes":${nativeHeapBytes(runtime)},"sinceProcessStartMs":${sinceStart()}}""",
       )
       ready = error == null
+      shellCache = java.io.File(context.filesDir, "hermes-shell-frame.json")
+      // With a cached shell the server sends no shell snapshot (afterSequence), so each process start
+      // also decodes the last shell snapshot frame from disk, as the TS core decodes its persisted cache.
+      if (ready) shellCache?.takeIf { it.exists() }?.let { decode(it.readText(), sinceStart, "cache") }
       val pending = ArrayList(queued); queued.clear()
-      pending.forEach { decode(it, sinceStart) }
+      pending.forEach { decode(it, sinceStart, "socket") }
   }
+
+  private var shellCache: java.io.File? = null
 
   /** Called on the socket thread for every frame; only snapshot frames are copied over. */
   fun onFrame(text: String) {
@@ -67,14 +72,17 @@ object HermesSpike {
     val h = handler ?: return
     h.post {
       val sinceStart = { SystemClock.uptimeMillis() - Process.getStartUptimeMillis() }
-      if (!ready && runtime == 0L) queued += text else if (ready) decode(text, sinceStart)
+      if (!ready && runtime == 0L) queued += text else if (ready) decode(text, sinceStart, "socket")
     }
   }
 
-  private fun decode(text: String, sinceStart: () -> Long) {
+  private fun decode(text: String, sinceStart: () -> Long, source: String) {
     val isThread = text.contains("\"projection\":")
-    val isShell = !isThread && text.contains("\"schemaVersion\"") && !text.contains("resolvedRepositoryIdentityRoots")
+    // A shell frame may batch the identity-roots snapshot with the first one; the JS side decodes
+    // every value in the frame and counts the snapshots.
+    val isShell = !isThread && text.contains("\"schemaVersion\"")
     if (!isThread && !isShell) return
+    if (isShell && source == "socket") shellCache?.let { runCatching { it.writeText(text) } }
     val fn = if (isThread) "__t3decodeThreadFrame" else "__t3decodeShellFrame"
     val t0 = SystemClock.elapsedRealtimeNanos()
     val first = nativeCall(runtime, fn, text)
@@ -83,11 +91,10 @@ object HermesSpike {
     val second = nativeCall(runtime, fn, text)
     val secondMs = AppState.ms(t1)
     val event = if (isThread) "hermes-thread-decoded" else "hermes-shell-decoded"
-    if (isShell && shellDone) return
-    if (isShell) shellDone = true else threadFrames++
+    if (!isShell) threadFrames++
     Perf.mark(
       event,
-      """{"callMs":$firstMs,"result":${json(first)},"warmCallMs":$secondMs,"warm":${json(second)},""" +
+      """{"source":"$source","callMs":$firstMs,"result":${json(first)},"warmCallMs":$secondMs,""" +
         """"heapBytes":${nativeHeapBytes(runtime)},"sinceProcessStartMs":${sinceStart()},""" +
         """"mainFrames":${busyFrames?.summary() ?: "null"}}""",
     )

@@ -102,7 +102,7 @@ const rows: Row[] = [
   { section: "Headless Hermes (compose-hermes)", label: "Evaluate bundle", metric: "hermes_ready", field: "evalMs", unit: "ms" },
   { section: "Headless Hermes (compose-hermes)", label: "Process start -> runtime ready", metric: "hermes_ready", field: "sinceProcessStartMs", unit: "ms" },
   { section: "Headless Hermes (compose-hermes)", label: "JS heap after init", metric: "hermes_ready", field: "heapBytes", unit: "MB", transform: (b) => b / 1024 / 1024 },
-  { section: "Headless Hermes (compose-hermes)", label: "Shell snapshot: first decode call (JSON.parse + Schema decode)", metric: "hermes_shell_decoded", field: "callMs", unit: "ms" },
+  { section: "Headless Hermes (compose-hermes)", label: "Shell snapshot (from disk each start, or socket on pairing): first decode call (JSON.parse + Schema decode)", metric: "hermes_shell_decoded", field: "callMs", unit: "ms" },
   { section: "Headless Hermes (compose-hermes)", label: "Shell snapshot: Schema decode part", metric: "hermes_shell_decoded", field: "result.decodeMs", unit: "ms" },
   { section: "Headless Hermes (compose-hermes)", label: "Shell snapshot: warm repeat call", metric: "hermes_shell_decoded", field: "warmCallMs", unit: "ms" },
   { section: "Headless Hermes (compose-hermes)", label: "Process start -> first decoded shell", metric: "hermes_shell_decoded", field: "sinceProcessStartMs", unit: "ms" },
