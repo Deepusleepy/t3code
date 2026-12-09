@@ -25,7 +25,9 @@ object HermesSpike {
   private var threadFrames = 0
   private var busyFrames: FrameRecorder? = null
 
-  fun start(context: Context) {
+  /** Once per process; a later activity in the same process reuses the running runtime. */
+  @Synchronized fun start(context: Context) {
+    if (handler != null) return
     val thread = HandlerThread("t3-hermes", Process.THREAD_PRIORITY_DEFAULT).apply { start() }
     val h = Handler(thread.looper)
     handler = h
@@ -52,7 +54,7 @@ object HermesSpike {
         "hermes-ready",
         """{"hbcBytes":${bytes.size},"loadLibMs":$loadMs,"readMs":$readMs,"createMs":$createMs,""" +
           """"evalMs":$evalMs,"error":${if (error == null) "null" else "\"" + error.replace("\"", "'") + "\""},""" +
-          """"init":$init,"heapBytes":${nativeHeapBytes(runtime)},"sinceProcessStartMs":${sinceStart()}}""",
+          """"init":${json(init)},"heapBytes":${nativeHeapBytes(runtime)},"sinceProcessStartMs":${sinceStart()}}""",
       )
       ready = error == null
       val pending = ArrayList(queued); queued.clear()
@@ -85,11 +87,15 @@ object HermesSpike {
     if (isShell) shellDone = true else threadFrames++
     Perf.mark(
       event,
-      """{"callMs":$firstMs,"result":$first,"warmCallMs":$secondMs,"warm":$second,""" +
+      """{"callMs":$firstMs,"result":${json(first)},"warmCallMs":$secondMs,"warm":${json(second)},""" +
         """"heapBytes":${nativeHeapBytes(runtime)},"sinceProcessStartMs":${sinceStart()},""" +
         """"mainFrames":${busyFrames?.summary() ?: "null"}}""",
     )
   }
+
+  /** JS results are JSON objects; an error ("ERR: ...") is passed on as a JSON string. */
+  private fun json(value: String) =
+    if (value.startsWith("{")) value else "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""
 
   @JvmStatic private external fun nativeCreate(): Long
   @JvmStatic private external fun nativeEval(handle: Long, bytes: ByteArray, url: String): String?

@@ -1,10 +1,23 @@
 name: perf-compose
+# Perf lab, native prototype (apps/perf-compose): builds the release APK, then benchmarks it with
+# scripts/perf (the perf-rn harness) on the same emulator config as perf-android.yml. The apps/mobile and
+# apps/mobile-nitro APKs come from a perf-android build run on perf-rn (artifacts only), so all apps run in
+# one emulator job against identical fresh seeded servers. Publishes nothing and needs no secrets
+# (the built-in job token only reads that run's artifacts); results go to the log and an artifact.
 on:
   push:
     branches: [perf-compose]
   workflow_dispatch:
+    inputs:
+      peer_run_id:
+        description: perf-android run whose apk-* artifacts to benchmark alongside (empty = none)
+        default: "48218744412"
+      perf_apps:
+        description: Apps to benchmark, in order
+        default: compose compose-hermes nitro mobile
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -48,4 +61,79 @@ jobs:
           path: |
             apps/perf-compose/app/build/outputs/apk/release/app-release.apk
             apps/perf-compose/app/build/outputs/mapping/release/mapping.txt
+          retention-days: 14
+
+  measure:
+    name: Measure on one emulator
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      PEER_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.peer_run_id || '48218744412' }}
+      PERF_APPS: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_apps || 'compose compose-hermes nitro mobile' }}
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Download the prototype APK
+        uses: actions/download-artifact@v4
+        with:
+          name: perf-compose-release-apk
+          path: /tmp/compose-apk
+
+      - name: Download peer APKs (perf-rn's perf-android build)
+        if: env.PEER_RUN_ID != ''
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apk-*
+          path: perf-apks
+          run-id: ${{ env.PEER_RUN_ID }}
+          github-token: ${{ github.token }}
+        continue-on-error: true
+
+      - name: Stage APKs
+        run: |
+          mkdir -p perf-apks/compose
+          apk=$(find /tmp/compose-apk -name app-release.apk | head -1)
+          cp "$apk" perf-apks/compose/compose.apk
+          cp "$apk" perf-apks/compose/compose-hermes.apk
+          find perf-apks -type f -exec ls -l {} \;
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Benchmark on the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          avd-name: perf_pixel_7_pro
+          cores: 4
+          ram-size: 4096M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash scripts/perf/measure.sh
+
+      - name: Results
+        if: always()
+        run: |
+          if [ -f perf-results/results.md ]; then cat perf-results/results.md >> "$GITHUB_STEP_SUMMARY"; cat perf-results/results.md; fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-compose-results
+          path: perf-results/
           retention-days: 14

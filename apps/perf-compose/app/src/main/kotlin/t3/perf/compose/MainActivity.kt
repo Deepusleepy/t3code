@@ -19,7 +19,8 @@ class PerfApp : Application() {
  *    Also as a link: `t3perfcompose://connections/new?pairingUrl=<encoded>` (the harness's form).
  *  - `threadId`: open this thread; or a link `t3perfcompose://threads/<environmentId>/<threadId>`.
  *  - `restoreLastThread` (boolean): reopen the last open thread from SQLite on cold start.
- *  - `hermes` (boolean): run the headless-Hermes spike alongside (see HermesSpike).
+ *  - `hermes` (boolean): run the headless-Hermes spike alongside (see HermesSpike). A pairing link with
+ *    `&hermes=1` turns it on for every later launch.
  */
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,7 +28,12 @@ class MainActivity : ComponentActivity() {
     val t0 = SystemClock.elapsedRealtimeNanos()
     val state = (application as PerfApp).state
     val firstLaunch = savedInstanceState == null
-    if (firstLaunch && intent.getBooleanExtra("hermes", false)) HermesSpike.enabled = true
+    val prefs = getSharedPreferences("perf-compose", MODE_PRIVATE)
+    // The harness's "compose-hermes" variant adds hermes=1 to its pairing link; later launches keep it.
+    if (intent.data?.getQueryParameter("hermes") == "1") prefs.edit().putBoolean("hermes", true).commit()
+    if (firstLaunch && (intent.getBooleanExtra("hermes", false) || prefs.getBoolean("hermes", false))) {
+      HermesSpike.enabled = true
+    }
     if (state.threads.isEmpty()) state.loadHomeFromStore()
     if (firstLaunch) {
       val target = threadFrom(intent)
@@ -41,7 +47,7 @@ class MainActivity : ComponentActivity() {
     Perf.info(
       "onCreate ${AppState.ms(t0)} ms, ${SystemClock.uptimeMillis() - Process.getStartUptimeMillis()} ms since process start",
     )
-    if (HermesSpike.enabled && firstLaunch) HermesSpike.start(applicationContext)
+    if (HermesSpike.enabled) HermesSpike.start(applicationContext)
     state.startSync(intent.getStringExtra("pairingUrl") ?: pairingFrom(intent.data))
   }
 
