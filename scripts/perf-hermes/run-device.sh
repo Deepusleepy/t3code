@@ -4,7 +4,9 @@ cd "$(dirname "$0")"
 F="-Xmicrotask-queue -Xes6-proxy"
 echo "DEVICE $(getprop ro.product.model) abi=$(getprop ro.product.cpu.abi) sdk=$(getprop ro.build.version.sdk)"
 grep -m1 "model name" /proc/cpuinfo
+echo "LOAD start $(cat /proc/loadavg)"
 for f in tc__*.hbc md__*.hbc; do
+  echo "LOAD $f $(cat /proc/loadavg)"
   ./hermes $F "$f" 2>&1 | sed "s/^/{\"engine\":\"hermes-android-emulator\",\"label\":\"$f\"} /"
 done
 i=1
@@ -12,4 +14,13 @@ while [ $i -le 21 ]; do
   ./hermes $F boot__shell200.hbc 2>&1 | sed "s/^/{\"engine\":\"hermes-android-emulator\",\"label\":\"boot\/run$i\"} /"
   i=$((i+1))
 done
+echo "LOAD after-boot $(cat /proc/loadavg)"
+if [ -f startup__app.hbc ] && [ -f app.hbc ]; then
+  i=1
+  while [ $i -le 21 ]; do
+    ./hermes -Xhermes-internal-test-methods $F startup__app.hbc 2>&1 | sed "s/^/{\"engine\":\"hermes-android-emulator\",\"label\":\"startup\/run$i\"} /"
+    i=$((i+1))
+  done
+fi
+echo "LOAD end $(cat /proc/loadavg)"
 echo DEVICE_DONE

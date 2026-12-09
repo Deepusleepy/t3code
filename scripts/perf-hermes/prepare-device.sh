@@ -25,5 +25,16 @@ for js in "$OUT"/src/*.js; do
   n=$(basename "${js%.js}")
   "$HC" -O -w -emit-binary -out "$OUT/device/$n.hbc" "$js"
 done
+# Startup: the app's release bundle (expo export, if present) loaded by startupPrelude.js.
+APP_HBC=$(ls "$OUT"/expo-export/_expo/static/js/android/*.hbc 2>/dev/null | head -1 || true)
+if [[ -n "$APP_HBC" && -f "$OUT/expo-config.json" ]]; then
+  cp "$APP_HBC" "$OUT/device/app.hbc"
+  for where in device:/data/local/tmp/perf/app.hbc host:$APP_HBC; do
+    w=${where%%:*}; p=${where#*:}
+    (echo "globalThis.__BUNDLE_PATH=\"$p\"; globalThis.__EXPO_CONFIG=$(cat "$OUT/expo-config.json"); globalThis.__APPREGISTRY_ID=${APPREGISTRY_ID:-347};"; cat "$HERE/startupPrelude.js") > "$OUT/startup-$w.js"
+    "$HC" -O -w -emit-binary -out "$OUT/startup__$w.hbc" "$OUT/startup-$w.js"
+  done
+  mv "$OUT/startup__device.hbc" "$OUT/device/startup__app.hbc"
+fi
 cp "$HERE/run-device.sh" "$OUT/device/"
 ls -la "$OUT/device"

@@ -64,6 +64,10 @@ jobs:
             -DHERMES_ENABLE_TEST_SUITE=OFF -DHERMES_SLOW_DEBUG=OFF -DHERMES_ENABLE_INTL=ON \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
           ninja -C hermes-host hermes hermesc
+          # The CLI has no JVM: drop hermes.cpp's fbjni ThreadScope wrapper of the JSI finalizer
+          # thread (and its adb-log macro), which RN's Android build supplies via fbjni prefab.
+          sed -i 's/^#ifdef __ANDROID__$/#if defined(__ANDROID__) \&\& defined(PERF_HERMES_WITH_FBJNI)/' hermes-src/API/hermes/hermes.cpp
+          grep -n "PERF_HERMES_WITH_FBJNI" hermes-src/API/hermes/hermes.cpp
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           echo "NDK $NDK"
           cmake -S hermes-src -B hermes-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -75,6 +79,17 @@ jobs:
           ninja -C hermes-android hermes
           file hermes-android/bin/hermes
 
+      - name: Export the app's release bundle (expo export, Hermes bytecode)
+        continue-on-error: true
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: production
+        run: |
+          mkdir -p ../../perf-out
+          node_modules/.bin/expo config --type public --json > ../../perf-out/expo-config.json
+          node_modules/.bin/expo export --platform android --output-dir ../../perf-out/expo-export
+          ls -la ../../perf-out/expo-export/_expo/static/js/android/
+
       - name: Compile benchmarks to bytecode
         run: |
           hermes-host/bin/hermes -version | head -8
@@ -83,9 +98,15 @@ jobs:
       - name: Host reference run (same runner, x86_64 Linux)
         run: |
           grep -m1 "model name" /proc/cpuinfo; nproc
-          for f in perf-out/device/tc__3000lean__decodeFull.hbc perf-out/device/tc__400__decodeFull.hbc perf-out/device/boot__shell200.hbc; do
+          for f in perf-out/device/tc__3000lean__decodeFull.hbc perf-out/device/tc__400__decodeFull.hbc perf-out/device/boot__shell200.hbc perf-out/device/md__memoTail__agent.hbc perf-out/device/md__threadFeed__agent.hbc; do
             hermes-host/bin/hermes -Xmicrotask-queue -Xes6-proxy "$f" | sed "s|^|{\"engine\":\"hermes-runner-host\",\"label\":\"$(basename $f)\"} |"
           done | tee perf-out/host-results.txt
+          if [ -f perf-out/startup__host.hbc ]; then
+            for i in $(seq 1 21); do
+              hermes-host/bin/hermes -Xhermes-internal-test-methods -Xmicrotask-queue -Xes6-proxy perf-out/startup__host.hbc \
+                | sed "s|^|{\"engine\":\"hermes-runner-host\",\"label\":\"startup/run$i\"} |"
+            done | tee -a perf-out/host-results.txt
+          fi
 
       - name: Enable KVM
         run: |
