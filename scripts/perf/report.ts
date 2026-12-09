@@ -156,6 +156,104 @@ const rows: Row[] = [
     unit: "",
   },
   {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: frames",
+    metric: "jank_scroll_rows3000",
+    field: "fsFrames",
+    unit: "",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: frames per second of wall time",
+    metric: "jank_scroll_rows3000",
+    field: "fsFps",
+    unit: "fps",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: frames past deadline",
+    metric: "jank_scroll_rows3000",
+    field: "fsJankPct",
+    unit: "%",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: frames whose UI-thread part > 16.7 ms",
+    metric: "jank_scroll_rows3000",
+    field: "fsUiOver16Pct",
+    unit: "%",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: frame total p50",
+    metric: "jank_scroll_rows3000",
+    field: "fsTotalP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: frame total p90",
+    metric: "jank_scroll_rows3000",
+    field: "fsTotalP90",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: frame total p99",
+    metric: "jank_scroll_rows3000",
+    field: "fsTotalP99",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: UI-thread part p50",
+    metric: "jank_scroll_rows3000",
+    field: "fsUiP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: UI-thread part p90",
+    metric: "jank_scroll_rows3000",
+    field: "fsUiP90",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: UI-thread part p99",
+    metric: "jank_scroll_rows3000",
+    field: "fsUiP99",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: RenderThread part p50",
+    metric: "jank_scroll_rows3000",
+    field: "fsRenderP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: RenderThread part p90",
+    metric: "jank_scroll_rows3000",
+    field: "fsRenderP90",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: swap+GPU part p50",
+    metric: "jank_scroll_rows3000",
+    field: "fsGpuP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: scrolling 3,000-msg thread",
+    label: "framestats: swap+GPU part p90",
+    metric: "jank_scroll_rows3000",
+    field: "fsGpuP90",
+    unit: "ms",
+  },
+  {
     section: "Jank: streaming 20 KB reply",
     label: "Janky frames",
     metric: "jank_stream",
@@ -195,6 +293,104 @@ const rows: Row[] = [
     label: "Stream wall time (server)",
     metric: "jank_stream",
     field: "streamMs",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: frames",
+    metric: "jank_stream",
+    field: "fsFrames",
+    unit: "",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: frames per second of wall time",
+    metric: "jank_stream",
+    field: "fsFps",
+    unit: "fps",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: frames past deadline",
+    metric: "jank_stream",
+    field: "fsJankPct",
+    unit: "%",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: frames whose UI-thread part > 16.7 ms",
+    metric: "jank_stream",
+    field: "fsUiOver16Pct",
+    unit: "%",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: frame total p50",
+    metric: "jank_stream",
+    field: "fsTotalP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: frame total p90",
+    metric: "jank_stream",
+    field: "fsTotalP90",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: frame total p99",
+    metric: "jank_stream",
+    field: "fsTotalP99",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: UI-thread part p50",
+    metric: "jank_stream",
+    field: "fsUiP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: UI-thread part p90",
+    metric: "jank_stream",
+    field: "fsUiP90",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: UI-thread part p99",
+    metric: "jank_stream",
+    field: "fsUiP99",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: RenderThread part p50",
+    metric: "jank_stream",
+    field: "fsRenderP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: RenderThread part p90",
+    metric: "jank_stream",
+    field: "fsRenderP90",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: swap+GPU part p50",
+    metric: "jank_stream",
+    field: "fsGpuP50",
+    unit: "ms",
+  },
+  {
+    section: "Jank: streaming 20 KB reply",
+    label: "framestats: swap+GPU part p90",
+    metric: "jank_stream",
+    field: "fsGpuP90",
     unit: "ms",
   },
   {
@@ -254,7 +450,7 @@ const rows: Row[] = [
 const fmt = (value: number | null, unit: string) =>
   value === null
     ? "—"
-    : unit === "MB" || unit === "%"
+    : unit === "MB" || unit === "%" || unit === "fps"
       ? value.toFixed(1)
       : String(Math.round(value));
 
@@ -264,7 +460,7 @@ if (Object.keys(meta).length > 0) {
   lines.push("```", JSON.stringify(meta, null, 2), "```", "");
 }
 lines.push(
-  "Each cell: median / p90 / min–max (n). p90 is nearest-rank. `—` = not measured or no sample. `n` counts samples with a value; misses are listed under each table.",
+  "Each cell: median / p90 / min–max (n). p90 is nearest-rank. Frame rows (gfxinfo and framestats) are per-repetition values (one value per scroll or stream run) aggregated across repetitions. `—` = not measured or no sample. `n` counts samples with a value; misses are listed under each table.",
   "",
 );
 
@@ -302,6 +498,57 @@ for (const row of rows) {
   lines.push(`| ${row.label}${row.unit ? ` [${row.unit}]` : ""} | ${cells.join(" | ")} |`);
 }
 if (misses.length > 0) lines.push("", ...misses.map((miss) => `- ${miss}`));
+
+// Every framestats frame of every repetition pooled, per scenario (frames.jsonl from bench.ts).
+lines.push(
+  "",
+  "## Framestats pooled over all repetitions",
+  "",
+  "Per-frame times from `dumpsys gfxinfo framestats` (Flags = 0 frames only). total = IntendedVsync->FrameCompleted; UI = IntendedVsync->SyncQueued (main thread, including the wait for it); RT = SyncStart->SwapBuffers; deadline = FrameDeadline (or 16.7 ms).",
+  "",
+  "| App | Scenario | frames | past deadline % | UI > 16.7 ms % | total p50 / p90 / p99 [ms] | UI p50 / p90 / p99 [ms] | RT p50 / p90 [ms] |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- |",
+);
+const pooled: Record<string, unknown> = {};
+for (const raw of raws) {
+  const file = NodePath.join(dir, raw.app, "frames.jsonl");
+  if (!NodeFS.existsSync(file)) continue;
+  const byScenario = new Map<string, Array<Record<string, number | null>>>();
+  for (const line of NodeFS.readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const entry = JSON.parse(line) as { label: string; rows: Array<Record<string, number | null>> };
+    const scenario = entry.label.replace(/-\d+$/, "");
+    byScenario.set(scenario, [...(byScenario.get(scenario) ?? []), ...entry.rows]);
+  }
+  for (const [scenario, frames] of byScenario) {
+    const sorted = (key: string) =>
+      frames.map((frame) => frame[key] as number).sort((a, b) => a - b);
+    const q = (values: number[], p: number) =>
+      values.length ? values[Math.min(values.length - 1, Math.ceil(p * values.length) - 1)]! : NaN;
+    const total = sorted("totalMs");
+    const ui = sorted("uiMs");
+    const rt = sorted("renderMs");
+    const late = frames.filter(
+      (frame) => (frame.totalMs as number) > ((frame.deadlineMs as number | null) ?? 1000 / 60),
+    ).length;
+    const uiLate = frames.filter((frame) => (frame.uiMs as number) > 1000 / 60).length;
+    const pctOf = (count: number) =>
+      frames.length ? ((100 * count) / frames.length).toFixed(1) : "—";
+    const f = (value: number) => (Number.isFinite(value) ? value.toFixed(1) : "—");
+    pooled[`${raw.app}.${scenario}`] = {
+      frames: frames.length,
+      latePct: frames.length ? (100 * late) / frames.length : null,
+      uiOver16Pct: frames.length ? (100 * uiLate) / frames.length : null,
+      total: [q(total, 0.5), q(total, 0.9), q(total, 0.99)],
+      ui: [q(ui, 0.5), q(ui, 0.9), q(ui, 0.99)],
+      rt: [q(rt, 0.5), q(rt, 0.9)],
+    };
+    lines.push(
+      `| ${raw.app} | ${scenario} | ${frames.length} | ${pctOf(late)} | ${pctOf(uiLate)} | ${f(q(total, 0.5))} / ${f(q(total, 0.9))} / ${f(q(total, 0.99))} | ${f(q(ui, 0.5))} / ${f(q(ui, 0.9))} / ${f(q(ui, 0.99))} | ${f(q(rt, 0.5))} / ${f(q(rt, 0.9))} |`,
+    );
+  }
+}
+json.framestatsPooled = pooled;
 
 lines.push("", "## Other observations", "");
 for (const raw of raws) {

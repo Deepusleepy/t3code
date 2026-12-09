@@ -235,6 +235,101 @@ function gfxSummary(label: string): GfxSummary {
   };
 }
 
+/**
+ * Per-frame timings from `dumpsys gfxinfo <pkg> framestats` (ns timestamps, one row per frame, the
+ * newest ~120 frames per window). `collectFrames` is called every ~0.5-1.5 s during a scenario and
+ * dedupes by IntendedVsync, so no frame is lost to the 120-frame ring. Rows with Flags != 0 (frames
+ * the platform marks invalid / first draw / resize) are skipped as Android's own tooling does.
+ */
+interface FrameRow {
+  readonly intended: number;
+  readonly totalMs: number; // IntendedVsync -> FrameCompleted
+  readonly uiMs: number; // IntendedVsync -> SyncQueued: main-thread latency + input/anim/traversal/record
+  readonly renderMs: number; // SyncStart -> SwapBuffers: RenderThread sync + issuing draw commands
+  readonly gpuMs: number; // SwapBuffers -> FrameCompleted: buffer swap and GPU (swiftshader here)
+  readonly deadlineMs: number | null; // IntendedVsync -> FrameDeadline when the column exists
+}
+let frameRows = new Map<number, FrameRow>();
+let lastSeen: number[] = [];
+let frameBaseline = new Set<number>();
+/** Starts a scenario: frames already in the ring buffer are excluded from it. */
+function framesReset() {
+  collectFrames(false);
+  frameBaseline = new Set(lastSeen);
+  frameRows = new Map();
+}
+function collectFrames(record = true) {
+  const text = shell(`dumpsys gfxinfo ${app.pkg} framestats`);
+  const seen: number[] = [];
+  for (const section of text.split("---PROFILEDATA---")) {
+    const rowsText = section.trim().split("\n");
+    const headerIndex = rowsText.findIndex((line) => line.startsWith("Flags,"));
+    if (headerIndex < 0) continue;
+    const cols = rowsText[headerIndex]!.split(",").map((c) => c.trim());
+    const at = (name: string) => cols.indexOf(name);
+    const iFlags = at("Flags");
+    const iIntended = at("IntendedVsync");
+    const iSyncQueued = at("SyncQueued");
+    const iSyncStart = at("SyncStart");
+    const iSwap = at("SwapBuffers");
+    const iCompleted = at("FrameCompleted");
+    const iDeadline = at("FrameDeadline");
+    for (const line of rowsText.slice(headerIndex + 1)) {
+      const v = line.split(",").map((c) => Number(c.trim()));
+      if (v.length < cols.length - 1 || !Number.isFinite(v[iIntended]!)) continue;
+      const intended = v[iIntended]!;
+      seen.push(intended);
+      if (!record || v[iFlags] !== 0 || frameBaseline.has(intended)) continue;
+      const ms = (a: number, b: number) => (v[b]! - v[a]!) / 1e6;
+      if (!(v[iCompleted]! > 0) || !(v[iSwap]! > 0)) continue;
+      frameRows.set(intended, {
+        intended,
+        totalMs: ms(iIntended, iCompleted),
+        uiMs: ms(iIntended, iSyncQueued),
+        renderMs: ms(iSyncStart, iSwap),
+        gpuMs: ms(iSwap, iCompleted),
+        deadlineMs: iDeadline >= 0 && v[iDeadline]! > 0 ? ms(iIntended, iDeadline) : null,
+      });
+    }
+  }
+  lastSeen = seen;
+}
+function pct(sorted: number[], p: number): number | null {
+  if (sorted.length === 0) return null;
+  return sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)]!;
+}
+function framesSummary(label: string, wallMs: number) {
+  collectFrames();
+  const rows = [...frameRows.values()].sort((a, b) => a.intended - b.intended);
+  NodeFS.appendFileSync(
+    NodePath.join(out, "frames.jsonl"),
+    `${JSON.stringify({ label, wallMs, rows })}\n`,
+  );
+  const sorted = (pick: (row: FrameRow) => number) => rows.map(pick).sort((a, b) => a - b);
+  const total = sorted((r) => r.totalMs);
+  const ui = sorted((r) => r.uiMs);
+  const render = sorted((r) => r.renderMs);
+  const gpu = sorted((r) => r.gpuMs);
+  const VSYNC = 1000 / 60;
+  const share = (count: number) => (rows.length ? (100 * count) / rows.length : null);
+  return {
+    fsFrames: rows.length,
+    fsFps: wallMs > 0 ? (1000 * rows.length) / wallMs : null,
+    fsJankPct: share(rows.filter((r) => r.totalMs > (r.deadlineMs ?? VSYNC)).length),
+    fsUiOver16Pct: share(rows.filter((r) => r.uiMs > VSYNC).length),
+    fsTotalP50: pct(total, 0.5),
+    fsTotalP90: pct(total, 0.9),
+    fsTotalP99: pct(total, 0.99),
+    fsUiP50: pct(ui, 0.5),
+    fsUiP90: pct(ui, 0.9),
+    fsUiP99: pct(ui, 0.99),
+    fsRenderP50: pct(render, 0.5),
+    fsRenderP90: pct(render, 0.9),
+    fsGpuP50: pct(gpu, 0.5),
+    fsGpuP90: pct(gpu, 0.9),
+  };
+}
+
 const results: Record<string, unknown> = {
   app: appName,
   pkg: app.pkg,
@@ -332,27 +427,34 @@ async function main() {
     await sleep(1_000);
   }
 
-  // 2. Thread open in a running process: first open after launch, then cached reopens.
+  // 2. Thread open in a running process. Each round: cold start to Home, open the thread once
+  // (first open in this process: the client reads its disk cache, then the server), go back,
+  // then (first round only) REPS cached reopens in the same process.
   const threadKeys = ["short", "rows400", "rows3000", "markdown"] as const;
+  const FIRST_REPS = Number(arg("first-reps", "5"));
   for (const key of threadKeys) {
     const thread = threads[key]!;
     const re = threadRe(env, thread);
-    await coldToHome(`pre-${key}`);
-    await sleep(3_000);
-    for (let rep = 0; rep <= REPS; rep++) {
-      const from = cursor();
-      const am = openLink(threadLink(thread));
-      const shown = await waitFor(re, from, 30_000);
-      add(rep === 0 ? `thread_open_first_${key}` : `thread_open_cached_${key}`, {
-        rep,
-        ...am,
-        rowsMs: sinceStart(from, shown),
-        seen: shown !== null,
-      });
-      if (rep === 0) screenshot(`thread-${key}`);
-      await sleep(2_500);
-      back();
-      await sleep(2_000);
+    for (let round = 1; round <= FIRST_REPS; round++) {
+      await coldToHome(`pre-${key}-${round}`);
+      await sleep(3_000);
+      const reopenCount = round === 1 ? REPS : 0;
+      for (let rep = 0; rep <= reopenCount; rep++) {
+        const from = cursor();
+        const am = openLink(threadLink(thread));
+        const shown = await waitFor(re, from, 30_000);
+        add(rep === 0 ? `thread_open_first_${key}` : `thread_open_cached_${key}`, {
+          round,
+          rep,
+          ...am,
+          rowsMs: sinceStart(from, shown),
+          seen: shown !== null,
+        });
+        if (rep === 0 && round === 1) screenshot(`thread-${key}`);
+        await sleep(2_500);
+        back();
+        await sleep(2_000);
+      }
     }
   }
 
@@ -381,7 +483,8 @@ async function main() {
   // 4. Jank while scrolling the 3,000-message thread (history pages load on the way up).
   {
     const thread = threads.rows3000!;
-    const size = /(\d+)x(\d+)/.exec(shell("wm size")) ?? ["", "1440", "3120"];
+    // `wm size` prints the physical size, then any override; input coordinates use the latter.
+    const size = [...shell("wm size").matchAll(/(\d+)x(\d+)/g)].at(-1) ?? ["", "1440", "3120"];
     const width = Number(size[1]);
     const height = Number(size[2]);
     const x = Math.round(width / 2);
@@ -393,17 +496,26 @@ async function main() {
       await waitFor(threadRe(env, thread), from, 60_000);
       await sleep(4_000);
       gfxReset();
+      framesReset();
+      const scrollStart = Date.now();
       for (let swipe = 0; swipe < 12; swipe++) {
         // Finger moves down: the feed scrolls toward older messages.
         shell(`input swipe ${x} ${Math.round(height * 0.3)} ${x} ${Math.round(height * 0.75)} 250`);
         await sleep(450);
+        collectFrames();
       }
       for (let swipe = 0; swipe < 6; swipe++) {
         shell(`input swipe ${x} ${Math.round(height * 0.75)} ${x} ${Math.round(height * 0.3)} 250`);
         await sleep(450);
+        collectFrames();
       }
       await sleep(1_000);
-      add("jank_scroll_rows3000", { rep, ...gfxSummary(`scroll-${rep}`) });
+      const scrollWall = Date.now() - scrollStart;
+      add("jank_scroll_rows3000", {
+        rep,
+        ...gfxSummary(`scroll-${rep}`),
+        ...framesSummary(`scroll-${rep}`, scrollWall),
+      });
       if (rep === 1) screenshot("scroll-after");
     }
     add("pss_after_scroll", { kb: pssKb() });
@@ -420,9 +532,13 @@ async function main() {
       await waitFor(threadRe(env, thread), from, 60_000);
       await sleep(4_000);
       gfxReset();
+      framesReset();
       const startedAt = Date.now();
       await control("/stream?ms=25&chunk=24&bytes=20000", "POST");
-      await sleep(3_000);
+      for (let i = 0; i < 3; i++) {
+        await sleep(1_000);
+        collectFrames();
+      }
       for (;;) {
         const status = await control("/stream-status");
         if (status.settled) break;
@@ -431,10 +547,16 @@ async function main() {
           break;
         }
         await sleep(500);
+        collectFrames();
       }
       const streamMs = Date.now() - startedAt;
       await sleep(1_500);
-      add("jank_stream", { rep, streamMs, ...gfxSummary(`stream-${rep}`) });
+      add("jank_stream", {
+        rep,
+        streamMs,
+        ...gfxSummary(`stream-${rep}`),
+        ...framesSummary(`stream-${rep}`, Date.now() - startedAt),
+      });
       if (rep === 1) screenshot("stream-after");
     }
     add("pss_after_stream", { kb: pssKb() });

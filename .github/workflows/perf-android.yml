@@ -176,6 +176,10 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
+    # Only to push this run's perf-results/ to the perf-rn-results branch of this fork (the artifact
+    # zip is not downloadable from where the results are read).
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -228,3 +232,29 @@ jobs:
           name: perf-results
           path: perf-results/
           retention-days: 14
+
+      - name: Publish results to the perf-rn-results branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -d perf-results ] || exit 0
+          dest="runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          tmp="$(mktemp -d)"
+          if ! git clone -q --depth 1 --branch perf-rn-results "$url" "$tmp"; then
+            git init -q -b perf-rn-results "$tmp"
+            git -C "$tmp" remote add origin "$url"
+          fi
+          mkdir -p "$tmp/$dest"
+          cp -r perf-results/. "$tmp/$dest/"
+          cd "$tmp"
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "perf results: run ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT} (${GITHUB_SHA})"
+          for attempt in 1 2 3; do
+            git push -q origin HEAD:perf-rn-results && exit 0
+            git pull -q --rebase origin perf-rn-results || true
+            sleep 5
+          done
+          exit 1

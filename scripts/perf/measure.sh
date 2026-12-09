@@ -12,6 +12,13 @@ adb shell settings put system screen_off_timeout 2147483647
 adb shell svc power stayon true
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard || true
+# swiftshader renders every pixel on the runner's CPUs; 1440x3120 saturates it (run 48222403539: every
+# frame janky in both apps). 1080x2340 at 420 dpi keeps pixel_7_pro's 411x891 dp layout with 56% of
+# the pixels. Set PERF_WM_SIZE=native to keep the AVD's own size.
+if [ "${PERF_WM_SIZE:-1080x2340}" != native ]; then
+  adb shell wm size "${PERF_WM_SIZE:-1080x2340}"
+  adb shell wm density "${PERF_WM_DENSITY:-420}"
+fi
 # Let post-boot work (package scans, dexopt) settle before any timing.
 sleep 45
 
@@ -20,7 +27,7 @@ sleep 45
   echo "  \"runner\": \"$(uname -srm), $(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GB RAM\","
   echo "  \"runId\": \"${GITHUB_RUN_ID:-local}\","
   echo "  \"sha\": \"${GITHUB_SHA:-local}\","
-  echo "  \"emulator\": \"$(adb shell getprop ro.product.model | tr -d '\r') API $(adb shell getprop ro.build.version.sdk | tr -d '\r') $(adb shell getprop ro.product.cpu.abi | tr -d '\r'), $(adb shell wm size | tr -d '\r' | tail -1), $(adb shell wm density | tr -d '\r' | tail -1)\","
+  echo "  \"emulator\": \"$(adb shell getprop ro.product.model | tr -d '\r') API $(adb shell getprop ro.build.version.sdk | tr -d '\r') $(adb shell getprop ro.product.cpu.abi | tr -d '\r'), $(adb shell wm size | tr -d '\r' | tr '\n' ' '), $(adb shell wm density | tr -d '\r' | tr '\n' ' ')\","
   echo "  \"gpu\": \"$(adb shell getprop ro.hardware.egl | tr -d '\r') / $(adb shell getprop ro.kernel.qemu.gles | tr -d '\r')\","
   echo "  \"emulatorCores\": \"$(adb shell nproc | tr -d '\r')\","
   echo "  \"emulatorMemKb\": \"$(adb shell cat /proc/meminfo | awk '/MemTotal/{print $2}')\","
