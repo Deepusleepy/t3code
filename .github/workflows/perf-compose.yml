@@ -1,0 +1,51 @@
+name: perf-compose
+on:
+  push:
+    branches: [perf-compose]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.14.0
+      - name: Install workspace deps (contracts, client-runtime, scripts)
+        run: |
+          npm install -g pnpm@12.26.0
+          pnpm install --frozen-lockfile --filter '@t3tools/client-runtime...' --filter '@t3tools/scripts...'
+      - name: Build headless-Hermes bundle (esbuild + hermesc 260318099.0.5, the RN 0.88.1 Hermes)
+        run: |
+          mkdir -p /tmp/hermesc && cd /tmp/hermesc
+          npm pack hermes-compiler@260318099.0.5 >/dev/null && tar xzf hermes-compiler-260318099.0.5.tgz
+          cd "$GITHUB_WORKSPACE"
+          node scripts/perf-compose/build-hermes-bundle.mjs /tmp/hermesc/package/hermesc/linux64-bin/hermesc apps/perf-compose/app/src/main/assets/t3-core.hbc
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Core unit tests
+        working-directory: apps/perf-compose
+        run: ./gradlew -PcoreOnly :core:test --console=plain
+      - name: Assemble release APK (R8 on, x86_64)
+        working-directory: apps/perf-compose
+        run: ./gradlew :app:assembleRelease --console=plain
+      - name: APK size report
+        run: |
+          apk=apps/perf-compose/app/build/outputs/apk/release/app-release.apk
+          ls -l "$apk"
+          unzip -lv "$apk" | sort -k1 -n -r | head -25
+          echo "PERF_APK_BYTES $(stat -c %s "$apk")"
+          echo "PERF_HBC_BYTES $(stat -c %s apps/perf-compose/app/src/main/assets/t3-core.hbc)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-compose-release-apk
+          path: |
+            apps/perf-compose/app/build/outputs/apk/release/app-release.apk
+            apps/perf-compose/app/build/outputs/mapping/release/mapping.txt
+          retention-days: 14

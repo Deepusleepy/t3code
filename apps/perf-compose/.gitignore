@@ -1,0 +1,5 @@
+build/
+.gradle/
+.cxx/
+local.properties
+app/src/main/assets/t3-core.hbc
