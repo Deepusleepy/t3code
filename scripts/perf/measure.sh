@@ -61,7 +61,7 @@ run_app() {
     return 1
   fi
   echo "::group::bench $app"
-  node scripts/perf/bench.ts --app "$app" --apk "$apk" --out "$out" || echo "bench $app exited non-zero"
+  node scripts/perf/bench.ts --app "$app" --apk "$apk" --out "$out" --only "${PERF_ONLY:-}" || echo "bench $app exited non-zero"
   echo "::endgroup::"
   curl -sf -XPOST http://127.0.0.1:7357/quit > /dev/null || kill "$env_pid" 2>/dev/null || true
   wait "$env_pid" 2>/dev/null || true

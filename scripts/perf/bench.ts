@@ -498,6 +498,27 @@ function capAnalyze(startLine: LogLine | null, label: string): VisualResult {
     return changed / sampled;
   };
   const diffs = frames.map((frame) => differs(frame.buf));
+  // First repetition of each scenario: keep every capture as a 1/8-scale grey PGM to see the states.
+  if (/-(0|1)$/.test(label)) {
+    const thumbs = NodePath.join(out, "visual", label);
+    NodeFS.mkdirSync(thumbs, { recursive: true });
+    const tw = Math.floor(geometry.width / 8);
+    const th = Math.floor(geometry.rows / 8);
+    for (const frame of frames) {
+      const pixels = Buffer.alloc(tw * th);
+      for (let y = 0; y < th; y++)
+        for (let x = 0; x < tw; x++) {
+          const i = y * 8 * geometry.rowBytes + x * 8 * 4;
+          pixels[y * tw + x] = Math.round(
+            0.299 * frame.buf[i]! + 0.587 * frame.buf[i + 1]! + 0.114 * frame.buf[i + 2]!,
+          );
+        }
+      NodeFS.writeFileSync(
+        NodePath.join(thumbs, `${String(frame.t - startLine.t).padStart(6, "0")}.pgm`),
+        Buffer.concat([Buffer.from(`P5\n${tw} ${th}\n255\n`), pixels]),
+      );
+    }
+  }
   let stableFrom = frames.length - 1;
   while (stableFrom > 0 && diffs[stableFrom - 1]! < 0.003) stableFrom--;
   const gaps = frames.slice(1).map((frame, index) => frame.t - frames[index]!.t);
@@ -582,210 +603,217 @@ async function main() {
   add("warmup_cold_start", await coldToHome("warmup"));
   await sleep(4_000);
 
-  // 1. Cold start to Home.
-  for (let rep = 1; rep <= COLD; rep++) {
-    const sample = await coldToHome(`cold-${rep}`);
-    await sleep(3_000);
-    const pss = pssKb();
-    add("cold_start", { ...sample, pssHomeKb: pss });
-    if (rep === 1) screenshot("home-after-cold");
-    await sleep(1_000);
-  }
-
-  // 2. Thread open in a running process. Each round: cold start to Home, open the thread once
-  // (first open in this process: the client reads its disk cache, then the server), go back,
-  // then (first round only) REPS cached reopens in the same process.
-  const threadKeys = ["short", "rows400", "rows3000", "markdown"] as const;
-  const FIRST_REPS = Number(arg("first-reps", "5"));
-  for (const key of threadKeys) {
-    const thread = threads[key]!;
-    const re = threadRe(env, thread);
-    for (let round = 1; round <= FIRST_REPS; round++) {
-      await coldToHome(`pre-${key}-${round}`);
+  // --only visual skips sections 1-7 (a quick diagnostic run of the capture-based measurement).
+  if (arg("only", "") !== "visual") {
+    // 1. Cold start to Home.
+    for (let rep = 1; rep <= COLD; rep++) {
+      const sample = await coldToHome(`cold-${rep}`);
       await sleep(3_000);
-      const reopenCount = round === 1 ? REPS : 0;
-      for (let rep = 0; rep <= reopenCount; rep++) {
+      const pss = pssKb();
+      add("cold_start", { ...sample, pssHomeKb: pss });
+      if (rep === 1) screenshot("home-after-cold");
+      await sleep(1_000);
+    }
+
+    // 2. Thread open in a running process. Each round: cold start to Home, open the thread once
+    // (first open in this process: the client reads its disk cache, then the server), go back,
+    // then (first round only) REPS cached reopens in the same process.
+    const threadKeys = ["short", "rows400", "rows3000", "markdown"] as const;
+    const FIRST_REPS = Number(arg("first-reps", "5"));
+    for (const key of threadKeys) {
+      const thread = threads[key]!;
+      const re = threadRe(env, thread);
+      for (let round = 1; round <= FIRST_REPS; round++) {
+        await coldToHome(`pre-${key}-${round}`);
+        await sleep(3_000);
+        const reopenCount = round === 1 ? REPS : 0;
+        for (let rep = 0; rep <= reopenCount; rep++) {
+          const from = cursor();
+          const am = openLink(threadLink(thread));
+          const shown = await waitFor(re, from, 30_000);
+          add(rep === 0 ? `thread_open_first_${key}` : `thread_open_cached_${key}`, {
+            round,
+            rep,
+            ...am,
+            rowsMs: sinceStart(from, shown),
+            seen: shown !== null,
+          });
+          if (rep === 0 && round === 1) screenshot(`thread-${key}`);
+          await sleep(2_500);
+          back();
+          await sleep(2_000);
+        }
+      }
+    }
+
+    // 3. Thread open after process death: a cold link start straight into the thread.
+    for (const key of threadKeys) {
+      const thread = threads[key]!;
+      const re = threadRe(env, thread);
+      for (let rep = 1; rep <= REPS; rep++) {
+        forceStop();
+        await sleep(1_500);
         const from = cursor();
         const am = openLink(threadLink(thread));
-        const shown = await waitFor(re, from, 30_000);
-        add(rep === 0 ? `thread_open_first_${key}` : `thread_open_cached_${key}`, {
-          round,
+        const shown = await waitFor(re, from, 60_000);
+        const proc = findAfter(PROC_RE, from);
+        add(`thread_open_killed_${key}`, {
           rep,
           ...am,
           rowsMs: sinceStart(from, shown),
+          rowsFromProcMs: proc && shown ? shown.t - proc.t : null,
           seen: shown !== null,
         });
-        if (rep === 0 && round === 1) screenshot(`thread-${key}`);
-        await sleep(2_500);
-        back();
-        await sleep(2_000);
+        await sleep(3_000);
       }
     }
-  }
 
-  // 3. Thread open after process death: a cold link start straight into the thread.
-  for (const key of threadKeys) {
-    const thread = threads[key]!;
-    const re = threadRe(env, thread);
-    for (let rep = 1; rep <= REPS; rep++) {
-      forceStop();
-      await sleep(1_500);
-      const from = cursor();
-      const am = openLink(threadLink(thread));
-      const shown = await waitFor(re, from, 60_000);
-      const proc = findAfter(PROC_RE, from);
-      add(`thread_open_killed_${key}`, {
-        rep,
-        ...am,
-        rowsMs: sinceStart(from, shown),
-        rowsFromProcMs: proc && shown ? shown.t - proc.t : null,
-        seen: shown !== null,
-      });
-      await sleep(3_000);
-    }
-  }
-
-  // 4. Jank while scrolling the 3,000-message thread (history pages load on the way up).
-  {
-    const thread = threads.rows3000!;
-    // `wm size` prints the physical size, then any override; input coordinates use the latter.
-    const size = [...shell("wm size").matchAll(/(\d+)x(\d+)/g)].at(-1) ?? ["", "1440", "3120"];
-    const width = Number(size[1]);
-    const height = Number(size[2]);
-    const x = Math.round(width / 2);
-    for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
-      forceStop();
-      await sleep(1_000);
-      const from = cursor();
-      openLink(threadLink(thread));
-      await waitFor(threadRe(env, thread), from, 60_000);
-      await sleep(4_000);
-      gfxReset();
-      framesReset();
-      const scrollStart = Date.now();
-      for (let swipe = 0; swipe < 12; swipe++) {
-        // Finger moves down: the feed scrolls toward older messages.
-        shell(`input swipe ${x} ${Math.round(height * 0.3)} ${x} ${Math.round(height * 0.75)} 250`);
-        await sleep(450);
-        collectFrames();
-      }
-      for (let swipe = 0; swipe < 6; swipe++) {
-        shell(`input swipe ${x} ${Math.round(height * 0.75)} ${x} ${Math.round(height * 0.3)} 250`);
-        await sleep(450);
-        collectFrames();
-      }
-      await sleep(1_000);
-      const scrollWall = Date.now() - scrollStart;
-      add("jank_scroll_rows3000", {
-        rep,
-        ...gfxSummary(`scroll-${rep}`),
-        ...framesSummary(`scroll-${rep}`, scrollWall),
-      });
-      if (rep === 1) screenshot("scroll-after");
-    }
-    add("pss_after_scroll", { kb: pssKb() });
-  }
-
-  // 5. Jank while a ~20 KB markdown reply streams in small chunks.
-  {
-    const thread = threads.stream!;
-    for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
-      forceStop();
-      await sleep(1_000);
-      const from = cursor();
-      openLink(threadLink(thread));
-      await waitFor(threadRe(env, thread), from, 60_000);
-      await sleep(4_000);
-      gfxReset();
-      framesReset();
-      const startedAt = Date.now();
-      await control("/stream?ms=25&chunk=24&bytes=20000", "POST");
-      for (let i = 0; i < 3; i++) {
+    // 4. Jank while scrolling the 3,000-message thread (history pages load on the way up).
+    {
+      const thread = threads.rows3000!;
+      // `wm size` prints the physical size, then any override; input coordinates use the latter.
+      const size = [...shell("wm size").matchAll(/(\d+)x(\d+)/g)].at(-1) ?? ["", "1440", "3120"];
+      const width = Number(size[1]);
+      const height = Number(size[2]);
+      const x = Math.round(width / 2);
+      for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
+        forceStop();
         await sleep(1_000);
-        collectFrames();
-      }
-      for (;;) {
-        const status = await control("/stream-status");
-        if (status.settled) break;
-        if (Date.now() - startedAt > 120_000) {
-          notes.push(`stream rep ${rep} did not settle in 120 s`);
-          break;
+        const from = cursor();
+        openLink(threadLink(thread));
+        await waitFor(threadRe(env, thread), from, 60_000);
+        await sleep(4_000);
+        gfxReset();
+        framesReset();
+        const scrollStart = Date.now();
+        for (let swipe = 0; swipe < 12; swipe++) {
+          // Finger moves down: the feed scrolls toward older messages.
+          shell(
+            `input swipe ${x} ${Math.round(height * 0.3)} ${x} ${Math.round(height * 0.75)} 250`,
+          );
+          await sleep(450);
+          collectFrames();
         }
-        await sleep(500);
-        collectFrames();
+        for (let swipe = 0; swipe < 6; swipe++) {
+          shell(
+            `input swipe ${x} ${Math.round(height * 0.75)} ${x} ${Math.round(height * 0.3)} 250`,
+          );
+          await sleep(450);
+          collectFrames();
+        }
+        await sleep(1_000);
+        const scrollWall = Date.now() - scrollStart;
+        add("jank_scroll_rows3000", {
+          rep,
+          ...gfxSummary(`scroll-${rep}`),
+          ...framesSummary(`scroll-${rep}`, scrollWall),
+        });
+        if (rep === 1) screenshot("scroll-after");
       }
-      const streamMs = Date.now() - startedAt;
-      await sleep(1_500);
-      add("jank_stream", {
-        rep,
-        streamMs,
-        ...gfxSummary(`stream-${rep}`),
-        ...framesSummary(`stream-${rep}`, Date.now() - startedAt),
-      });
-      if (rep === 1) screenshot("stream-after");
+      add("pss_after_scroll", { kb: pssKb() });
     }
-    add("pss_after_stream", { kb: pssKb() });
-  }
 
-  // 6. Resume after backgrounding (process alive), on the 400-message thread.
-  {
-    const thread = threads.rows400!;
-    forceStop();
-    await sleep(1_000);
-    const from0 = cursor();
-    openLink(threadLink(thread));
-    await waitFor(threadRe(env, thread), from0, 60_000);
-    await sleep(3_000);
-    for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
-      home();
-      await sleep(10_000);
-      const before = pid();
-      const fromResume = cursor();
-      const am = launchLauncher();
-      await sleep(2_000);
-      add("resume_background_10s", {
-        rep,
-        ...am,
-        samePid: before !== "" && before === pid(),
-        launcherPauseTimeout: findAfter(LAUNCHER_PAUSE_TIMEOUT_RE, fromResume) !== null,
-      });
-      if (rep === 1) screenshot("resume-background");
-      await sleep(2_000);
+    // 5. Jank while a ~20 KB markdown reply streams in small chunks.
+    {
+      const thread = threads.stream!;
+      for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
+        forceStop();
+        await sleep(1_000);
+        const from = cursor();
+        openLink(threadLink(thread));
+        await waitFor(threadRe(env, thread), from, 60_000);
+        await sleep(4_000);
+        gfxReset();
+        framesReset();
+        const startedAt = Date.now();
+        await control("/stream?ms=25&chunk=24&bytes=20000", "POST");
+        for (let i = 0; i < 3; i++) {
+          await sleep(1_000);
+          collectFrames();
+        }
+        for (;;) {
+          const status = await control("/stream-status");
+          if (status.settled) break;
+          if (Date.now() - startedAt > 120_000) {
+            notes.push(`stream rep ${rep} did not settle in 120 s`);
+            break;
+          }
+          await sleep(500);
+          collectFrames();
+        }
+        const streamMs = Date.now() - startedAt;
+        await sleep(1_500);
+        add("jank_stream", {
+          rep,
+          streamMs,
+          ...gfxSummary(`stream-${rep}`),
+          ...framesSummary(`stream-${rep}`, Date.now() - startedAt),
+        });
+        if (rep === 1) screenshot("stream-after");
+      }
+      add("pss_after_stream", { kb: pssKb() });
     }
-  }
 
-  // 7. Resume after the system kills the backgrounded process (am kill), from the launcher.
-  {
-    const thread = threads.rows400!;
-    const re = threadRe(env, thread);
-    for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
+    // 6. Resume after backgrounding (process alive), on the 400-message thread.
+    {
+      const thread = threads.rows400!;
       forceStop();
       await sleep(1_000);
       const from0 = cursor();
       openLink(threadLink(thread));
-      await waitFor(re, from0, 60_000);
+      await waitFor(threadRe(env, thread), from0, 60_000);
       await sleep(3_000);
-      home();
-      await sleep(2_000);
-      shell(`am kill ${app.pkg}`);
-      await sleep(1_500);
-      const killed = pid() === "";
-      const from = cursor();
-      const am = launchLauncher();
-      const threadLine = await waitFor(re, from, 20_000);
-      const anyThread = findAfter(ANY_THREAD_RE, from);
-      const homeLine = findAfter(HOME_RE, from);
-      add("resume_after_kill", {
-        rep,
-        killed,
-        ...am,
-        reopenedThread: threadLine !== null,
-        threadRowsMs: sinceStart(from, threadLine),
-        otherThreadRows: anyThread !== null && threadLine === null,
-        homeRowsMs: sinceStart(from, homeLine),
-        launcherPauseTimeout: findAfter(LAUNCHER_PAUSE_TIMEOUT_RE, from) !== null,
-      });
-      if (rep === 1) screenshot("resume-after-kill");
+      for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
+        home();
+        await sleep(10_000);
+        const before = pid();
+        const fromResume = cursor();
+        const am = launchLauncher();
+        await sleep(2_000);
+        add("resume_background_10s", {
+          rep,
+          ...am,
+          samePid: before !== "" && before === pid(),
+          launcherPauseTimeout: findAfter(LAUNCHER_PAUSE_TIMEOUT_RE, fromResume) !== null,
+        });
+        if (rep === 1) screenshot("resume-background");
+        await sleep(2_000);
+      }
+    }
+
+    // 7. Resume after the system kills the backgrounded process (am kill), from the launcher.
+    {
+      const thread = threads.rows400!;
+      const re = threadRe(env, thread);
+      for (let rep = 1; rep <= Math.max(5, REPS - 1); rep++) {
+        forceStop();
+        await sleep(1_000);
+        const from0 = cursor();
+        openLink(threadLink(thread));
+        await waitFor(re, from0, 60_000);
+        await sleep(3_000);
+        home();
+        await sleep(2_000);
+        shell(`am kill ${app.pkg}`);
+        await sleep(1_500);
+        const killed = pid() === "";
+        const from = cursor();
+        const am = launchLauncher();
+        const threadLine = await waitFor(re, from, 20_000);
+        const anyThread = findAfter(ANY_THREAD_RE, from);
+        const homeLine = findAfter(HOME_RE, from);
+        add("resume_after_kill", {
+          rep,
+          killed,
+          ...am,
+          reopenedThread: threadLine !== null,
+          threadRowsMs: sinceStart(from, threadLine),
+          otherThreadRows: anyThread !== null && threadLine === null,
+          homeRowsMs: sinceStart(from, homeLine),
+          launcherPauseTimeout: findAfter(LAUNCHER_PAUSE_TIMEOUT_RE, from) !== null,
+        });
+        if (rep === 1) screenshot("resume-after-kill");
+      }
     }
   }
 

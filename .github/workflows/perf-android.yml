@@ -286,6 +286,9 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Benchmark on the emulator
+        env:
+          # A commit message containing [visual-only] runs only the capture-based section (diagnostics).
+          PERF_ONLY: ${{ contains(github.event.head_commit.message, '[visual-only]') && 'visual' || '' }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 36
