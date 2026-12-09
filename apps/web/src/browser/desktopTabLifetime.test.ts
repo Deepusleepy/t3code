@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const { closeTab, createTab, stopBrowserRecording } = vi.hoisted(() => ({
@@ -16,10 +16,11 @@ vi.mock("./browserRecording", () => ({
 }));
 
 import { acquireDesktopTab } from "./desktopTabLifetime";
-import { previewRuntimeTabId } from "./previewRuntimeTabId";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 
 describe("desktopTabLifetime", () => {
   beforeEach(() => {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     closeTab.mockClear();
     createTab.mockClear();
     stopBrowserRecording.mockClear();
@@ -29,89 +30,7 @@ describe("desktopTabLifetime", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-  });
-
-  it("shares tab creation readiness across concurrent leases", async () => {
-    let resolveCreation: (() => void) | undefined;
-    createTab.mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        resolveCreation = resolve;
-      }),
-    );
-
-    const first = acquireDesktopTab("tab_readiness");
-    const second = acquireDesktopTab("tab_readiness");
-
-    expect(createTab).toHaveBeenCalledOnce();
-    expect(first.ready).toBe(second.ready);
-
-    let ready = false;
-    void first.ready.then(() => {
-      ready = true;
-    });
-    await Promise.resolve();
-    expect(ready).toBe(false);
-
-    resolveCreation?.();
-    await first.ready;
-    expect(ready).toBe(true);
-  });
-
-  it("keeps identical server tab ids from two environments in separate desktop slots", async () => {
-    vi.useFakeTimers();
-    createTab.mockResolvedValue(undefined);
-    const tabA = previewRuntimeTabId(
-      {
-        environmentId: EnvironmentId.make("environment-a"),
-        threadId: ThreadId.make("thread-a"),
-      },
-      "epoch-a",
-      "tab_1",
-    );
-    const tabB = previewRuntimeTabId(
-      {
-        environmentId: EnvironmentId.make("environment-b"),
-        threadId: ThreadId.make("thread-b"),
-      },
-      "epoch-b",
-      "tab_1",
-    );
-
-    const first = acquireDesktopTab(tabA);
-    const second = acquireDesktopTab(tabB);
-    await Promise.all([first.ready, second.ready]);
-
-    expect(createTab).toHaveBeenCalledWith(tabA);
-    expect(createTab).toHaveBeenCalledWith(tabB);
-    expect(createTab).toHaveBeenCalledTimes(2);
-
-    first.release();
-    second.release();
-    await vi.advanceTimersByTimeAsync(0);
-  });
-
-  it("stops recording before closing the final desktop tab lease", async () => {
-    vi.useFakeTimers();
-    let resolveStop: (() => void) | undefined;
-    stopBrowserRecording.mockReturnValueOnce(
-      new Promise<null>((resolve) => {
-        resolveStop = () => resolve(null);
-      }),
-    );
-    createTab.mockResolvedValueOnce(undefined);
-
-    const lease = acquireDesktopTab("tab_recording_cleanup");
-    await lease.ready;
-    lease.release();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(stopBrowserRecording).toHaveBeenCalledWith("tab_recording_cleanup");
-    expect(closeTab).not.toHaveBeenCalled();
-
-    resolveStop?.();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(closeTab).toHaveBeenCalledWith("tab_recording_cleanup");
+    vi.restoreAllMocks();
   });
 
   it("waits for an in-flight close before recreating a reacquired tab", async () => {

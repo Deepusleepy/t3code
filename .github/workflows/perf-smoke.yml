@@ -1,0 +1,13 @@
+name: perf-smoke
+on:
+  push:
+    branches: [perf-lab]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kvm:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          nproc; free -g; ls -l /dev/kvm || echo "no kvm"
