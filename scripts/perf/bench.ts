@@ -453,6 +453,7 @@ interface VisualResult {
   readonly captures: number;
   readonly intervalMs: number | null;
   readonly firstCaptureMs: number | null;
+  readonly visualFirstMs?: number | null;
 }
 function capAnalyze(startLine: LogLine | null, label: string): VisualResult {
   const local = NodePath.join(out, "cap-tmp");
@@ -519,6 +520,11 @@ function capAnalyze(startLine: LogLine | null, label: string): VisualResult {
       );
     }
   }
+  // First capture at or after START that already matches the final screen (before any later transient
+  // change such as a layout shift); visualMs is when the band stopped changing for good.
+  const firstMatch = frames.findIndex(
+    (frame, index) => frame.t >= startLine.t && diffs[index]! < 0.003,
+  );
   let stableFrom = frames.length - 1;
   while (stableFrom > 0 && diffs[stableFrom - 1]! < 0.003) stableFrom--;
   const gaps = frames.slice(1).map((frame, index) => frame.t - frames[index]!.t);
@@ -529,6 +535,7 @@ function capAnalyze(startLine: LogLine | null, label: string): VisualResult {
   );
   return {
     visualMs: frames[stableFrom]!.t - startLine.t,
+    visualFirstMs: firstMatch >= 0 ? frames[firstMatch]!.t - startLine.t : null,
     captures: frames.length,
     intervalMs: gaps[Math.floor(gaps.length / 2)] ?? null,
     firstCaptureMs: frames[0]!.t - startLine.t,
@@ -603,6 +610,7 @@ async function main() {
   add("warmup_cold_start", await coldToHome("warmup"));
   await sleep(4_000);
 
+  const threadKeys = ["short", "rows400", "rows3000", "markdown"] as const;
   // --only visual skips sections 1-7 (a quick diagnostic run of the capture-based measurement).
   if (arg("only", "") !== "visual") {
     // 1. Cold start to Home.
@@ -618,7 +626,6 @@ async function main() {
     // 2. Thread open in a running process. Each round: cold start to Home, open the thread once
     // (first open in this process: the client reads its disk cache, then the server), go back,
     // then (first round only) REPS cached reopens in the same process.
-    const threadKeys = ["short", "rows400", "rows3000", "markdown"] as const;
     const FIRST_REPS = Number(arg("first-reps", "5"));
     for (const key of threadKeys) {
       const thread = threads[key]!;

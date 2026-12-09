@@ -424,140 +424,253 @@ const rows: Row[] = [
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "cold start -> Home visually complete",
     metric: "visual_cold_home",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label: "cold start -> Home first capture already matching the final screen",
+    metric: "visual_cold_home",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "cold start: home-rows marker in the same runs",
     metric: "visual_cold_home",
     field: "markerMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "short thread: first open after launch, visually complete",
     metric: "visual_thread_first_short",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label: "short thread: first open after launch, first capture already matching the final screen",
+    metric: "visual_thread_first_short",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "short thread: reopen (cached), visually complete",
     metric: "visual_thread_cached_short",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label: "short thread: reopen (cached), first capture already matching the final screen",
+    metric: "visual_thread_cached_short",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "short thread: reopen (cached), marker in the same runs",
     metric: "visual_thread_cached_short",
     field: "markerMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "400-msg thread: first open after launch, visually complete",
     metric: "visual_thread_first_rows400",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label:
+      "400-msg thread: first open after launch, first capture already matching the final screen",
+    metric: "visual_thread_first_rows400",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "400-msg thread: reopen (cached), visually complete",
     metric: "visual_thread_cached_rows400",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label: "400-msg thread: reopen (cached), first capture already matching the final screen",
+    metric: "visual_thread_cached_rows400",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "400-msg thread: reopen (cached), marker in the same runs",
     metric: "visual_thread_cached_rows400",
     field: "markerMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "3,000-msg thread: first open after launch, visually complete",
     metric: "visual_thread_first_rows3000",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label:
+      "3,000-msg thread: first open after launch, first capture already matching the final screen",
+    metric: "visual_thread_first_rows3000",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "3,000-msg thread: reopen (cached), visually complete",
     metric: "visual_thread_cached_rows3000",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label: "3,000-msg thread: reopen (cached), first capture already matching the final screen",
+    metric: "visual_thread_cached_rows3000",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "3,000-msg thread: reopen (cached), marker in the same runs",
     metric: "visual_thread_cached_rows3000",
     field: "markerMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "20 KB markdown reply: first open after launch, visually complete",
     metric: "visual_thread_first_markdown",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label:
+      "20 KB markdown reply: first open after launch, first capture already matching the final screen",
+    metric: "visual_thread_first_markdown",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "20 KB markdown reply: reopen (cached), visually complete",
     metric: "visual_thread_cached_markdown",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label: "20 KB markdown reply: reopen (cached), first capture already matching the final screen",
+    metric: "visual_thread_cached_markdown",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "20 KB markdown reply: reopen (cached), marker in the same runs",
     metric: "visual_thread_cached_markdown",
     field: "markerMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "400-msg thread: link after process death, visually complete",
     metric: "visual_thread_killed_rows400",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label:
+      "400-msg thread: link after process death, first capture already matching the final screen",
+    metric: "visual_thread_killed_rows400",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "400-msg thread: link after process death, marker in the same runs",
     metric: "visual_thread_killed_rows400",
     field: "markerMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "20 KB markdown reply: link after process death, visually complete",
     metric: "visual_thread_killed_markdown",
     field: "visualMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
+    label:
+      "20 KB markdown reply: link after process death, first capture already matching the final screen",
+    metric: "visual_thread_killed_markdown",
+    field: "visualFirstMs",
+    unit: "ms",
+  },
+  {
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "20 KB markdown reply: link after process death, marker in the same runs",
     metric: "visual_thread_killed_markdown",
     field: "markerMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "capture interval (resolution), cold-start runs",
     metric: "visual_cold_home",
     field: "intervalMs",
     unit: "ms",
   },
   {
-    section: "Visually complete (screen captures, START -> content band stable)",
+    section:
+      "Visually complete (screen captures; START -> content band stable for good, and -> first capture matching it)",
     label: "capture interval (resolution), cached 400-msg runs",
     metric: "visual_thread_cached_rows400",
     field: "intervalMs",
