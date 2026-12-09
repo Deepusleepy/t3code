@@ -80,7 +80,9 @@ object HermesSpike {
     val isThread = text.contains("\"projection\":")
     // A shell frame may batch the identity-roots snapshot with the first one; the JS side decodes
     // every value in the frame and counts the snapshots.
-    val isShell = !isThread && text.contains("\"schemaVersion\"")
+    // On a resumed subscription (afterSequence) the server still sends a roots-only shell snapshot
+    // with no threads; only frames that carry thread shells count (and are cached).
+    val isShell = !isThread && text.contains("\"schemaVersion\"") && text.contains("\"threads\":[{")
     if (!isThread && !isShell) return
     if (isShell && source == "socket") shellCache?.let { runCatching { it.writeText(text) } }
     val fn = if (isThread) "__t3decodeThreadFrame" else "__t3decodeShellFrame"
