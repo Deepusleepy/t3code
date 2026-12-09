@@ -1,0 +1,10 @@
+{
+  "runner": "Linux 7.0.0-1020-azure x86_64, 4 vCPU, 15 GB RAM",
+  "runId": "48234929908",
+  "sha": "b6740c9cee9a6c59925299ddee3c5e5aad3c96f7",
+  "emulator": "sdk_gphone64_x86_64 API 36 x86_64, Physical size: 1440x3120 Override size: 1080x2340 , Physical density: 560 Override density: 420 ",
+  "gpu": "emulation / ",
+  "emulatorCores": "4",
+  "emulatorMemKb": "4013808",
+  "refreshRate": "fps=60.000004"
+}
