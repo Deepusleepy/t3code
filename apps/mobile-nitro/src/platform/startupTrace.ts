@@ -37,6 +37,8 @@ export function markStartupPhase(phase: string): void {
 export function markFirstThreadRowsSubmitted(): void {
   if (firstThreadRowsSubmitted) return;
   firstThreadRowsSubmitted = true;
+  // Perf lab: Home's thread rows reached the native list (HomeScreen's rows.replaceData).
+  perfMark("home-rows", "-");
   markStartupPhase("First Chats thread rows submitted");
 }
 
@@ -51,4 +53,12 @@ export function markLiveThreadShellSubmitted(): void {
 
 export function startupTraceIsActive(): boolean {
   return !liveShellSubmitted;
+}
+
+/**
+ * Perf lab (scripts/perf): one logcat line per event, "T3PERF <event> <detail>", through the same
+ * native sink as the startup phases (tag T3Startup), but never gated by the live-shell mark.
+ */
+export function perfMark(event: string, detail: string): void {
+  sink?.markStartupPhase(`T3PERF ${event} ${detail}`);
 }

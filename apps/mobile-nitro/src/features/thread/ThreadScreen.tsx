@@ -181,6 +181,7 @@ import {
   worktreeSetupHandedOff,
 } from "./WorktreeSetupCard.tsx";
 import { resolveWorktreeSetupAnchorIndex } from "./worktreeSetupState.ts";
+import { perfMark } from "../../platform/startupTrace.ts";
 
 // UIKit reuses a cell only for items of its type. One type per entry kind hands a scrolled-in
 // message a cell that already holds a message tree, so React updates it instead of rebuilding
@@ -1105,6 +1106,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     syncWorktreeSetupDetails(worktreeSetupProps);
   }, [worktreeSetupProps]);
 
+  // Perf lab: the first time this screen's native List holds timeline rows.
+  const perfRowsMarked = useRef(false);
   // The native List owns its rows outside React; the feed builder reuses its unchanged prefix.
   useEffect(() => {
     const feed = buildThreadFeed(items, {
@@ -1259,6 +1262,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       }
       rows.replaceData(listed);
     }
+    if (!perfRowsMarked.current && presented.length > 0 && rows.itemCount > 0) {
+      perfRowsMarked.current = true;
+      perfMark("thread-rows", `${threadRef.environmentId}:${threadRef.threadId}`);
+    }
     // Pre-parse and warm-layout nearby assistant messages (newest first) off the scroll critical path.
     if (embedWidth > 0) {
       let prewarmed = 0;
@@ -1304,6 +1311,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     syncingMessages,
     theme,
     threadId,
+    threadRef,
     toolCallVisibility,
     windowsHost,
     worktreeSetupProps,

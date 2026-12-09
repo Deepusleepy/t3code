@@ -127,6 +127,7 @@ import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
+import { perfProbe } from "../development/perf-probe-hooks";
 import {
   useThreadListSelection,
   type BulkThreadListHandlers,
@@ -1032,6 +1033,9 @@ export function HomeScreen(props: HomeScreenProps) {
           ref={bindContainer}
           className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
         >
+          {perfProbe?.homeShown && homeListItems.some((item) => item.type === "v2-thread") ? (
+            <PerfHomeMark mark={perfProbe.homeShown} />
+          ) : null}
           <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
@@ -1107,4 +1111,12 @@ export function HomeScreen(props: HomeScreenProps) {
       {bottomNotice}
     </View>
   );
+}
+
+/** Perf lab only: reports Home's first commit that holds a thread row (see perf-lab-entry.ts). */
+function PerfHomeMark(props: { readonly mark: () => void }) {
+  const { mark } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the visible commit to the perf lab probe
+  useLayoutEffect(() => mark(), [mark]);
+  return null;
 }

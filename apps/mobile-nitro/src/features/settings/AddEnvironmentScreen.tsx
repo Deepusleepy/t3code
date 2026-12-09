@@ -137,6 +137,15 @@ export function AddEnvironmentScreen() {
     );
   };
 
+  // Perf lab (scripts/perf): a pairing link connects at once, as apps/mobile's `autoConnect=1`
+  // link does in its perf build, so the emulator pairs without taps.
+  const perfAutoConnected = useRef(false);
+  useEffect(() => {
+    if (perfAutoConnected.current || linkedPairingUrl === "") return;
+    perfAutoConnected.current = true;
+    submit();
+  });
+
   const cameraActive = cameraGranted && !scanComplete;
   const light = theme.appearance === "light";
   const overlay = light ? "rgba(0, 0, 0, 0.7)" : "rgba(255, 255, 255, 0.8)";
