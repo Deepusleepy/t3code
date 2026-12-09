@@ -70,7 +70,7 @@ jobs:
     timeout-minutes: 330
     env:
       PEER_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.peer_run_id || '48218744412' }}
-      PERF_APPS: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_apps || 'compose-hermes compose' }}
+      PERF_APPS: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_apps || 'compose-bounded compose compose-hermes nitro mobile' }}
       NODE_OPTIONS: --max-old-space-size=8192
     steps:
       - uses: actions/checkout@v4
