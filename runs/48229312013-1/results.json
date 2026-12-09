@@ -1,0 +1,3352 @@
+{
+  "meta": {
+    "runner": "Linux 7.0.0-1018-aws x86_64, 4 vCPU, 15 GB RAM",
+    "runId": "48229312013",
+    "sha": "ae89fd5da5d4e71539745d48a420bb47c7af7360",
+    "emulator": "sdk_gphone64_x86_64 API 36 x86_64, Physical size: 1440x3120 Override size: 1080x2340 , Physical density: 560 Override density: 420 ",
+    "gpu": "emulation / ",
+    "emulatorCores": "4",
+    "emulatorMemKb": "4013808",
+    "refreshRate": "fps=60.000004"
+  },
+  "apps": {
+    "mobile": {
+      "cold_start.totalTime": {
+        "n": 12,
+        "missing": 0,
+        "median": 3247,
+        "p90": 3361,
+        "min": 3065,
+        "max": 3371,
+        "unit": "ms",
+        "values": [
+          3158,
+          3219,
+          3068,
+          3065,
+          3371,
+          3275,
+          3280,
+          3323,
+          3353,
+          3101,
+          3361,
+          3166
+        ]
+      },
+      "cold_start.homeContentMs": {
+        "n": 12,
+        "missing": 0,
+        "median": 2454.5,
+        "p90": 2606,
+        "min": 2316,
+        "max": 2622,
+        "unit": "ms",
+        "values": [
+          2392,
+          2447,
+          2359,
+          2373,
+          2622,
+          2462,
+          2493,
+          2606,
+          2601,
+          2316,
+          2572,
+          2408
+        ]
+      },
+      "cold_start.homeContentFromProcMs": {
+        "n": 12,
+        "missing": 0,
+        "median": 2433.5,
+        "p90": 2569,
+        "min": 2286,
+        "max": 2594,
+        "unit": "ms",
+        "values": [
+          2363,
+          2435,
+          2342,
+          2336,
+          2594,
+          2432,
+          2463,
+          2569,
+          2565,
+          2286,
+          2550,
+          2351
+        ]
+      },
+      "thread_open_first_short.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 1802,
+        "p90": 2088,
+        "min": 1766,
+        "max": 2088,
+        "unit": "ms",
+        "values": [
+          2088,
+          1766,
+          1802,
+          1786,
+          1934
+        ]
+      },
+      "thread_open_first_rows400.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2234,
+        "p90": 2489,
+        "min": 1760,
+        "max": 2489,
+        "unit": "ms",
+        "values": [
+          2236,
+          2489,
+          2234,
+          1760,
+          2208
+        ]
+      },
+      "thread_open_first_rows3000.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2362,
+        "p90": 2663,
+        "min": 2182,
+        "max": 2663,
+        "unit": "ms",
+        "values": [
+          2663,
+          2362,
+          2182,
+          2557,
+          2298
+        ]
+      },
+      "thread_open_first_markdown.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2495,
+        "p90": 3052,
+        "min": 1750,
+        "max": 3052,
+        "unit": "ms",
+        "values": [
+          3052,
+          2495,
+          1750,
+          2473,
+          2777
+        ]
+      },
+      "thread_open_cached_short.rowsMs": {
+        "n": 0,
+        "missing": 6,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "thread_open_cached_rows400.rowsMs": {
+        "n": 0,
+        "missing": 6,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "thread_open_cached_rows3000.rowsMs": {
+        "n": 0,
+        "missing": 6,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "thread_open_cached_markdown.rowsMs": {
+        "n": 0,
+        "missing": 6,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "thread_open_killed_short.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 3123.5,
+        "p90": 4352,
+        "min": 2561,
+        "max": 4352,
+        "unit": "ms",
+        "values": [
+          4352,
+          2781,
+          3740,
+          2995,
+          3252,
+          2561
+        ]
+      },
+      "thread_open_killed_rows400.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 3037,
+        "p90": 4788,
+        "min": 2540,
+        "max": 4788,
+        "unit": "ms",
+        "values": [
+          2901,
+          2942,
+          4788,
+          2540,
+          3132,
+          4500
+        ]
+      },
+      "thread_open_killed_rows3000.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 4679,
+        "p90": 5525,
+        "min": 3393,
+        "max": 5525,
+        "unit": "ms",
+        "values": [
+          5064,
+          4639,
+          3393,
+          4719,
+          4609,
+          5525
+        ]
+      },
+      "thread_open_killed_markdown.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 4795.5,
+        "p90": 5072,
+        "min": 4603,
+        "max": 5072,
+        "unit": "ms",
+        "values": [
+          4871,
+          5072,
+          4943,
+          4603,
+          4720,
+          4720
+        ]
+      },
+      "thread_open_killed_short.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 2629,
+        "p90": 2990,
+        "min": 2568,
+        "max": 2990,
+        "unit": "ms",
+        "values": [
+          2680,
+          2768,
+          2577,
+          2990,
+          2568,
+          2578
+        ]
+      },
+      "thread_open_killed_rows400.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 2912,
+        "p90": 3034,
+        "min": 2719,
+        "max": 3034,
+        "unit": "ms",
+        "values": [
+          2881,
+          2943,
+          3034,
+          3020,
+          2779,
+          2719
+        ]
+      },
+      "thread_open_killed_rows3000.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 2742.5,
+        "p90": 2956,
+        "min": 2540,
+        "max": 2956,
+        "unit": "ms",
+        "values": [
+          2814,
+          2540,
+          2956,
+          2811,
+          2591,
+          2674
+        ]
+      },
+      "thread_open_killed_markdown.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 3027.5,
+        "p90": 3280,
+        "min": 2569,
+        "max": 3280,
+        "unit": "ms",
+        "values": [
+          2693,
+          2983,
+          3072,
+          3280,
+          2569,
+          3263
+        ]
+      },
+      "jank_scroll_rows3000.jankyPercent": {
+        "n": 5,
+        "missing": 0,
+        "median": 0,
+        "p90": 0,
+        "min": 0,
+        "max": 0,
+        "unit": "%",
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "jank_scroll_rows3000.p50": {
+        "n": 5,
+        "missing": 0,
+        "median": 4950,
+        "p90": 4950,
+        "min": 4950,
+        "max": 4950,
+        "unit": "ms",
+        "values": [
+          4950,
+          4950,
+          4950,
+          4950,
+          4950
+        ]
+      },
+      "jank_scroll_rows3000.p90": {
+        "n": 5,
+        "missing": 0,
+        "median": 4950,
+        "p90": 4950,
+        "min": 4950,
+        "max": 4950,
+        "unit": "ms",
+        "values": [
+          4950,
+          4950,
+          4950,
+          4950,
+          4950
+        ]
+      },
+      "jank_scroll_rows3000.p99": {
+        "n": 5,
+        "missing": 0,
+        "median": 4950,
+        "p90": 4950,
+        "min": 4950,
+        "max": 4950,
+        "unit": "ms",
+        "values": [
+          4950,
+          4950,
+          4950,
+          4950,
+          4950
+        ]
+      },
+      "jank_scroll_rows3000.totalFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 0,
+        "p90": 0,
+        "min": 0,
+        "max": 0,
+        "unit": "",
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "jank_scroll_rows3000.fsFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 0,
+        "p90": 0,
+        "min": 0,
+        "max": 0,
+        "unit": "",
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "jank_scroll_rows3000.fsFps": {
+        "n": 5,
+        "missing": 0,
+        "median": 0,
+        "p90": 0,
+        "min": 0,
+        "max": 0,
+        "unit": "fps",
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "jank_scroll_rows3000.fsJankPct": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsUiOver16Pct": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "%",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP50": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP90": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP99": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP50": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP90": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP99": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsRenderP50": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsRenderP90": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsGpuP50": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_scroll_rows3000.fsGpuP90": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "jank_stream.jankyPercent": {
+        "n": 5,
+        "missing": 0,
+        "median": 97.63,
+        "p90": 99.08,
+        "min": 97.09,
+        "max": 99.08,
+        "unit": "%",
+        "values": [
+          97.76,
+          97.09,
+          97.63,
+          99.08,
+          97.29
+        ]
+      },
+      "jank_stream.p50": {
+        "n": 5,
+        "missing": 0,
+        "median": 93,
+        "p90": 113,
+        "min": 93,
+        "max": 113,
+        "unit": "ms",
+        "values": [
+          93,
+          93,
+          93,
+          113,
+          97
+        ]
+      },
+      "jank_stream.p90": {
+        "n": 5,
+        "missing": 0,
+        "median": 200,
+        "p90": 200,
+        "min": 200,
+        "max": 200,
+        "unit": "ms",
+        "values": [
+          200,
+          200,
+          200,
+          200,
+          200
+        ]
+      },
+      "jank_stream.p99": {
+        "n": 5,
+        "missing": 0,
+        "median": 350,
+        "p90": 400,
+        "min": 350,
+        "max": 400,
+        "unit": "ms",
+        "values": [
+          350,
+          400,
+          400,
+          350,
+          350
+        ]
+      },
+      "jank_stream.totalFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 218,
+        "p90": 223,
+        "min": 206,
+        "max": 223,
+        "unit": "",
+        "values": [
+          223,
+          206,
+          211,
+          218,
+          221
+        ]
+      },
+      "jank_stream.streamMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 22995,
+        "p90": 23283,
+        "min": 22643,
+        "max": 23283,
+        "unit": "ms",
+        "values": [
+          23283,
+          22643,
+          22874,
+          22995,
+          23064
+        ]
+      },
+      "jank_stream.fsFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 222,
+        "p90": 225,
+        "min": 209,
+        "max": 225,
+        "unit": "",
+        "values": [
+          225,
+          209,
+          217,
+          222,
+          223
+        ]
+      },
+      "jank_stream.fsFps": {
+        "n": 5,
+        "missing": 0,
+        "median": 8.951612903225806,
+        "p90": 9.067827348567283,
+        "min": 8.59375,
+        "max": 9.067827348567283,
+        "unit": "fps",
+        "values": [
+          9.067827348567283,
+          8.59375,
+          8.89344262295082,
+          8.951612903225806,
+          9.02834008097166
+        ]
+      },
+      "jank_stream.fsJankPct": {
+        "n": 5,
+        "missing": 0,
+        "median": 97.23502304147465,
+        "p90": 99.09909909909909,
+        "min": 96.8609865470852,
+        "max": 99.09909909909909,
+        "unit": "%",
+        "values": [
+          98.22222222222223,
+          97.12918660287082,
+          97.23502304147465,
+          99.09909909909909,
+          96.8609865470852
+        ]
+      },
+      "jank_stream.fsUiOver16Pct": {
+        "n": 5,
+        "missing": 0,
+        "median": 52,
+        "p90": 55.4054054054054,
+        "min": 45.933014354066984,
+        "max": 55.4054054054054,
+        "unit": "%",
+        "values": [
+          52,
+          45.933014354066984,
+          48.38709677419355,
+          55.4054054054054,
+          52.01793721973094
+        ]
+      },
+      "jank_stream.fsTotalP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 133.841426,
+        "p90": 150.173107,
+        "min": 119.336349,
+        "max": 150.173107,
+        "unit": "ms",
+        "values": [
+          133.963751,
+          119.336349,
+          133.841426,
+          150.173107,
+          133.66602
+        ]
+      },
+      "jank_stream.fsTotalP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 253.191458,
+        "p90": 268.285149,
+        "min": 247.630032,
+        "max": 268.285149,
+        "unit": "ms",
+        "values": [
+          261.916365,
+          247.630032,
+          253.191458,
+          268.285149,
+          251.265039
+        ]
+      },
+      "jank_stream.fsTotalP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 424.425628,
+        "p90": 4412812700311.479,
+        "min": 366.791015,
+        "max": 4412812700311.479,
+        "unit": "ms",
+        "values": [
+          401.179735,
+          433.470919,
+          424.425628,
+          4412812700311.479,
+          366.791015
+        ]
+      },
+      "jank_stream.fsUiP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 18.564366,
+        "p90": 25.871026,
+        "min": 12.979776,
+        "max": 25.871026,
+        "unit": "ms",
+        "values": [
+          18.986844,
+          12.979776,
+          13.513436,
+          25.871026,
+          18.564366
+        ]
+      },
+      "jank_stream.fsUiP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 134.925201,
+        "p90": 149.57336,
+        "min": 121.103774,
+        "max": 149.57336,
+        "unit": "ms",
+        "values": [
+          139.772656,
+          149.57336,
+          128.596081,
+          134.925201,
+          121.103774
+        ]
+      },
+      "jank_stream.fsUiP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 339.077749,
+        "p90": 372.444009,
+        "min": 304.146751,
+        "max": 372.444009,
+        "unit": "ms",
+        "values": [
+          304.146751,
+          372.444009,
+          345.300708,
+          339.077749,
+          305.466576
+        ]
+      },
+      "jank_stream.fsRenderP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 8.739855,
+        "p90": 9.615102,
+        "min": 7.554626,
+        "max": 9.615102,
+        "unit": "ms",
+        "values": [
+          8.739855,
+          7.554626,
+          8.631504,
+          9.196602,
+          9.615102
+        ]
+      },
+      "jank_stream.fsRenderP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 24.260758,
+        "p90": 26.933865,
+        "min": 24.10017,
+        "max": 26.933865,
+        "unit": "ms",
+        "values": [
+          25.132434,
+          24.10017,
+          26.933865,
+          24.260758,
+          24.185654
+        ]
+      },
+      "jank_stream.fsGpuP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 52.667871,
+        "p90": 55.671254,
+        "min": 50.967394,
+        "max": 55.671254,
+        "unit": "ms",
+        "values": [
+          55.557357,
+          50.967394,
+          52.266794,
+          55.671254,
+          52.667871
+        ]
+      },
+      "jank_stream.fsGpuP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 78.317972,
+        "p90": 83.006553,
+        "min": 76.990723,
+        "max": 83.006553,
+        "unit": "ms",
+        "values": [
+          80.66835,
+          78.317972,
+          77.332434,
+          83.006553,
+          76.990723
+        ]
+      },
+      "resume_background_10s.totalTime": {
+        "n": 5,
+        "missing": 0,
+        "median": 778,
+        "p90": 1080,
+        "min": 458,
+        "max": 1080,
+        "unit": "ms",
+        "values": [
+          1080,
+          778,
+          784,
+          684,
+          458
+        ]
+      },
+      "resume_after_kill.totalTime": {
+        "n": 5,
+        "missing": 0,
+        "median": 2919,
+        "p90": 3139,
+        "min": 2780,
+        "max": 3139,
+        "unit": "ms",
+        "values": [
+          3101,
+          2780,
+          2827,
+          2919,
+          3139
+        ]
+      },
+      "resume_after_kill.threadRowsMs": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "resume_after_kill.homeRowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2206,
+        "p90": 2474,
+        "min": 2106,
+        "max": 2474,
+        "unit": "ms",
+        "values": [
+          2474,
+          2106,
+          2153,
+          2206,
+          2425
+        ]
+      },
+      "cold_start.pssHomeKb": {
+        "n": 12,
+        "missing": 0,
+        "median": 290.298828125,
+        "p90": 298.525390625,
+        "min": 281.4775390625,
+        "max": 298.69140625,
+        "unit": "MB",
+        "values": [
+          292.3681640625,
+          292.2314453125,
+          297.2744140625,
+          289.5283203125,
+          291.0693359375,
+          298.69140625,
+          287.099609375,
+          288.7392578125,
+          285.6826171875,
+          298.525390625,
+          281.4775390625,
+          287.611328125
+        ]
+      },
+      "pss_after_scroll.kb": {
+        "n": 1,
+        "missing": 0,
+        "median": 273.42578125,
+        "p90": 273.42578125,
+        "min": 273.42578125,
+        "max": 273.42578125,
+        "unit": "MB",
+        "values": [
+          273.42578125
+        ]
+      },
+      "pss_after_stream.kb": {
+        "n": 1,
+        "missing": 0,
+        "median": 466.6640625,
+        "p90": 466.6640625,
+        "min": 466.6640625,
+        "max": 466.6640625,
+        "unit": "MB",
+        "values": [
+          466.6640625
+        ]
+      }
+    },
+    "nitro": {
+      "cold_start.totalTime": {
+        "n": 12,
+        "missing": 0,
+        "median": 1975.5,
+        "p90": 2277,
+        "min": 1834,
+        "max": 2563,
+        "unit": "ms",
+        "values": [
+          2277,
+          2034,
+          1899,
+          1932,
+          1955,
+          2563,
+          2046,
+          1834,
+          1844,
+          1996,
+          2007,
+          1875
+        ]
+      },
+      "cold_start.homeContentMs": {
+        "n": 12,
+        "missing": 0,
+        "median": 2159.5,
+        "p90": 2418,
+        "min": 1918,
+        "max": 2605,
+        "unit": "ms",
+        "values": [
+          2418,
+          2192,
+          2135,
+          2085,
+          2163,
+          2605,
+          2181,
+          1918,
+          2150,
+          2196,
+          2156,
+          2037
+        ]
+      },
+      "cold_start.homeContentFromProcMs": {
+        "n": 12,
+        "missing": 0,
+        "median": 2124.5,
+        "p90": 2403,
+        "min": 1865,
+        "max": 2553,
+        "unit": "ms",
+        "values": [
+          2403,
+          2176,
+          2118,
+          2051,
+          2131,
+          2553,
+          2169,
+          1865,
+          2094,
+          2171,
+          2100,
+          2004
+        ]
+      },
+      "thread_open_first_short.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 89,
+        "p90": 278,
+        "min": 75,
+        "max": 278,
+        "unit": "ms",
+        "values": [
+          278,
+          88,
+          141,
+          89,
+          75
+        ]
+      },
+      "thread_open_first_rows400.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 110,
+        "p90": 353,
+        "min": 103,
+        "max": 353,
+        "unit": "ms",
+        "values": [
+          353,
+          110,
+          109,
+          103,
+          126
+        ]
+      },
+      "thread_open_first_rows3000.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 107,
+        "p90": 202,
+        "min": 87,
+        "max": 202,
+        "unit": "ms",
+        "values": [
+          202,
+          87,
+          107,
+          111,
+          105
+        ]
+      },
+      "thread_open_first_markdown.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 105,
+        "p90": 195,
+        "min": 87,
+        "max": 195,
+        "unit": "ms",
+        "values": [
+          195,
+          88,
+          87,
+          105,
+          113
+        ]
+      },
+      "thread_open_cached_short.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 18.5,
+        "p90": 19,
+        "min": 17,
+        "max": 19,
+        "unit": "ms",
+        "values": [
+          19,
+          18,
+          19,
+          17,
+          19,
+          18
+        ]
+      },
+      "thread_open_cached_rows400.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 17.5,
+        "p90": 42,
+        "min": 17,
+        "max": 42,
+        "unit": "ms",
+        "values": [
+          42,
+          18,
+          17,
+          17,
+          18,
+          17
+        ]
+      },
+      "thread_open_cached_rows3000.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 17,
+        "p90": 30,
+        "min": 16,
+        "max": 30,
+        "unit": "ms",
+        "values": [
+          30,
+          16,
+          17,
+          17,
+          16,
+          19
+        ]
+      },
+      "thread_open_cached_markdown.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 17,
+        "p90": 49,
+        "min": 14,
+        "max": 49,
+        "unit": "ms",
+        "values": [
+          49,
+          17,
+          16,
+          21,
+          14,
+          17
+        ]
+      },
+      "thread_open_killed_short.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 2488.5,
+        "p90": 2696,
+        "min": 2304,
+        "max": 2696,
+        "unit": "ms",
+        "values": [
+          2556,
+          2304,
+          2485,
+          2696,
+          2442,
+          2492
+        ]
+      },
+      "thread_open_killed_rows400.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 2615,
+        "p90": 2707,
+        "min": 2425,
+        "max": 2707,
+        "unit": "ms",
+        "values": [
+          2680,
+          2599,
+          2425,
+          2631,
+          2475,
+          2707
+        ]
+      },
+      "thread_open_killed_rows3000.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 2492,
+        "p90": 2551,
+        "min": 2368,
+        "max": 2551,
+        "unit": "ms",
+        "values": [
+          2499,
+          2489,
+          2551,
+          2368,
+          2495,
+          2456
+        ]
+      },
+      "thread_open_killed_markdown.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 2371.5,
+        "p90": 2570,
+        "min": 2336,
+        "max": 2570,
+        "unit": "ms",
+        "values": [
+          2364,
+          2519,
+          2336,
+          2379,
+          2350,
+          2570
+        ]
+      },
+      "thread_open_killed_short.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 1645.5,
+        "p90": 1838,
+        "min": 1381,
+        "max": 1838,
+        "unit": "ms",
+        "values": [
+          1686,
+          1381,
+          1650,
+          1838,
+          1631,
+          1641
+        ]
+      },
+      "thread_open_killed_rows400.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 1762.5,
+        "p90": 1852,
+        "min": 1584,
+        "max": 1852,
+        "unit": "ms",
+        "values": [
+          1834,
+          1744,
+          1584,
+          1781,
+          1619,
+          1852
+        ]
+      },
+      "thread_open_killed_rows3000.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 1610.5,
+        "p90": 1667,
+        "min": 1487,
+        "max": 1667,
+        "unit": "ms",
+        "values": [
+          1563,
+          1667,
+          1662,
+          1574,
+          1647,
+          1487
+        ]
+      },
+      "thread_open_killed_markdown.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 1536,
+        "p90": 1749,
+        "min": 1474,
+        "max": 1749,
+        "unit": "ms",
+        "values": [
+          1493,
+          1730,
+          1540,
+          1474,
+          1532,
+          1749
+        ]
+      },
+      "jank_scroll_rows3000.jankyPercent": {
+        "n": 5,
+        "missing": 0,
+        "median": 98.5,
+        "p90": 99.25,
+        "min": 97.08,
+        "max": 99.25,
+        "unit": "%",
+        "values": [
+          98.5,
+          98.5,
+          98.63,
+          97.08,
+          99.25
+        ]
+      },
+      "jank_scroll_rows3000.p50": {
+        "n": 5,
+        "missing": 0,
+        "median": 109,
+        "p90": 117,
+        "min": 105,
+        "max": 117,
+        "unit": "ms",
+        "values": [
+          105,
+          105,
+          117,
+          113,
+          109
+        ]
+      },
+      "jank_scroll_rows3000.p90": {
+        "n": 5,
+        "missing": 0,
+        "median": 150,
+        "p90": 150,
+        "min": 150,
+        "max": 150,
+        "unit": "ms",
+        "values": [
+          150,
+          150,
+          150,
+          150,
+          150
+        ]
+      },
+      "jank_scroll_rows3000.p99": {
+        "n": 5,
+        "missing": 0,
+        "median": 250,
+        "p90": 400,
+        "min": 200,
+        "max": 400,
+        "unit": "ms",
+        "values": [
+          250,
+          250,
+          400,
+          200,
+          300
+        ]
+      },
+      "jank_scroll_rows3000.totalFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 133,
+        "p90": 146,
+        "min": 133,
+        "max": 146,
+        "unit": "",
+        "values": [
+          133,
+          133,
+          146,
+          137,
+          133
+        ]
+      },
+      "jank_scroll_rows3000.fsFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 133,
+        "p90": 146,
+        "min": 133,
+        "max": 146,
+        "unit": "",
+        "values": [
+          133,
+          133,
+          146,
+          137,
+          133
+        ]
+      },
+      "jank_scroll_rows3000.fsFps": {
+        "n": 5,
+        "missing": 0,
+        "median": 7.866564145028686,
+        "p90": 8.303474947392367,
+        "min": 7.841518778373916,
+        "max": 8.303474947392367,
+        "unit": "fps",
+        "values": [
+          7.865633686202614,
+          7.866564145028686,
+          8.303474947392367,
+          7.969286254435461,
+          7.841518778373916
+        ]
+      },
+      "jank_scroll_rows3000.fsJankPct": {
+        "n": 5,
+        "missing": 0,
+        "median": 99.24812030075188,
+        "p90": 100,
+        "min": 97.81021897810218,
+        "max": 100,
+        "unit": "%",
+        "values": [
+          99.24812030075188,
+          99.24812030075188,
+          100,
+          97.81021897810218,
+          100
+        ]
+      },
+      "jank_scroll_rows3000.fsUiOver16Pct": {
+        "n": 5,
+        "missing": 0,
+        "median": 60.902255639097746,
+        "p90": 62.32876712328767,
+        "min": 58.64661654135338,
+        "max": 62.32876712328767,
+        "unit": "%",
+        "values": [
+          58.64661654135338,
+          60.902255639097746,
+          62.32876712328767,
+          62.043795620437955,
+          59.3984962406015
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 171.377581,
+        "p90": 172.797258,
+        "min": 169.698304,
+        "max": 172.797258,
+        "unit": "ms",
+        "values": [
+          169.698304,
+          171.947629,
+          171.377581,
+          172.797258,
+          170.755877
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 240.714101,
+        "p90": 254.039485,
+        "min": 234.839838,
+        "max": 254.039485,
+        "unit": "ms",
+        "values": [
+          243.556688,
+          240.714101,
+          254.039485,
+          239.704739,
+          234.839838
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 504.192288,
+        "p90": 553.891265,
+        "min": 333.737648,
+        "max": 553.891265,
+        "unit": "ms",
+        "values": [
+          333.737648,
+          341.248312,
+          516.299834,
+          504.192288,
+          553.891265
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 35.432977,
+        "p90": 41.287071,
+        "min": 34.091316,
+        "max": 41.287071,
+        "unit": "ms",
+        "values": [
+          34.091316,
+          34.238524,
+          41.287071,
+          40.335475,
+          35.432977
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 79.413671,
+        "p90": 86.092615,
+        "min": 77.079659,
+        "max": 86.092615,
+        "unit": "ms",
+        "values": [
+          82.241769,
+          77.322757,
+          86.092615,
+          77.079659,
+          79.413671
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 142.882152,
+        "p90": 170.694844,
+        "min": 117.94807,
+        "max": 170.694844,
+        "unit": "ms",
+        "values": [
+          142.882152,
+          131.369176,
+          170.694844,
+          117.94807,
+          143.06557
+        ]
+      },
+      "jank_scroll_rows3000.fsRenderP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 9.824103,
+        "p90": 10.35864,
+        "min": 8.489836,
+        "max": 10.35864,
+        "unit": "ms",
+        "values": [
+          10.35864,
+          9.09894,
+          8.489836,
+          10.137873,
+          9.824103
+        ]
+      },
+      "jank_scroll_rows3000.fsRenderP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 26.869219,
+        "p90": 27.353227,
+        "min": 24.129974,
+        "max": 27.353227,
+        "unit": "ms",
+        "values": [
+          27.347358,
+          24.129974,
+          27.353227,
+          26.869219,
+          24.683734
+        ]
+      },
+      "jank_scroll_rows3000.fsGpuP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 57.258863,
+        "p90": 59.567681,
+        "min": 56.920103,
+        "max": 59.567681,
+        "unit": "ms",
+        "values": [
+          56.920103,
+          57.258863,
+          59.567681,
+          57.406874,
+          57.013496
+        ]
+      },
+      "jank_scroll_rows3000.fsGpuP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 76.339399,
+        "p90": 77.615805,
+        "min": 75.426063,
+        "max": 77.615805,
+        "unit": "ms",
+        "values": [
+          75.426063,
+          76.339399,
+          77.615805,
+          77.20515,
+          76.101619
+        ]
+      },
+      "jank_stream.jankyPercent": {
+        "n": 5,
+        "missing": 0,
+        "median": 95.89,
+        "p90": 98.03,
+        "min": 93.92,
+        "max": 98.03,
+        "unit": "%",
+        "values": [
+          95.89,
+          98.03,
+          94,
+          93.92,
+          96.71
+        ]
+      },
+      "jank_stream.p50": {
+        "n": 5,
+        "missing": 0,
+        "median": 53,
+        "p90": 53,
+        "min": 53,
+        "max": 53,
+        "unit": "ms",
+        "values": [
+          53,
+          53,
+          53,
+          53,
+          53
+        ]
+      },
+      "jank_stream.p90": {
+        "n": 5,
+        "missing": 0,
+        "median": 85,
+        "p90": 89,
+        "min": 81,
+        "max": 89,
+        "unit": "ms",
+        "values": [
+          85,
+          89,
+          81,
+          89,
+          85
+        ]
+      },
+      "jank_stream.p99": {
+        "n": 5,
+        "missing": 0,
+        "median": 200,
+        "p90": 200,
+        "min": 150,
+        "max": 200,
+        "unit": "ms",
+        "values": [
+          150,
+          200,
+          200,
+          200,
+          150
+        ]
+      },
+      "jank_stream.totalFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 150,
+        "p90": 152,
+        "min": 146,
+        "max": 152,
+        "unit": "",
+        "values": [
+          146,
+          152,
+          150,
+          148,
+          152
+        ]
+      },
+      "jank_stream.streamMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 22913,
+        "p90": 23185,
+        "min": 22866,
+        "max": 23185,
+        "unit": "ms",
+        "values": [
+          23185,
+          22866,
+          23005,
+          22913,
+          22894
+        ]
+      },
+      "jank_stream.fsFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 150,
+        "p90": 152,
+        "min": 146,
+        "max": 152,
+        "unit": "",
+        "values": [
+          146,
+          152,
+          150,
+          148,
+          152
+        ]
+      },
+      "jank_stream.fsFps": {
+        "n": 5,
+        "missing": 0,
+        "median": 6.115709218412362,
+        "p90": 6.233595800524935,
+        "min": 5.909495669068242,
+        "max": 6.233595800524935,
+        "unit": "fps",
+        "values": [
+          5.909495669068242,
+          6.233595800524935,
+          6.115709218412362,
+          6.057381410387591,
+          6.226190963830746
+        ]
+      },
+      "jank_stream.fsJankPct": {
+        "n": 5,
+        "missing": 0,
+        "median": 97.33333333333333,
+        "p90": 98.6842105263158,
+        "min": 96.71052631578948,
+        "max": 98.6842105263158,
+        "unit": "%",
+        "values": [
+          97.94520547945206,
+          98.6842105263158,
+          97.33333333333333,
+          97.29729729729729,
+          96.71052631578948
+        ]
+      },
+      "jank_stream.fsUiOver16Pct": {
+        "n": 5,
+        "missing": 0,
+        "median": 10,
+        "p90": 11.486486486486486,
+        "min": 8.219178082191782,
+        "max": 11.486486486486486,
+        "unit": "%",
+        "values": [
+          8.219178082191782,
+          9.868421052631579,
+          10,
+          11.486486486486486,
+          10.526315789473685
+        ]
+      },
+      "jank_stream.fsTotalP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 62.558036,
+        "p90": 64.348549,
+        "min": 57.143451,
+        "max": 64.348549,
+        "unit": "ms",
+        "values": [
+          63.530835,
+          62.558036,
+          57.143451,
+          58.676742,
+          64.348549
+        ]
+      },
+      "jank_stream.fsTotalP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 108.188456,
+        "p90": 123.525712,
+        "min": 100.260515,
+        "max": 123.525712,
+        "unit": "ms",
+        "values": [
+          108.188456,
+          117.788625,
+          100.260515,
+          103.820416,
+          123.525712
+        ]
+      },
+      "jank_stream.fsTotalP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 275.220213,
+        "p90": 286.089724,
+        "min": 235.731244,
+        "max": 286.089724,
+        "unit": "ms",
+        "values": [
+          251.864852,
+          235.731244,
+          275.220213,
+          286.089724,
+          283.487141
+        ]
+      },
+      "jank_stream.fsUiP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 2.394121,
+        "p90": 2.619764,
+        "min": 2.091037,
+        "max": 2.619764,
+        "unit": "ms",
+        "values": [
+          2.556871,
+          2.281292,
+          2.394121,
+          2.091037,
+          2.619764
+        ]
+      },
+      "jank_stream.fsUiP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 16.584364,
+        "p90": 24.349367,
+        "min": 13.564791,
+        "max": 24.349367,
+        "unit": "ms",
+        "values": [
+          13.564791,
+          16.584364,
+          16.567172,
+          24.349367,
+          17.872148
+        ]
+      },
+      "jank_stream.fsUiP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 129.596262,
+        "p90": 154.307497,
+        "min": 96.551083,
+        "max": 154.307497,
+        "unit": "ms",
+        "values": [
+          126.385533,
+          96.551083,
+          154.307497,
+          134.785547,
+          129.596262
+        ]
+      },
+      "jank_stream.fsRenderP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 3.326813,
+        "p90": 3.596619,
+        "min": 3.151305,
+        "max": 3.596619,
+        "unit": "ms",
+        "values": [
+          3.596619,
+          3.571483,
+          3.187798,
+          3.326813,
+          3.151305
+        ]
+      },
+      "jank_stream.fsRenderP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 13.230712,
+        "p90": 15.420273,
+        "min": 9.558393,
+        "max": 15.420273,
+        "unit": "ms",
+        "values": [
+          14.601268,
+          13.230712,
+          9.558393,
+          15.420273,
+          10.183097
+        ]
+      },
+      "jank_stream.fsGpuP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 45.325818,
+        "p90": 45.812258,
+        "min": 44.628279,
+        "max": 45.812258,
+        "unit": "ms",
+        "values": [
+          45.509587,
+          45.325818,
+          44.628279,
+          44.798686,
+          45.812258
+        ]
+      },
+      "jank_stream.fsGpuP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 61.32594,
+        "p90": 64.676877,
+        "min": 56.228721,
+        "max": 64.676877,
+        "unit": "ms",
+        "values": [
+          64.676877,
+          61.32594,
+          58.708156,
+          56.228721,
+          63.515783
+        ]
+      },
+      "resume_background_10s.totalTime": {
+        "n": 5,
+        "missing": 0,
+        "median": 530,
+        "p90": 744,
+        "min": 322,
+        "max": 744,
+        "unit": "ms",
+        "values": [
+          322,
+          532,
+          530,
+          453,
+          744
+        ]
+      },
+      "resume_after_kill.totalTime": {
+        "n": 5,
+        "missing": 0,
+        "median": 1447,
+        "p90": 1650,
+        "min": 1345,
+        "max": 1650,
+        "unit": "ms",
+        "values": [
+          1538,
+          1345,
+          1397,
+          1650,
+          1447
+        ]
+      },
+      "resume_after_kill.threadRowsMs": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "resume_after_kill.homeRowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 1570,
+        "p90": 1788,
+        "min": 1529,
+        "max": 1788,
+        "unit": "ms",
+        "values": [
+          1709,
+          1529,
+          1570,
+          1788,
+          1540
+        ]
+      },
+      "cold_start.pssHomeKb": {
+        "n": 12,
+        "missing": 0,
+        "median": 152.939453125,
+        "p90": 153.2841796875,
+        "min": 152.2880859375,
+        "max": 153.365234375,
+        "unit": "MB",
+        "values": [
+          152.98046875,
+          152.5615234375,
+          152.3583984375,
+          152.2880859375,
+          152.837890625,
+          152.9091796875,
+          153.173828125,
+          152.7724609375,
+          152.9697265625,
+          153.365234375,
+          153.0751953125,
+          153.2841796875
+        ]
+      },
+      "pss_after_scroll.kb": {
+        "n": 1,
+        "missing": 0,
+        "median": 160.0888671875,
+        "p90": 160.0888671875,
+        "min": 160.0888671875,
+        "max": 160.0888671875,
+        "unit": "MB",
+        "values": [
+          160.0888671875
+        ]
+      },
+      "pss_after_stream.kb": {
+        "n": 1,
+        "missing": 0,
+        "median": 204.759765625,
+        "p90": 204.759765625,
+        "min": 204.759765625,
+        "max": 204.759765625,
+        "unit": "MB",
+        "values": [
+          204.759765625
+        ]
+      }
+    },
+    "mobile-variant": {
+      "cold_start.totalTime": {
+        "n": 12,
+        "missing": 0,
+        "median": 3262,
+        "p90": 3486,
+        "min": 3134,
+        "max": 3511,
+        "unit": "ms",
+        "values": [
+          3325,
+          3226,
+          3134,
+          3339,
+          3511,
+          3146,
+          3181,
+          3415,
+          3215,
+          3486,
+          3275,
+          3249
+        ]
+      },
+      "cold_start.homeContentMs": {
+        "n": 12,
+        "missing": 0,
+        "median": 2631.5,
+        "p90": 2757,
+        "min": 2385,
+        "max": 2758,
+        "unit": "ms",
+        "values": [
+          2622,
+          2641,
+          2466,
+          2758,
+          2732,
+          2385,
+          2588,
+          2757,
+          2589,
+          2664,
+          2413,
+          2648
+        ]
+      },
+      "cold_start.homeContentFromProcMs": {
+        "n": 12,
+        "missing": 0,
+        "median": 2595,
+        "p90": 2704,
+        "min": 2363,
+        "max": 2721,
+        "unit": "ms",
+        "values": [
+          2584,
+          2606,
+          2441,
+          2704,
+          2683,
+          2363,
+          2455,
+          2721,
+          2572,
+          2625,
+          2399,
+          2626
+        ]
+      },
+      "thread_open_first_short.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 1743,
+        "p90": 1956,
+        "min": 1671,
+        "max": 1956,
+        "unit": "ms",
+        "values": [
+          1743,
+          1745,
+          1956,
+          1671,
+          1701
+        ]
+      },
+      "thread_open_first_rows400.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2098,
+        "p90": 2672,
+        "min": 1777,
+        "max": 2672,
+        "unit": "ms",
+        "values": [
+          2293,
+          2088,
+          2672,
+          2098,
+          1777
+        ]
+      },
+      "thread_open_first_rows3000.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 1990,
+        "p90": 2373,
+        "min": 1793,
+        "max": 2373,
+        "unit": "ms",
+        "values": [
+          2043,
+          1900,
+          2373,
+          1990,
+          1793
+        ]
+      },
+      "thread_open_first_markdown.rowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 2464,
+        "p90": 2553,
+        "min": 2158,
+        "max": 2553,
+        "unit": "ms",
+        "values": [
+          2491,
+          2158,
+          2553,
+          2464,
+          2415
+        ]
+      },
+      "thread_open_cached_short.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 922,
+        "p90": 1105,
+        "min": 602,
+        "max": 1105,
+        "unit": "ms",
+        "values": [
+          1105,
+          637,
+          958,
+          963,
+          886,
+          602
+        ]
+      },
+      "thread_open_cached_rows400.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 1004.5,
+        "p90": 1255,
+        "min": 622,
+        "max": 1255,
+        "unit": "ms",
+        "values": [
+          1014,
+          995,
+          1255,
+          622,
+          794,
+          1242
+        ]
+      },
+      "thread_open_cached_rows3000.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 731.5,
+        "p90": 818,
+        "min": 602,
+        "max": 818,
+        "unit": "ms",
+        "values": [
+          807,
+          610,
+          674,
+          818,
+          789,
+          602
+        ]
+      },
+      "thread_open_cached_markdown.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 1548.5,
+        "p90": 1910,
+        "min": 1502,
+        "max": 1910,
+        "unit": "ms",
+        "values": [
+          1556,
+          1714,
+          1527,
+          1910,
+          1502,
+          1541
+        ]
+      },
+      "thread_open_killed_short.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 3706,
+        "p90": 4027,
+        "min": 2777,
+        "max": 4027,
+        "unit": "ms",
+        "values": [
+          3677,
+          2911,
+          4027,
+          2777,
+          3911,
+          3735
+        ]
+      },
+      "thread_open_killed_rows400.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 4187.5,
+        "p90": 4763,
+        "min": 2553,
+        "max": 4763,
+        "unit": "ms",
+        "values": [
+          4172,
+          4203,
+          2553,
+          4489,
+          3152,
+          4763
+        ]
+      },
+      "thread_open_killed_rows3000.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 3899,
+        "p90": 5310,
+        "min": 3028,
+        "max": 5310,
+        "unit": "ms",
+        "values": [
+          3391,
+          5310,
+          4747,
+          3643,
+          4155,
+          3028
+        ]
+      },
+      "thread_open_killed_markdown.rowsMs": {
+        "n": 6,
+        "missing": 0,
+        "median": 5137.5,
+        "p90": 5569,
+        "min": 4999,
+        "max": 5569,
+        "unit": "ms",
+        "values": [
+          5304,
+          5222,
+          5049,
+          4999,
+          5053,
+          5569
+        ]
+      },
+      "thread_open_killed_short.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 2643.5,
+        "p90": 2951,
+        "min": 2196,
+        "max": 2951,
+        "unit": "ms",
+        "values": [
+          2196,
+          2951,
+          2656,
+          2631,
+          2699,
+          2288
+        ]
+      },
+      "thread_open_killed_rows400.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 2807,
+        "p90": 3153,
+        "min": 2309,
+        "max": 3153,
+        "unit": "ms",
+        "values": [
+          2736,
+          2309,
+          2988,
+          2748,
+          3153,
+          2866
+        ]
+      },
+      "thread_open_killed_rows3000.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 3068.5,
+        "p90": 3155,
+        "min": 2169,
+        "max": 3155,
+        "unit": "ms",
+        "values": [
+          3155,
+          3150,
+          3111,
+          2169,
+          2750,
+          3026
+        ]
+      },
+      "thread_open_killed_markdown.totalTime": {
+        "n": 6,
+        "missing": 0,
+        "median": 2896,
+        "p90": 3006,
+        "min": 2259,
+        "max": 3006,
+        "unit": "ms",
+        "values": [
+          3006,
+          2986,
+          2259,
+          2871,
+          2921,
+          2850
+        ]
+      },
+      "jank_scroll_rows3000.jankyPercent": {
+        "n": 5,
+        "missing": 0,
+        "median": 97.11,
+        "p90": 97.84,
+        "min": 95.93,
+        "max": 97.84,
+        "unit": "%",
+        "values": [
+          95.93,
+          97.52,
+          97.11,
+          96.88,
+          97.84
+        ]
+      },
+      "jank_scroll_rows3000.p50": {
+        "n": 5,
+        "missing": 0,
+        "median": 101,
+        "p90": 101,
+        "min": 93,
+        "max": 101,
+        "unit": "ms",
+        "values": [
+          93,
+          97,
+          101,
+          101,
+          101
+        ]
+      },
+      "jank_scroll_rows3000.p90": {
+        "n": 5,
+        "missing": 0,
+        "median": 150,
+        "p90": 150,
+        "min": 150,
+        "max": 150,
+        "unit": "ms",
+        "values": [
+          150,
+          150,
+          150,
+          150,
+          150
+        ]
+      },
+      "jank_scroll_rows3000.p99": {
+        "n": 5,
+        "missing": 0,
+        "median": 200,
+        "p90": 200,
+        "min": 200,
+        "max": 200,
+        "unit": "ms",
+        "values": [
+          200,
+          200,
+          200,
+          200,
+          200
+        ]
+      },
+      "jank_scroll_rows3000.totalFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 278,
+        "p90": 288,
+        "min": 270,
+        "max": 288,
+        "unit": "",
+        "values": [
+          270,
+          282,
+          277,
+          288,
+          278
+        ]
+      },
+      "jank_scroll_rows3000.fsFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 278,
+        "p90": 289,
+        "min": 270,
+        "max": 289,
+        "unit": "",
+        "values": [
+          270,
+          282,
+          278,
+          289,
+          278
+        ]
+      },
+      "jank_scroll_rows3000.fsFps": {
+        "n": 5,
+        "missing": 0,
+        "median": 13.901212658976634,
+        "p90": 13.974062531416507,
+        "min": 13.275641656013374,
+        "max": 13.974062531416507,
+        "unit": "fps",
+        "values": [
+          13.275641656013374,
+          13.901212658976634,
+          13.618105221906534,
+          13.968775677896467,
+          13.974062531416507
+        ]
+      },
+      "jank_scroll_rows3000.fsJankPct": {
+        "n": 5,
+        "missing": 0,
+        "median": 98.14814814814815,
+        "p90": 98.92086330935251,
+        "min": 96.53979238754326,
+        "max": 98.92086330935251,
+        "unit": "%",
+        "values": [
+          98.14814814814815,
+          98.22695035460993,
+          97.4820143884892,
+          96.53979238754326,
+          98.92086330935251
+        ]
+      },
+      "jank_scroll_rows3000.fsUiOver16Pct": {
+        "n": 5,
+        "missing": 0,
+        "median": 62.23021582733813,
+        "p90": 63.669064748201436,
+        "min": 58.888888888888886,
+        "max": 63.669064748201436,
+        "unit": "%",
+        "values": [
+          58.888888888888886,
+          63.47517730496454,
+          62.23021582733813,
+          61.937716262975776,
+          63.669064748201436
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 150.700815,
+        "p90": 153.186856,
+        "min": 139.80378,
+        "max": 153.186856,
+        "unit": "ms",
+        "values": [
+          139.80378,
+          150.199603,
+          153.186856,
+          152.04439,
+          150.700815
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 187.844195,
+        "p90": 187.926221,
+        "min": 184.593441,
+        "max": 187.926221,
+        "unit": "ms",
+        "values": [
+          187.844195,
+          184.593441,
+          187.91174,
+          187.327273,
+          187.926221
+        ]
+      },
+      "jank_scroll_rows3000.fsTotalP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 253.844862,
+        "p90": 266.846491,
+        "min": 238.700871,
+        "max": 266.846491,
+        "unit": "ms",
+        "values": [
+          253.844862,
+          238.700871,
+          253.616269,
+          266.821857,
+          266.846491
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 37.833255,
+        "p90": 41.432858,
+        "min": 32.773078,
+        "max": 41.432858,
+        "unit": "ms",
+        "values": [
+          32.773078,
+          37.833255,
+          41.432858,
+          37.562537,
+          38.767017
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 80.745591,
+        "p90": 85.44895,
+        "min": 78.280121,
+        "max": 85.44895,
+        "unit": "ms",
+        "values": [
+          80.498242,
+          85.44895,
+          80.745591,
+          78.280121,
+          83.029023
+        ]
+      },
+      "jank_scroll_rows3000.fsUiP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 130.718179,
+        "p90": 132.903026,
+        "min": 126.820662,
+        "max": 132.903026,
+        "unit": "ms",
+        "values": [
+          130.718179,
+          126.820662,
+          132.084523,
+          132.903026,
+          126.967044
+        ]
+      },
+      "jank_scroll_rows3000.fsRenderP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 8.754008,
+        "p90": 9.218474,
+        "min": 8.174315,
+        "max": 9.218474,
+        "unit": "ms",
+        "values": [
+          8.754008,
+          8.174315,
+          8.533435,
+          9.218474,
+          8.916348
+        ]
+      },
+      "jank_scroll_rows3000.fsRenderP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 20.202038,
+        "p90": 22.209472,
+        "min": 19.120379,
+        "max": 22.209472,
+        "unit": "ms",
+        "values": [
+          20.189016,
+          19.120379,
+          20.363273,
+          20.202038,
+          22.209472
+        ]
+      },
+      "jank_scroll_rows3000.fsGpuP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 51.512229,
+        "p90": 52.258359,
+        "min": 49.974387,
+        "max": 52.258359,
+        "unit": "ms",
+        "values": [
+          52.258359,
+          49.974387,
+          51.998114,
+          50.168926,
+          51.512229
+        ]
+      },
+      "jank_scroll_rows3000.fsGpuP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 66.799016,
+        "p90": 68.017812,
+        "min": 66.328572,
+        "max": 68.017812,
+        "unit": "ms",
+        "values": [
+          67.832358,
+          66.328572,
+          68.017812,
+          66.540953,
+          66.799016
+        ]
+      },
+      "jank_stream.jankyPercent": {
+        "n": 5,
+        "missing": 0,
+        "median": 91.98,
+        "p90": 94.7,
+        "min": 90.37,
+        "max": 94.7,
+        "unit": "%",
+        "values": [
+          94.7,
+          94.03,
+          91.98,
+          90.43,
+          90.37
+        ]
+      },
+      "jank_stream.p50": {
+        "n": 5,
+        "missing": 0,
+        "median": 77,
+        "p90": 85,
+        "min": 77,
+        "max": 85,
+        "unit": "ms",
+        "values": [
+          85,
+          81,
+          77,
+          77,
+          77
+        ]
+      },
+      "jank_stream.p90": {
+        "n": 5,
+        "missing": 0,
+        "median": 129,
+        "p90": 150,
+        "min": 125,
+        "max": 150,
+        "unit": "ms",
+        "values": [
+          150,
+          129,
+          129,
+          125,
+          125
+        ]
+      },
+      "jank_stream.p99": {
+        "n": 5,
+        "missing": 0,
+        "median": 200,
+        "p90": 250,
+        "min": 150,
+        "max": 250,
+        "unit": "ms",
+        "values": [
+          250,
+          150,
+          150,
+          200,
+          200
+        ]
+      },
+      "jank_stream.totalFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 376,
+        "p90": 396,
+        "min": 374,
+        "max": 396,
+        "unit": "",
+        "values": [
+          396,
+          385,
+          374,
+          376,
+          374
+        ]
+      },
+      "jank_stream.streamMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 22795,
+        "p90": 23269,
+        "min": 22464,
+        "max": 23269,
+        "unit": "ms",
+        "values": [
+          23269,
+          23032,
+          22707,
+          22464,
+          22795
+        ]
+      },
+      "jank_stream.fsFrames": {
+        "n": 5,
+        "missing": 0,
+        "median": 380,
+        "p90": 403,
+        "min": 375,
+        "max": 403,
+        "unit": "",
+        "values": [
+          403,
+          384,
+          378,
+          380,
+          375
+        ]
+      },
+      "jank_stream.fsFps": {
+        "n": 5,
+        "missing": 0,
+        "median": 15.573039175926677,
+        "p90": 16.149715476476718,
+        "min": 15.363185710188866,
+        "max": 16.149715476476718,
+        "unit": "fps",
+        "values": [
+          16.149715476476718,
+          15.573039175926677,
+          15.483553844263302,
+          15.757827078581796,
+          15.363185710188866
+        ]
+      },
+      "jank_stream.fsJankPct": {
+        "n": 5,
+        "missing": 0,
+        "median": 92.8,
+        "p90": 95.28535980148884,
+        "min": 90.78947368421052,
+        "max": 95.28535980148884,
+        "unit": "%",
+        "values": [
+          95.28535980148884,
+          94.27083333333333,
+          92.5925925925926,
+          90.78947368421052,
+          92.8
+        ]
+      },
+      "jank_stream.fsUiOver16Pct": {
+        "n": 5,
+        "missing": 0,
+        "median": 55.46666666666667,
+        "p90": 60.049627791563275,
+        "min": 53.439153439153436,
+        "max": 60.049627791563275,
+        "unit": "%",
+        "values": [
+          60.049627791563275,
+          54.6875,
+          53.439153439153436,
+          57.63157894736842,
+          55.46666666666667
+        ]
+      },
+      "jank_stream.fsTotalP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 119.225434,
+        "p90": 122.210485,
+        "min": 112.223838,
+        "max": 122.210485,
+        "unit": "ms",
+        "values": [
+          122.210485,
+          119.460658,
+          112.223838,
+          117.846731,
+          119.225434
+        ]
+      },
+      "jank_stream.fsTotalP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 168.856153,
+        "p90": 183.903206,
+        "min": 162.190815,
+        "max": 183.903206,
+        "unit": "ms",
+        "values": [
+          183.903206,
+          170.186588,
+          167.777482,
+          162.190815,
+          168.856153
+        ]
+      },
+      "jank_stream.fsTotalP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 253.986758,
+        "p90": 286.509864,
+        "min": 249.258142,
+        "max": 286.509864,
+        "unit": "ms",
+        "values": [
+          286.509864,
+          252.573338,
+          249.258142,
+          253.986758,
+          285.66972
+        ]
+      },
+      "jank_stream.fsUiP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 25.758323,
+        "p90": 28.652364,
+        "min": 20.945966,
+        "max": 28.652364,
+        "unit": "ms",
+        "values": [
+          28.652364,
+          22.937286,
+          20.945966,
+          25.944104,
+          25.758323
+        ]
+      },
+      "jank_stream.fsUiP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 66.061516,
+        "p90": 68.586337,
+        "min": 64.023594,
+        "max": 68.586337,
+        "unit": "ms",
+        "values": [
+          68.586337,
+          67.246516,
+          64.023594,
+          66.061516,
+          65.820802
+        ]
+      },
+      "jank_stream.fsUiP99": {
+        "n": 5,
+        "missing": 0,
+        "median": 150.00152,
+        "p90": 156.919283,
+        "min": 135.741091,
+        "max": 156.919283,
+        "unit": "ms",
+        "values": [
+          151.698855,
+          150.00152,
+          135.741091,
+          146.027799,
+          156.919283
+        ]
+      },
+      "jank_stream.fsRenderP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 7.476939,
+        "p90": 8.510118,
+        "min": 6.662488,
+        "max": 8.510118,
+        "unit": "ms",
+        "values": [
+          7.298749,
+          7.476939,
+          6.662488,
+          7.90636,
+          8.510118
+        ]
+      },
+      "jank_stream.fsRenderP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 21.217317,
+        "p90": 21.748787,
+        "min": 19.398318,
+        "max": 21.748787,
+        "unit": "ms",
+        "values": [
+          21.748787,
+          21.49668,
+          20.644443,
+          19.398318,
+          21.217317
+        ]
+      },
+      "jank_stream.fsGpuP50": {
+        "n": 5,
+        "missing": 0,
+        "median": 42.076098,
+        "p90": 44.322886,
+        "min": 40.517761,
+        "max": 44.322886,
+        "unit": "ms",
+        "values": [
+          44.322886,
+          41.219935,
+          40.517761,
+          42.076098,
+          42.505484
+        ]
+      },
+      "jank_stream.fsGpuP90": {
+        "n": 5,
+        "missing": 0,
+        "median": 61.79706,
+        "p90": 65.310726,
+        "min": 59.920848,
+        "max": 65.310726,
+        "unit": "ms",
+        "values": [
+          65.310726,
+          61.79706,
+          61.025085,
+          62.048494,
+          59.920848
+        ]
+      },
+      "resume_background_10s.totalTime": {
+        "n": 5,
+        "missing": 0,
+        "median": 693,
+        "p90": 1040,
+        "min": 509,
+        "max": 1040,
+        "unit": "ms",
+        "values": [
+          1040,
+          693,
+          509,
+          760,
+          559
+        ]
+      },
+      "resume_after_kill.totalTime": {
+        "n": 5,
+        "missing": 0,
+        "median": 2684,
+        "p90": 2921,
+        "min": 2469,
+        "max": 2921,
+        "unit": "ms",
+        "values": [
+          2684,
+          2742,
+          2921,
+          2469,
+          2653
+        ]
+      },
+      "resume_after_kill.threadRowsMs": {
+        "n": 5,
+        "missing": 0,
+        "median": 3072,
+        "p90": 4494,
+        "min": 2698,
+        "max": 4494,
+        "unit": "ms",
+        "values": [
+          2698,
+          4494,
+          2981,
+          4129,
+          3072
+        ]
+      },
+      "resume_after_kill.homeRowsMs": {
+        "n": 0,
+        "missing": 5,
+        "median": null,
+        "p90": null,
+        "min": null,
+        "max": null,
+        "unit": "ms",
+        "values": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "cold_start.pssHomeKb": {
+        "n": 12,
+        "missing": 0,
+        "median": 293.4306640625,
+        "p90": 300.78515625,
+        "min": 282.58203125,
+        "max": 302.818359375,
+        "unit": "MB",
+        "values": [
+          294.1328125,
+          300.78515625,
+          292.728515625,
+          289.6650390625,
+          298.32421875,
+          289.9306640625,
+          302.818359375,
+          295.623046875,
+          297.7646484375,
+          283.1396484375,
+          286.1123046875,
+          282.58203125
+        ]
+      },
+      "pss_after_scroll.kb": {
+        "n": 1,
+        "missing": 0,
+        "median": 286.1484375,
+        "p90": 286.1484375,
+        "min": 286.1484375,
+        "max": 286.1484375,
+        "unit": "MB",
+        "values": [
+          286.1484375
+        ]
+      },
+      "pss_after_stream.kb": {
+        "n": 1,
+        "missing": 0,
+        "median": 449.80859375,
+        "p90": 449.80859375,
+        "min": 449.80859375,
+        "max": 449.80859375,
+        "unit": "MB",
+        "values": [
+          449.80859375
+        ]
+      }
+    }
+  },
+  "framestatsPooled": {
+    "mobile.scroll": {
+      "frames": 0,
+      "latePct": null,
+      "uiOver16Pct": null,
+      "total": [
+        null,
+        null,
+        null
+      ],
+      "ui": [
+        null,
+        null,
+        null
+      ],
+      "rt": [
+        null,
+        null
+      ]
+    },
+    "mobile.stream": {
+      "frames": 1096,
+      "latePct": 97.71897810218978,
+      "uiOver16Pct": 50.82116788321168,
+      "total": [
+        134.060802,
+        254.174917,
+        433.482181
+      ],
+      "ui": [
+        17.526622,
+        134.925201,
+        351.250743
+      ],
+      "rt": [
+        8.779605,
+        25.346474
+      ]
+    },
+    "nitro.scroll": {
+      "frames": 682,
+      "latePct": 99.26686217008798,
+      "uiOver16Pct": 60.70381231671554,
+      "total": [
+        171.484021,
+        245.22552,
+        509.502898
+      ],
+      "ui": [
+        36.215973,
+        81.321602,
+        142.882152
+      ],
+      "rt": [
+        9.465322,
+        26.091778
+      ]
+    },
+    "nitro.stream": {
+      "frames": 748,
+      "latePct": 97.59358288770053,
+      "uiOver16Pct": 10.026737967914439,
+      "total": [
+        61.612058,
+        113.883318,
+        277.13535
+      ],
+      "ui": [
+        2.397249,
+        17.630219,
+        129.596262
+      ],
+      "rt": [
+        3.327731,
+        13.147421
+      ]
+    },
+    "mobile-variant.scroll": {
+      "frames": 1397,
+      "latePct": 97.85254115962778,
+      "uiOver16Pct": 62.06156048675734,
+      "total": [
+        150.739378,
+        187.327273,
+        253.844862
+      ],
+      "ui": [
+        37.702594,
+        81.593789,
+        129.543117
+      ],
+      "rt": [
+        8.745821,
+        20.489469
+      ]
+    },
+    "mobile-variant.stream": {
+      "frames": 1920,
+      "latePct": 93.17708333333333,
+      "uiOver16Pct": 56.302083333333336,
+      "total": [
+        118.513036,
+        170.286825,
+        253.986758
+      ],
+      "ui": [
+        25.393139,
+        66.119766,
+        146.027799
+      ],
+      "rt": [
+        7.562768,
+        20.781183
+      ]
+    }
+  }
+}

@@ -1,0 +1,134 @@
+[05:35:05.533] WARN (#640): This host blocks the sandbox T3's browser runs in, so browser tabs and HTML previews will not start. Run `sudo env "PATH=$PATH" t3 browser setup --base-dir /home/runner/work/_temp/perf-env-nitro` once to allow it.
+T3 Code server is ready.
+Connection string: http://10.0.132.19:3773
+Token: AFY58PFZ9PLT
+Pairing URL: http://10.0.132.19:3773/pair#token=AFY58PFZ9PLT
+App link: t3code://pair?pairingUrl=http%3A%2F%2F10.0.132.19%3A3773%2Fpair%23token%3DAFY58PFZ9PLT
+
+Warning: this address uses plain HTTP. Anyone on the same network can read the
+token and control this machine. Use it over a VPN or tailnet you trust.
+
+                                     
+  █▀▀▀▀▀█ ▀▄█▄▀█▄▀█ ▄▄▀ ▀▀▀ █▀▀▀▀▀█  
+  █ ███ █ ▄▀▄ █ ▀▄██▀▀▀█▀█▄ █ ███ █  
+  █ ▀▀▀ █ █▀▀▄ █ ▄▀▄ ▀▄▄    █ ▀▀▀ █  
+  ▀▀▀▀▀▀▀ █ █ ▀ ▀ ▀▄█▄█▄▀▄▀ ▀▀▀▀▀▀▀  
+  █ ▄ █▄▀█▀█▀▀▀ ▄█ █▀ ▄█▄█▄▀▀▀▀█▄▄▀  
+   ▀█ █▀▀▄ █ ▄██▀▀█ ▀▄▀█▄▀▄█   ▀ █   
+  ▄██▄  ▀ █▀ ▄ █▄ ▀ ▄█▄ ██▄▀▀▀▀█  ▀  
+    ▀█▀ ▀▄▄▄▄ ████▄▄▄ ▀▄█▀ ▄ ▄▀█▀▀   
+  ▄█▀▀▄█▀█ █▄█▄▀▄▄█▀█▀▄▀ ██▀▀ ▀█▄█   
+   ▄██▀█▀▄  ▀█▀█ █▄█▄▄ █▄█  ▀  ▀ █▄  
+  ▄█▀▀ █▀█▄ █ ▀██▀▄▄▀▄▀▄    ██ █ █   
+    ▀██▄▀█▀█  █▀▀ ▀▄██▄▄▄▀▄  ▀▄  █▄  
+  ▀▀▀▀ ▀▀▀▄ ▀▀ ▀▄█▄█  ▄█▄▄█▀▀▀█ █▄   
+  █▀▀▀▀▀█ ▀█▄▀▄█ █▄ ▀ ▀ ▄▄█ ▀ ██ █▄  
+  █ ███ █ ▀██▀▀ █ ▀ ▄▄▄ ▀ ▀██▀█▀▄▄   
+  █ ▀▀▀ █  ▄▄▀ █▄█▄█  ▀█▀▄▀ ▀█▀      
+  ▀▀▀▀▀▀▀ ▀▀   ▀▀  ▀ ▀ ▀ ▀▀▀▀ ▀ ▀ ▀  
+                                     
+
+[05:35:06.039] WARN (#197): Claude Agent CLI health check failed.
+  { errorTag: 'PlatformError' }
+[05:35:07.609] WARN (#1100): keep-awake run event stream failed
+  {
+    cause: 'InterruptError: All fibers interrupted without error {\n' +
+      '  [cause]: InterruptCause: The fiber was interrupted by:\n' +
+      '      at fiber (unknown)\n' +
+      '}'
+  }
+[05:35:10.465] WARN (#634): This host blocks the sandbox T3's browser runs in, so browser tabs and HTML previews will not start. Run `sudo env "PATH=$PATH" t3 browser setup --base-dir /home/runner/work/_temp/perf-env-nitro` once to allow it.
+T3 Code server is ready.
+Connection string: http://10.0.132.19:3773
+Token: ZVPU6QV24RKS
+Pairing URL: http://10.0.132.19:3773/pair#token=ZVPU6QV24RKS
+App link: t3code://pair?pairingUrl=http%3A%2F%2F10.0.132.19%3A3773%2Fpair%23token%3DZVPU6QV24RKS
+
+Warning: this address uses plain HTTP. Anyone on the same network can read the
+token and control this machine. Use it over a VPN or tailnet you trust.
+
+                                     
+  █▀▀▀▀▀█ █▀▄█▀█▄ ▄▀▄▄▀█  ▀ █▀▀▀▀▀█  
+  █ ███ █ ▀█▀█ ▀█ █ ▄ █▀▀ ▀ █ ███ █  
+  █ ▀▀▀ █ ▀ ▄▄█ ▄██▀ ▄ █▄█▄ █ ▀▀▀ █  
+  ▀▀▀▀▀▀▀ ▀▄▀▄█▄█▄█ ▀ ▀ █ ▀ ▀▀▀▀▀▀▀  
+  ▀▄▄▀██▀▀▀▄▄ ▀▄█▄██▀▄█▄▀▄▄█  █▄█▀▀  
+  ▀█▄▄▀ ▀▄▀ ▀▄ █ █▄ ▄▄   ▀▀█▀▄▀▀██▀  
+  ▄██  ▄▀  ▀█▀▀█▄▀ ▀▄█▄▀▄▄▄▀▀▄▀▄  ▀  
+  █▀▀▄▀█▀ ▄ ▄ ▄▄▀▀▄▀▀▀█ █▄██▄▀█ ▄ ▄  
+  ▄ ▄ ▄ ▀▀▄▄  ▄▄ █▀▄█▄  ▄▀█▄█▀█ ▄ ▄  
+   ▄ ▀ ▀▀▀█▀ ▀▄█ ▀ ▀▀▀█ █▀█▄▀▄▄██ ▀  
+  █▄ █▄█▀▀▀▀   ▀  ▀▄▀  ██▄▄▄▄▄██ ▀▀  
+  █ ▀▀▄▄▀█▄▀▀  ▀ ▄ ▄ ██ █▀▀ ▀██ ███  
+  ▀▀▀ ▀ ▀ ▄█   ▀▄▄█▄  ▄▄███▀▀▀█ █▄   
+  █▀▀▀▀▀█ █▄ ▄▀ █▀▄█▄▀█▄▄▀█ ▀ █ █▄   
+  █ ███ █ █▄█ █▄ ▀██▄▀ ▀██▀▀▀▀▀▄ ▀▄  
+  █ ▀▀▀ █    █▀ ▀▀ ▀██▄▀█▄▄█▄▀██▄██  
+  ▀▀▀▀▀▀▀ ▀ ▀▀ ▀ ▀▀▀ ▀▀ ▀▀▀  ▀ ▀▀    
+                                     
+
+[05:35:10.899] WARN (#197): Claude Agent CLI health check failed.
+  { errorTag: 'PlatformError' }
+[05:35:15.322] WARN (#2308): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:35:20.402] WARN (#2308): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:35:30.418] WARN (#2308): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:35:50.445] WARN (#2308): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:40:10.312] WARN (#196): Claude Agent CLI health check failed.
+  { errorTag: 'PlatformError' }
+[05:45:10.337] WARN (#196): Claude Agent CLI health check failed.
+  { errorTag: 'PlatformError' }
+[05:47:52.897] WARN (#44619): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:47:57.910] WARN (#44619): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:48:07.943] WARN (#44619): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:48:27.995] WARN (#44619): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:49:08.019] WARN (#44619): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:50:10.350] WARN (#196): Claude Agent CLI health check failed.
+  { errorTag: 'PlatformError' }
+[05:50:28.072] WARN (#44619): keep-awake sleep inhibitor stopped
+  {
+    cause: 'KeepAwakeInhibitorExited: sleep inhibitor exited with code 1: Failed to inhibit: Access denied as the requested operation requires interactive authentication. However, interactive authentication has not been enabled by the calling program.\n' +
+      '    at file:///home/runner/work/t3code/t3code/apps/server/src/background/KeepAwake.ts:238:21'
+  }
+[05:54:29.541] WARN (#1284): keep-awake run event stream failed
+  {
+    cause: 'InterruptError: All fibers interrupted without error {\n' +
+      '  [cause]: InterruptCause: The fiber was interrupted by:\n' +
+      '      at fiber (unknown)\n' +
+      '}'
+  }
