@@ -4,6 +4,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <hermes/hermes.h>
+#include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
 
 #include <chrono>
@@ -15,7 +16,7 @@ using namespace facebook;
 namespace {
 
 struct Spike {
-  std::unique_ptr<hermes::HermesRuntime> runtime;
+  std::unique_ptr<facebook::hermes::HermesRuntime> runtime;
 };
 
 class ByteBuffer : public jsi::Buffer {
@@ -66,7 +67,7 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL Java_t3_perf_compose_HermesSpike_nativeCreate(JNIEnv*, jclass) {
   auto config = ::hermes::vm::RuntimeConfig::Builder().withMicrotaskQueue(true).build();
-  auto spike = new Spike{hermes::makeHermesRuntime(config)};
+  auto spike = new Spike{facebook::hermes::makeHermesRuntime(config)};
   installHost(*spike->runtime);
   return reinterpret_cast<jlong>(spike);
 }
