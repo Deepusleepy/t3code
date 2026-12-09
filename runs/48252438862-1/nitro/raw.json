@@ -1,0 +1,503 @@
+{
+  "app": "nitro",
+  "pkg": "com.t3tools.nitrotrial",
+  "apk": "nitro.apk",
+  "apkBytes": 78607663,
+  "startedAt": "2026-12-09T07:42:31.962Z",
+  "samples": {
+    "warmup_cold_start": [
+      {
+        "label": "warmup",
+        "totalTime": 2729,
+        "waitTime": 2756,
+        "launchState": "COLD",
+        "homeContentMs": 2878,
+        "homeContentFromProcMs": 2805,
+        "homeSeen": true,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_cold_home": [
+      {
+        "rep": 1,
+        "visualMs": 5382,
+        "visualFirstMs": 3676,
+        "captures": 33,
+        "intervalMs": 155,
+        "firstCaptureMs": -487,
+        "markerMs": 2265,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 4842,
+        "visualFirstMs": 3332,
+        "captures": 32,
+        "intervalMs": 157,
+        "firstCaptureMs": -509,
+        "markerMs": 1920,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 5579,
+        "visualFirstMs": 3579,
+        "captures": 28,
+        "intervalMs": 162,
+        "firstCaptureMs": -529,
+        "markerMs": 2222,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 5798,
+        "visualFirstMs": 3926,
+        "captures": 28,
+        "intervalMs": 155,
+        "firstCaptureMs": -540,
+        "markerMs": 2342,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 5416,
+        "visualFirstMs": 3753,
+        "captures": 30,
+        "intervalMs": 160,
+        "firstCaptureMs": -539,
+        "markerMs": 2376,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_short": [
+      {
+        "rep": 0,
+        "visualMs": 2015,
+        "visualFirstMs": 2015,
+        "captures": 21,
+        "intervalMs": 153,
+        "firstCaptureMs": -255,
+        "markerMs": 598,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_short": [
+      {
+        "rep": 1,
+        "visualMs": 617,
+        "visualFirstMs": 617,
+        "captures": 23,
+        "intervalMs": 151,
+        "firstCaptureMs": -270,
+        "markerMs": 38,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 703,
+        "visualFirstMs": 703,
+        "captures": 23,
+        "intervalMs": 149,
+        "firstCaptureMs": -272,
+        "markerMs": 26,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 611,
+        "visualFirstMs": 611,
+        "captures": 23,
+        "intervalMs": 151,
+        "firstCaptureMs": -273,
+        "markerMs": 35,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 678,
+        "visualFirstMs": 678,
+        "captures": 23,
+        "intervalMs": 150,
+        "firstCaptureMs": -284,
+        "markerMs": 38,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 777,
+        "visualFirstMs": 777,
+        "captures": 28,
+        "intervalMs": 149,
+        "firstCaptureMs": -282,
+        "markerMs": 32,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_rows400": [
+      {
+        "rep": 0,
+        "visualMs": 1031,
+        "visualFirstMs": 1031,
+        "captures": 26,
+        "intervalMs": 148,
+        "firstCaptureMs": -268,
+        "markerMs": 345,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_rows400": [
+      {
+        "rep": 1,
+        "visualMs": 574,
+        "visualFirstMs": 574,
+        "captures": 29,
+        "intervalMs": 149,
+        "firstCaptureMs": -276,
+        "markerMs": 42,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 788,
+        "visualFirstMs": 788,
+        "captures": 27,
+        "intervalMs": 149,
+        "firstCaptureMs": -296,
+        "markerMs": 61,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 626,
+        "visualFirstMs": 626,
+        "captures": 28,
+        "intervalMs": 149,
+        "firstCaptureMs": -276,
+        "markerMs": 39,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 679,
+        "visualFirstMs": 679,
+        "captures": 27,
+        "intervalMs": 152,
+        "firstCaptureMs": -274,
+        "markerMs": 36,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 812,
+        "visualFirstMs": 812,
+        "captures": 27,
+        "intervalMs": 150,
+        "firstCaptureMs": -277,
+        "markerMs": 41,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_rows3000": [
+      {
+        "rep": 0,
+        "visualMs": 1168,
+        "visualFirstMs": 1168,
+        "captures": 26,
+        "intervalMs": 151,
+        "firstCaptureMs": -268,
+        "markerMs": 344,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_rows3000": [
+      {
+        "rep": 1,
+        "visualMs": 736,
+        "visualFirstMs": 736,
+        "captures": 28,
+        "intervalMs": 151,
+        "firstCaptureMs": -278,
+        "markerMs": 39,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 974,
+        "visualFirstMs": 974,
+        "captures": 27,
+        "intervalMs": 151,
+        "firstCaptureMs": -287,
+        "markerMs": 37,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 677,
+        "visualFirstMs": 677,
+        "captures": 27,
+        "intervalMs": 154,
+        "firstCaptureMs": -284,
+        "markerMs": 37,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 694,
+        "visualFirstMs": 694,
+        "captures": 28,
+        "intervalMs": 150,
+        "firstCaptureMs": -297,
+        "markerMs": 24,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 487,
+        "visualFirstMs": 487,
+        "captures": 25,
+        "intervalMs": 153,
+        "firstCaptureMs": -279,
+        "markerMs": 28,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_markdown": [
+      {
+        "rep": 0,
+        "visualMs": 2052,
+        "visualFirstMs": 2052,
+        "captures": 23,
+        "intervalMs": 155,
+        "firstCaptureMs": -278,
+        "markerMs": 327,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_markdown": [
+      {
+        "rep": 1,
+        "visualMs": 585,
+        "visualFirstMs": 585,
+        "captures": 23,
+        "intervalMs": 151,
+        "firstCaptureMs": -273,
+        "markerMs": 34,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 991,
+        "visualFirstMs": 991,
+        "captures": 29,
+        "intervalMs": 151,
+        "firstCaptureMs": -282,
+        "markerMs": 32,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 1083,
+        "visualFirstMs": 1083,
+        "captures": 27,
+        "intervalMs": 152,
+        "firstCaptureMs": -273,
+        "markerMs": 52,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 597,
+        "visualFirstMs": 597,
+        "captures": 27,
+        "intervalMs": 149,
+        "firstCaptureMs": -285,
+        "markerMs": 29,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 830,
+        "visualFirstMs": 830,
+        "captures": 28,
+        "intervalMs": 151,
+        "firstCaptureMs": -283,
+        "markerMs": 38,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_killed_rows400": [
+      {
+        "rep": 1,
+        "visualMs": 4724,
+        "visualFirstMs": 4724,
+        "captures": 40,
+        "intervalMs": 155,
+        "firstCaptureMs": -295,
+        "markerMs": 3836,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 4163,
+        "visualFirstMs": 4163,
+        "captures": 43,
+        "intervalMs": 154,
+        "firstCaptureMs": -311,
+        "markerMs": 3435,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 4390,
+        "visualFirstMs": 4390,
+        "captures": 41,
+        "intervalMs": 156,
+        "firstCaptureMs": -303,
+        "markerMs": 3579,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 4881,
+        "visualFirstMs": 4881,
+        "captures": 38,
+        "intervalMs": 158,
+        "firstCaptureMs": -312,
+        "markerMs": 3751,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 4062,
+        "visualFirstMs": 4062,
+        "captures": 41,
+        "intervalMs": 158,
+        "firstCaptureMs": -296,
+        "markerMs": 3395,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_killed_markdown": [
+      {
+        "rep": 1,
+        "visualMs": 5085,
+        "visualFirstMs": 5085,
+        "captures": 37,
+        "intervalMs": 164,
+        "firstCaptureMs": -310,
+        "markerMs": 3344,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 5449,
+        "visualFirstMs": 5449,
+        "captures": 39,
+        "intervalMs": 166,
+        "firstCaptureMs": -264,
+        "markerMs": 3846,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 5216,
+        "visualFirstMs": 5216,
+        "captures": 38,
+        "intervalMs": 169,
+        "firstCaptureMs": -294,
+        "markerMs": 3564,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 5322,
+        "visualFirstMs": 5322,
+        "captures": 37,
+        "intervalMs": 164,
+        "firstCaptureMs": -274,
+        "markerMs": 3722,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 5284,
+        "visualFirstMs": 5284,
+        "captures": 38,
+        "intervalMs": 159,
+        "firstCaptureMs": -298,
+        "markerMs": 3649,
+        "focus": "com.t3tools.nitrotrial",
+        "focusApp": true
+      }
+    ]
+  },
+  "notes": [],
+  "component": "com.t3tools.nitrotrial/.MainActivity",
+  "server": {
+    "environmentId": "044c9b08-2169-4fa6-8780-c273fb834f24",
+    "origin": "http://127.0.0.1:3773",
+    "port": 3773,
+    "projectId": "d323c48e-8a03-4187-90a4-962a2fb1948b",
+    "threads": {
+      "short": "perf-short",
+      "rows400": "perf-rows-400",
+      "rows3000": "perf-rows-3000",
+      "markdown": "perf-markdown",
+      "stream": "7df79e1d-70e0-49e0-be59-9da1b3954530"
+    },
+    "messageCounts": {
+      "short": 4,
+      "rows400": 20,
+      "rows3000": 20,
+      "markdown": 2,
+      "stream": 2
+    }
+  },
+  "capture": {
+    "width": 1080,
+    "height": 2340,
+    "rowBytes": 4320,
+    "row0": 328,
+    "rows": 1544
+  },
+  "finishedAt": "2026-12-09T07:50:47.086Z"
+}

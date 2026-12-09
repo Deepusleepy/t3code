@@ -1,0 +1,503 @@
+{
+  "app": "mobile",
+  "pkg": "com.t3tools.t3code",
+  "apk": "mobile.apk",
+  "apkBytes": 112865306,
+  "startedAt": "2026-12-09T07:33:56.706Z",
+  "samples": {
+    "warmup_cold_start": [
+      {
+        "label": "warmup",
+        "totalTime": 4470,
+        "waitTime": 4472,
+        "launchState": "COLD",
+        "homeContentMs": 3343,
+        "homeContentFromProcMs": 3310,
+        "homeSeen": true,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_cold_home": [
+      {
+        "rep": 1,
+        "visualMs": 6648,
+        "visualFirstMs": 6648,
+        "captures": 25,
+        "intervalMs": 244,
+        "firstCaptureMs": -525,
+        "markerMs": 3151,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 6448,
+        "visualFirstMs": 6448,
+        "captures": 26,
+        "intervalMs": 220,
+        "firstCaptureMs": -504,
+        "markerMs": 3219,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 6488,
+        "visualFirstMs": 6488,
+        "captures": 29,
+        "intervalMs": 217,
+        "firstCaptureMs": -512,
+        "markerMs": 2923,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 7038,
+        "visualFirstMs": 7038,
+        "captures": 25,
+        "intervalMs": 267,
+        "firstCaptureMs": -530,
+        "markerMs": 3944,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 7082,
+        "visualFirstMs": 7082,
+        "captures": 23,
+        "intervalMs": 295,
+        "firstCaptureMs": -539,
+        "markerMs": 3181,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_short": [
+      {
+        "rep": 0,
+        "visualMs": 2905,
+        "visualFirstMs": 2905,
+        "captures": 11,
+        "intervalMs": 517,
+        "firstCaptureMs": -219,
+        "markerMs": 3743,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_short": [
+      {
+        "rep": 1,
+        "visualMs": 2139,
+        "visualFirstMs": 2139,
+        "captures": 19,
+        "intervalMs": 153,
+        "firstCaptureMs": -250,
+        "markerMs": 1475,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 2523,
+        "visualFirstMs": 2523,
+        "captures": 15,
+        "intervalMs": 201,
+        "firstCaptureMs": -311,
+        "markerMs": 1682,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 2465,
+        "visualFirstMs": 2465,
+        "captures": 18,
+        "intervalMs": 153,
+        "firstCaptureMs": -261,
+        "markerMs": 1375,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 2908,
+        "visualFirstMs": 2908,
+        "captures": 14,
+        "intervalMs": 262,
+        "firstCaptureMs": -256,
+        "markerMs": 1948,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 2739,
+        "visualFirstMs": 2739,
+        "captures": 16,
+        "intervalMs": 181,
+        "firstCaptureMs": -269,
+        "markerMs": 1969,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_rows400": [
+      {
+        "rep": 0,
+        "visualMs": 4188,
+        "visualFirstMs": 4188,
+        "captures": 11,
+        "intervalMs": 411,
+        "firstCaptureMs": -261,
+        "markerMs": 3970,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_rows400": [
+      {
+        "rep": 1,
+        "visualMs": 2540,
+        "visualFirstMs": 2540,
+        "captures": 13,
+        "intervalMs": 231,
+        "firstCaptureMs": -264,
+        "markerMs": 2213,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 2312,
+        "visualFirstMs": 2312,
+        "captures": 16,
+        "intervalMs": 151,
+        "firstCaptureMs": -258,
+        "markerMs": 2095,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 2253,
+        "visualFirstMs": 2253,
+        "captures": 13,
+        "intervalMs": 300,
+        "firstCaptureMs": -257,
+        "markerMs": 2153,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 3412,
+        "visualFirstMs": 3412,
+        "captures": 10,
+        "intervalMs": 267,
+        "firstCaptureMs": -279,
+        "markerMs": 2849,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 1834,
+        "visualFirstMs": 1834,
+        "captures": 18,
+        "intervalMs": 152,
+        "firstCaptureMs": -268,
+        "markerMs": 1577,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_rows3000": [
+      {
+        "rep": 0,
+        "visualMs": 2643,
+        "visualFirstMs": 2643,
+        "captures": 10,
+        "intervalMs": 454,
+        "firstCaptureMs": -244,
+        "markerMs": 3839,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_rows3000": [
+      {
+        "rep": 1,
+        "visualMs": 1920,
+        "visualFirstMs": 1920,
+        "captures": 14,
+        "intervalMs": 155,
+        "firstCaptureMs": -255,
+        "markerMs": 1164,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 1355,
+        "visualFirstMs": 1355,
+        "captures": 18,
+        "intervalMs": 156,
+        "firstCaptureMs": -269,
+        "markerMs": 1266,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 3188,
+        "visualFirstMs": 3188,
+        "captures": 14,
+        "intervalMs": 304,
+        "firstCaptureMs": -276,
+        "markerMs": 3171,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 1512,
+        "visualFirstMs": 1512,
+        "captures": 19,
+        "intervalMs": 161,
+        "firstCaptureMs": -280,
+        "markerMs": 1301,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 1854,
+        "visualFirstMs": 1854,
+        "captures": 15,
+        "intervalMs": 171,
+        "firstCaptureMs": -264,
+        "markerMs": 1447,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_first_markdown": [
+      {
+        "rep": 0,
+        "visualMs": 2382,
+        "visualFirstMs": 2382,
+        "captures": 12,
+        "intervalMs": 468,
+        "firstCaptureMs": -267,
+        "markerMs": 4936,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_cached_markdown": [
+      {
+        "rep": 1,
+        "visualMs": 3234,
+        "visualFirstMs": 3234,
+        "captures": 16,
+        "intervalMs": 269,
+        "firstCaptureMs": -266,
+        "markerMs": 3193,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 3175,
+        "visualFirstMs": 3175,
+        "captures": 13,
+        "intervalMs": 317,
+        "firstCaptureMs": -259,
+        "markerMs": 2873,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 2539,
+        "visualFirstMs": 2539,
+        "captures": 17,
+        "intervalMs": 213,
+        "firstCaptureMs": -253,
+        "markerMs": 2566,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 3662,
+        "visualFirstMs": 3662,
+        "captures": 15,
+        "intervalMs": 242,
+        "firstCaptureMs": -261,
+        "markerMs": 3451,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 3206,
+        "visualFirstMs": 3206,
+        "captures": 14,
+        "intervalMs": 354,
+        "firstCaptureMs": -267,
+        "markerMs": 2895,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_killed_rows400": [
+      {
+        "rep": 1,
+        "visualMs": 6901,
+        "visualFirstMs": 6901,
+        "captures": 32,
+        "intervalMs": 198,
+        "firstCaptureMs": -269,
+        "markerMs": 6443,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 6816,
+        "visualFirstMs": 6816,
+        "captures": 32,
+        "intervalMs": 193,
+        "firstCaptureMs": -284,
+        "markerMs": 3867,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 7273,
+        "visualFirstMs": 7273,
+        "captures": 32,
+        "intervalMs": 194,
+        "firstCaptureMs": -259,
+        "markerMs": 6729,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 6718,
+        "visualFirstMs": 6718,
+        "captures": 34,
+        "intervalMs": 180,
+        "firstCaptureMs": -280,
+        "markerMs": 3767,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 7320,
+        "visualFirstMs": 7320,
+        "captures": 38,
+        "intervalMs": 189,
+        "firstCaptureMs": -291,
+        "markerMs": 6388,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ],
+    "visual_thread_killed_markdown": [
+      {
+        "rep": 1,
+        "visualMs": 9092,
+        "visualFirstMs": 9092,
+        "captures": 29,
+        "intervalMs": 240,
+        "firstCaptureMs": -276,
+        "markerMs": 4706,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 2,
+        "visualMs": 227,
+        "visualFirstMs": 227,
+        "captures": 28,
+        "intervalMs": 265,
+        "firstCaptureMs": -275,
+        "markerMs": 9023,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 3,
+        "visualMs": 8951,
+        "visualFirstMs": 8951,
+        "captures": 26,
+        "intervalMs": 267,
+        "firstCaptureMs": -283,
+        "markerMs": 8140,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 4,
+        "visualMs": 1222,
+        "visualFirstMs": 1222,
+        "captures": 24,
+        "intervalMs": 223,
+        "firstCaptureMs": -250,
+        "markerMs": 4598,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      },
+      {
+        "rep": 5,
+        "visualMs": 8999,
+        "visualFirstMs": 8999,
+        "captures": 26,
+        "intervalMs": 318,
+        "firstCaptureMs": -282,
+        "markerMs": 7951,
+        "focus": "com.t3tools.t3code",
+        "focusApp": true
+      }
+    ]
+  },
+  "notes": [],
+  "component": "com.t3tools.t3code/.MainActivity",
+  "server": {
+    "environmentId": "538e754f-ab0b-4d31-a074-c41b40699ac5",
+    "origin": "http://127.0.0.1:3773",
+    "port": 3773,
+    "projectId": "37bf9f98-5d3f-43e8-b17e-21ba56f6ec99",
+    "threads": {
+      "short": "perf-short",
+      "rows400": "perf-rows-400",
+      "rows3000": "perf-rows-3000",
+      "markdown": "perf-markdown",
+      "stream": "9b4e17d9-a3a1-4cc1-b66d-02233c35c913"
+    },
+    "messageCounts": {
+      "short": 4,
+      "rows400": 20,
+      "rows3000": 20,
+      "markdown": 2,
+      "stream": 2
+    }
+  },
+  "capture": {
+    "width": 1080,
+    "height": 2340,
+    "rowBytes": 4320,
+    "row0": 328,
+    "rows": 1544
+  },
+  "finishedAt": "2026-12-09T07:42:06.600Z"
+}

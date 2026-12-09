@@ -1,0 +1,629 @@
+         1796802675.241   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=22192) has no WPC
+         1796802675.249   681  1143 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://connections/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802675.309   681   724 I ActivityManager: Start proc 22196:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802675.309   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802675.935 22196 22212 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802676.156  1108  1108 I Choreographer: Skipped 40 frames!  The application may be doing too much work on its main thread.
+         1796802677.571 22196 22248 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802677.610 22196 22248 I ReactNativeJS: Running "main"
+         1796802677.856 22196 22248 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802677.856 22196 22248 E ReactNativeJS:   reasons: 
+         1796802677.856 22196 22248 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802677.856 22196 22248 E ReactNativeJS:        annotations: {},
+         1796802677.856 22196 22248 E ReactNativeJS:        _tag: 'Die',
+         1796802677.856 22196 22248 E ReactNativeJS:        defect: 
+         1796802677.856 22196 22248 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802677.856 22196 22248 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802677.921   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +2s675ms
+         1796802679.154 22196 22196 I Choreographer: Skipped 49 frames!  The application may be doing too much work on its main thread.
+         1796802679.814 22196 22248 I ReactNativeJS: T3PERF home-rows -
+         1796802703.286 22296 22296 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+         1796802703.291 22296 22296 I AndroidRuntime: Using default boot image
+         1796802703.291 22296 22296 I AndroidRuntime: Leaving lock profiling enabled
+         1796802703.388 22296 22296 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+         1796802704.657 22296 22296 D AndroidRuntime: Shutting down VM
+         1796802705.530   681  2907 I ActivityManager: Killing 22196:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 22314
+         1796802705.532   681  2907 W ActivityTaskManager: Force removing ActivityRecord{266608411 u0 com.t3tools.t3code/.MainActivity t52 f}}: app died, no saved state
+         1796802705.649   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802705.724   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802705.796   681  2907 W ActivityTaskManager: callingPackage for (uid=2000, pid=22314) has no WPC
+         1796802705.818   681  2907 I ActivityTaskManager: Add Task{f7da8b8 #52 type=standard A=10218:com.t3tools.t3code} to hidden list because adding Task{8ebf04c #53 type=standard A=10218:com.t3tools.t3code}
+         1796802705.823   681  2907 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802705.876   681   724 I ActivityManager: Start proc 22319:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802705.876   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802706.261  1108  1108 I Choreographer: Skipped 33 frames!  The application may be doing too much work on its main thread.
+         1796802706.298 22319 22338 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802708.451 22319 22360 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802708.490 22319 22360 I ReactNativeJS: Running "main"
+         1796802708.702 22319 22360 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802708.702 22319 22360 E ReactNativeJS:   reasons: 
+         1796802708.702 22319 22360 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802708.702 22319 22360 E ReactNativeJS:        annotations: {},
+         1796802708.702 22319 22360 E ReactNativeJS:        _tag: 'Die',
+         1796802708.702 22319 22360 E ReactNativeJS:        defect: 
+         1796802708.702 22319 22360 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802708.702 22319 22360 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802708.794 22319 22360 I ReactNativeJS: T3PERF home-rows -
+         1796802709.604   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +3s804ms
+         1796802709.854 22319 22319 I Choreographer: Skipped 53 frames!  The application may be doing too much work on its main thread.
+         1796802715.386   681  2907 I ActivityManager: Killing 22319:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 22409
+         1796802715.388   681  2907 W ActivityTaskManager: Force removing ActivityRecord{101660799 u0 com.t3tools.t3code/.MainActivity t53 f}}: app died, no saved state
+         1796802715.423   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802715.648   681  2907 W ActivityTaskManager: callingPackage for (uid=2000, pid=22409) has no WPC
+         1796802715.657   681  2907 I ActivityTaskManager: Add Task{8ebf04c #53 type=standard A=10218:com.t3tools.t3code} to hidden list because adding Task{66d4156 #54 type=standard A=10218:com.t3tools.t3code}
+         1796802715.658   681  2907 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802715.669   681   724 I ActivityManager: Start proc 22413:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802715.671   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802715.700   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802716.153 22413 22429 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802717.203  1108  1297 I Choreographer: Skipped 30 frames!  The application may be doing too much work on its main thread.
+         1796802717.296  1108  1247 W Looper  : Slow delivery took 46ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796802718.760 22413 22452 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802718.798 22413 22452 I ReactNativeJS: Running "main"
+         1796802719.005 22413 22452 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802719.005 22413 22452 E ReactNativeJS:   reasons: 
+         1796802719.005 22413 22452 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802719.005 22413 22452 E ReactNativeJS:        annotations: {},
+         1796802719.005 22413 22452 E ReactNativeJS:        _tag: 'Die',
+         1796802719.005 22413 22452 E ReactNativeJS:        defect: 
+         1796802719.005 22413 22452 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802719.005 22413 22452 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802719.108 22413 22452 I ReactNativeJS: T3PERF home-rows -
+         1796802720.181   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s524ms
+         1796802720.460 22413 22413 I Choreographer: Skipped 70 frames!  The application may be doing too much work on its main thread.
+         1796802724.794   681  1410 I ActivityManager: Killing 22413:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 22507
+         1796802724.796   681  1410 W ActivityTaskManager: Force removing ActivityRecord{196239217 u0 com.t3tools.t3code/.MainActivity t54 f}}: app died, no saved state
+         1796802724.870   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802725.487   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802725.908  3066  3066 I Choreographer: Skipped 33 frames!  The application may be doing too much work on its main thread.
+         1796802727.356   681  1928 W ActivityTaskManager: callingPackage for (uid=2000, pid=22536) has no WPC
+         1796802727.364   681  1928 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802727.413   681   724 I ActivityManager: Start proc 22549:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802727.413   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802728.305 22549 22565 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802728.605  1108  1108 I Choreographer: Skipped 52 frames!  The application may be doing too much work on its main thread.
+         1796802730.217 22549 22592 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802730.263 22549 22592 I ReactNativeJS: Running "main"
+         1796802730.442 22549 22592 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802730.442 22549 22592 E ReactNativeJS:   reasons: 
+         1796802730.442 22549 22592 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802730.442 22549 22592 E ReactNativeJS:        annotations: {},
+         1796802730.442 22549 22592 E ReactNativeJS:        _tag: 'Die',
+         1796802730.442 22549 22592 E ReactNativeJS:        defect: 
+         1796802730.442 22549 22592 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802730.442 22549 22592 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802730.643 22549 22592 I ReactNativeJS: T3PERF home-rows -
+         1796802731.973   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s610ms
+         1796802732.248 22549 22549 I Choreographer: Skipped 82 frames!  The application may be doing too much work on its main thread.
+         1796802738.642   681  1928 I ActivityManager: Killing 22549:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 22755
+         1796802738.644   681  1928 W ActivityTaskManager: Force removing ActivityRecord{120088080 u0 com.t3tools.t3code/.MainActivity t55 f}}: app died, no saved state
+         1796802738.668   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802738.783   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802741.260   681  1410 W ActivityTaskManager: callingPackage for (uid=2000, pid=22785) has no WPC
+         1796802741.268   681  1410 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802741.317   681   724 I ActivityManager: Start proc 22797:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802741.317   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802741.872 22797 22816 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802742.268  3066  3066 I Choreographer: Skipped 33 frames!  The application may be doing too much work on its main thread.
+         1796802742.408  1108  1108 I Choreographer: Skipped 39 frames!  The application may be doing too much work on its main thread.
+         1796802743.728 22797 22841 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802743.796 22797 22841 I ReactNativeJS: Running "main"
+         1796802743.988 22797 22841 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802743.988 22797 22841 E ReactNativeJS:   reasons: 
+         1796802743.988 22797 22841 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802743.988 22797 22841 E ReactNativeJS:        annotations: {},
+         1796802743.988 22797 22841 E ReactNativeJS:        _tag: 'Die',
+         1796802743.988 22797 22841 E ReactNativeJS:        defect: 
+         1796802743.988 22797 22841 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802743.988 22797 22841 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802744.162 22797 22841 I ReactNativeJS: T3PERF home-rows -
+         1796802745.491   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s222ms
+         1796802745.742 22797 22797 I Choreographer: Skipped 80 frames!  The application may be doing too much work on its main thread.
+         1796802752.508   681  1143 I ActivityManager: Killing 22797:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 23012
+         1796802752.512   681  1143 W ActivityTaskManager: Force removing ActivityRecord{224552296 u0 com.t3tools.t3code/.MainActivity t56 f}}: app died, no saved state
+         1796802752.626   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802752.776   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802753.396  1108  1108 I Choreographer: Skipped 39 frames!  The application may be doing too much work on its main thread.
+         1796802755.164   681  2526 W ActivityTaskManager: callingPackage for (uid=2000, pid=23042) has no WPC
+         1796802755.173   681  2526 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802755.194   681   724 I ActivityManager: Start proc 23054:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802755.194   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802755.380  1108  1247 W Looper  : Slow dispatch took 50ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796802755.969  1108  1108 I Choreographer: Skipped 35 frames!  The application may be doing too much work on its main thread.
+         1796802756.175 23054 23054 I Choreographer: Skipped 36 frames!  The application may be doing too much work on its main thread.
+         1796802756.194 23054 23078 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802757.609 23054 23102 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802757.687 23054 23102 I ReactNativeJS: Running "main"
+         1796802757.962 23054 23102 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802757.962 23054 23102 E ReactNativeJS:   reasons: 
+         1796802757.962 23054 23102 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802757.962 23054 23102 E ReactNativeJS:        annotations: {},
+         1796802757.962 23054 23102 E ReactNativeJS:        _tag: 'Die',
+         1796802757.962 23054 23102 E ReactNativeJS:        defect: 
+         1796802757.962 23054 23102 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802757.962 23054 23102 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802758.148 23054 23102 I ReactNativeJS: T3PERF home-rows -
+         1796802759.413   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s226ms
+         1796802759.768 23054 23054 I Choreographer: Skipped 82 frames!  The application may be doing too much work on its main thread.
+         1796802766.691   681  2291 I ActivityManager: Killing 23054:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 23276
+         1796802766.695   681  2291 W ActivityTaskManager: Force removing ActivityRecord{229554359 u0 com.t3tools.t3code/.MainActivity t57 f}}: app died, no saved state
+         1796802766.908   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802767.491   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802769.317   681  2291 W ActivityTaskManager: callingPackage for (uid=2000, pid=23306) has no WPC
+         1796802769.326   681  2291 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802769.381   681   724 I ActivityManager: Start proc 23320:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802769.381   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802769.820  1108  1247 W Looper  : Slow delivery took 86ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796802770.097 23320 23341 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802770.113  1108  1108 I Choreographer: Skipped 33 frames!  The application may be doing too much work on its main thread.
+         1796802771.955 23320 23366 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802772.013 23320 23366 I ReactNativeJS: Running "main"
+         1796802772.300 23320 23366 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802772.300 23320 23366 E ReactNativeJS:   reasons: 
+         1796802772.300 23320 23366 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802772.300 23320 23366 E ReactNativeJS:        annotations: {},
+         1796802772.300 23320 23366 E ReactNativeJS:        _tag: 'Die',
+         1796802772.300 23320 23366 E ReactNativeJS:        defect: 
+         1796802772.300 23320 23366 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802772.300 23320 23366 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802772.464 23320 23366 I ReactNativeJS: T3PERF home-rows -
+         1796802773.594   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s271ms
+         1796802773.628 23320 23320 I Choreographer: Skipped 57 frames!  The application may be doing too much work on its main thread.
+         1796802775.176 23320 23320 I Choreographer: Skipped 39 frames!  The application may be doing too much work on its main thread.
+         1796802780.572   681  2291 I ActivityManager: Killing 23320:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 23528
+         1796802780.573   681  2291 W ActivityTaskManager: Force removing ActivityRecord{220723530 u0 com.t3tools.t3code/.MainActivity t58 f}}: app died, no saved state
+         1796802780.639   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802781.179   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802783.230   681  1653 W ActivityTaskManager: callingPackage for (uid=2000, pid=23558) has no WPC
+         1796802783.239   681  1653 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802783.279   681   724 I ActivityManager: Start proc 23571:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802783.279   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802784.037 23571 23593 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802784.314  1108  1108 I Choreographer: Skipped 40 frames!  The application may be doing too much work on its main thread.
+         1796802785.785 23571 23619 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802785.854 23571 23619 I ReactNativeJS: Running "main"
+         1796802786.162 23571 23619 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802786.162 23571 23619 E ReactNativeJS:   reasons: 
+         1796802786.162 23571 23619 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802786.162 23571 23619 E ReactNativeJS:        annotations: {},
+         1796802786.162 23571 23619 E ReactNativeJS:        _tag: 'Die',
+         1796802786.162 23571 23619 E ReactNativeJS:        defect: 
+         1796802786.162 23571 23619 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802786.162 23571 23619 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802786.250 23571 23619 I ReactNativeJS: T3PERF home-rows -
+         1796802787.479   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s233ms
+         1796802787.870 23571 23571 I Choreographer: Skipped 87 frames!  The application may be doing too much work on its main thread.
+         1796802789.038 23571 23571 I Choreographer: Skipped 36 frames!  The application may be doing too much work on its main thread.
+         1796802794.448   681  1143 I ActivityManager: Killing 23571:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 23784
+         1796802794.456   681  1143 W ActivityTaskManager: Force removing ActivityRecord{4647925 u0 com.t3tools.t3code/.MainActivity t59 f}}: app died, no saved state
+         1796802794.515   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802794.719   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=23784) has no WPC
+         1796802794.784   681  1143 I ActivityTaskManager: Add Task{e954d8a #59 type=standard A=10218:com.t3tools.t3code} to hidden list because adding Task{95f99 #60 type=standard A=10218:com.t3tools.t3code}
+         1796802794.797   681  1143 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802794.877   681   724 I ActivityManager: Start proc 23788:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802794.877   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802795.244   681   715 W ActivityTaskManager: Activity top resumed state loss timeout for ActivityRecord{50896077 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t6}
+         1796802795.294   681   715 W ActivityTaskManager: Activity pause timeout for ActivityRecord{50896077 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t6}
+         1796802795.331  1108  1108 I Choreographer: Skipped 40 frames!  The application may be doing too much work on its main thread.
+         1796802795.427 23788 23806 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802795.435   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802796.871  1108  1247 W Looper  : Slow delivery took 54ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796802798.274 23788 23832 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802798.312 23788 23832 I ReactNativeJS: Running "main"
+         1796802798.519 23788 23832 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802798.519 23788 23832 E ReactNativeJS:   reasons: 
+         1796802798.519 23788 23832 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802798.519 23788 23832 E ReactNativeJS:        annotations: {},
+         1796802798.519 23788 23832 E ReactNativeJS:        _tag: 'Die',
+         1796802798.519 23788 23832 E ReactNativeJS:        defect: 
+         1796802798.519 23788 23832 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802798.519 23788 23832 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802798.559 23788 23832 I ReactNativeJS: T3PERF home-rows -
+         1796802799.680 23788 23788 I Choreographer: Skipped 64 frames!  The application may be doing too much work on its main thread.
+         1796802799.684   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s960ms
+         1796802803.155   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=23899) has no WPC
+         1796802803.161   681  1143 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802805.930 23788 23788 I Choreographer: Skipped 108 frames!  The application may be doing too much work on its main thread.
+         1796802806.770 23788 23832 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-short
+         1796802811.200   681  2587 W ActivityTaskManager: callingPackage for (uid=2000, pid=23989) has no WPC
+         1796802811.206   681  2587 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802813.181 23788 23832 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-short
+         1796802818.711   681  1927 W ActivityTaskManager: callingPackage for (uid=2000, pid=24097) has no WPC
+         1796802818.732   681  1927 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802820.647 23788 23832 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-short
+         1796802826.898   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=24218) has no WPC
+         1796802826.905   681  1143 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802828.418 23788 23832 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-short
+         1796802834.785   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=24339) has no WPC
+         1796802834.789   681  1143 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802836.001 23788 23832 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-short
+         1796802842.972   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=24471) has no WPC
+         1796802842.977   681  1143 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802844.901 23788 23832 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-short
+         1796802850.356   681  1143 I ActivityManager: Killing 23788:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 24553
+         1796802850.360   681  1143 W ActivityTaskManager: Force removing ActivityRecord{243060960 u0 com.t3tools.t3code/.MainActivity t60 f}}: app died, no saved state
+         1796802850.430   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802850.595   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802850.632   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=24553) has no WPC
+         1796802850.645   681  1143 I ActivityTaskManager: Add Task{95f99 #60 type=standard A=10218:com.t3tools.t3code} to hidden list because adding Task{e398305 #61 type=standard A=10218:com.t3tools.t3code}
+         1796802850.646   681  1143 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802850.679   681   724 I ActivityManager: Start proc 24557:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802850.679   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802851.085  1108  1108 I Choreographer: Skipped 30 frames!  The application may be doing too much work on its main thread.
+         1796802851.093 24557 24575 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802853.511 24557 24590 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802853.552 24557 24590 I ReactNativeJS: Running "main"
+         1796802853.774 24557 24590 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802853.774 24557 24590 E ReactNativeJS:   reasons: 
+         1796802853.774 24557 24590 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802853.774 24557 24590 E ReactNativeJS:        annotations: {},
+         1796802853.774 24557 24590 E ReactNativeJS:        _tag: 'Die',
+         1796802853.774 24557 24590 E ReactNativeJS:        defect: 
+         1796802853.774 24557 24590 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802853.774 24557 24590 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802853.815 24557 24590 I ReactNativeJS: T3PERF home-rows -
+         1796802855.047   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s411ms
+         1796802855.599 24557 24557 I Choreographer: Skipped 94 frames!  The application may be doing too much work on its main thread.
+         1796802858.445   681  1305 W ActivityTaskManager: callingPackage for (uid=2000, pid=24666) has no WPC
+         1796802858.449   681  1305 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802860.788 24557 24557 I Choreographer: Skipped 75 frames!  The application may be doing too much work on its main thread.
+         1796802861.998 24557 24590 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796802866.623   681  1143 W ActivityTaskManager: callingPackage for (uid=2000, pid=24776) has no WPC
+         1796802866.641   681  1143 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802868.018 24557 24590 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796802875.178   681  2928 W ActivityTaskManager: callingPackage for (uid=2000, pid=24923) has no WPC
+         1796802875.182   681  2928 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802876.481 24557 24590 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796802882.796   681  1305 W ActivityTaskManager: callingPackage for (uid=2000, pid=25045) has no WPC
+         1796802882.810   681  1305 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802885.879 24557 24590 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796802890.739   681   707 W ActivityTaskManager: callingPackage for (uid=2000, pid=25171) has no WPC
+         1796802890.744   681   707 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802893.114 24557 24590 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796802898.776   681  2928 W ActivityTaskManager: callingPackage for (uid=2000, pid=25307) has no WPC
+         1796802898.781   681  2928 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802901.552 24557 24590 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796802906.408   681   707 I ActivityManager: Killing 24557:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 25414
+         1796802906.411   681   707 W ActivityTaskManager: Force removing ActivityRecord{151711356 u0 com.t3tools.t3code/.MainActivity t61 f}}: app died, no saved state
+         1796802906.458   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802906.677   681   707 W ActivityTaskManager: callingPackage for (uid=2000, pid=25414) has no WPC
+         1796802906.688   681   707 I ActivityTaskManager: Add Task{e398305 #61 type=standard A=10218:com.t3tools.t3code} to hidden list because adding Task{ef6647f #62 type=standard A=10218:com.t3tools.t3code}
+         1796802906.688   681   707 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802906.708   681   724 I ActivityManager: Start proc 25418:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802906.708   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802907.116 25418 25435 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802907.148   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802907.852  3066  3066 I Choreographer: Skipped 40 frames!  The application may be doing too much work on its main thread.
+         1796802909.613 25418 25455 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802909.657 25418 25455 I ReactNativeJS: Running "main"
+         1796802909.860 25418 25455 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802909.860 25418 25455 E ReactNativeJS:   reasons: 
+         1796802909.860 25418 25455 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802909.860 25418 25455 E ReactNativeJS:        annotations: {},
+         1796802909.860 25418 25455 E ReactNativeJS:        _tag: 'Die',
+         1796802909.860 25418 25455 E ReactNativeJS:        defect: 
+         1796802909.860 25418 25455 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802909.860 25418 25455 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802909.910 25418 25455 I ReactNativeJS: T3PERF home-rows -
+         1796802910.933   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s253ms
+         1796802911.304 25418 25418 I Choreographer: Skipped 75 frames!  The application may be doing too much work on its main thread.
+         1796802914.445   681  2502 W ActivityTaskManager: callingPackage for (uid=2000, pid=25528) has no WPC
+         1796802914.453   681  2502 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802917.169 25418 25418 I Choreographer: Skipped 80 frames!  The application may be doing too much work on its main thread.
+         1796802918.266 25418 25455 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-3000
+         1796802922.726   681  1411 W ActivityTaskManager: callingPackage for (uid=2000, pid=25636) has no WPC
+         1796802922.736   681  1411 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802924.212 25418 25455 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-3000
+         1796802930.836   681   707 W ActivityTaskManager: callingPackage for (uid=2000, pid=25769) has no WPC
+         1796802930.852   681   707 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802932.194 25418 25455 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-3000
+         1796802939.017   681  1411 W ActivityTaskManager: callingPackage for (uid=2000, pid=25906) has no WPC
+         1796802939.023   681  1411 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802942.074 25418 25455 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-3000
+         1796802946.772   681  1411 W ActivityTaskManager: callingPackage for (uid=2000, pid=26032) has no WPC
+         1796802946.779   681  1411 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802947.852 25418 25455 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-3000
+         1796802954.890   681  2502 W ActivityTaskManager: callingPackage for (uid=2000, pid=26168) has no WPC
+         1796802954.899   681  2502 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802957.317 25418 25455 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-3000
+         1796802962.652   681  1411 I ActivityManager: Killing 25418:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 26280
+         1796802962.656   681  1411 W ActivityTaskManager: Force removing ActivityRecord{62185886 u0 com.t3tools.t3code/.MainActivity t62 f}}: app died, no saved state
+         1796802962.781   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802962.920   681  1411 W ActivityTaskManager: callingPackage for (uid=2000, pid=26280) has no WPC
+         1796802962.925   681  1411 I ActivityTaskManager: Add Task{ef6647f #62 type=standard A=10218:com.t3tools.t3code} to hidden list because adding Task{46db19f #63 type=standard A=10218:com.t3tools.t3code}
+         1796802962.925   681  1411 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796802962.962   681   724 I ActivityManager: Start proc 26284:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796802962.962   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796802963.027   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796802963.367  1108  1108 I Choreographer: Skipped 30 frames!  The application may be doing too much work on its main thread.
+         1796802963.472 26284 26301 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796802964.417  1108  1247 W Looper  : Slow delivery took 98ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796802965.675 26284 26324 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796802965.720 26284 26324 I ReactNativeJS: Running "main"
+         1796802965.923 26284 26324 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796802965.923 26284 26324 E ReactNativeJS:   reasons: 
+         1796802965.923 26284 26324 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796802965.923 26284 26324 E ReactNativeJS:        annotations: {},
+         1796802965.923 26284 26324 E ReactNativeJS:        _tag: 'Die',
+         1796802965.923 26284 26324 E ReactNativeJS:        defect: 
+         1796802965.923 26284 26324 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796802965.923 26284 26324 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796802965.972 26284 26324 I ReactNativeJS: T3PERF home-rows -
+         1796802967.132   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s194ms
+         1796802967.190 26284 26284 I Choreographer: Skipped 63 frames!  The application may be doing too much work on its main thread.
+         1796802970.583   681   776 W ActivityTaskManager: callingPackage for (uid=2000, pid=26396) has no WPC
+         1796802970.588   681   776 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802973.137 26284 26284 I Choreographer: Skipped 81 frames!  The application may be doing too much work on its main thread.
+         1796802975.295 26284 26324 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796802979.626   681  1305 W ActivityTaskManager: callingPackage for (uid=2000, pid=26496) has no WPC
+         1796802979.632   681  1305 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802981.350 26284 26284 I Choreographer: Skipped 34 frames!  The application may be doing too much work on its main thread.
+         1796802983.165 26284 26324 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796802987.776   681  1928 W ActivityTaskManager: callingPackage for (uid=2000, pid=26612) has no WPC
+         1796802987.782   681  1928 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802991.346 26284 26324 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796802996.125   681   776 W ActivityTaskManager: callingPackage for (uid=2000, pid=26726) has no WPC
+         1796802996.130   681   776 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796802997.698 26284 26284 I Choreographer: Skipped 37 frames!  The application may be doing too much work on its main thread.
+         1796802999.482 26284 26324 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803004.044   681   776 W ActivityTaskManager: callingPackage for (uid=2000, pid=26836) has no WPC
+         1796803004.050   681   776 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796803005.759 26284 26284 I Choreographer: Skipped 44 frames!  The application may be doing too much work on its main thread.
+         1796803006.522 26284 26324 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803011.833   681  1928 W ActivityTaskManager: callingPackage for (uid=2000, pid=26945) has no WPC
+         1796803011.838   681  1928 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+         1796803013.454 26284 26284 I Choreographer: Skipped 44 frames!  The application may be doing too much work on its main thread.
+         1796803014.285 26284 26324 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803019.255   681  1928 I ActivityManager: Killing 26284:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 27019
+         1796803019.259   681  1928 W ActivityTaskManager: Force removing ActivityRecord{196259646 u0 com.t3tools.t3code/.MainActivity t63 f}}: app died, no saved state
+         1796803019.419   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803019.789   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803021.758   681  2937 W ActivityTaskManager: callingPackage for (uid=2000, pid=27049) has no WPC
+         1796803021.766   681  2937 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803021.857   681  2587 I ActivityManager: Start proc 27054:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803021.857   681  2587 I ActivityManager: ProcessObserver broadcast disabled
+         1796803022.000  1108  1247 W Looper  : Slow delivery took 30ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803022.000  1108  1247 W Looper  : Slow dispatch took 52ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803022.115  1108  1247 W Looper  : Slow dispatch took 47ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803022.158  1108  1247 W Looper  : Slow delivery took 57ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803022.481 27054 27076 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803022.630  3066  3066 I Choreographer: Skipped 41 frames!  The application may be doing too much work on its main thread.
+         1796803024.128 27054 27092 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803024.192 27054 27092 I ReactNativeJS: Running "main"
+         1796803024.382 27054 27092 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803024.382 27054 27092 E ReactNativeJS:   reasons: 
+         1796803024.382 27054 27092 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803024.382 27054 27092 E ReactNativeJS:        annotations: {},
+         1796803024.382 27054 27092 E ReactNativeJS:        _tag: 'Die',
+         1796803024.382 27054 27092 E ReactNativeJS:        defect: 
+         1796803024.382 27054 27092 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803024.382 27054 27092 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803024.574 27054 27092 I ReactNativeJS: T3PERF home-rows -
+         1796803024.739   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +2s963ms
+         1796803026.708 27054 27054 I Choreographer: Skipped 51 frames!  The application may be doing too much work on its main thread.
+         1796803027.432 27054 27092 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796803032.652   681  1411 I ActivityManager: Killing 27054:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 27297
+         1796803032.654   681  1411 W ActivityTaskManager: Force removing ActivityRecord{235850310 u0 com.t3tools.t3code/.MainActivity t64 f}}: app died, no saved state
+         1796803032.691   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803033.091   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803033.316  1108  1108 I Choreographer: Skipped 30 frames!  The application may be doing too much work on its main thread.
+         1796803035.109   681  1411 W ActivityTaskManager: callingPackage for (uid=2000, pid=27321) has no WPC
+         1796803035.128   681  1411 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803035.209   681   724 I ActivityManager: Start proc 27327:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803035.222   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803035.722  1108  1247 W Looper  : Slow delivery took 37ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803036.011 27327 27327 I Choreographer: Skipped 37 frames!  The application may be doing too much work on its main thread.
+         1796803036.065 27327 27345 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803036.356  1108  1108 I Choreographer: Skipped 34 frames!  The application may be doing too much work on its main thread.
+         1796803037.730 27327 27369 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803037.795 27327 27369 I ReactNativeJS: Running "main"
+         1796803037.978 27327 27369 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803037.978 27327 27369 E ReactNativeJS:   reasons: 
+         1796803037.978 27327 27369 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803037.978 27327 27369 E ReactNativeJS:        annotations: {},
+         1796803037.978 27327 27369 E ReactNativeJS:        _tag: 'Die',
+         1796803037.978 27327 27369 E ReactNativeJS:        defect: 
+         1796803037.978 27327 27369 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803037.978 27327 27369 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803039.394   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s278ms
+         1796803039.747 27327 27327 I Choreographer: Skipped 89 frames!  The application may be doing too much work on its main thread.
+         1796803041.209 27327 27327 I Choreographer: Skipped 64 frames!  The application may be doing too much work on its main thread.
+         1796803042.124 27327 27369 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796803045.432   681  1143 I ActivityManager: Killing 27327:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 27562
+         1796803045.433   681  1143 W ActivityTaskManager: Force removing ActivityRecord{180693316 u0 com.t3tools.t3code/.MainActivity t65 f}}: app died, no saved state
+         1796803045.509   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803046.037   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803047.799   681   775 W ActivityTaskManager: callingPackage for (uid=2000, pid=27593) has no WPC
+         1796803047.810   681   775 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803047.875   681   724 I ActivityManager: Start proc 27598:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803047.875   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803048.189  1108  1247 W Looper  : Slow dispatch took 79ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803048.638 27598 27620 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803050.253 27598 27643 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803050.308 27598 27643 I ReactNativeJS: Running "main"
+         1796803050.486 27598 27643 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803050.486 27598 27643 E ReactNativeJS:   reasons: 
+         1796803050.486 27598 27643 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803050.486 27598 27643 E ReactNativeJS:        annotations: {},
+         1796803050.486 27598 27643 E ReactNativeJS:        _tag: 'Die',
+         1796803050.486 27598 27643 E ReactNativeJS:        defect: 
+         1796803050.486 27598 27643 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803050.486 27598 27643 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803052.050   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s222ms
+         1796803052.121 27598 27598 I Choreographer: Skipped 72 frames!  The application may be doing too much work on its main thread.
+         1796803054.235 27598 27643 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796803058.662   681   707 I ActivityManager: Killing 27598:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 27853
+         1796803058.664   681   707 W ActivityTaskManager: Force removing ActivityRecord{15751916 u0 com.t3tools.t3code/.MainActivity t66 f}}: app died, no saved state
+         1796803058.735   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803058.893   681  1305 W system_server: Long monitor contention with owner android.anim (716) at void com.android.server.wm.AbsAppSnapshotController.lambda$recordSnapshotInner$0(com.android.server.wm.WindowContainer, java.util.function.Consumer, android.window.TaskSnapshot)(AbsAppSnapshotController.java:208) waiters=1 in android.app.ActivityTaskManager$RootTaskInfo com.android.server.wm.ActivityTaskManagerService.getFocusedRootTaskInfo() for 125ms
+         1796803059.481   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803059.648  1108  1108 I Choreographer: Skipped 42 frames!  The application may be doing too much work on its main thread.
+         1796803061.129   681  1411 W ActivityTaskManager: callingPackage for (uid=2000, pid=27884) has no WPC
+         1796803061.141   681  1411 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803061.231   681   724 I ActivityManager: Start proc 27887:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803061.231   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803061.543  1108  1247 W Looper  : Slow dispatch took 40ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803061.757  1108  1247 W Looper  : Slow delivery took 34ms wmshell.anim app=com.android.systemui main=false group=TOP_APP h=android.view.Choreographer$FrameHandler c=android.view.Choreographer$FrameDisplayEventReceiver@5f7c0ea m=0
+         1796803061.986 27887 27887 I Choreographer: Skipped 33 frames!  The application may be doing too much work on its main thread.
+         1796803061.995 27887 27909 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803063.965 27887 27934 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803064.052 27887 27934 I ReactNativeJS: Running "main"
+         1796803064.232 27887 27934 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803064.232 27887 27934 E ReactNativeJS:   reasons: 
+         1796803064.232 27887 27934 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803064.232 27887 27934 E ReactNativeJS:        annotations: {},
+         1796803064.232 27887 27934 E ReactNativeJS:        _tag: 'Die',
+         1796803064.232 27887 27934 E ReactNativeJS:        defect: 
+         1796803064.232 27887 27934 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803064.232 27887 27934 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803064.448 27887 27934 I ReactNativeJS: T3PERF home-rows -
+         1796803064.557   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +3s422ms
+         1796803066.520 27887 27887 I Choreographer: Skipped 52 frames!  The application may be doing too much work on its main thread.
+         1796803067.121 27887 27934 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796803071.789   681  1305 I ActivityManager: Killing 27887:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 28121
+         1796803071.791   681  1305 W ActivityTaskManager: Force removing ActivityRecord{145342139 u0 com.t3tools.t3code/.MainActivity t67 f}}: app died, no saved state
+         1796803071.877   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803072.415   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803074.319   681  2624 W ActivityTaskManager: callingPackage for (uid=2000, pid=28152) has no WPC
+         1796803074.337   681  2624 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803074.412   681   724 I ActivityManager: Start proc 28155:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803074.412   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803074.952 28155 28175 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803076.762 28155 28198 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803076.807 28155 28198 I ReactNativeJS: Running "main"
+         1796803077.155 28155 28198 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803077.155 28155 28198 E ReactNativeJS:   reasons: 
+         1796803077.155 28155 28198 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803077.155 28155 28198 E ReactNativeJS:        annotations: {},
+         1796803077.155 28155 28198 E ReactNativeJS:        _tag: 'Die',
+         1796803077.155 28155 28198 E ReactNativeJS:        defect: 
+         1796803077.155 28155 28198 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803077.155 28155 28198 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803078.786   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s462ms
+         1796803078.810 28155 28155 I Choreographer: Skipped 61 frames!  The application may be doing too much work on its main thread.
+         1796803080.854 28155 28198 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-rows-400
+         1796803084.632   681  1293 I ActivityManager: Killing 28155:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 28391
+         1796803084.633   681  1293 W ActivityTaskManager: Force removing ActivityRecord{51197134 u0 com.t3tools.t3code/.MainActivity t68 f}}: app died, no saved state
+         1796803084.690   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803084.839   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803085.713  1108  1108 I Choreographer: Skipped 49 frames!  The application may be doing too much work on its main thread.
+         1796803087.134   681  2587 W ActivityTaskManager: callingPackage for (uid=2000, pid=28421) has no WPC
+         1796803087.144   681  2587 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803087.161   681   724 I ActivityManager: Start proc 28425:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803087.161   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803087.705 28425 28447 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803089.502 28425 28467 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803089.544 28425 28467 I ReactNativeJS: Running "main"
+         1796803089.730 28425 28467 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803089.730 28425 28467 E ReactNativeJS:   reasons: 
+         1796803089.730 28425 28467 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803089.730 28425 28467 E ReactNativeJS:        annotations: {},
+         1796803089.730 28425 28467 E ReactNativeJS:        _tag: 'Die',
+         1796803089.730 28425 28467 E ReactNativeJS:        defect: 
+         1796803089.730 28425 28467 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803089.730 28425 28467 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803091.146   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s3ms
+         1796803091.572 28425 28425 I Choreographer: Skipped 94 frames!  The application may be doing too much work on its main thread.
+         1796803093.222   681   715 W ActivityTaskManager: Activity transferring splash screen timeout for ActivityRecord{214879459 u0 com.t3tools.t3code/.MainActivity t69} state 2
+         1796803094.343 28425 28425 I Choreographer: Skipped 154 frames!  The application may be doing too much work on its main thread.
+         1796803095.107 28425 28467 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803095.929 28425 28425 I Choreographer: Skipped 44 frames!  The application may be doing too much work on its main thread.
+         1796803097.881   681  2587 I ActivityManager: Killing 28425:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 28639
+         1796803097.883   681  2587 W ActivityTaskManager: Force removing ActivityRecord{214879459 u0 com.t3tools.t3code/.MainActivity t69 f}}: app died, no saved state
+         1796803098.093   681  1170 W system_server: Long monitor contention with owner android.anim (716) at void com.android.server.wm.AbsAppSnapshotController.lambda$recordSnapshotInner$0(com.android.server.wm.WindowContainer, java.util.function.Consumer, android.window.TaskSnapshot)(AbsAppSnapshotController.java:208) waiters=1 in android.app.ActivityTaskManager$RootTaskInfo com.android.server.wm.ActivityTaskManagerService.getFocusedRootTaskInfo() for 147ms
+         1796803098.098   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803098.757   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803098.901  1108  1108 I Choreographer: Skipped 43 frames!  The application may be doing too much work on its main thread.
+         1796803100.415   681  2922 W ActivityTaskManager: callingPackage for (uid=2000, pid=28670) has no WPC
+         1796803100.428   681  2922 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803100.477   681   724 I ActivityManager: Start proc 28673:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803100.477   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803101.085 28673 28695 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803102.805 28673 28720 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803102.847 28673 28720 I ReactNativeJS: Running "main"
+         1796803103.198 28673 28720 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803103.198 28673 28720 E ReactNativeJS:   reasons: 
+         1796803103.198 28673 28720 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803103.198 28673 28720 E ReactNativeJS:        annotations: {},
+         1796803103.198 28673 28720 E ReactNativeJS:        _tag: 'Die',
+         1796803103.198 28673 28720 E ReactNativeJS:        defect: 
+         1796803103.198 28673 28720 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803103.198 28673 28720 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803105.630   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +5s207ms
+         1796803105.747 28673 28673 I Choreographer: Skipped 67 frames!  The application may be doing too much work on its main thread.
+         1796803107.188 28673 28720 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803108.786 28673 28673 I Choreographer: Skipped 87 frames!  The application may be doing too much work on its main thread.
+         1796803111.857   681  2922 I ActivityManager: Killing 28673:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 28936
+         1796803111.863   681  2922 W ActivityTaskManager: Force removing ActivityRecord{247210726 u0 com.t3tools.t3code/.MainActivity t70 f}}: app died, no saved state
+         1796803111.925   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803112.155   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803112.617  1108  1108 I Choreographer: Skipped 34 frames!  The application may be doing too much work on its main thread.
+         1796803114.267   681   776 W ActivityTaskManager: callingPackage for (uid=2000, pid=28967) has no WPC
+         1796803114.278   681   776 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803114.351   681   724 I ActivityManager: Start proc 28970:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803114.351   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803114.876 28970 28992 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803116.742 28970 29016 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803116.805 28970 29016 I ReactNativeJS: Running "main"
+         1796803116.970 28970 29016 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803116.970 28970 29016 E ReactNativeJS:   reasons: 
+         1796803116.970 28970 29016 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803116.970 28970 29016 E ReactNativeJS:        annotations: {},
+         1796803116.970 28970 29016 E ReactNativeJS:        _tag: 'Die',
+         1796803116.970 28970 29016 E ReactNativeJS:        defect: 
+         1796803116.970 28970 29016 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803116.970 28970 29016 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803118.471   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s194ms
+         1796803118.529 28970 28970 I Choreographer: Skipped 74 frames!  The application may be doing too much work on its main thread.
+         1796803119.643 28970 28970 I Choreographer: Skipped 47 frames!  The application may be doing too much work on its main thread.
+         1796803120.806 28970 29016 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803122.623 28970 28970 I Choreographer: Skipped 94 frames!  The application may be doing too much work on its main thread.
+         1796803124.644   681   776 I ActivityManager: Killing 28970:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 29183
+         1796803124.646   681   776 W ActivityTaskManager: Force removing ActivityRecord{181661303 u0 com.t3tools.t3code/.MainActivity t71 f}}: app died, no saved state
+         1796803124.694   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803124.999   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803125.479  1108  1108 I Choreographer: Skipped 37 frames!  The application may be doing too much work on its main thread.
+         1796803127.112   681  2907 W ActivityTaskManager: callingPackage for (uid=2000, pid=29210) has no WPC
+         1796803127.122   681  2907 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803127.144   681   724 I ActivityManager: Start proc 29216:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803127.144   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803127.775 29216 29233 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803129.559 29216 29262 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803129.617 29216 29262 I ReactNativeJS: Running "main"
+         1796803129.790 29216 29262 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803129.790 29216 29262 E ReactNativeJS:   reasons: 
+         1796803129.790 29216 29262 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803129.790 29216 29262 E ReactNativeJS:        annotations: {},
+         1796803129.790 29216 29262 E ReactNativeJS:        _tag: 'Die',
+         1796803129.790 29216 29262 E ReactNativeJS:        defect: 
+         1796803129.790 29216 29262 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803129.790 29216 29262 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803131.347   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +4s220ms
+         1796803131.382 29216 29216 I Choreographer: Skipped 70 frames!  The application may be doing too much work on its main thread.
+         1796803133.106 29216 29216 I Choreographer: Skipped 85 frames!  The application may be doing too much work on its main thread.
+         1796803134.189 29216 29262 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803135.398 29216 29216 I Choreographer: Skipped 65 frames!  The application may be doing too much work on its main thread.
+         1796803137.592   681  2907 I ActivityManager: Killing 29216:com.t3tools.t3code/u0a218 (adj 0): stop com.t3tools.t3code due to from pid 29439
+         1796803137.595   681  2907 W ActivityTaskManager: Force removing ActivityRecord{136269025 u0 com.t3tools.t3code/.MainActivity t72 f}}: app died, no saved state
+         1796803137.644   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803138.228   681   716 W ActivityTaskManager: Unable to send transaction to client proc com.t3tools.t3code: no app thread
+         1796803138.597  1108  1108 I Choreographer: Skipped 42 frames!  The application may be doing too much work on its main thread.
+         1796803140.146   681  1925 W ActivityTaskManager: callingPackage for (uid=2000, pid=29469) has no WPC
+         1796803140.153   681  1925 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=t3code://threads/... flg=0x10000000 xflg=0x4 pkg=com.t3tools.t3code cmp=com.t3tools.t3code/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=0
+         1796803140.198   681   724 I ActivityManager: Start proc 29473:com.t3tools.t3code/u0a218 for next-top-activity {com.t3tools.t3code/com.t3tools.t3code.MainActivity}
+         1796803140.199   681   724 I ActivityManager: ProcessObserver broadcast disabled
+         1796803140.798 29473 29495 I DisplayManager: Choreographer implicitly registered for the refresh rate.
+         1796803142.643 29473 29515 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+         1796803142.695 29473 29515 I ReactNativeJS: Running "main"
+         1796803142.849 29473 29515 E ReactNativeJS: '[atom-command] app update check defected', { '~effect/Cause': '~effect/Cause',
+         1796803142.849 29473 29515 E ReactNativeJS:   reasons: 
+         1796803142.849 29473 29515 E ReactNativeJS:    [ { '~effect/Cause/Reason': '~effect/Cause/Reason',
+         1796803142.849 29473 29515 E ReactNativeJS:        annotations: {},
+         1796803142.849 29473 29515 E ReactNativeJS:        _tag: 'Die',
+         1796803142.849 29473 29515 E ReactNativeJS:        defect: 
+         1796803142.849 29473 29515 E ReactNativeJS:         { [Error: Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.
+         1796803142.849 29473 29515 E ReactNativeJS:         → Caused by: Failed to check for update: Failed to download remote update: Remote update request not successful: HTTP 400: "channel-name": Required. The headers "expo-runtime-version", "expo-channel-name", and "expo-platform" are required. They can also be set with the query parameters "runtime-version", "channel-name", and "platform". Learn more: https://expo.fyi/eas-update-missing-headers] code: 'ERR_UPDATES_CHECK' } } ] }
+         1796803145.358   681   712 I ActivityTaskManager: Displayed com.t3tools.t3code/.MainActivity for user 0: +5s209ms
+         1796803145.606 29473 29473 I Choreographer: Skipped 75 frames!  The application may be doing too much work on its main thread.
+         1796803145.892 29473 29515 I ReactNativeJS: T3PERF thread-rows 1c4d9b73-cf3d-419b-aaa8-b0acd725dd8a:perf-markdown
+         1796803147.997 29473 29473 I Choreographer: Skipped 108 frames!  The application may be doing too much work on its main thread.
