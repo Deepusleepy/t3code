@@ -1,6 +1,6 @@
 name: perf-android
 
-# Perf lab (scripts/perf/README.md): release builds of apps/mobile and apps/mobile-nitro, then one
+# Perf lab (scripts/perf): release builds of apps/mobile and apps/mobile-nitro, then one
 # emulator job that benchmarks both against the same seeded server. Builds nothing for a store,
 # publishes nothing and needs no secrets; results go to the job log and a workflow artifact.
 on:
@@ -9,10 +9,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: perf-android-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   NODE_OPTIONS: --max-old-space-size=8192
