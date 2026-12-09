@@ -369,6 +369,156 @@ async function coldToHome(label: string, timeoutMs = 60_000) {
   return sample;
 }
 
+/**
+ * Visual completeness: a device-side screencap loop keeps the content band (14%..80% of height) of
+ * each frame, named by device realtime ns. Complete = first capture after which every capture is
+ * within 0.3% of sampled pixels of the last (right 6% ignored: scrollbars). Resolution = interval.
+ */
+const CAP_DIR = "/data/local/tmp/perfcap";
+let capGeometry: {
+  width: number;
+  height: number;
+  rowBytes: number;
+  row0: number;
+  rows: number;
+} | null = null;
+function capSetup() {
+  // The frame size screencap really writes (header: width, height, format as uint32 LE).
+  const probe = NodeChildProcess.spawnSync("adb", ["exec-out", "screencap"], {
+    maxBuffer: 128 * 1024 * 1024,
+    timeout: 30_000,
+  });
+  const header = probe.stdout as Buffer;
+  const width = header.readUInt32LE(0);
+  const height = header.readUInt32LE(4);
+  const format = header.readUInt32LE(8);
+  if (format !== 1) notes.push(`screencap pixel format ${format}, expected 1 (RGBA_8888)`);
+  const clock = shell("date +%s%N").trim();
+  if (!/^\d{18,}$/.test(clock)) notes.push(`device date +%s%N printed "${clock}"`);
+  const rowBytes = width * 4;
+  const row0 = Math.round(height * 0.14);
+  const rows = Math.round(height * 0.66);
+  capGeometry = { width, height, rowBytes, row0, rows };
+  const script = [
+    "#!/system/bin/sh",
+    `rm -rf ${CAP_DIR}; mkdir -p ${CAP_DIR}`,
+    "end=$(( $(date +%s) + $1 ))",
+    "touch " + CAP_DIR + "/.ready",
+    'while [ "$(date +%s)" -lt "$end" ]; do',
+    "  t=$(date +%s%N)",
+    `  screencap | dd bs=${rowBytes} skip=${row0} count=${rows} of=${CAP_DIR}/$t.raw 2>/dev/null`,
+    "done",
+    `touch ${CAP_DIR}/.done`,
+  ].join("\n");
+  const local = NodePath.join(out, "cap.sh");
+  NodeFS.writeFileSync(local, `${script}\n`);
+  adb(["push", local, "/data/local/tmp/perfcap.sh"]);
+  results.capture = capGeometry;
+}
+function capStart(seconds: number) {
+  shell(`rm -rf ${CAP_DIR}`);
+  const child = NodeChildProcess.spawn(
+    "adb",
+    ["shell", `sh /data/local/tmp/perfcap.sh ${seconds}`],
+    {
+      stdio: "ignore",
+    },
+  );
+  const done = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+  return done;
+}
+async function capReady() {
+  for (let i = 0; i < 50; i++) {
+    if (shell(`ls ${CAP_DIR}/.ready 2>/dev/null`).includes(".ready")) return;
+    await sleep(50);
+  }
+}
+interface VisualResult {
+  readonly visualMs: number | null;
+  readonly captures: number;
+  readonly intervalMs: number | null;
+  readonly firstCaptureMs: number | null;
+}
+function capAnalyze(startLine: LogLine | null, label: string): VisualResult {
+  const local = NodePath.join(out, "cap-tmp");
+  NodeFS.rmSync(local, { recursive: true, force: true });
+  adb(["pull", CAP_DIR, local], 300_000);
+  shell(`rm -rf ${CAP_DIR}`);
+  const dir = NodeFS.existsSync(NodePath.join(local, "perfcap"))
+    ? NodePath.join(local, "perfcap")
+    : local;
+  const files = NodeFS.readdirSync(dir)
+    .filter((name) => /^\d+\.raw$/.test(name))
+    .sort((a, b) => (BigInt(a.slice(0, -4)) < BigInt(b.slice(0, -4)) ? -1 : 1));
+  const geometry = capGeometry!;
+  const expected = geometry.rowBytes * geometry.rows;
+  const frames = files
+    .map((name) => ({
+      t: Number(BigInt(name.slice(0, -4)) / 1_000_000n),
+      buf: NodeFS.readFileSync(NodePath.join(dir, name)),
+    }))
+    .filter((frame) => frame.buf.length === expected);
+  NodeFS.rmSync(local, { recursive: true, force: true });
+  if (frames.length < 2 || !startLine) {
+    return { visualMs: null, captures: frames.length, intervalMs: null, firstCaptureMs: null };
+  }
+  const last = frames.at(-1)!.buf;
+  const usableWidth = Math.floor(geometry.width * 0.94);
+  const differs = (buf: Buffer) => {
+    let changed = 0;
+    let sampled = 0;
+    for (let row = 0; row < geometry.rows; row += 3) {
+      const base = row * geometry.rowBytes;
+      for (let x = 0; x < usableWidth; x += 3) {
+        const i = base + x * 4;
+        sampled++;
+        if (
+          Math.abs(buf[i]! - last[i]!) > 24 ||
+          Math.abs(buf[i + 1]! - last[i + 1]!) > 24 ||
+          Math.abs(buf[i + 2]! - last[i + 2]!) > 24
+        )
+          changed++;
+      }
+    }
+    return changed / sampled;
+  };
+  const diffs = frames.map((frame) => differs(frame.buf));
+  let stableFrom = frames.length - 1;
+  while (stableFrom > 0 && diffs[stableFrom - 1]! < 0.003) stableFrom--;
+  const gaps = frames.slice(1).map((frame, index) => frame.t - frames[index]!.t);
+  gaps.sort((a, b) => a - b);
+  NodeFS.appendFileSync(
+    NodePath.join(out, "visual.jsonl"),
+    `${JSON.stringify({ label, start: startLine.t, frames: frames.map((frame, index) => [frame.t - startLine.t, Number(diffs[index]!.toFixed(4))]) })}\n`,
+  );
+  return {
+    visualMs: frames[stableFrom]!.t - startLine.t,
+    captures: frames.length,
+    intervalMs: gaps[Math.floor(gaps.length / 2)] ?? null,
+    firstCaptureMs: frames[0]!.t - startLine.t,
+  };
+}
+async function visualRun(
+  seconds: number,
+  action: () => void,
+  marker: RegExp | null,
+  label: string,
+) {
+  const done = capStart(seconds);
+  await capReady();
+  await sleep(150);
+  const from = cursor();
+  action();
+  const markerLine = marker ? await waitFor(marker, from, seconds * 1000) : null;
+  await done;
+  const start = findAfter(START_RE, from);
+  const visual = capAnalyze(start, label);
+  return {
+    ...visual,
+    markerMs: start && markerLine ? markerLine.t - start.t : null,
+  };
+}
+
 async function pair() {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const { url } = await control("/pairing", "POST");
@@ -614,6 +764,55 @@ async function main() {
         homeRowsMs: sinceStart(from, homeLine),
       });
       if (rep === 1) screenshot("resume-after-kill");
+    }
+  }
+
+  // 8. Visual completeness (screen captures; see capAnalyze), the same yardstick for every app.
+  if (arg("visual", "1") === "1") {
+    capSetup();
+    const VREPS = Number(arg("visual-reps", "5"));
+    for (let rep = 1; rep <= VREPS; rep++) {
+      forceStop();
+      await sleep(2_000);
+      add("visual_cold_home", {
+        rep,
+        ...(await visualRun(9, () => launchCold(), HOME_RE, `cold-${rep}`)),
+      });
+      await sleep(2_000);
+    }
+    for (const key of threadKeys) {
+      const thread = threads[key]!;
+      const re = threadRe(env, thread);
+      await coldToHome(`vpre-${key}`);
+      await sleep(3_000);
+      for (let rep = 0; rep <= VREPS; rep++) {
+        const sample = await visualRun(
+          5,
+          () => openLink(threadLink(thread)),
+          re,
+          `open-${key}-${rep}`,
+        );
+        add(rep === 0 ? `visual_thread_first_${key}` : `visual_thread_cached_${key}`, {
+          rep,
+          ...sample,
+        });
+        back();
+        await sleep(2_500);
+      }
+    }
+    for (const key of ["rows400", "markdown"] as const) {
+      const thread = threads[key]!;
+      for (let rep = 1; rep <= VREPS; rep++) {
+        forceStop();
+        await sleep(2_000);
+        const sample = await visualRun(
+          10,
+          () => openLink(threadLink(thread)),
+          threadRe(env, thread),
+          `killed-${key}-${rep}`,
+        );
+        add(`visual_thread_killed_${key}`, { rep, ...sample });
+      }
     }
   }
 
