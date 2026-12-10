@@ -6,6 +6,7 @@ import { type ComponentProps, memo, use, useId, useRef, useState } from "react";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { cn } from "~/lib/utils";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
@@ -99,13 +100,14 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
 /**
  * Permission modes as one horizontal toggle, with the shown mode named below.
  * Each segment is a real menu radio item, so arrow keys reach it from the rest of the menu
- * and a pick closes the menu. Lives inside a Menu: the permissions chip, the model picker,
- * or the overflow menu.
+ * and a pick closes the menu unless `keepOpenOnPick` is set. Lives inside a Menu: the
+ * permissions chip, the model picker, or the overflow menu.
  */
 export function ComposerPermissionsSection(props: {
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  keepOpenOnPick?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -115,6 +117,9 @@ export function ComposerPermissionsSection(props: {
   const shown =
     props.runtimeModeOptions.find((option) => option.mode === shownMode) ??
     resolveRuntimeModeOption("approval-required", messages);
+  const selectedIndex = props.runtimeModeOptions.findIndex(
+    (option) => option.mode === props.runtimeMode,
+  );
   const descriptionId = useId();
   // Mounted only while a picker is open, so this asks the server again each time one opens.
   useProviderRuntimeModeLimits(use(RuntimeModeLimitsTargetContext), "picker");
@@ -129,7 +134,10 @@ export function ComposerPermissionsSection(props: {
         onValueChange={(value: RuntimeMode) => {
           if (value !== props.runtimeMode) props.onRuntimeModeChange(value);
         }}
-        className="flex rounded-lg bg-input/40 p-0.5"
+        className={cn(
+          "flex rounded-lg bg-input/40 p-0.5",
+          props.runtimeModeOptions[selectedIndex]?.toneClassName,
+        )}
         // Menus navigate with Up/Down only; the row reads horizontally, so Left/Right move too.
         onKeyDown={(event) => {
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -144,7 +152,7 @@ export function ComposerPermissionsSection(props: {
           next.focus();
         }}
       >
-        {props.runtimeModeOptions.map((option) => {
+        {props.runtimeModeOptions.map((option, index) => {
           const OptionIcon = option.icon;
           return (
             <MenuPrimitive.RadioItem
@@ -154,12 +162,13 @@ export function ComposerPermissionsSection(props: {
               label={option.label}
               aria-label={option.label}
               aria-describedby={`${descriptionId}-${option.mode}`}
-              closeOnClick
+              closeOnClick={!props.keepOpenOnPick}
+              data-reached={index <= selectedIndex ? "" : undefined}
               onPointerEnter={() => setPreviewMode(option.mode)}
               onPointerLeave={() => setPreviewMode(null)}
               onFocus={() => setPreviewMode(option.mode)}
               onBlur={() => setPreviewMode(null)}
-              className="flex h-6 flex-1 cursor-pointer items-center justify-center text-muted-foreground outline-none first:rounded-l-md last:rounded-r-md data-disabled:cursor-not-allowed data-disabled:opacity-40 data-checked:bg-input/72 data-checked:text-foreground data-highlighted:text-foreground not-data-checked:data-highlighted:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              className="flex h-6 flex-1 cursor-pointer items-center justify-center text-muted-foreground outline-none first:rounded-l-md last:rounded-r-md data-disabled:cursor-not-allowed data-disabled:opacity-40 data-reached:bg-(--tone)/10 data-checked:rounded-r-md data-checked:bg-(--tone)/20 data-checked:text-(--tone) not-data-checked:data-highlighted:text-foreground not-data-checked:data-highlighted:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             >
               <OptionIcon aria-hidden="true" className="size-3.5" />
             </MenuPrimitive.RadioItem>

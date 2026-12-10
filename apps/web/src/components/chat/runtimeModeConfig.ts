@@ -19,28 +19,32 @@ import {
 
 export const runtimeModeConfig: Record<
   RuntimeMode,
-  { label: string | Msg; description: string; icon: LucideIcon }
+  { label: string | Msg; description: string; icon: LucideIcon; toneClassName: string }
 > = {
   "approval-required": {
     label: msg({ context: "permission mode, agent asks before acting" })`Supervised`,
     description: msg("Ask before commands and file changes."),
     icon: LockIcon,
+    toneClassName: "[--tone:var(--color-emerald-600)] dark:[--tone:var(--color-emerald-400)]",
   },
   "auto-accept-edits": {
     label: msg("Auto-accept edits"),
     description: msg("Auto-approve edits, ask before other actions."),
     icon: PenLineIcon,
+    toneClassName: "[--tone:var(--color-blue-600)] dark:[--tone:var(--color-blue-400)]",
   },
   auto: {
     label: msg({ context: "permission mode, provider approves routine actions" })`Auto`,
     description: msg("Supported providers approve routine actions; others still ask."),
     icon: ShieldCheckIcon,
+    toneClassName: "[--tone:var(--color-violet-600)] dark:[--tone:var(--color-violet-400)]",
   },
   "full-access": {
     label: msg("Full access"),
     description: msg("Allow commands and edits without prompts."),
     // An open lock reads like a closed one at small sizes; a crossed shield does not.
     icon: ShieldOffIcon,
+    toneClassName: "[--tone:var(--color-orange-600)] dark:[--tone:var(--color-orange-400)]",
   },
 };
 
@@ -106,6 +110,7 @@ export function resolveRuntimeModeOption(
   label: string;
   description: string;
   icon: LucideIcon;
+  toneClassName: string;
   disabledReason?: string;
 } {
   const config = runtimeModeConfig[mode];
