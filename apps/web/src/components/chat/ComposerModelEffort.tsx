@@ -298,14 +298,14 @@ function EffortSlider(props: {
             style={{ "--at": at / max } as CSSProperties}
           />
         ))}
-        <Slider.Track className="absolute inset-0.75">
+        <Slider.Track className="mx-0.75 h-full">
           <Slider.Thumb
             getAriaLabel={() => props.label}
             getAriaValueText={(_, value) =>
               (unset ? props.offScaleLabel : choices[value]?.label) ?? ""
             }
             className={cn(
-              "top-1/2 size-5 rounded-lg bg-linear-to-b from-white to-zinc-25 shadow-md ring-1 ring-black/25 transition-[inset-inline-start,scale] duration-200 ease-out group-data-dragging/effort:scale-106 group-data-dragging/effort:transition-[scale]",
+              "size-5 rounded-lg bg-linear-to-b from-white to-zinc-25 shadow-md ring-1 ring-black/25 transition-[inset-inline-start,scale] duration-200 ease-out group-data-dragging/effort:scale-106 group-data-dragging/effort:transition-[scale]",
               unset && "opacity-0",
             )}
           />

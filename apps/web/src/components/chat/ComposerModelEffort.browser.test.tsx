@@ -151,6 +151,10 @@ it("puts an agent's reasoning on the slider and its other options in the footer"
   const slider = screen.getByRole("slider", { name: "Thinking" });
   await expect.element(slider).toHaveAttribute("aria-valuetext", "Medium");
   await expect.element(slider).toHaveAttribute("max", "2");
+  const knob = slider.element().parentElement!;
+  const knobBox = knob.getBoundingClientRect();
+  const trackBox = knob.parentElement!.parentElement!.getBoundingClientRect();
+  expect(knobBox.top + knobBox.height / 2).toBeCloseTo(trackBox.top + trackBox.height / 2, 0);
   await userEvent.tab();
   await expect.element(slider).toHaveFocus();
   await userEvent.keyboard("{ArrowRight}");
