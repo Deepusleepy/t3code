@@ -13,7 +13,6 @@ import {
   withImplicitFastModeDefault,
 } from "@t3tools/shared/model";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { Slider } from "@base-ui/react/slider";
 import {
   BotIcon,
   BrainIcon,
@@ -28,7 +27,7 @@ import {
   SlidersHorizontalIcon,
   WorkflowIcon,
 } from "lucide-react";
-import { type CSSProperties, type ReactNode, use, useRef, useState } from "react";
+import { type ReactNode, use, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -47,10 +46,11 @@ import {
 } from "../ui/menu";
 import type { ComposerControlSize } from "./ComposerControl";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
-import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
+import { composerFloatingLayerProps, focusPermissionsSlider } from "./composerEventScope";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
 import { ModelPickerEffortContext, type ModelEffortLevels } from "./ModelPickerContent";
 import { DockedPickerContext } from "./ProviderModelPicker";
+import { StepSlider } from "./StepSlider";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import {
   getTraitsSectionVisibility,
@@ -231,146 +231,6 @@ function heatColor(progress: number) {
   return `rgb(${from.map((channel, index) => Math.round(channel + (to[index]! - channel) * mix)).join(" ")})`;
 }
 
-const SLIDER_UNITS_PER_LEVEL = 100;
-const STOP_POSITION = "left-[calc(var(--edge)+(100%-var(--edge)*2)*var(--at))]";
-
-interface EffortChoice {
-  readonly id: string;
-  readonly label: string;
-  readonly description?: string | undefined;
-  readonly isDefault?: boolean | undefined;
-}
-
-function EffortSlider(props: {
-  label: string;
-  choices: ReadonlyArray<EffortChoice>;
-  value: string;
-  offScaleLabel?: string | undefined;
-  disabled?: boolean;
-  onChange: (id: string) => void;
-}) {
-  const { choices } = props;
-  const found = choices.findIndex((choice) => choice.id === props.value);
-  const unset = found < 0;
-  const index = unset
-    ? Math.max(
-        0,
-        choices.findIndex((choice) => choice.isDefault),
-      )
-    : found;
-  const max = Math.max(choices.length - 1, 1);
-  const [dragPosition, setDragPosition] = useState<number | null>(null);
-  const position = dragPosition ?? index * SLIDER_UNITS_PER_LEVEL;
-  const shown = Math.round(position / SLIDER_UNITS_PER_LEVEL);
-  const progress = position / (max * SLIDER_UNITS_PER_LEVEL);
-  const pick = (next: number) => {
-    const choice = choices[Math.min(Math.max(next, 0), choices.length - 1)];
-    if (choice && choice.id !== props.value) props.onChange(choice.id);
-  };
-  return (
-    <Slider.Root
-      value={position}
-      min={0}
-      max={max * SLIDER_UNITS_PER_LEVEL}
-      step={1}
-      disabled={props.disabled ?? false}
-      thumbAlignment="edge"
-      onValueChange={(next, details) => {
-        if (details.reason === "keyboard") {
-          pick(
-            next <= 0
-              ? 0
-              : next >= max * SLIDER_UNITS_PER_LEVEL
-                ? choices.length - 1
-                : index + Math.sign(next - index * SLIDER_UNITS_PER_LEVEL),
-          );
-          return;
-        }
-        if (details.reason === "drag") setDragPosition(next);
-        pick(Math.round(next / SLIDER_UNITS_PER_LEVEL));
-      }}
-      onValueCommitted={() => setDragPosition(null)}
-      className="group/effort [--edge:13px] data-disabled:opacity-64"
-      style={
-        {
-          "--progress": progress,
-          "--tone": heatColor(progress),
-        } as CSSProperties
-      }
-    >
-      <Slider.Control className="relative h-6.5 cursor-pointer touch-none rounded-xl bg-foreground/6 ring-1 ring-foreground/7 ring-inset has-focus-visible:ring-2 has-focus-visible:ring-foreground/25 inset-shadow-xs inset-shadow-black/35 select-none group-data-disabled/effort:cursor-not-allowed">
-        <div
-          className={cn(
-            "absolute inset-y-0 left-0 w-[calc(var(--edge)*2+(100%-var(--edge)*2)*var(--progress))] rounded-xl bg-linear-to-r from-(--tone)/6 to-(--tone)/28 inset-shadow-2xs inset-shadow-white/8 transition-[width] duration-200 ease-out group-data-dragging/effort:transition-none",
-            unset && "opacity-0",
-          )}
-        />
-        {choices.map((choice, at) => (
-          <span
-            key={choice.id}
-            aria-hidden="true"
-            className={cn(
-              "absolute top-1/2 -ms-0.5 -mt-0.5 size-1 rounded-full bg-foreground/28",
-              STOP_POSITION,
-              at === shown && !unset && "opacity-0",
-            )}
-            style={{ "--at": at / max } as CSSProperties}
-          />
-        ))}
-        <Slider.Track className="mx-0.75 h-full">
-          <Slider.Thumb
-            getAriaLabel={() => props.label}
-            getAriaValueText={(_, value) =>
-              (unset
-                ? props.offScaleLabel
-                : choices[Math.round(value / SLIDER_UNITS_PER_LEVEL)]?.label) ?? ""
-            }
-            className={cn(
-              "size-5 rounded-lg bg-linear-to-b from-white to-zinc-25 shadow-md ring-1 ring-black/25 transition-[inset-inline-start,scale] duration-200 ease-out group-data-dragging/effort:scale-106 group-data-dragging/effort:transition-[scale]",
-              unset && "opacity-0",
-            )}
-          />
-        </Slider.Track>
-      </Slider.Control>
-      <div className="relative mt-1.5 h-4">
-        {choices.map((choice, at) => {
-          const label = (
-            <button
-              type="button"
-              tabIndex={-1}
-              disabled={props.disabled}
-              onClick={() => pick(at)}
-              className={cn(
-                "absolute top-0 cursor-pointer whitespace-nowrap text-2xs leading-4 text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none",
-                STOP_POSITION,
-                at === 0
-                  ? "-translate-x-[calc(var(--edge)-2px)]"
-                  : at === choices.length - 1
-                    ? "-translate-x-[calc(100%-var(--edge)+2px)]"
-                    : "-translate-x-1/2",
-                at === shown && !unset && "font-medium text-foreground",
-              )}
-              style={{ "--at": at / max } as CSSProperties}
-            >
-              {choice.label}
-            </button>
-          );
-          return choice.description ? (
-            <SharedTooltipTrigger
-              key={choice.id}
-              render={label}
-              label={choice.description}
-              className="max-w-56"
-            />
-          ) : (
-            <span key={choice.id}>{label}</span>
-          );
-        })}
-      </div>
-    </Slider.Root>
-  );
-}
-
 function NoEffortRow() {
   return (
     <div className="px-0.5 text-muted-foreground text-xs">
@@ -403,13 +263,14 @@ function EffortControl(props: { traits: TraitsSelectionInput }) {
   if (effort.kind === "boolean") {
     const { descriptor } = effort;
     return (
-      <EffortSlider
+      <StepSlider
         label={descriptor.label}
         choices={[
           { id: "off", label: gt({ context: "option state" })`Off` },
           { id: "on", label: gt({ context: "option state" })`On` },
         ]}
         value={descriptor.currentValue === true ? "on" : "off"}
+        toneAt={heatColor}
         onChange={(id) => traits.changeBoolean(descriptor.id, id === "on")}
       />
     );
@@ -433,12 +294,13 @@ function EffortControl(props: { traits: TraitsSelectionInput }) {
           {messages(ULTRATHINK_IN_BODY_NOTE)}
         </div>
       ) : null}
-      <EffortSlider
+      <StepSlider
         label={descriptor.label}
         choices={choices}
         value={value}
         offScaleLabel={descriptor.options.find((option) => option.id === value)?.label}
         disabled={locked}
+        toneAt={heatColor}
         onChange={(id) => traits.changeSelect(descriptor, id)}
       />
     </>
@@ -715,7 +577,7 @@ function PermissionsMenu(props: {
       open={menuOpen}
       onOpenChange={setMenuOpen}
       onOpenChangeComplete={(open) => {
-        if (open) focusCheckedPermission(triggerRef.current);
+        if (open) focusPermissionsSlider(triggerRef.current);
       }}
     >
       <MenuTrigger
@@ -739,6 +601,7 @@ function PermissionsMenu(props: {
       <MenuPopup
         side="top"
         align="end"
+        disableAnchorTracking
         {...composerFloatingLayerProps}
         onBlur={(event) => {
           // Base UI skips focus-out dismissal when focus returns to the pre-open trigger.
@@ -763,7 +626,6 @@ function PermissionsMenu(props: {
           runtimeMode={props.runtimeMode}
           runtimeModeOptions={props.options}
           onRuntimeModeChange={props.onChange}
-          keepOpenOnPick
         />
       </MenuPopup>
     </Menu>

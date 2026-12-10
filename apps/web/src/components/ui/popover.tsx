@@ -52,6 +52,7 @@ function PopoverPopup({
   tooltipStyle = false,
   keepMounted = false,
   anchor,
+  disableAnchorTracking = false,
   touchBackdrop = false,
   ...props
 }: PopoverPrimitive.Popup.Props & {
@@ -65,6 +66,7 @@ function PopoverPopup({
   tooltipStyle?: boolean;
   keepMounted?: PopoverPrimitive.Portal.Props["keepMounted"];
   anchor?: PopoverPrimitive.Positioner.Props["anchor"];
+  disableAnchorTracking?: PopoverPrimitive.Positioner.Props["disableAnchorTracking"];
   width?: keyof typeof popoverPopupWidthClassName;
   touchBackdrop?: boolean;
 }) {
@@ -86,6 +88,7 @@ function PopoverPopup({
         align={align}
         alignOffset={alignOffset}
         anchor={anchor}
+        disableAnchorTracking={disableAnchorTracking}
         collisionAvoidance={collisionAvoidance}
         collisionPadding={variant === "panel" ? 0 : undefined}
         className={cn(

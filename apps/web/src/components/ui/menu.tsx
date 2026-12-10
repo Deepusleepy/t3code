@@ -36,6 +36,7 @@ function MenuPopup({
   side = "bottom",
   collisionAvoidance,
   anchor,
+  disableAnchorTracking = false,
   keepMounted = false,
   width = "default",
   ...props
@@ -46,6 +47,7 @@ function MenuPopup({
   side?: MenuPrimitive.Positioner.Props["side"];
   collisionAvoidance?: MenuPrimitive.Positioner.Props["collisionAvoidance"];
   anchor?: MenuPrimitive.Positioner.Props["anchor"];
+  disableAnchorTracking?: MenuPrimitive.Positioner.Props["disableAnchorTracking"];
   keepMounted?: boolean;
   width?: "default" | "content";
 }) {
@@ -57,6 +59,7 @@ function MenuPopup({
         align={align}
         alignOffset={alignOffset}
         anchor={anchor}
+        disableAnchorTracking={disableAnchorTracking}
         collisionAvoidance={collisionAvoidance}
         className="z-[130] data-anchor-hidden:pointer-events-none data-anchor-hidden:opacity-0"
         data-slot="menu-positioner"

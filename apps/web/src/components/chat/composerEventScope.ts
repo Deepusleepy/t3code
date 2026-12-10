@@ -53,25 +53,25 @@ export function isInsideRestingComposerControlScope(target: EventTarget | null):
 }
 
 /**
- * composer.mode marks the trigger it opens; the menu's onOpenChangeComplete then moves focus
- * to the checked permission in that menu's own popup, after the menu placed its own focus.
+ * composer.mode marks the trigger it opens. A permissions menu clears the mark and focuses its
+ * slider in onOpenChangeComplete; the model picker reads it with takeOpenTarget.
  */
 export function markOpenToPermissions(trigger: HTMLElement): void {
   trigger.dataset.openToPermissions = "true";
 }
 
-export function focusRequestedPermission(open: boolean, trigger: HTMLElement | null): void {
-  if (!trigger?.dataset.openToPermissions) return;
-  delete trigger.dataset.openToPermissions;
-  if (open) focusCheckedPermission(trigger);
+/** Runs after a permissions menu opens or closes, once the menu has placed its own focus. */
+export function focusPermissionsOnOpen(open: boolean, trigger: HTMLElement | null): void {
+  if (trigger) delete trigger.dataset.openToPermissions;
+  if (open) focusPermissionsSlider(trigger);
 }
 
-/** Focuses the checked permission in the menu this trigger opened. */
-export function focusCheckedPermission(trigger: HTMLElement | null): void {
+/** Focuses the permissions slider in the menu this trigger opened. */
+export function focusPermissionsSlider(trigger: HTMLElement | null): void {
   const popupId = trigger?.getAttribute("aria-controls");
   const popup = popupId ? document.getElementById(popupId) : null;
   popup
-    ?.querySelector<HTMLElement>("[data-composer-permissions] [aria-checked='true']")
+    ?.querySelector<HTMLElement>("[data-composer-permissions] input[type='range']")
     ?.focus({ preventScroll: true });
 }
 
