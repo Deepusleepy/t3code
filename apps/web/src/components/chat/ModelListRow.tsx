@@ -20,7 +20,7 @@ function ModelEffortBars(props: { levels: ModelEffortLevels; onPick: (level: str
   const shownIndex = previewIndex ?? index;
   return (
     <span
-      className="hidden items-center gap-1.5 group-hover:inline-flex group-data-highlighted:inline-flex"
+      className="hidden items-center gap-1.5 transition-[display,opacity] transition-discrete duration-150 group-hover:inline-flex group-data-highlighted:inline-flex starting:opacity-0"
       onPointerLeave={() => setPreviewIndex(null)}
     >
       <span
@@ -32,7 +32,11 @@ function ModelEffortBars(props: { levels: ModelEffortLevels; onPick: (level: str
         {choices.map((choice, at) => (
           <span
             key={choice.id}
-            className={cn("col-start-1 row-start-1", at !== shownIndex && "invisible")}
+            aria-hidden={at !== shownIndex || undefined}
+            className={cn(
+              "col-start-1 row-start-1 transition-opacity duration-150",
+              at !== shownIndex && "opacity-0",
+            )}
           >
             {choice.label}
           </span>
@@ -164,6 +168,22 @@ export const ModelListRow = memo(function ModelListRow(props: {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {props.effortLevels && props.onPickEffort ? (
+          <ModelEffortBars
+            levels={props.effortLevels}
+            onPick={(level) => props.onPickEffort?.(props.instanceId, props.slug, level)}
+          />
+        ) : null}
+        {props.jumpLabel ? (
+          <span
+            className={cn(
+              "contents",
+              props.effortLevels && "group-hover:hidden group-data-highlighted:hidden",
+            )}
+          >
+            <Kbd>{props.jumpLabel}</Kbd>
+          </span>
+        ) : null}
         <SharedTooltipTrigger
           render={
             <Button
@@ -192,22 +212,6 @@ export const ModelListRow = memo(function ModelListRow(props: {
           label={props.isFavorite ? gt`Remove from favorites` : gt`Add to favorites`}
           align="center"
         />
-        {props.effortLevels && props.onPickEffort ? (
-          <ModelEffortBars
-            levels={props.effortLevels}
-            onPick={(level) => props.onPickEffort?.(props.instanceId, props.slug, level)}
-          />
-        ) : null}
-        {props.jumpLabel ? (
-          <span
-            className={cn(
-              "contents",
-              props.effortLevels && "group-hover:hidden group-data-highlighted:hidden",
-            )}
-          >
-            <Kbd>{props.jumpLabel}</Kbd>
-          </span>
-        ) : null}
       </div>
     </ComboboxItem>
   );
