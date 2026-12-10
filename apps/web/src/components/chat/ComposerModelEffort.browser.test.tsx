@@ -68,24 +68,66 @@ const models: ReadonlyArray<ServerProviderModel> = [
   },
 ];
 
+// Shaped like Codex with Fast as the configured tier and a login without the standard program.
+const codexModels: ReadonlyArray<ServerProviderModel> = [
+  {
+    slug: "fusion",
+    name: "GPT-6.2 Sol",
+    isCustom: false,
+    capabilities: createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "reasoningEffort",
+          label: "Reasoning",
+          type: "select",
+          currentValue: "high",
+          options: [{ id: "high", label: "High", isDefault: true }],
+        },
+        {
+          id: "serviceTier",
+          label: "Service Tier",
+          type: "select",
+          currentValue: "fast",
+          options: [
+            { id: "default", label: "Standard" },
+            { id: "fast", label: "Fast", isDefault: true },
+            { id: "ultrafast", label: "Ultrafast" },
+          ],
+        },
+        {
+          id: "cyberAccessProgram",
+          label: "Cyber Access",
+          type: "select",
+          currentValue: "daybreakBlue",
+          options: [
+            { id: "standard", label: "Standard" },
+            { id: "daybreakBlue", label: "Daybreak Blue", isDefault: true },
+          ],
+        },
+      ],
+    }),
+  },
+];
+
 function traitsInput(
+  catalog: ReadonlyArray<ServerProviderModel>,
   modelOptions: ReadonlyArray<ProviderOptionSelection>,
   onModelOptionsChange: (next: ReadonlyArray<ProviderOptionSelection> | undefined) => void,
 ): TraitsSelectionInput {
   return {
     provider: ProviderDriverKind.make("acpRegistry"),
     instanceId: ProviderInstanceId.make("devin"),
-    models,
+    models: catalog,
     model: "fusion",
     modelOptions,
     onModelOptionsChange,
   };
 }
 
-function Picker() {
+function Picker(props: { catalog?: ReadonlyArray<ServerProviderModel> }) {
   const [options, setOptions] = useState<ReadonlyArray<ProviderOptionSelection>>([]);
   const [mode, setMode] = useState<RuntimeMode>("full-access");
-  const traits = traitsInput(options, (next) => setOptions(next ?? []));
+  const traits = traitsInput(props.catalog ?? models, options, (next) => setOptions(next ?? []));
   return (
     <>
       <ComposerEffortSection traits={traits} />
@@ -131,4 +173,21 @@ it("puts an agent's reasoning on the slider and its other options in the footer"
     .element(screen.getByRole("button", { name: "Session Mode: Plan" }))
     .toBeInTheDocument();
   await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
+});
+
+it("shows tiers and programs a provider configured as its default", async () => {
+  await using screen = await render(<Picker catalog={codexModels} />, { router: false }); // no routes involved
+  await expect.element(screen.getByRole("slider")).not.toBeInTheDocument();
+
+  const fast = screen.getByRole("button", { name: "Fast" });
+  await expect.element(fast).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(fast);
+  await expect.element(fast).toHaveAttribute("aria-pressed", "false");
+  await expect
+    .element(screen.getByRole("button", { name: "Ultrafast" }))
+    .toHaveAttribute("aria-pressed", "false");
+
+  await expect
+    .element(screen.getByRole("button", { name: "Cyber Access: Daybreak Blue" }))
+    .toHaveTextContent("CyberDaybreak Blue");
 });

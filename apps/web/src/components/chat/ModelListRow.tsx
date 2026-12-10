@@ -13,19 +13,13 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { ModelEffortLevels } from "./ModelPickerContent";
 
-function ModelEffortBars(props: {
-  levels: ModelEffortLevels;
-  modelName: string;
-  onPick: (level: string) => void;
-}) {
+function ModelEffortBars(props: { levels: ModelEffortLevels; onPick: (level: string) => void }) {
   const { choices } = props.levels;
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const index = choices.findIndex((choice) => choice.id === props.levels.value);
   const shownIndex = previewIndex ?? index;
   return (
     <span
-      role="group"
-      aria-label={`${props.levels.label}, ${props.modelName}`}
       className="hidden items-center gap-1.5 group-hover:inline-flex group-data-highlighted:inline-flex"
       onPointerLeave={() => setPreviewIndex(null)}
     >
@@ -37,14 +31,13 @@ function ModelEffortBars(props: {
       >
         {choices[shownIndex]?.label}
       </span>
-      <span className="flex h-5 items-end">
+      <span aria-hidden="true" className="flex h-5 items-end">
         {choices.map((choice, at) => (
           <button
             key={choice.id}
             type="button"
             tabIndex={-1}
-            aria-label={choice.label}
-            aria-pressed={at === index}
+            data-level={choice.id}
             onPointerEnter={() => setPreviewIndex(at)}
             onClick={(event) => {
               event.stopPropagation();
@@ -195,7 +188,6 @@ export const ModelListRow = memo(function ModelListRow(props: {
         {props.effortLevels && props.onPickEffort ? (
           <ModelEffortBars
             levels={props.effortLevels}
-            modelName={getDisplayModelName(model)}
             onPick={(level) => props.onPickEffort?.(props.instanceId, props.slug, level)}
           />
         ) : null}

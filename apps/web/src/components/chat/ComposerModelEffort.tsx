@@ -10,6 +10,7 @@ import type { EffortDisplay } from "@t3tools/contracts/settings";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
+  withImplicitFastModeDefault,
 } from "@t3tools/shared/model";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { Slider } from "@base-ui/react/slider";
@@ -32,6 +33,7 @@ import { type CSSProperties, type ReactNode, use, useRef, useState } from "react
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { m, type MessageResolver } from "~/i18n/messages";
 import type { ProviderInstanceEntry } from "~/providerInstances";
+import { getProviderModelCapabilities } from "~/providerModels";
 import { cn } from "~/lib/utils";
 import {
   Menu,
@@ -82,7 +84,7 @@ function splitSpeed(
   };
 }
 
-type ColumnControl =
+type PickerControl =
   | { kind: "select"; descriptor: SelectDescriptor }
   | { kind: "boolean"; descriptor: BooleanDescriptor };
 
@@ -92,7 +94,7 @@ function pickerControls(
   toggles: ReadonlyArray<BooleanDescriptor>,
 ) {
   const { otherSelects, otherToggles } = splitSpeed(selects, toggles);
-  const controls: ReadonlyArray<ColumnControl> = [
+  const controls: ReadonlyArray<PickerControl> = [
     ...otherSelects.map((descriptor) => ({ kind: "select" as const, descriptor })),
     ...otherToggles.map((descriptor) => ({ kind: "boolean" as const, descriptor })),
   ];
@@ -242,18 +244,19 @@ function EffortSlider(props: {
   label: string;
   choices: ReadonlyArray<EffortChoice>;
   value: string;
+  offScaleLabel?: string | undefined;
   disabled?: boolean;
   onChange: (id: string) => void;
 }) {
   const { choices } = props;
   const found = choices.findIndex((choice) => choice.id === props.value);
-  const index =
-    found >= 0
-      ? found
-      : Math.max(
-          0,
-          choices.findIndex((choice) => choice.isDefault),
-        );
+  const unset = found < 0;
+  const index = unset
+    ? Math.max(
+        0,
+        choices.findIndex((choice) => choice.isDefault),
+      )
+    : found;
   const max = Math.max(choices.length - 1, 1);
   const pick = (next: number) => {
     const choice = choices[next];
@@ -277,7 +280,12 @@ function EffortSlider(props: {
       }
     >
       <Slider.Control className="relative h-6.5 cursor-pointer touch-none rounded-xl bg-foreground/6 ring-1 ring-foreground/7 ring-inset has-focus-visible:ring-2 has-focus-visible:ring-foreground/25 inset-shadow-xs inset-shadow-black/35 select-none group-data-disabled/effort:cursor-not-allowed">
-        <div className="absolute inset-y-0 left-0 w-[calc(var(--edge)*2+(100%-var(--edge)*2)*var(--progress))] rounded-xl bg-linear-to-r from-(--tone)/6 to-(--tone)/28 inset-shadow-2xs inset-shadow-white/8 transition-[width] duration-200 ease-out group-data-dragging/effort:transition-none" />
+        <div
+          className={cn(
+            "absolute inset-y-0 left-0 w-[calc(var(--edge)*2+(100%-var(--edge)*2)*var(--progress))] rounded-xl bg-linear-to-r from-(--tone)/6 to-(--tone)/28 inset-shadow-2xs inset-shadow-white/8 transition-[width] duration-200 ease-out group-data-dragging/effort:transition-none",
+            unset && "opacity-0",
+          )}
+        />
         {choices.map((choice, at) => (
           <span
             key={choice.id}
@@ -285,7 +293,7 @@ function EffortSlider(props: {
             className={cn(
               "absolute top-1/2 -ms-0.5 -mt-0.5 size-1 rounded-full bg-foreground/28",
               STOP_POSITION,
-              at === index && "opacity-0",
+              at === index && !unset && "opacity-0",
             )}
             style={{ "--at": at / max } as CSSProperties}
           />
@@ -293,8 +301,13 @@ function EffortSlider(props: {
         <Slider.Track className="absolute inset-0.75">
           <Slider.Thumb
             getAriaLabel={() => props.label}
-            getAriaValueText={(_, value) => choices[value]?.label ?? ""}
-            className="top-1/2 size-5 rounded-lg bg-linear-to-b from-white to-zinc-25 shadow-md ring-1 ring-black/25 transition-[inset-inline-start,scale] duration-200 ease-out group-data-dragging/effort:scale-106 group-data-dragging/effort:transition-[scale]"
+            getAriaValueText={(_, value) =>
+              (unset ? props.offScaleLabel : choices[value]?.label) ?? ""
+            }
+            className={cn(
+              "top-1/2 size-5 rounded-lg bg-linear-to-b from-white to-zinc-25 shadow-md ring-1 ring-black/25 transition-[inset-inline-start,scale] duration-200 ease-out group-data-dragging/effort:scale-106 group-data-dragging/effort:transition-[scale]",
+              unset && "opacity-0",
+            )}
           />
         </Slider.Track>
       </Slider.Control>
@@ -314,7 +327,7 @@ function EffortSlider(props: {
                   : at === choices.length - 1
                     ? "-translate-x-[calc(100%-var(--edge)+2px)]"
                     : "-translate-x-1/2",
-                at === index && "font-medium text-foreground",
+                at === index && !unset && "font-medium text-foreground",
               )}
               style={{ "--at": at / max } as CSSProperties}
             >
@@ -381,6 +394,15 @@ function EffortControl(props: { traits: TraitsSelectionInput }) {
     );
   }
   const { descriptor } = effort;
+  const choices = selectableProviderOptionChoices(descriptor);
+  if (choices.length < 2) {
+    return choices[0] ? (
+      <div className="px-0.5 text-muted-foreground text-xs">{choices[0].label}</div>
+    ) : (
+      <NoEffortRow />
+    );
+  }
+  const value = traits.selectValue(descriptor);
   const locked =
     descriptor.id === traits.primarySelectDescriptor?.id && traits.ultrathinkInBodyText;
   return (
@@ -392,8 +414,9 @@ function EffortControl(props: { traits: TraitsSelectionInput }) {
       ) : null}
       <EffortSlider
         label={descriptor.label}
-        choices={selectableProviderOptionChoices(descriptor)}
-        value={traits.selectValue(descriptor)}
+        choices={choices}
+        value={value}
+        offScaleLabel={descriptor.options.find((option) => option.id === value)?.label}
         disabled={locked}
         onChange={(id) => traits.changeSelect(descriptor, id)}
       />
@@ -453,6 +476,8 @@ function FooterToggle(props: {
 
 type TraitsSelection = ReturnType<typeof useTraitsSelection>;
 
+const NEUTRAL_SPEED_IDS: ReadonlySet<string> = new Set(["default", "standard"]);
+
 function SpeedControl(props: { traits: TraitsSelection }) {
   const gt = useGT();
   const { traits } = props;
@@ -477,7 +502,7 @@ function SpeedControl(props: { traits: TraitsSelection }) {
   }
   if (!speedSelect) return null;
   const choices = selectableProviderOptionChoices(speedSelect);
-  const standard = choices.find((choice) => choice.isDefault) ?? choices[0];
+  const standard = choices.find((choice) => NEUTRAL_SPEED_IDS.has(choice.id));
   const value = traits.selectValue(speedSelect);
   return (
     <div role="group" aria-label={speedSelect.label} className={FOOTER_GROUP}>
@@ -530,7 +555,8 @@ function OptionMenu(props: { descriptor: SelectDescriptor; traits: TraitsSelecti
     (descriptor.id === "mode" ? SESSION_MODE_ICONS[value] : OPTION_ICONS[descriptor.id]) ??
     SlidersHorizontalIcon;
   const showsLabel = descriptor.id !== "mode" && descriptor.id !== "contextWindow";
-  const showsValue = !isCyber || current?.isDefault !== true;
+  const cyberActive = isCyber && current !== undefined && current.id !== "standard";
+  const showsValue = !isCyber || cyberActive;
   return (
     <Menu modal={false}>
       <div className={cn(FOOTER_GROUP, "min-w-0 shrink")}>
@@ -539,7 +565,7 @@ function OptionMenu(props: { descriptor: SelectDescriptor; traits: TraitsSelecti
             <button
               type="button"
               aria-label={`${descriptor.label}: ${current?.label ?? ""}`}
-              data-checked={(isCyber && current?.isDefault !== true) || undefined}
+              data-checked={cyberActive || undefined}
               className={cn(FOOTER_SEGMENT, isCyber ? TONE.cyber : TONE.option, "min-w-0 max-w-40")}
             />
           }
@@ -735,7 +761,11 @@ export function ComposerPickerFooter(props: {
       data-model-picker-footer
       className="flex items-center gap-1.5 border-t border-border/70 bg-muted/40 px-3 py-2"
     >
-      {props.traits ? <FooterOptions traits={props.traits} /> : null}
+      {props.traits ? (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <FooterOptions traits={props.traits} />
+        </div>
+      ) : null}
       <PermissionsMenu
         runtimeMode={props.runtimeMode}
         options={props.runtimeModeOptions}
@@ -743,11 +773,6 @@ export function ComposerPickerFooter(props: {
       />
     </div>
   );
-}
-
-function effortLevels(descriptor: SelectDescriptor, value: string): ModelEffortLevels | null {
-  const choices = selectableProviderOptionChoices(descriptor);
-  return choices.length > 1 ? { label: descriptor.label, choices, value } : null;
 }
 
 /**
@@ -759,30 +784,43 @@ export function ModelPickerEffortScope(props: {
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   children: ReactNode;
 }) {
+  const gt = useGT();
   const messages = useMessages();
   const traits = useTraitsSelection(props.traits);
   const remembered = useComposerDraftStore((store) => store.stickyOptionsByModelByProvider);
   const rememberModelOptions = useComposerDraftStore((store) => store.rememberModelOptions);
+  const switchChoices = [
+    { id: "off", label: gt({ context: "option state" })`Off` },
+    { id: "on", label: gt({ context: "option state" })`On` },
+  ];
+  const levelsOf = (control: PickerControl, value: string): ModelEffortLevels | null => {
+    const choices =
+      control.kind === "boolean"
+        ? switchChoices
+        : selectableProviderOptionChoices(control.descriptor);
+    return choices.length > 1 ? { label: control.descriptor.label, choices, value } : null;
+  };
+  const switchValue = (descriptor: BooleanDescriptor) =>
+    descriptor.currentValue === true ? "on" : "off";
   const selectedEffort = pickerControls(traits.selectDescriptors, traits.booleanDescriptors).effort;
-  const selectedLevels =
-    selectedEffort?.kind === "select" &&
-    !traits.modelIsUnavailable &&
-    !(
-      selectedEffort.descriptor.id === traits.primarySelectDescriptor?.id &&
-      traits.ultrathinkInBodyText
-    )
-      ? selectedEffort.descriptor
-      : null;
+  const selectedLocked =
+    traits.modelIsUnavailable ||
+    (selectedEffort?.descriptor.id === traits.primarySelectDescriptor?.id &&
+      traits.ultrathinkInBodyText);
   const isSelected = (instanceId: ProviderInstanceId, model: string) =>
     instanceId === props.traits.instanceId && model === props.traits.model;
   const reasoningOf = (instanceId: ProviderInstanceId, model: string) => {
     const entry = props.instanceEntries.find((candidate) => candidate.instanceId === instanceId);
     if (!entry) return null;
+    const models = entry.snapshot.models;
     const visibility = getTraitsSectionVisibility({
       provider: entry.driverKind,
-      models: entry.snapshot.models,
+      models,
       model,
-      modelOptions: remembered[instanceId]?.[model],
+      modelOptions: withImplicitFastModeDefault(
+        getProviderModelCapabilities(models, model, entry.driverKind),
+        remembered[instanceId]?.[model],
+      ),
       resolve: messages,
     });
     if (visibility.modelIsUnavailable) return null;
@@ -790,39 +828,53 @@ export function ModelPickerEffortScope(props: {
       visibility.selectDescriptors,
       visibility.booleanDescriptors,
     ).effort;
-    return effort?.kind === "select"
-      ? { descriptors: visibility.descriptors, descriptor: effort.descriptor }
-      : null;
+    return effort ? { descriptors: visibility.descriptors, effort } : null;
   };
   return (
     <ModelPickerEffortContext
       value={{
         levelsFor: (instanceId, model) => {
           if (isSelected(instanceId, model)) {
-            return selectedLevels
-              ? effortLevels(selectedLevels, traits.selectValue(selectedLevels))
-              : null;
+            if (!selectedEffort || selectedLocked) return null;
+            return levelsOf(
+              selectedEffort,
+              selectedEffort.kind === "boolean"
+                ? switchValue(selectedEffort.descriptor)
+                : traits.selectValue(selectedEffort.descriptor),
+            );
           }
           const reasoning = reasoningOf(instanceId, model);
-          return reasoning
-            ? effortLevels(
-                reasoning.descriptor,
-                getDescriptorStringValue(reasoning.descriptor) ?? "",
-              )
-            : null;
+          if (!reasoning) return null;
+          const { effort } = reasoning;
+          return levelsOf(
+            effort,
+            effort.kind === "boolean"
+              ? switchValue(effort.descriptor)
+              : (getDescriptorStringValue(effort.descriptor) ?? ""),
+          );
         },
         set: (instanceId, model, level) => {
           if (isSelected(instanceId, model)) {
-            if (selectedLevels) traits.changeSelect(selectedLevels, level);
+            if (!selectedEffort || selectedLocked) return;
+            if (selectedEffort.kind === "boolean") {
+              traits.changeBoolean(selectedEffort.descriptor.id, level === "on");
+            } else {
+              traits.changeSelect(selectedEffort.descriptor, level);
+            }
             return;
           }
           const reasoning = reasoningOf(instanceId, model);
           if (!reasoning) return;
+          const { effort } = reasoning;
           rememberModelOptions(
             instanceId,
             model,
             buildProviderOptionSelectionsFromDescriptors(
-              replaceDescriptorCurrentValue(reasoning.descriptors, reasoning.descriptor.id, level),
+              replaceDescriptorCurrentValue(
+                reasoning.descriptors,
+                effort.descriptor.id,
+                effort.kind === "boolean" ? level === "on" : level,
+              ),
             ) ?? [],
           );
         },

@@ -785,7 +785,17 @@ export function useComposerSend(input: ComposerSendInput) {
       notifyDirectAnnotationAttached();
       return;
     }
-    const multipleModelSelections = sendCtx.multipleModelSelections;
+    const rememberedOptions = useComposerDraftStore.getState().stickyOptionsByModelByProvider;
+    const multipleModelSelections =
+      sendCtx.multipleModelSelections?.map((selection) =>
+        selection === sendCtx.selectedModelSelection
+          ? selection
+          : createModelSelection(
+              selection.instanceId,
+              selection.model,
+              rememberedOptions[selection.instanceId]?.[selection.model] ?? selection.options,
+            ),
+      ) ?? null;
     const approvalFeedbackTarget = pendingApprovalsRef.current.find(
       (approval) =>
         approval.supportsFeedback && approval.requestId === sendCtx.shownPendingApprovalIds[0],
