@@ -20,7 +20,7 @@ function ModelEffortBars(props: { levels: ModelEffortLevels; onPick: (level: str
   const shownIndex = previewIndex ?? index;
   return (
     <span
-      className="hidden items-center gap-1.5 transition-opacity duration-150 group-hover:inline-flex group-data-highlighted:inline-flex starting:opacity-0"
+      className="hidden items-baseline gap-1.5 transition-opacity duration-150 group-hover:inline-flex group-data-highlighted:inline-flex starting:opacity-0"
       onPointerLeave={() => setPreviewIndex(null)}
     >
       <span
