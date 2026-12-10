@@ -231,6 +231,7 @@ function heatColor(progress: number) {
   return `rgb(${from.map((channel, index) => Math.round(channel + (to[index]! - channel) * mix)).join(" ")})`;
 }
 
+const SLIDER_UNITS_PER_LEVEL = 100;
 const STOP_POSITION = "left-[calc(var(--edge)+(100%-var(--edge)*2)*var(--at))]";
 
 interface EffortChoice {
@@ -258,24 +259,42 @@ function EffortSlider(props: {
       )
     : found;
   const max = Math.max(choices.length - 1, 1);
+  const [dragPosition, setDragPosition] = useState<number | null>(null);
+  const position = dragPosition ?? index * SLIDER_UNITS_PER_LEVEL;
+  const shown = Math.round(position / SLIDER_UNITS_PER_LEVEL);
+  const progress = position / (max * SLIDER_UNITS_PER_LEVEL);
   const pick = (next: number) => {
-    const choice = choices[next];
+    const choice = choices[Math.min(Math.max(next, 0), choices.length - 1)];
     if (choice && choice.id !== props.value) props.onChange(choice.id);
   };
   return (
     <Slider.Root
-      value={index}
+      value={position}
       min={0}
-      max={max}
+      max={max * SLIDER_UNITS_PER_LEVEL}
       step={1}
       disabled={props.disabled ?? false}
       thumbAlignment="edge"
-      onValueChange={pick}
+      onValueChange={(next, details) => {
+        if (details.reason === "keyboard") {
+          pick(
+            next <= 0
+              ? 0
+              : next >= max * SLIDER_UNITS_PER_LEVEL
+                ? choices.length - 1
+                : index + Math.sign(next - index * SLIDER_UNITS_PER_LEVEL),
+          );
+          return;
+        }
+        if (details.reason === "drag") setDragPosition(next);
+        pick(Math.round(next / SLIDER_UNITS_PER_LEVEL));
+      }}
+      onValueCommitted={() => setDragPosition(null)}
       className="group/effort [--edge:13px] data-disabled:opacity-64"
       style={
         {
-          "--progress": index / max,
-          "--tone": heatColor(index / max),
+          "--progress": progress,
+          "--tone": heatColor(progress),
         } as CSSProperties
       }
     >
@@ -293,7 +312,7 @@ function EffortSlider(props: {
             className={cn(
               "absolute top-1/2 -ms-0.5 -mt-0.5 size-1 rounded-full bg-foreground/28",
               STOP_POSITION,
-              at === index && !unset && "opacity-0",
+              at === shown && !unset && "opacity-0",
             )}
             style={{ "--at": at / max } as CSSProperties}
           />
@@ -302,7 +321,9 @@ function EffortSlider(props: {
           <Slider.Thumb
             getAriaLabel={() => props.label}
             getAriaValueText={(_, value) =>
-              (unset ? props.offScaleLabel : choices[value]?.label) ?? ""
+              (unset
+                ? props.offScaleLabel
+                : choices[Math.round(value / SLIDER_UNITS_PER_LEVEL)]?.label) ?? ""
             }
             className={cn(
               "size-5 rounded-lg bg-linear-to-b from-white to-zinc-25 shadow-md ring-1 ring-black/25 transition-[inset-inline-start,scale] duration-200 ease-out group-data-dragging/effort:scale-106 group-data-dragging/effort:transition-[scale]",
@@ -327,7 +348,7 @@ function EffortSlider(props: {
                   : at === choices.length - 1
                     ? "-translate-x-[calc(100%-var(--edge)+2px)]"
                     : "-translate-x-1/2",
-                at === index && !unset && "font-medium text-foreground",
+                at === shown && !unset && "font-medium text-foreground",
               )}
               style={{ "--at": at / max } as CSSProperties}
             >

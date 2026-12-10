@@ -150,7 +150,6 @@ it("puts an agent's reasoning on the slider and its other options in the footer"
 
   const slider = screen.getByRole("slider", { name: "Thinking" });
   await expect.element(slider).toHaveAttribute("aria-valuetext", "Medium");
-  await expect.element(slider).toHaveAttribute("max", "2");
   const knob = slider.element().parentElement!;
   const knobBox = knob.getBoundingClientRect();
   const trackBox = knob.parentElement!.parentElement!.getBoundingClientRect();
@@ -158,6 +157,12 @@ it("puts an agent's reasoning on the slider and its other options in the footer"
   await userEvent.tab();
   await expect.element(slider).toHaveFocus();
   await userEvent.keyboard("{ArrowRight}");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "High");
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "High");
+  await userEvent.keyboard("{Home}");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Low");
+  await userEvent.keyboard("{End}");
   await expect.element(slider).toHaveAttribute("aria-valuetext", "High");
   await userEvent.click(screen.getByRole("button", { name: "Low" }));
   await expect.element(slider).toHaveAttribute("aria-valuetext", "Low");

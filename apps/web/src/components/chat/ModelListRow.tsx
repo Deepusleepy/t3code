@@ -25,11 +25,18 @@ function ModelEffortBars(props: { levels: ModelEffortLevels; onPick: (level: str
     >
       <span
         className={cn(
-          "whitespace-nowrap text-2xs leading-4",
+          "grid justify-items-end whitespace-nowrap text-2xs leading-4",
           previewIndex === null ? "text-muted-foreground" : "text-foreground",
         )}
       >
-        {choices[shownIndex]?.label}
+        {choices.map((choice, at) => (
+          <span
+            key={choice.id}
+            className={cn("col-start-1 row-start-1", at !== shownIndex && "invisible")}
+          >
+            {choice.label}
+          </span>
+        ))}
       </span>
       <span aria-hidden="true" className="flex h-5 items-end">
         {choices.map((choice, at) => (
