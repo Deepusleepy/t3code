@@ -2,6 +2,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionSelection,
+  type RuntimeMode,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -12,7 +13,12 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { render } from "../../../test/render";
-import { ComposerEffortColumn, describeComposerEffort } from "./ComposerModelEffort";
+import {
+  ComposerEffortSection,
+  ComposerPickerFooter,
+  describeComposerEffort,
+} from "./ComposerModelEffort";
+import { resolveRuntimeModeOption, runtimeModeOptions } from "./runtimeModeConfig";
 import type { TraitsSelectionInput } from "./TraitsPicker";
 
 // Shaped like Devin over ACP: its session mode comes first, and its reasoning id is its own.
@@ -76,46 +82,48 @@ function traitsInput(
   };
 }
 
-function Column() {
+function Picker() {
   const [options, setOptions] = useState<ReadonlyArray<ProviderOptionSelection>>([]);
+  const [mode, setMode] = useState<RuntimeMode>("full-access");
   const traits = traitsInput(options, (next) => setOptions(next ?? []));
   return (
     <>
-      <div data-model-picker-effort>
-        <ComposerEffortColumn traits={traits} />
-      </div>
+      <ComposerEffortSection traits={traits} />
+      <ComposerPickerFooter
+        traits={traits}
+        runtimeMode={mode}
+        runtimeModeOptions={runtimeModeOptions.map((option) => resolveRuntimeModeOption(option))}
+        onRuntimeModeChange={setMode}
+      />
       <p role="status">{describeComposerEffort(traits, "bars", "sm").suffix}</p>
     </>
   );
 }
 
-it("draws an agent's reasoning as bars and keeps its mode out of the levels", async () => {
-  await using screen = await render(<Column />, { router: false }); // no routes involved
+it("puts an agent's reasoning on the slider and its other options in the footer", async () => {
+  await using screen = await render(<Picker />, { router: false }); // no routes involved
   const status = screen.getByRole("status");
   expect(status.element().querySelector("[data-composer-effort-glyph]")).not.toBeNull();
   await expect.element(status).toHaveTextContent("");
 
-  const levels = screen.getByRole("radiogroup", { name: "Thinking" });
-  await expect.element(levels.getByRole("radio")).toHaveLength(3);
-  await expect.element(screen.getByRole("radio", { name: "Plan" })).not.toBeInTheDocument();
-
-  // Up and Down walk from the levels through the option rows without opening their menus.
+  const slider = screen.getByRole("slider", { name: "Thinking" });
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Medium");
+  await expect.element(slider).toHaveAttribute("max", "2");
   await userEvent.tab();
-  await expect.element(screen.getByRole("radio", { name: "Medium" })).toHaveFocus();
-  await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
-  const speed = screen.getByRole("button", { name: "Speed: Standard" });
-  await expect.element(speed).toHaveFocus();
-  await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
+  await expect.element(slider).toHaveFocus();
   await userEvent.keyboard("{ArrowRight}");
-  await expect.element(page.getByRole("menuitemradio", { name: "Standard" })).toHaveFocus();
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
-  await expect.element(speed).toHaveFocus();
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "High");
+  await userEvent.click(screen.getByRole("button", { name: "Low" }));
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Low");
 
-  await userEvent.click(screen.getByText("Auto-approve tools"));
-  await expect
-    .element(screen.getByRole("switch", { name: "Auto-approve tools" }))
-    .toHaveAttribute("aria-checked", "true");
+  const fast = screen.getByRole("button", { name: "Fast" });
+  await expect.element(fast).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(fast);
+  await expect.element(fast).toHaveAttribute("aria-pressed", "true");
+
+  const autoApprove = screen.getByRole("button", { name: "Auto-approve tools" });
+  await userEvent.click(autoApprove);
+  await expect.element(autoApprove).toHaveAttribute("aria-pressed", "true");
 
   await userEvent.click(screen.getByRole("button", { name: "Session Mode: Bypass Permissions" }));
   await userEvent.click(page.getByRole("menuitemradio", { name: "Plan" }));

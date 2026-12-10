@@ -9,9 +9,39 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { ModelPickerEffortContext } from "./ModelPickerContent";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const instanceId = ProviderInstanceId.make("codex");
+
+const effortChoices = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+];
+
+function EffortScope(props: { children: React.ReactNode }) {
+  const [levels, setLevels] = useState<Record<string, string>>({});
+  return (
+    <ModelPickerEffortContext
+      value={{
+        levelsFor: (_, model) => ({
+          label: "Reasoning",
+          choices: effortChoices,
+          value: levels[model] ?? "medium",
+        }),
+        set: (_, model, level) => setLevels((current) => ({ ...current, [model]: level })),
+      }}
+    >
+      <output aria-label="Effort levels">
+        {Object.entries(levels)
+          .map(([model, level]) => `${model}:${level}`)
+          .join(" ")}
+      </output>
+      {props.children}
+    </ModelPickerEffortContext>
+  );
+}
 
 function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig }) {
   const [model, setModel] = useState("original");
@@ -90,4 +120,38 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await expect.element(search).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(search).not.toBeInTheDocument();
+});
+
+it("sets a model's effort from its row before picking it", async () => {
+  await using screen = await render(
+    <EffortScope>
+      <Picker />
+    </EffortScope>,
+  );
+  const selected = screen.getByRole("status", { name: "Selected model" });
+  const levels = screen.getByRole("status", { name: "Effort levels" });
+  await page.getByRole("button", { name: "Choose model" }).click();
+  const search = page.getByPlaceholder("Search models...");
+  await expect.element(search).toHaveFocus();
+
+  await userEvent.keyboard("{ArrowDown}");
+  await expect
+    .element(page.getByRole("option", { name: /Target model/ }))
+    .toHaveAttribute("data-highlighted");
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(levels).toHaveTextContent("target:high");
+  await expect.element(selected).toHaveTextContent("original");
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(levels).toHaveTextContent("target:high");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(selected).toHaveTextContent("target");
+
+  await page.getByRole("button", { name: "Choose model" }).click();
+  const original = page.getByRole("option", { name: /Original model/ });
+  await userEvent.hover(original);
+  await userEvent.click(
+    original.getByRole("group", { name: /Reasoning/ }).getByRole("button", { name: "Low" }),
+  );
+  await expect.element(levels).toHaveTextContent("target:high original:low");
+  await expect.element(selected).toHaveTextContent("original");
 });

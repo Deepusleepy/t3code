@@ -18,7 +18,9 @@ import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubPro
 import { useNavigate } from "@tanstack/react-router";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
+  createContext,
   memo,
+  use,
   useState,
   useEffect,
   useEffectEvent,
@@ -75,6 +77,18 @@ import {
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
+
+export interface ModelEffortLevels {
+  readonly label: string;
+  readonly choices: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  readonly value: string;
+}
+
+/** Reads and sets each listed model's reasoning level; absent where the picker has no effort. */
+export const ModelPickerEffortContext = createContext<{
+  readonly levelsFor: (instanceId: ProviderInstanceId, model: string) => ModelEffortLevels | null;
+  readonly set: (instanceId: ProviderInstanceId, model: string, level: string) => void;
+} | null>(null);
 
 type ModelPickerItem = {
   slug: string;
@@ -178,6 +192,7 @@ const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
 const ROW_UNITS = 8;
 const ROW_SEPARATOR_UNITS = 0.5;
 const LIST_CHROME_UNITS = 15.5;
+const PROVIDER_ROW_UNITS = 10.5;
 
 function ModelListSeparator() {
   return <div className="h-0.5" />;
@@ -364,10 +379,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
   searchInputRef: RefObject<HTMLInputElement | null>;
-  /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */
+  /** Sits above an effort section and fills the popup's fixed height. */
   docked?: boolean;
-  /** Right at the end of the search text moves into the popup's effort column. */
-  onFocusEffort?: () => void;
   /** Closes the list column, inside the popup's fixed height. */
   listFooter?: ReactNode;
   onAddProvider?: () => void;
@@ -387,6 +400,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     onOpenProviderSetup,
   } = props;
   const [searchQuery, setSearchQuery] = useState("");
+  const modelEffort = use(ModelPickerEffortContext);
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes this picker's mount to global keydown handlers
@@ -550,6 +564,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       onInstanceModelChange(instanceId, resolvedModel);
     }
     return resolvedModel;
+  };
+
+  const pickModelEffort = (instanceId: ProviderInstanceId, slug: string, level: string) => {
+    modelEffort?.set(instanceId, slug, level);
+    handleModelSelect(slug, instanceId);
   };
 
   const modelJumpShortcutContext = {
@@ -893,6 +912,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       .map((entry) => entry.instanceId),
   );
   const modelListExtraData = {
+    modelEffort,
     badgedInstanceIds,
     favoritesSet,
     modelJumpLabelByKey,
@@ -963,8 +983,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       <div
         ref={pickerContentRef}
         className={cn(
-          "relative flex w-screen max-w-90 flex-row overflow-hidden",
-          props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
+          "relative flex flex-col overflow-hidden",
+          props.docked ? "min-h-0 flex-1" : "w-screen max-w-90 max-h-97",
         )}
         // Docked, the popup sets the height; a minimum here would overflow short windows.
         style={
@@ -973,30 +993,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             : isSearching
               ? { height: searchHeight }
               : {
-                  minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
+                  minHeight: `min(calc(var(--spacing) * ${tallestTabUnits + LIST_CHROME_UNITS + (showSidebar ? PROVIDER_ROW_UNITS : 0)} + 1px), calc(var(--spacing) * 97))`,
                 }
         }
         data-model-picker-content="true"
       >
-        {showSidebar && (
-          <ModelPickerSidebar
-            selectedInstanceId={selectedInstanceId}
-            onSelectInstance={handleSelectInstance}
-            onFocusSearch={focusSearchInput}
-            instanceEntries={sidebarInstanceEntries}
-            showFavorites
-            {...(props.onAddProvider ? { onAddProvider: props.onAddProvider } : {})}
-            {...(selectableUnavailableInstanceIds ? { selectableUnavailableInstanceIds } : {})}
-            {...(lockedDisabledInstanceIds
-              ? {
-                  disabledInstanceIds: lockedDisabledInstanceIds,
-                  getDisabledInstanceTooltip: (entry: ProviderInstanceEntry) =>
-                    gt`${{ provider: entry.displayName }} is unavailable in this thread. Start a new thread to switch providers.`,
-                }
-              : {})}
-          />
-        )}
-
         <Combobox<string, boolean>
           inline
           items={allItemKeys}
@@ -1043,12 +1044,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             }
           }}
         >
-          <div
-            className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/40",
-              showSidebar && "border-l border-border/70",
-            )}
-          >
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/40">
             <ComboboxSearchInput
               ref={searchInputRef}
               placeholder={gt`Search models...`}
@@ -1063,55 +1059,43 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   e.stopPropagation();
                   return;
                 }
-                if (
-                  showSidebar &&
-                  !e.altKey &&
-                  !e.ctrlKey &&
-                  !e.metaKey &&
-                  ((e.key === "ArrowLeft" && !e.shiftKey && searchQuery.length === 0) ||
-                    (e.key === "Tab" && e.shiftKey))
-                ) {
-                  const sidebar = e.currentTarget
-                    .closest("[data-model-picker-content]")
-                    ?.querySelector("[data-model-picker-sidebar]");
-                  const button =
-                    sidebar?.querySelector<HTMLButtonElement>(
-                      'button[aria-pressed="true"]:not(:disabled)',
-                    ) ?? sidebar?.querySelector<HTMLButtonElement>("button:not(:disabled)");
-                  if (button) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    button.focus();
-                    return;
-                  }
-                }
                 if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();
                   onRequestClose?.();
                   return;
                 }
-                if (
-                  props.onFocusEffort &&
-                  e.key === "ArrowRight" &&
+                const stepsEffort =
+                  (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
                   !e.altKey &&
                   !e.ctrlKey &&
                   !e.metaKey &&
                   !e.shiftKey &&
-                  e.currentTarget.selectionStart === searchQuery.length
-                ) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  // The column shows the selected model's effort, so a highlighted model is picked
-                  // first; the owning popup then moves focus to that model's levels.
-                  const highlighted = highlightedModelKeyRef.current
+                  searchQuery.length === 0;
+                const highlightedModel =
+                  stepsEffort && highlightedModelKeyRef.current
                     ? parseModelPickerModelKey(highlightedModelKeyRef.current)
                     : null;
-                  const pickedNew =
-                    highlighted !== null &&
-                    highlightedModelKeyRef.current !== activeModelKey &&
-                    handleModelSelect(highlighted.slug, highlighted.instanceId) !== null;
-                  if (!pickedNew) props.onFocusEffort();
+                const highlightedLevels =
+                  highlightedModel &&
+                  modelEffort?.levelsFor(highlightedModel.instanceId, highlightedModel.slug);
+                if (highlightedModel && highlightedLevels) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const index = highlightedLevels.choices.findIndex(
+                    (choice) => choice.id === highlightedLevels.value,
+                  );
+                  const next =
+                    highlightedLevels.choices[
+                      Math.min(
+                        highlightedLevels.choices.length - 1,
+                        Math.max(0, index + (e.key === "ArrowRight" ? 1 : -1)),
+                      )
+                    ];
+                  if (next && next.id !== highlightedLevels.value) {
+                    modelEffort?.set(highlightedModel.instanceId, highlightedModel.slug, next.id);
+                    announce(next.label, "model-picker");
+                  }
                   return;
                 }
                 if (e.key === "Enter" && highlightedModelKeyRef.current) {
@@ -1130,8 +1114,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     return;
                   }
                   const model = parseModelPickerModelKey(highlightedModelKeyRef.current);
-                  if (model) {
-                    handleModelSelect(model.slug, model.instanceId, e.shiftKey);
+                  if (
+                    model &&
+                    handleModelSelect(model.slug, model.instanceId, e.shiftKey) !== null &&
+                    props.docked &&
+                    !e.shiftKey
+                  ) {
+                    onRequestClose?.();
                   }
                   return;
                 }
@@ -1140,6 +1129,25 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
             />
+
+            {showSidebar && (
+              <ModelPickerSidebar
+                selectedInstanceId={selectedInstanceId}
+                onSelectInstance={handleSelectInstance}
+                onFocusSearch={focusSearchInput}
+                instanceEntries={sidebarInstanceEntries}
+                showFavorites
+                {...(props.onAddProvider ? { onAddProvider: props.onAddProvider } : {})}
+                {...(selectableUnavailableInstanceIds ? { selectableUnavailableInstanceIds } : {})}
+                {...(lockedDisabledInstanceIds
+                  ? {
+                      disabledInstanceIds: lockedDisabledInstanceIds,
+                      getDisabledInstanceTooltip: (entry: ProviderInstanceEntry) =>
+                        gt`${{ provider: entry.displayName }} is unavailable in this thread. Start a new thread to switch providers.`,
+                    }
+                  : {})}
+              />
+            )}
 
             <ModelPickerList
               listRef={modelListRef}
@@ -1240,6 +1248,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
                     onToggleFavorite={toggleFavorite}
+                    effortLevels={
+                      disabledReason
+                        ? null
+                        : (modelEffort?.levelsFor(model.instanceId, model.slug) ?? null)
+                    }
+                    onPickEffort={pickModelEffort}
                   />
                 );
               }}
