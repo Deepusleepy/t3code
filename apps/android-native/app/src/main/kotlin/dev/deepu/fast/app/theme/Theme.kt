@@ -1,0 +1,536 @@
+package dev.deepu.fast.app.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.deepu.fast.core.model.CodeToken
+
+@Immutable
+data class FastColors(
+  val isDark: Boolean,
+  val screen: Color,
+  val header: Color,
+  val headerForeground: Color,
+  val card: Color,
+  val cardAlt: Color,
+  val groupedCard: Color,
+  val foreground: Color,
+  val foregroundMuted: Color,
+  val foregroundTertiary: Color,
+  val icon: Color,
+  val iconMuted: Color,
+  val border: Color,
+  val borderSubtle: Color,
+  val separator: Color,
+  val subtle: Color,
+  val primary: Color,
+  val primaryForeground: Color,
+  val primaryText: Color,
+  val secondary: Color,
+  val secondaryForeground: Color,
+  val secondaryBorder: Color,
+  val danger: Color,
+  val dangerForeground: Color,
+  val warningForeground: Color,
+  val composerPanel: Color,
+  val composerSurface: Color,
+  val composerBorder: Color,
+  val placeholder: Color,
+  val userBubble: Color,
+  val userBubbleForeground: Color,
+  val userBubbleForegroundMuted: Color,
+  val mdBody: Color,
+  val mdStrong: Color,
+  val mdLink: Color,
+  val mdCodeBg: Color,
+  val mdCodeText: Color,
+  val mdRule: Color,
+  val mdUserFenceBg: Color,
+  val floatingFill: Color,
+  val statusSky: Color,
+  val statusIndigo: Color,
+  val statusFuchsia: Color,
+  val statusDone: Color,
+  val statusEmerald: Color,
+  val statusRose: Color,
+  val statusAmber: Color,
+  val selection: Color,
+)
+
+@Immutable
+data class SyntaxColors(
+  val keyword: Color,
+  val string: Color,
+  val number: Color,
+  val comment: Color,
+  val function: Color,
+  val type: Color,
+  val punctuation: Color,
+  val constant: Color,
+) {
+  fun of(token: CodeToken): Color =
+    when (token) {
+      CodeToken.Keyword -> keyword
+      CodeToken.String -> string
+      CodeToken.Number -> number
+      CodeToken.Comment -> comment
+      CodeToken.Type -> type
+      CodeToken.Function -> function
+      CodeToken.Punctuation -> punctuation
+      CodeToken.Constant -> constant
+    }
+}
+
+@Immutable
+data class FastType(
+  val sans: FontFamily,
+  val mono: FontFamily,
+  val micro: TextStyle,
+  val caption: TextStyle,
+  val label: TextStyle,
+  val footnote: TextStyle,
+  val body: TextStyle,
+  val headline: TextStyle,
+  val title: TextStyle,
+  val codeScale: Float,
+  val headingSizes: List<TextUnit>,
+  val headingLineHeightScale: Float,
+  val eyebrowTracking: TextUnit,
+  val regular: FontWeight,
+  val medium: FontWeight,
+  val semibold: FontWeight,
+  val bold: FontWeight,
+)
+
+@Immutable
+data class FastSpace(
+  val unit: Dp,
+  val gutter: Dp,
+  val listTop: Dp,
+  val rowOuterH: Dp,
+  val rowOuterV: Dp,
+  val rowPadH: Dp,
+  val rowPadV: Dp,
+  val rowLineGap: Dp,
+  val iconTextGap: Dp,
+  val feedTop: Dp,
+  val feedBottom: Dp,
+  val userBubblePadH: Dp,
+  val userBubblePadV: Dp,
+  val userRowGap: Dp,
+  val userRowGapGrouped: Dp,
+  val assistantPadH: Dp,
+  val assistantGapFinal: Dp,
+  val assistantGap: Dp,
+  val blockGap: Dp,
+  val listMarkerGap: Dp,
+  val quoteGap: Dp,
+  val codePad: Dp,
+  val cardPad: Dp,
+  val cardGap: Dp,
+  val composerBandH: Dp,
+  val composerBandTop: Dp,
+  val composerBandBottom: Dp,
+  val composerMinBottomInset: Dp,
+  val panelGap: Dp,
+  val tableCellPadH: Dp,
+  val tableCellPadV: Dp,
+  val emptyStatePad: Dp,
+  val composerPillPadV: Dp,
+  val composerFieldPadV: Dp,
+)
+
+@Immutable
+data class FastRadius(
+  val row: Dp,
+  val bubble: Dp,
+  val card: Dp,
+  val code: Dp,
+  val workRow: Dp,
+  val composer: Dp,
+  val button: Dp,
+  val optionGroup: Dp,
+  val small: Dp,
+  val fab: Dp,
+  val field: Dp,
+)
+
+@Immutable
+data class FastSizes(
+  val appBarHeight: Dp,
+  val appBarBottomPad: Dp,
+  val appBarMinTopPad: Dp,
+  val touch: Dp,
+  val icon: Dp,
+  val iconSmall: Dp,
+  val iconStatus: Dp,
+  val iconTiny: Dp,
+  val projectIcon: Dp,
+  val slimRowMinHeight: Dp,
+  val shelfHeaderMinHeight: Dp,
+  val workRowMinHeight: Dp,
+  val workIconSlot: Dp,
+  val foldRowMinHeight: Dp,
+  val composerRow: Dp,
+  val sendCircle: Dp,
+  val buttonMinHeight: Dp,
+  val optionMinHeight: Dp,
+  val fabHeight: Dp,
+  val scrollButton: Dp,
+  val readableMaxWidth: Dp,
+  val userBubbleMaxFraction: Float,
+  val workGroupMaxHeight: Dp,
+  val detailMaxHeight: Dp,
+  val approvalDetailMaxHeight: Dp,
+  val tableCellMaxWidth: Dp,
+  val hairline: Dp,
+  val composerMaxLines: Int,
+  val shimmerBand: Dp,
+  val codeHeaderHeight: Dp,
+  val iconCode: Dp,
+  val listMarkerMinWidth: Dp,
+  val quoteBar: Dp,
+  val iconComposer: Dp,
+  val providerLabelMax: Dp,
+  val panelMaxHeightFraction: Float,
+)
+
+@Immutable
+data class FastMotion(
+  val shimmerSteps: Int,
+  val shimmerStepMs: Long,
+  val shimmerPauseMs: Long,
+  val timerTickMs: Long,
+  val relativeTimeTickMs: Long,
+  val copiedFlashMs: Long,
+  val busyRowAlpha: Float,
+  val pressedAlpha: Float,
+  val disabledAlpha: Float,
+  val slimIconAlpha: Float,
+)
+
+@Immutable
+data class FastTheme(
+  val colors: FastColors,
+  val syntax: SyntaxColors,
+  val type: FastType,
+  val space: FastSpace,
+  val radius: FastRadius,
+  val size: FastSizes,
+  val motion: FastMotion,
+)
+
+private val lightColors =
+  FastColors(
+    isDark = false,
+    screen = Color(0xFFFCFCFC),
+    header = Color(0xFFF4F4F5),
+    headerForeground = Color(0xFF27272A),
+    card = Color(0xFFFFFFFF),
+    cardAlt = Color(0xFFFCFCFC),
+    groupedCard = Color(0xFFF4F4F5),
+    foreground = Color(0xFF27272A),
+    foregroundMuted = Color(0xFF6F6F79),
+    foregroundTertiary = Color(0xFF71717B),
+    icon = Color(0xFF27272A),
+    iconMuted = Color(0xFF71717B),
+    border = Color(0xFFE4E4E7),
+    borderSubtle = Color(0xB3E4E4E7),
+    separator = Color(0x8CE4E4E7),
+    subtle = Color(0xFFFAFAFA),
+    primary = Color(0xFF1B4ED8),
+    primaryForeground = Color(0xFFFFFFFF),
+    primaryText = Color(0xFF1B4ED8),
+    secondary = Color(0xFFF4F4F5),
+    secondaryForeground = Color(0xFF27272A),
+    secondaryBorder = Color(0xFFE4E4E7),
+    danger = Color(0xFFFCEBEC),
+    dangerForeground = Color(0xFFC10007),
+    warningForeground = Color(0xFFBB4D00),
+    composerPanel = Color(0xFFFCFCFC),
+    composerSurface = Color(0xFFF4F4F5),
+    composerBorder = Color(0xFFE7E7EA),
+    placeholder = Color(0xFF6F6F79),
+    userBubble = Color(0xFFEFEFF1),
+    userBubbleForeground = Color(0xFF27272A),
+    userBubbleForegroundMuted = Color(0xC727272A),
+    mdBody = Color(0xFF27272A),
+    mdStrong = Color(0xFF27272A),
+    mdLink = Color(0xFF1B4ED8),
+    mdCodeBg = Color(0xFFFFFFFF),
+    mdCodeText = Color(0xFF27272A),
+    mdRule = Color(0xFFE4E4E7),
+    mdUserFenceBg = Color(0x29000000),
+    floatingFill = Color(0xF0F4F4F5),
+    statusSky = Color(0xFF0084D1),
+    statusIndigo = Color(0xFF4F39F6),
+    statusFuchsia = Color(0xFFC800DE),
+    statusDone = Color(0xFF007A55),
+    statusEmerald = Color(0xFF009966),
+    statusRose = Color(0xFFEC003F),
+    statusAmber = Color(0xFFBB4D00),
+    selection = Color(0x521B4ED8),
+  )
+
+private val darkColors =
+  FastColors(
+    isDark = true,
+    screen = Color(0xFF0A0A0A),
+    header = Color(0xFF141414),
+    headerForeground = Color(0xFFF1F3F7),
+    card = Color(0xFF111111),
+    cardAlt = Color(0xFF111111),
+    groupedCard = Color(0xFF1A1B1B),
+    foreground = Color(0xFFF5F5F5),
+    foregroundMuted = Color(0xFF838383),
+    foregroundTertiary = Color(0xFF818181),
+    icon = Color(0xFFF5F5F5),
+    iconMuted = Color(0xFF818181),
+    border = Color(0xFF191919),
+    borderSubtle = Color(0xB3191919),
+    separator = Color(0x8C191919),
+    subtle = Color(0xFF111111),
+    primary = Color(0xFF346BF1),
+    primaryForeground = Color(0xFFFFFFFF),
+    primaryText = Color(0xFF4B7CF3),
+    secondary = Color(0xFF1A1B1B),
+    secondaryForeground = Color(0xFFF5F5F5),
+    secondaryBorder = Color(0xFF191919),
+    danger = Color(0xFF301214),
+    dangerForeground = Color(0xFFFF6467),
+    warningForeground = Color(0xFFFFB900),
+    composerPanel = Color(0xFF0A0A0A),
+    composerSurface = Color(0xFF191919),
+    composerBorder = Color(0xFF191919),
+    placeholder = Color(0xFF838383),
+    userBubble = Color(0xFF161616),
+    userBubbleForeground = Color(0xFFF5F5F5),
+    userBubbleForegroundMuted = Color(0xC7F5F5F5),
+    mdBody = Color(0xFFF5F5F5),
+    mdStrong = Color(0xFFF5F5F5),
+    mdLink = Color(0xFF3B70F1),
+    mdCodeBg = Color(0xFF111111),
+    mdCodeText = Color(0xFFF5F5F5),
+    mdRule = Color(0xFF191919),
+    mdUserFenceBg = Color(0x47000000),
+    floatingFill = Color(0xE61A1B1B),
+    statusSky = Color(0xFF00BCFF),
+    statusIndigo = Color(0xFFA3B3FF),
+    statusFuchsia = Color(0xFFF4A8FF),
+    statusDone = Color(0xFF5EE9B5),
+    statusEmerald = Color(0xFF00D492),
+    statusRose = Color(0xFFFF637E),
+    statusAmber = Color(0xFFFFD230),
+    selection = Color(0x52346BF1),
+  )
+
+private val lightSyntax =
+  SyntaxColors(
+    keyword = Color(0xFFCF222E),
+    string = Color(0xFF0A3069),
+    number = Color(0xFF0550AE),
+    comment = Color(0xFF6E7781),
+    function = Color(0xFF8250DF),
+    type = Color(0xFF953800),
+    punctuation = Color(0xFF57606A),
+    constant = Color(0xFF0550AE),
+  )
+
+private val darkSyntax =
+  SyntaxColors(
+    keyword = Color(0xFFFF7B72),
+    string = Color(0xFFA5D6FF),
+    number = Color(0xFF79C0FF),
+    comment = Color(0xFF8B949E),
+    function = Color(0xFFD2A8FF),
+    type = Color(0xFFFFA657),
+    punctuation = Color(0xFF8B949E),
+    constant = Color(0xFF79C0FF),
+  )
+
+private val tightLines =
+  LineHeightStyle(alignment = LineHeightStyle.Alignment.Center, trim = LineHeightStyle.Trim.None)
+
+private fun style(family: FontFamily, size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
+  TextStyle(
+    fontFamily = family,
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    fontWeight = weight,
+    lineHeightStyle = tightLines,
+  )
+
+private fun type(): FastType {
+  val sans = FontFamily.SansSerif
+  return FastType(
+    sans = sans,
+    mono = FontFamily.Monospace,
+    micro = style(sans, 11, 14),
+    caption = style(sans, 12, 16),
+    label = style(sans, 13, 17),
+    footnote = style(sans, 14, 19),
+    body = style(sans, 16, 23),
+    headline = style(sans, 18, 23),
+    title = style(sans, 21, 28),
+    codeScale = 0.875f,
+    headingSizes = listOf(21.sp, 19.sp, 17.sp, 15.sp, 15.sp, 15.sp),
+    headingLineHeightScale = 1.35f,
+    eyebrowTracking = 1.1.sp,
+    regular = FontWeight.Normal,
+    medium = FontWeight.Medium,
+    semibold = FontWeight.SemiBold,
+    bold = FontWeight.Bold,
+  )
+}
+
+private val space =
+  FastSpace(
+    unit = 3.5.dp,
+    gutter = 16.dp,
+    listTop = 16.dp,
+    rowOuterH = 8.dp,
+    rowOuterV = 2.dp,
+    rowPadH = 10.5.dp,
+    rowPadV = 8.75.dp,
+    rowLineGap = 3.5.dp,
+    iconTextGap = 8.dp,
+    feedTop = 12.dp,
+    feedBottom = 12.dp,
+    userBubblePadH = 12.25.dp,
+    userBubblePadV = 8.75.dp,
+    userRowGap = 7.dp,
+    userRowGapGrouped = 3.5.dp,
+    assistantPadH = 3.5.dp,
+    assistantGapFinal = 17.5.dp,
+    assistantGap = 3.5.dp,
+    blockGap = 8.dp,
+    listMarkerGap = 8.dp,
+    quoteGap = 12.dp,
+    codePad = 12.dp,
+    cardPad = 14.dp,
+    cardGap = 8.75.dp,
+    composerBandH = 12.dp,
+    composerBandTop = 6.dp,
+    composerBandBottom = 6.dp,
+    composerMinBottomInset = 12.dp,
+    panelGap = 12.dp,
+    tableCellPadH = 10.dp,
+    tableCellPadV = 7.dp,
+    emptyStatePad = 28.dp,
+    composerPillPadV = 2.dp,
+    composerFieldPadV = 10.5.dp,
+  )
+
+private val radius =
+  FastRadius(
+    row = 20.dp,
+    bubble = 20.dp,
+    card = 20.dp,
+    code = 8.dp,
+    workRow = 5.25.dp,
+    composer = 27.dp,
+    button = 24.dp,
+    optionGroup = 28.dp,
+    small = 7.dp,
+    fab = 16.dp,
+    field = 14.dp,
+  )
+
+private val sizes =
+  FastSizes(
+    appBarHeight = 56.dp,
+    appBarBottomPad = 7.dp,
+    appBarMinTopPad = 12.dp,
+    touch = 48.dp,
+    icon = 24.dp,
+    iconSmall = 16.dp,
+    iconStatus = 13.dp,
+    iconTiny = 11.dp,
+    projectIcon = 20.dp,
+    slimRowMinHeight = 44.dp,
+    shelfHeaderMinHeight = 28.dp,
+    workRowMinHeight = 28.dp,
+    workIconSlot = 21.dp,
+    foldRowMinHeight = 38.5.dp,
+    composerRow = 44.dp,
+    sendCircle = 30.dp,
+    buttonMinHeight = 48.dp,
+    optionMinHeight = 49.dp,
+    fabHeight = 56.dp,
+    scrollButton = 44.dp,
+    readableMaxWidth = 640.dp,
+    userBubbleMaxFraction = 0.85f,
+    workGroupMaxHeight = 256.dp,
+    detailMaxHeight = 210.dp,
+    approvalDetailMaxHeight = 140.dp,
+    tableCellMaxWidth = 260.dp,
+    hairline = 1.dp,
+    composerMaxLines = 4,
+    shimmerBand = 72.dp,
+    codeHeaderHeight = 32.dp,
+    iconCode = 14.dp,
+    listMarkerMinWidth = 14.dp,
+    quoteBar = 2.dp,
+    iconComposer = 20.dp,
+    providerLabelMax = 140.dp,
+    panelMaxHeightFraction = 0.55f,
+  )
+
+private val motion =
+  FastMotion(
+    shimmerSteps = 12,
+    shimmerStepMs = 112,
+    shimmerPauseMs = 1450,
+    timerTickMs = 1_000,
+    relativeTimeTickMs = 30_000,
+    copiedFlashMs = 1_200,
+    busyRowAlpha = 0.55f,
+    pressedAlpha = 0.6f,
+    disabledAlpha = 0.5f,
+    slimIconAlpha = 0.4f,
+  )
+
+val LightTheme = FastTheme(lightColors, lightSyntax, type(), space, radius, sizes, motion)
+val DarkTheme = FastTheme(darkColors, darkSyntax, type(), space, radius, sizes, motion)
+
+val LocalFastTheme = staticCompositionLocalOf { LightTheme }
+
+object Fast {
+  val theme: FastTheme
+    @Composable @ReadOnlyComposable get() = LocalFastTheme.current
+
+  val colors: FastColors
+    @Composable @ReadOnlyComposable get() = LocalFastTheme.current.colors
+
+  val type: FastType
+    @Composable @ReadOnlyComposable get() = LocalFastTheme.current.type
+
+  val space: FastSpace
+    @Composable @ReadOnlyComposable get() = LocalFastTheme.current.space
+
+  val radius: FastRadius
+    @Composable @ReadOnlyComposable get() = LocalFastTheme.current.radius
+
+  val size: FastSizes
+    @Composable @ReadOnlyComposable get() = LocalFastTheme.current.size
+
+  val motion: FastMotion
+    @Composable @ReadOnlyComposable get() = LocalFastTheme.current.motion
+}
+
+@Composable
+fun FastThemeProvider(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+  CompositionLocalProvider(LocalFastTheme provides if (dark) DarkTheme else LightTheme, content = content)
+}

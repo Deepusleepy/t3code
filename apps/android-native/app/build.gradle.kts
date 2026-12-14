@@ -4,6 +4,8 @@ plugins {
   id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val defaultClient = providers.gradleProperty("fastClient").orElse("fake").get()
+
 android {
   namespace = "dev.deepu.fast.app"
   compileSdk = 36
@@ -13,8 +15,12 @@ android {
     targetSdk = 36
     versionCode = 1
     versionName = "0.1.0"
+    buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
   }
-  buildFeatures { compose = true }
+  buildFeatures {
+    compose = true
+    buildConfig = true
+  }
   buildTypes {
     getByName("release") {
       isMinifyEnabled = true
@@ -31,12 +37,17 @@ android {
   packaging { resources { excludes += setOf("META-INF/*.kotlin_module", "META-INF/versions/**", "META-INF/*.version") } }
 }
 
+composeCompiler {
+  stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 dependencies {
   implementation(project(":core"))
   implementation("androidx.sqlite:sqlite-framework:2.5.2")
   implementation("androidx.activity:activity-compose:1.10.1")
   implementation("androidx.compose.foundation:foundation:1.10.6")
   implementation("androidx.compose.ui:ui:1.10.6")
+  implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
   implementation("androidx.profileinstaller:profileinstaller:1.4.1")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }
