@@ -141,6 +141,13 @@ export function AddEnvironmentScreen() {
     );
   };
 
+  const perfLabAutoConnected = useRef(false);
+  useEffect(() => {
+    if (perfLabAutoConnected.current || linkedPairingUrl === "") return;
+    perfLabAutoConnected.current = true;
+    submit();
+  });
+
   const cameraActive = cameraGranted && !scannerPaused;
   const light = theme.appearance === "light";
   const overlay = light ? "rgba(0, 0, 0, 0.7)" : "rgba(255, 255, 255, 0.8)";
