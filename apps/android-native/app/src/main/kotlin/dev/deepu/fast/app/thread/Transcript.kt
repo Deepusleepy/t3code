@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.ui.AssistantBlock
 import dev.deepu.fast.app.ui.AssistantMessage
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ContextDivider
@@ -64,6 +65,36 @@ fun visibleRows(rows: List<FeedRow>, foldToggled: Set<String>): List<FeedRow> {
   }
   val hidden = collapsed ?: return rows
   return rows.filter { row -> row.foldKey.let { it == null || it !in hidden } }
+}
+
+class TranscriptItems(val rows: List<FeedRow>) {
+  private val starts = IntArray(rows.size)
+  val count: Int
+
+  init {
+    var total = 0
+    for (i in rows.indices) {
+      starts[i] = total
+      total += itemsFor(rows[i])
+    }
+    count = total
+  }
+
+  fun rowIndexOf(item: Int): Int {
+    var low = 0
+    var high = rows.lastIndex
+    while (low < high) {
+      val mid = (low + high + 1) ushr 1
+      if (starts[mid] <= item) low = mid else high = mid - 1
+    }
+    return low
+  }
+
+  fun blockOf(item: Int, rowIndex: Int): Int = item - starts[rowIndex]
+
+  companion object {
+    fun itemsFor(row: FeedRow): Int = if (row is AssistantMessageRow && row.blocks.size > 1) row.blocks.size else 1
+  }
 }
 
 @Stable
@@ -138,10 +169,11 @@ object ComposeTranscript : TranscriptRenderer {
     val compose = handle as ComposeHandle
     val list = compose.list
     val theme = Fast.theme
+    val items = remember(rows) { TranscriptItems(rows) }
     val last = rows.lastOrNull()
     val headerCount = if (history != HistoryState.Complete) 1 else 0
     SideEffect {
-      compose.lastIndex = rows.lastIndex + headerCount
+      compose.lastIndex = items.count - 1 + headerCount
         if (last != null) {
         val endChanged = last.key != compose.followedKey || last.revision != compose.followedRevision
         val wasAtEnd = !list.canScrollForward || compose.followedKey == null
@@ -180,13 +212,33 @@ object ComposeTranscript : TranscriptRenderer {
         item(key = "history", contentType = "history") { HistoryHeader(history, actions.onLoadOlder) }
       }
       items(
-        count = rows.size,
-        key = { rows[it].key },
-        contentType = { rows[it]::class },
-      ) { index ->
-        val row = rows[index]
-        val next = rows.getOrNull(index + 1)
-        FeedRowView(row, next, expanded, foldToggled, actions)
+        count = items.count,
+        key = { item ->
+          val r = items.rowIndexOf(item)
+          val row = rows[r]
+          if (TranscriptItems.itemsFor(row) == 1) row.key else row.key + "#" + items.blockOf(item, r)
+        },
+        contentType = { item ->
+          val r = items.rowIndexOf(item)
+          val row = rows[r]
+          if (row is AssistantMessageRow && TranscriptItems.itemsFor(row) > 1) row.blocks[items.blockOf(item, r)]::class
+          else row::class
+        },
+      ) { item ->
+        val r = items.rowIndexOf(item)
+        val row = rows[r]
+        val next = rows.getOrNull(r + 1)
+        if (row is AssistantMessageRow && TranscriptItems.itemsFor(row) > 1) {
+          val block = items.blockOf(item, r)
+          AssistantBlock(
+            row.blocks[block],
+            first = block == 0,
+            last = block == row.blocks.lastIndex,
+            final = !row.streaming && (next == null || next is UserMessageRow || next is DividerRow),
+          )
+        } else {
+          FeedRowView(row, next, expanded, foldToggled, actions)
+        }
       }
     }
   }

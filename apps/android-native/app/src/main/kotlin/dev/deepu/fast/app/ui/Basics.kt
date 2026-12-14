@@ -25,6 +25,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -184,47 +188,59 @@ fun ShimmerText(text: String, style: TextStyle, modifier: Modifier = Modifier, m
   val motion = Fast.motion
   val step = remember { mutableIntStateOf(-1) }
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  LaunchedEffect(lifecycle) {
+  LaunchedEffect(lifecycle, motion) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      while (true) {
-        for (i in 0 until motion.shimmerSteps) {
-          step.intValue = i
-          delay(motion.shimmerStepMs)
+      try {
+        while (true) {
+          for (i in 0 until motion.shimmerSteps) {
+            step.intValue = i
+            delay(motion.shimmerStepMs)
+          }
+          step.intValue = -1
+          delay(motion.shimmerPauseMs)
         }
+      } finally {
         step.intValue = -1
-        delay(motion.shimmerPauseMs)
       }
     }
   }
   val bandPx = with(LocalDensity.current) { Fast.size.shimmerBand.toPx() }
-  val brushes = remember(colors, bandPx) { shimmerBrushes(colors.foregroundMuted, colors.foreground, bandPx, motion.shimmerSteps) }
-  val current = step.intValue
+  val base = colors.foregroundMuted
+  val highlight = colors.foreground
+  val stops = remember(base, highlight) { shimmerStops(base, highlight) }
   BasicText(
     text = text,
-    modifier = modifier,
-    style = if (current < 0) style.copy(color = colors.foregroundMuted) else style.copy(brush = brushes[current]),
+    modifier =
+      modifier
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+          drawContent()
+          val current = step.intValue
+          if (current >= 0) {
+            val travel = size.width + bandPx
+            val start = -bandPx + travel * current / (motion.shimmerSteps - 1)
+            drawRect(
+              Brush.horizontalGradient(*stops, startX = start, endX = start + bandPx),
+              blendMode = BlendMode.SrcIn,
+            )
+          }
+        },
+    style = style,
+    color = { base },
     maxLines = maxLines,
     overflow = TextOverflow.Ellipsis,
   )
 }
 
-private fun shimmerBrushes(base: Color, highlight: Color, bandPx: Float, steps: Int): List<Brush> {
-  val sweep = bandPx * 6f
-  return List(steps) { i ->
-    val center = -bandPx + (sweep + bandPx) * i / (steps - 1)
-    val start = center - bandPx / 2f
-    Brush.horizontalGradient(
-      0f to base,
-      0.15f to lerpColor(base, highlight, 0.12f),
-      0.35f to lerpColor(base, highlight, 0.55f),
-      0.5f to highlight,
-      0.65f to lerpColor(base, highlight, 0.55f),
-      0.85f to lerpColor(base, highlight, 0.12f),
-      1f to base,
-      startX = start,
-      endX = start + bandPx,
-    )
-  }
-}
+private fun shimmerStops(base: Color, highlight: Color): Array<Pair<Float, Color>> =
+  arrayOf(
+    0f to base,
+    0.15f to lerpColor(base, highlight, 0.12f),
+    0.35f to lerpColor(base, highlight, 0.55f),
+    0.5f to highlight,
+    0.65f to lerpColor(base, highlight, 0.55f),
+    0.85f to lerpColor(base, highlight, 0.12f),
+    1f to base,
+  )
 
 private fun lerpColor(a: Color, b: Color, t: Float): Color = androidx.compose.ui.graphics.lerp(a, b, t)

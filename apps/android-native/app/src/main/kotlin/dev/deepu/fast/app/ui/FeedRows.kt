@@ -24,11 +24,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.model.AssistantMessageRow
+import dev.deepu.fast.core.model.MdBlock
 import dev.deepu.fast.core.model.Delivery
 import dev.deepu.fast.core.model.DividerKind
 import dev.deepu.fast.core.model.DividerRow
@@ -122,6 +124,23 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean) {
       .padding(horizontal = theme.space.assistantPadH)
       .padding(bottom = if (final && !row.streaming) theme.space.assistantGapFinal else theme.space.assistantGap),
   )
+}
+
+@Composable
+fun AssistantBlock(block: MdBlock, first: Boolean, last: Boolean, final: Boolean) {
+  val theme = Fast.theme
+  val palette = remember(theme.colors) { theme.colors.assistantMarkdown() }
+  Box(
+    Modifier
+      .fillMaxWidth()
+      .padding(horizontal = theme.space.assistantPadH)
+      .padding(
+        top = if (first) 0.dp else theme.space.blockGap,
+        bottom = if (!last) 0.dp else if (final) theme.space.assistantGapFinal else theme.space.assistantGap,
+      )
+  ) {
+    MarkdownBlock(block, palette)
+  }
 }
 
 @Composable

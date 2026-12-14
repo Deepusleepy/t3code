@@ -23,6 +23,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -303,17 +304,22 @@ private fun Table(block: MdTable, palette: MdPalette) {
   val cellPadH = theme.space.tableCellPadH
   val cellPadV = theme.space.tableCellPadV
   val maxCell = theme.size.tableCellMaxWidth
+  val headerHeight = remember { IntArray(1) }
   Box(
     Modifier
       .fillMaxWidth()
       .horizontalScroll(rememberScrollState())
   ) {
     Layout(
-      modifier = Modifier.border(theme.size.hairline, palette.rule, shape),
+      modifier =
+        Modifier
+          .clip(shape)
+          .drawBehind { drawRect(palette.codeBg, Offset.Zero, Size(size.width, headerHeight[0].toFloat())) }
+          .border(theme.size.hairline, palette.rule, shape),
       content = {
         for (c in 0 until columns) {
           val cell = block.header.getOrNull(c)
-          Box(Modifier.background(palette.codeBg).padding(horizontal = cellPadH, vertical = cellPadV)) {
+          Box(Modifier.padding(horizontal = cellPadH, vertical = cellPadV)) {
             if (cell != null) InlineText(cell, palette.copy(body = palette.strong), headerStyle)
           }
         }
@@ -338,6 +344,7 @@ private fun Table(block: MdTable, palette: MdPalette) {
         if (p.width > widths[c]) widths[c] = p.width
         if (p.height > heights[r]) heights[r] = p.height
       }
+      headerHeight[0] = heights.firstOrNull() ?: 0
       val totalW = widths.sum()
       val totalH = heights.sum()
       layout(totalW, totalH) {
