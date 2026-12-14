@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Full benchmark on a local headless emulator: PERF_ROUNDS rounds, app order rotated per round.
 # A name listed twice in PERF_APPS is measured twice per round (A/A noise floor).
-# Each (round, app) chunk boots the emulator, runs bench.ts, and shuts it down while holding
-# PERF_HEAVY_LOCK, so other heavy work can run between chunks.
+# PERF_FIRST_ROUND resumes a run. Each (round, app) chunk boots the emulator, runs bench.ts,
+# and shuts it down while holding PERF_HEAVY_LOCK, so other heavy work can run between chunks.
 #
 #   PERF_OUT=DIR PERF_APK_DIR=DIR scripts/perf/run.sh
 set -uo pipefail
@@ -18,6 +18,7 @@ SERIAL="emulator-$EMU_PORT"
 PORT="${PERF_PORT:-47731}"
 CONTROL_PORT="${PERF_CONTROL_PORT:-47732}"
 ROUNDS="${PERF_ROUNDS:-3}"
+FIRST_ROUND="${PERF_FIRST_ROUND:-1}"
 read -r -a APPS <<< "${PERF_APPS:-rn nitro nitro}"
 mkdir -p "$OUT"
 
@@ -25,10 +26,11 @@ chunk() {
   local app="$1" label="$2" round="$3" dir="$4"
   mkdir -p "$dir"
   node "$ROOT/scripts/perf/env.ts" --base-dir "$SERVER_DIR" --port "$PORT" --control-port "$CONTROL_PORT" > "$dir/env.log" 2>&1 &
-  local env_pid=$!
+  env_pid=$!
   emulator -avd "$AVD" -port "$EMU_PORT" -no-window -no-audio -no-boot-anim -no-snapshot -gpu host \
     > "$dir/emulator.log" 2>&1 &
-  local emu_pid=$!
+  emu_pid=$!
+  trap 'adb -s "$SERIAL" emu kill > /dev/null 2>&1; kill "$emu_pid" "$env_pid" 2> /dev/null' EXIT INT TERM
   adb -s "$SERIAL" wait-for-device
   for _ in $(seq 1 180); do
     [ "$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
@@ -49,6 +51,7 @@ chunk() {
   kill "$emu_pid" 2>/dev/null
   curl -sf -XPOST "http://127.0.0.1:$CONTROL_PORT/quit" > /dev/null 2>&1 || kill "$env_pid" 2>/dev/null
   wait "$env_pid" 2>/dev/null
+  trap - EXIT INT TERM
 }
 
 if [ "${1:-}" = "--chunk" ]; then
@@ -57,7 +60,7 @@ if [ "${1:-}" = "--chunk" ]; then
   exit 0
 fi
 
-for round in $(seq 1 "$ROUNDS"); do
+for round in $(seq "$FIRST_ROUND" "$ROUNDS"); do
   count=${#APPS[@]}
   shift_by=$(( (round - 1) % count ))
   seen=" "
