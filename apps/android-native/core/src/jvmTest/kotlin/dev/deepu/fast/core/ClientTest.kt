@@ -30,7 +30,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -46,8 +46,15 @@ class ClientTest {
   private val ref = ThreadRef(EnvironmentId("env1"), ThreadId("t1"))
   private val trace = (Golden.json("detail/trace-stream")["chunks"] as JsonArray).map { ((it as JsonObject)["values"] as JsonArray).map { value -> value as JsonObject } }
 
+  private val databases = ArrayList<Database>()
+
   @AfterTest
-  fun tearDown() = scope.cancel()
+  fun tearDown() = runBlocking {
+    scope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin()
+    for (db in databases) db.close()
+  }
+
+  private fun database() = tempDatabase().also { databases.add(it) }
 
   private val http =
     FakeHttp { request ->
@@ -131,7 +138,7 @@ class ClientTest {
 
   @Test
   fun pairListOpenStreamResumeSendStopClose() = runBlocking {
-    val db = tempDatabase()
+    val db = database()
     val sockets = FakeSockets()
     val client = client(db, sockets)
     client.start()
@@ -190,12 +197,11 @@ class ClientTest {
 
     session.close()
     assertEquals(resumedId, withTimeout(5_000) { second.interrupts.receive() })
-    db.close()
   }
 
   @Test
   fun reopeningACachedThreadShowsRowsBeforeAnyNetwork() = runBlocking {
-    val db = tempDatabase()
+    val db = database()
     val credentials = InMemoryCredentialStore()
     val sockets = FakeSockets()
     val client = client(db, sockets, credentials)
@@ -219,6 +225,5 @@ class ClientTest {
     assertTrue(cached.assistantText()!!.contains("Hi😀!"))
     assertEquals("Fix scroll", cached.header.title)
     reopened.close()
-    db.close()
   }
 }

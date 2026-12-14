@@ -7,6 +7,7 @@ import androidx.sqlite.execSQL
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
@@ -69,11 +70,16 @@ class Database private constructor(
   /** Reads with the writer connection, for state the writer is about to mutate. Call on [writer]. */
   fun <T> readOnWriter(block: ReadScope.() -> T): T = ReadScope(writeStatements).block()
 
-  fun close() {
-    writeStatements.close()
-    readStatements.close()
-    writeConnection.close()
-    readConnection.close()
+  /** Closes each connection on the dispatcher that owns it, so no statement is mid-step on another thread. */
+  suspend fun close() {
+    withContext(writer + NonCancellable) {
+      writeStatements.close()
+      writeConnection.close()
+    }
+    withContext(reader + NonCancellable) {
+      readStatements.close()
+      readConnection.close()
+    }
   }
 }
 

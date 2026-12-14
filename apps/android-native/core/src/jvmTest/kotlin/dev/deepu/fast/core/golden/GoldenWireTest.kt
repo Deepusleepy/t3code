@@ -31,7 +31,9 @@ class GoldenWireTest {
   fun everyServerFixtureParsesAsFrames() {
     val serverFrames = Golden.manifest().filter { it.string("direction") == "server" }
     for (entry in serverFrames) {
-      val frames = RpcFrames.parse(Golden.text(entry.string("name")!!))
+      val name = entry.string("name")!!
+      val trace = (dev.deepu.fast.core.net.WireJson.parseToJsonElement(Golden.text(name)) as? JsonObject)?.get("chunks") as? kotlinx.serialization.json.JsonArray
+      val frames = trace?.flatMap { RpcFrames.parse(it.toString()) } ?: RpcFrames.parse(Golden.text(name))
       assertTrue(frames.isNotEmpty(), entry.string("name"))
       assertTrue(frames.none { it is ServerFrame.Unknown }, entry.string("name"))
     }
