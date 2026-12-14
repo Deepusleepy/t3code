@@ -1,0 +1,42 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 28,
+      "event": {
+        "id": "e28",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "run.created",
+        "payload": {
+          "id": "r1",
+          "threadId": "t1",
+          "ordinal": 1,
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.4",
+            "options": [
+              {
+                "id": "reasoningEffort",
+                "value": "high"
+              }
+            ]
+          },
+          "providerThreadId": null,
+          "userMessageId": "m1",
+          "rootNodeId": null,
+          "activeAttemptId": null,
+          "status": "preparing",
+          "requestedAt": "2026-12-15T08:00:00.000Z",
+          "startedAt": null,
+          "completedAt": null,
+          "checkpointId": null,
+          "contextHandoffId": null
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 10,
+      "event": {
+        "id": "e10",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "thread.auto-settle-set",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "t1",
+          "projectId": "p1",
+          "title": "Fix scroll",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-5.4",
+            "options": [
+              {
+                "id": "reasoningEffort",
+                "value": "high"
+              }
+            ]
+          },
+          "runtimeMode": "approval-required",
+          "interactionMode": "default",
+          "branch": null,
+          "worktreePath": null,
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "t1"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null,
+          "lastVisitedAt": null,
+          "deletedAt": null
+        }
+      }
+    }
+  ]
+}

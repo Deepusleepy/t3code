@@ -1,0 +1,14 @@
+[
+  {
+    "_tag": "Pong"
+  },
+  {
+    "_tag": "Chunk",
+    "requestId": "6",
+    "values": [
+      {
+        "kind": "synchronized"
+      }
+    ]
+  }
+]

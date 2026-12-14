@@ -1,0 +1,23 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 31,
+      "event": {
+        "id": "e31",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "run.output-submitted",
+        "payload": {
+          "runId": "r1",
+          "output": {
+            "value": "sample",
+            "submittedAt": "2026-12-15T08:00:00.000Z"
+          }
+        }
+      }
+    }
+  ]
+}

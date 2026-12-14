@@ -1,0 +1,72 @@
+{
+  "_tag": "Chunk",
+  "requestId": "10",
+  "values": [
+    {
+      "kind": "thread.updated",
+      "sequence": 42,
+      "location": "active",
+      "thread": {
+        "createdBy": "user",
+        "creationSource": "mobile",
+        "id": "t1",
+        "projectId": "p1",
+        "title": "Fix scroll",
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.4",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "runtimeMode": "approval-required",
+        "interactionMode": "default",
+        "branch": null,
+        "worktreePath": null,
+        "lineage": {
+          "parentThreadId": null,
+          "relationshipToParent": null,
+          "rootThreadId": "t1"
+        },
+        "forkedFrom": null,
+        "activeProviderThreadId": null,
+        "latestRunId": "r1",
+        "activeRunId": "r1",
+        "status": "waiting",
+        "pendingRuntimeRequest": {
+          "id": "rq1",
+          "kind": "command",
+          "createdAt": "2026-12-15T08:00:00.000Z",
+          "blocking": true
+        },
+        "latestVisibleMessage": {
+          "id": "m1",
+          "role": "user",
+          "text": "Hello",
+          "updatedAt": "2026-12-15T08:00:00.000Z"
+        },
+        "latestUserMessageAt": null,
+        "hasActionableProposedPlan": false,
+        "pendingBackgroundTasks": [],
+        "providerInstanceHistory": [],
+        "itemCount": 0,
+        "visibleItemCount": 0,
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "archivedAt": null,
+        "settledOverride": null,
+        "settledAt": null,
+        "group": {
+          "id": "g1",
+          "name": "Android"
+        },
+        "lastVisitedAt": null,
+        "deletedAt": null
+      }
+    }
+  ]
+}

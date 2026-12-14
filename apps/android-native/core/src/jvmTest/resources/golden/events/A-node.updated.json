@@ -1,0 +1,33 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 34,
+      "event": {
+        "id": "e34",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "node.updated",
+        "payload": {
+          "id": "id1",
+          "threadId": "t1",
+          "runId": null,
+          "parentNodeId": null,
+          "rootNodeId": "sample",
+          "kind": "root_turn",
+          "status": "idle",
+          "countsForRun": false,
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "runtimeRequestId": null,
+          "checkpointScopeId": null,
+          "startedAt": null,
+          "completedAt": null
+        }
+      }
+    }
+  ]
+}

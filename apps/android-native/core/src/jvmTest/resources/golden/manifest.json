@@ -1,0 +1,923 @@
+{
+  "pin": "6f0bb52a577378040423710ce49b3ff32d26a387",
+  "fixtures": [
+    {
+      "name": "auth/descriptor",
+      "method": "GET /.well-known/t3/environment",
+      "direction": "http",
+      "expect": "protocol 2"
+    },
+    {
+      "name": "auth/descriptor-legacy",
+      "method": "GET /.well-known/t3/environment",
+      "direction": "http",
+      "expect": "protocol missing => 1"
+    },
+    {
+      "name": "auth/token-dpop",
+      "method": "POST /oauth/token",
+      "direction": "http",
+      "expect": "DPoP 3600s"
+    },
+    {
+      "name": "auth/token-bearer",
+      "method": "POST /oauth/token",
+      "direction": "http",
+      "expect": "Bearer 2592000s"
+    },
+    {
+      "name": "auth/token-exchange-form",
+      "method": "POST /oauth/token",
+      "direction": "client",
+      "expect": "form body"
+    },
+    {
+      "name": "auth/websocket-ticket",
+      "method": "POST /api/auth/websocket-ticket/rpc",
+      "direction": "http",
+      "expect": "ticket"
+    },
+    {
+      "name": "auth/session",
+      "method": "GET /api/auth/session",
+      "direction": "http",
+      "expect": "authenticated"
+    },
+    {
+      "name": "auth/error-invalid-request",
+      "method": null,
+      "direction": "http",
+      "expect": "error body"
+    },
+    {
+      "name": "auth/error-auth-invalid",
+      "method": null,
+      "direction": "http",
+      "expect": "error body"
+    },
+    {
+      "name": "auth/error-scope-required",
+      "method": null,
+      "direction": "http",
+      "expect": "error body"
+    },
+    {
+      "name": "auth/error-protocol-incompatible",
+      "method": null,
+      "direction": "http",
+      "expect": "error body"
+    },
+    {
+      "name": "framing/request-shell",
+      "method": null,
+      "direction": "server",
+      "expect": "request-shell"
+    },
+    {
+      "name": "framing/chunk-snapshot-and-marker",
+      "method": null,
+      "direction": "server",
+      "expect": "chunk-snapshot-and-marker"
+    },
+    {
+      "name": "framing/ack",
+      "method": null,
+      "direction": "server",
+      "expect": "ack"
+    },
+    {
+      "name": "framing/interrupt",
+      "method": null,
+      "direction": "server",
+      "expect": "interrupt"
+    },
+    {
+      "name": "framing/exit-interrupt",
+      "method": null,
+      "direction": "server",
+      "expect": "exit-interrupt"
+    },
+    {
+      "name": "framing/request-probe",
+      "method": null,
+      "direction": "server",
+      "expect": "request-probe"
+    },
+    {
+      "name": "framing/exit-success-value",
+      "method": null,
+      "direction": "server",
+      "expect": "exit-success-value"
+    },
+    {
+      "name": "framing/exit-success-null",
+      "method": null,
+      "direction": "server",
+      "expect": "exit-success-null"
+    },
+    {
+      "name": "framing/exit-fail-typed",
+      "method": null,
+      "direction": "server",
+      "expect": "exit-fail-typed"
+    },
+    {
+      "name": "framing/exit-die",
+      "method": null,
+      "direction": "server",
+      "expect": "exit-die"
+    },
+    {
+      "name": "framing/defect",
+      "method": null,
+      "direction": "server",
+      "expect": "defect"
+    },
+    {
+      "name": "framing/ping",
+      "method": null,
+      "direction": "server",
+      "expect": "ping"
+    },
+    {
+      "name": "framing/pong",
+      "method": null,
+      "direction": "server",
+      "expect": "pong"
+    },
+    {
+      "name": "framing/eof",
+      "method": null,
+      "direction": "server",
+      "expect": "eof"
+    },
+    {
+      "name": "framing/envelope-array",
+      "method": null,
+      "direction": "server",
+      "expect": "envelope-array"
+    },
+    {
+      "name": "framing/exit-typed-encoded",
+      "method": "orchestration.dispatchCommand",
+      "direction": "server",
+      "expect": "typed failure"
+    },
+    {
+      "name": "framing/stream-end",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "void success"
+    },
+    {
+      "name": "framing/chunk-escaped-text",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "escapes and surrogate pairs"
+    },
+    {
+      "name": "shell/request-cold",
+      "method": "orchestration.subscribeShell",
+      "direction": "client",
+      "expect": "cold"
+    },
+    {
+      "name": "shell/request-resume",
+      "method": "orchestration.subscribeShell",
+      "direction": "client",
+      "expect": "resume"
+    },
+    {
+      "name": "shell/snapshot",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "snapshot"
+    },
+    {
+      "name": "shell/synchronized",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "synchronized"
+    },
+    {
+      "name": "shell/refresh-only",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "refresh-only"
+    },
+    {
+      "name": "shell/project-updated",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "project-updated"
+    },
+    {
+      "name": "shell/thread-updated",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "thread-updated"
+    },
+    {
+      "name": "shell/thread-patched",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "thread-patched"
+    },
+    {
+      "name": "shell/cursor",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "cursor"
+    },
+    {
+      "name": "shell/thread-removed",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "thread-removed"
+    },
+    {
+      "name": "shell/project-removed",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "project-removed"
+    },
+    {
+      "name": "shell/synchronized-through",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "synchronized-through"
+    },
+    {
+      "name": "shell/snapshot-required",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "snapshot-required"
+    },
+    {
+      "name": "shell/empty-baseline",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "empty membership"
+    },
+    {
+      "name": "shell/two-projects-same-titles",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "4 threads 2 projects"
+    },
+    {
+      "name": "shell/thread-archived-move",
+      "method": "orchestration.subscribeShell",
+      "direction": "server",
+      "expect": "archive location removes from list"
+    },
+    {
+      "name": "detail/request-bounded",
+      "method": "orchestration.subscribeThread",
+      "direction": "client",
+      "expect": "bounded"
+    },
+    {
+      "name": "detail/request-resume",
+      "method": "orchestration.subscribeThread",
+      "direction": "client",
+      "expect": "resume"
+    },
+    {
+      "name": "detail/snapshot-bounded",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "bounded with cursor"
+    },
+    {
+      "name": "detail/snapshot-full-empty",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "empty full"
+    },
+    {
+      "name": "detail/history-page",
+      "method": "GET history",
+      "direction": "http",
+      "expect": "one item terminal page"
+    },
+    {
+      "name": "detail/history-page-more",
+      "method": "GET history",
+      "direction": "http",
+      "expect": "more"
+    },
+    {
+      "name": "detail/trace-stream",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "Hi😀 then ! then done, run completed"
+    },
+    {
+      "name": "detail/delta-variants",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "turn-item, plan, message without mirror"
+    },
+    {
+      "name": "events/A-thread.created",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.created"
+    },
+    {
+      "name": "events/A-thread.archived",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.archived"
+    },
+    {
+      "name": "events/A-thread.unarchived",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.unarchived"
+    },
+    {
+      "name": "events/A-thread.deleted",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.deleted"
+    },
+    {
+      "name": "events/A-thread.settled",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.settled"
+    },
+    {
+      "name": "events/A-thread.unsettled",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.unsettled"
+    },
+    {
+      "name": "events/A-thread.snoozed",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.snoozed"
+    },
+    {
+      "name": "events/A-thread.unsnoozed",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.unsnoozed"
+    },
+    {
+      "name": "events/A-thread.pinned",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.pinned"
+    },
+    {
+      "name": "events/A-thread.auto-settle-set",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.auto-settle-set"
+    },
+    {
+      "name": "events/A-thread.unpinned",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.unpinned"
+    },
+    {
+      "name": "events/A-thread.pin-reordered",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.pin-reordered"
+    },
+    {
+      "name": "events/A-thread.active-reordered",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.active-reordered"
+    },
+    {
+      "name": "events/A-thread.tags-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.tags-updated"
+    },
+    {
+      "name": "events/A-thread.tool-overrides-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.tool-overrides-updated"
+    },
+    {
+      "name": "events/A-thread.visited",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.visited"
+    },
+    {
+      "name": "events/A-thread.marked-unread",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.marked-unread"
+    },
+    {
+      "name": "events/A-thread.metadata-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.metadata-updated"
+    },
+    {
+      "name": "events/A-thread.pull-request-synced",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.pull-request-synced"
+    },
+    {
+      "name": "events/A-thread.issue-synced",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.issue-synced"
+    },
+    {
+      "name": "events/A-thread.runtime-mode-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.runtime-mode-updated"
+    },
+    {
+      "name": "events/A-thread.interaction-mode-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.interaction-mode-updated"
+    },
+    {
+      "name": "events/A-thread.model-selection-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.model-selection-updated"
+    },
+    {
+      "name": "events/A-thread.provider-switched",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.provider-switched"
+    },
+    {
+      "name": "events/A-thread.guest-share-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.guest-share-updated"
+    },
+    {
+      "name": "events/A-thread.pull-request-link-updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.pull-request-link-updated"
+    },
+    {
+      "name": "events/A-thread.visit-recorded",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread.visit-recorded"
+    },
+    {
+      "name": "events/A-run.created",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run.created"
+    },
+    {
+      "name": "events/A-run.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run.updated"
+    },
+    {
+      "name": "events/A-run.background-work-cancelled",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run.background-work-cancelled"
+    },
+    {
+      "name": "events/A-run.output-submitted",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run.output-submitted"
+    },
+    {
+      "name": "events/A-run-attempt.created",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run-attempt.created"
+    },
+    {
+      "name": "events/A-run-attempt.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run-attempt.updated"
+    },
+    {
+      "name": "events/A-node.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "node.updated"
+    },
+    {
+      "name": "events/A-subagent.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "subagent.updated"
+    },
+    {
+      "name": "events/A-provider-session.attached",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "provider-session.attached"
+    },
+    {
+      "name": "events/A-provider-session.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "provider-session.updated"
+    },
+    {
+      "name": "events/A-provider-session.detached",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "provider-session.detached"
+    },
+    {
+      "name": "events/A-provider-thread.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "provider-thread.updated"
+    },
+    {
+      "name": "events/A-provider-turn.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "provider-turn.updated"
+    },
+    {
+      "name": "events/A-runtime-request.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "runtime-request.updated"
+    },
+    {
+      "name": "events/A-message.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "message.updated"
+    },
+    {
+      "name": "events/A-turn-item.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "turn-item.updated"
+    },
+    {
+      "name": "events/A-plan.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "plan.updated"
+    },
+    {
+      "name": "events/A-checkpoint-scope.created",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "checkpoint-scope.created"
+    },
+    {
+      "name": "events/A-checkpoint.captured",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "checkpoint.captured"
+    },
+    {
+      "name": "events/A-checkpoint.rollback-requested",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "checkpoint.rollback-requested"
+    },
+    {
+      "name": "events/A-context-handoff.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "context-handoff.updated"
+    },
+    {
+      "name": "events/A-context-transfer.created",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "context-transfer.created"
+    },
+    {
+      "name": "events/A-context-transfer.updated",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "context-transfer.updated"
+    },
+    {
+      "name": "events/B-notification",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "notification"
+    },
+    {
+      "name": "events/B-user_message",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "user_message"
+    },
+    {
+      "name": "events/B-assistant_message",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "assistant_message"
+    },
+    {
+      "name": "events/B-reasoning",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "reasoning"
+    },
+    {
+      "name": "events/B-proposed_plan",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "proposed_plan"
+    },
+    {
+      "name": "events/B-todo_list",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "todo_list"
+    },
+    {
+      "name": "events/B-user_input_request",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "user_input_request"
+    },
+    {
+      "name": "events/B-file_change",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "file_change"
+    },
+    {
+      "name": "events/B-command_execution",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "command_execution"
+    },
+    {
+      "name": "events/B-file_search",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "file_search"
+    },
+    {
+      "name": "events/B-web_search",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "web_search"
+    },
+    {
+      "name": "events/B-approval_request",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "approval_request"
+    },
+    {
+      "name": "events/B-checkpoint",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "checkpoint"
+    },
+    {
+      "name": "events/B-run_interrupt_request",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run_interrupt_request"
+    },
+    {
+      "name": "events/B-run_interrupt_result",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "run_interrupt_result"
+    },
+    {
+      "name": "events/B-system_notice",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "system_notice"
+    },
+    {
+      "name": "events/B-error",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "error"
+    },
+    {
+      "name": "events/B-compaction",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "compaction"
+    },
+    {
+      "name": "events/B-handoff",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "handoff"
+    },
+    {
+      "name": "events/B-fork",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "fork"
+    },
+    {
+      "name": "events/B-thread_created",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "thread_created"
+    },
+    {
+      "name": "events/B-secret_request",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "secret_request"
+    },
+    {
+      "name": "events/B-link_request",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "link_request"
+    },
+    {
+      "name": "events/B-feedback_request",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "feedback_request"
+    },
+    {
+      "name": "events/B-handoff_request",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "handoff_request"
+    },
+    {
+      "name": "events/B-subagent",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "subagent"
+    },
+    {
+      "name": "events/B-dynamic_tool",
+      "method": "orchestration.subscribeThread",
+      "direction": "server",
+      "expect": "dynamic_tool"
+    },
+    {
+      "name": "commands/thread.stop-c1",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.stop"
+    },
+    {
+      "name": "commands/thread.create-c2",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.create"
+    },
+    {
+      "name": "commands/thread.visit-c3",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.visit"
+    },
+    {
+      "name": "commands/thread.mark-unread-c4",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.mark-unread"
+    },
+    {
+      "name": "commands/thread.model-selection.set-c5",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.model-selection.set"
+    },
+    {
+      "name": "commands/message.dispatch-c6",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "message.dispatch"
+    },
+    {
+      "name": "commands/run.interrupt-c7",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "run.interrupt"
+    },
+    {
+      "name": "commands/runtime-request.respond-c8",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "runtime-request.respond"
+    },
+    {
+      "name": "commands/thread.user-input.dismiss-c9",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.user-input.dismiss"
+    },
+    {
+      "name": "commands/provider.switch-c10",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "provider.switch"
+    },
+    {
+      "name": "commands/runtime-request.respond-c11",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "runtime-request.respond"
+    },
+    {
+      "name": "commands/launch",
+      "method": "orchestration.launchThread",
+      "direction": "client",
+      "expect": "launch"
+    },
+    {
+      "name": "commands/thread.runtime-mode.set-c14",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.runtime-mode.set"
+    },
+    {
+      "name": "commands/thread.interaction-mode.set-c15",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "thread.interaction-mode.set"
+    },
+    {
+      "name": "commands/dispatch-result",
+      "method": "orchestration.dispatchCommand",
+      "direction": "server",
+      "expect": "sequence 48"
+    },
+    {
+      "name": "commands/dispatch-auth-failure",
+      "method": "orchestration.dispatchCommand",
+      "direction": "server",
+      "expect": "auth failure"
+    },
+    {
+      "name": "commands/send-mode-0",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "start_immediately"
+    },
+    {
+      "name": "commands/send-mode-1",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "start_immediately"
+    },
+    {
+      "name": "commands/send-mode-2",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "start_immediately"
+    },
+    {
+      "name": "commands/send-mode-3",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "queue_after_active"
+    },
+    {
+      "name": "commands/send-mode-4",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "steer_active"
+    },
+    {
+      "name": "commands/send-mode-5",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "restart_active"
+    },
+    {
+      "name": "commands/send-mode-6",
+      "method": "orchestration.dispatchCommand",
+      "direction": "client",
+      "expect": "defer_start"
+    }
+  ]
+}

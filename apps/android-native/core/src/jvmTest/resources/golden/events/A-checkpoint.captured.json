@@ -1,0 +1,30 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 46,
+      "event": {
+        "id": "e46",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "checkpoint.captured",
+        "payload": {
+          "id": "id1",
+          "threadId": "t1",
+          "scopeId": "sample",
+          "runId": null,
+          "nodeId": "n1",
+          "parentCheckpointId": null,
+          "ordinalWithinScope": 1,
+          "appRunOrdinal": null,
+          "ref": "sample",
+          "status": "ready",
+          "files": [],
+          "capturedAt": "2026-12-15T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

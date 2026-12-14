@@ -1,0 +1,19 @@
+{
+  "_tag": "Chunk",
+  "requestId": "10",
+  "values": [
+    {
+      "kind": "snapshot",
+      "snapshot": {
+        "schemaVersion": 2,
+        "snapshotSequence": 7,
+        "threads": [],
+        "archivedThreads": [],
+        "projects": []
+      }
+    },
+    {
+      "kind": "synchronized"
+    }
+  ]
+}

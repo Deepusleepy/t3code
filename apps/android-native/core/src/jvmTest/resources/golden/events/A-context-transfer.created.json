@@ -1,0 +1,36 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 49,
+      "event": {
+        "id": "e49",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "context-transfer.created",
+        "payload": {
+          "id": "id1",
+          "type": "fork",
+          "sourceThreadId": "sample",
+          "targetThreadId": "sample",
+          "sourcePoint": {
+            "threadId": "t1"
+          },
+          "basePoint": null,
+          "sourceProviderInstanceId": null,
+          "targetProviderInstanceId": null,
+          "targetRunId": null,
+          "status": "pending",
+          "resolution": null,
+          "createdBy": "user",
+          "error": null,
+          "createdAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "consumedAt": null
+        }
+      }
+    }
+  ]
+}

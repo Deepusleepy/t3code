@@ -1,0 +1,30 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 42,
+      "event": {
+        "id": "e42",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "message.updated",
+        "payload": {
+          "createdBy": "user",
+          "creationSource": "mobile",
+          "id": "m1",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": null,
+          "role": "user",
+          "text": "Hello",
+          "attachments": [],
+          "streaming": false,
+          "createdAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

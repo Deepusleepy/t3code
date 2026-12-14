@@ -1,0 +1,26 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 26,
+      "event": {
+        "id": "e26",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "thread.pull-request-link-updated",
+        "payload": {
+          "host": "sample",
+          "repository": "sample",
+          "number": 1,
+          "url": "sample",
+          "source": "manual",
+          "linkedAt": "2026-12-15T08:00:00.000Z",
+          "snapshot": null,
+          "stack": null
+        }
+      }
+    }
+  ]
+}

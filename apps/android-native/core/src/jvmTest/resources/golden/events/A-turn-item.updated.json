@@ -1,0 +1,39 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 43,
+      "event": {
+        "id": "e43",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "turn-item.updated",
+        "payload": {
+          "id": "id1",
+          "threadId": "t1",
+          "runId": null,
+          "nodeId": null,
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1,
+          "status": "idle",
+          "title": null,
+          "startedAt": null,
+          "completedAt": null,
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "notification",
+          "source": {
+            "kind": "delegated_task",
+            "taskIds": []
+          },
+          "outcome": "completed",
+          "summary": "sample"
+        }
+      }
+    }
+  ]
+}

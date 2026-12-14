@@ -1,0 +1,12 @@
+{
+  "_tag": "Request",
+  "id": "112",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "thread.user-input.dismiss",
+    "commandId": "c9",
+    "threadId": "t1",
+    "requestId": "rq1"
+  },
+  "headers": []
+}

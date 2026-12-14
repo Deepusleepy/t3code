@@ -1,0 +1,21 @@
+{
+  "_tag": "Request",
+  "id": "113",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "provider.switch",
+    "commandId": "c10",
+    "threadId": "t1",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-5.4",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
+    }
+  },
+  "headers": []
+}

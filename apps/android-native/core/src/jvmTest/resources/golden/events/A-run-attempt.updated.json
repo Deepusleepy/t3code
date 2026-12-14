@@ -1,0 +1,29 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 33,
+      "event": {
+        "id": "e33",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "run-attempt.updated",
+        "payload": {
+          "id": "id1",
+          "runId": "r1",
+          "attemptOrdinal": 1,
+          "rootNodeId": "sample",
+          "providerInstanceId": "codex",
+          "providerThreadId": "sample",
+          "providerTurnId": null,
+          "reason": "initial",
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      }
+    }
+  ]
+}

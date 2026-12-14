@@ -1,0 +1,12 @@
+{
+  "_tag": "Request",
+  "id": "106",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "thread.visit",
+    "commandId": "c3",
+    "threadId": "t1",
+    "visitedAt": "2026-12-15T08:00:00.000Z"
+  },
+  "headers": []
+}

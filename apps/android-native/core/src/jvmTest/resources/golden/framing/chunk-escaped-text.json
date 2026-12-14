@@ -1,0 +1,24 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "text-delta",
+      "sequence": 60,
+      "target": "message",
+      "id": "m9",
+      "offset": 0,
+      "chunk": "quote \" backslash \\ tab \t newline \n emoji 😀 cjk 漢字 nul-ish \u0001",
+      "occurredAt": "2026-12-15T08:00:00.000Z"
+    },
+    {
+      "kind": "text-delta",
+      "sequence": 61,
+      "target": "message",
+      "id": "m9",
+      "offset": 61,
+      "chunk": "😀",
+      "occurredAt": "2026-12-15T08:00:00.000Z"
+    }
+  ]
+}

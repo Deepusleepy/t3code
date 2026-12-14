@@ -1,0 +1,12 @@
+{
+  "environmentId": "env1",
+  "label": "Dev",
+  "platform": {
+    "os": "darwin",
+    "arch": "arm64"
+  },
+  "serverVersion": "0.1.0",
+  "capabilities": {
+    "repositoryIdentity": false
+  }
+}

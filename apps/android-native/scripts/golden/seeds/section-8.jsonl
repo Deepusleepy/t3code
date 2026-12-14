@@ -1,0 +1,12 @@
+{"_tag":"Request","id":"50","tag":"orchestration.getTurnItem","headers":[],"payload":{"threadId":"t1","itemId":"i1"}}
+{"_tag":"Exit","requestId":"50","exit":{"_tag":"Success","value":{"item":null}}}
+{"_tag":"Request","id":"51","tag":"orchestration.subscribeCommandOutput","headers":[],"payload":{"threadId":"t1","itemId":"i1"}}
+{"_tag":"Chunk","requestId":"51","values":[{"kind":"replace","text":"Testing\n","truncated":false,"running":true},{"kind":"append","text":"OK\n","truncated":false,"running":false}]}
+{"_tag":"Ack","requestId":"51"}
+{"_tag":"Exit","requestId":"51","exit":{"_tag":"Success","value":null}}
+{"_tag":"Request","id":"52","tag":"attachments.createUploadUrl","headers":[],"payload":{"type":"image","name":"screen.png","mimeType":"image/png","sizeBytes":1200}}
+{"_tag":"Exit","requestId":"52","exit":{"_tag":"Success","value":{"attachmentId":"a1","relativeUrl":"/api/attachments/upload/SIGNED","expiresAt":1797322200000}}}
+{"type":"image","id":"a1","name":"screen.png","mimeType":"image/png","sizeBytes":1200}
+{"type":"file","id":"a2","name":"notes.txt","mimeType":"text/plain","sizeBytes":900}
+{"_tag":"Request","id":"53","tag":"assets.createUrl","headers":[],"payload":{"resource":{"_tag":"attachment","attachmentId":"a1","fileName":"screen.png","mimeType":"image/png","disposition":"inline"}}}
+{"_tag":"Exit","requestId":"53","exit":{"_tag":"Success","value":{"relativeUrl":"/api/assets/SIGNED/screen.png","expiresAt":1797322200000,"imageDimensions":{"width":64,"height":64}}}}

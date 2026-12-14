@@ -1,0 +1,29 @@
+{
+  "_tag": "Request",
+  "id": "105",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "thread.create",
+    "createdBy": "user",
+    "creationSource": "mobile",
+    "commandId": "c2",
+    "threadId": "t1",
+    "projectId": "p1",
+    "title": "Fix scroll",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-5.4",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
+    },
+    "runtimeMode": "approval-required",
+    "interactionMode": "default",
+    "branch": null,
+    "worktreePath": null
+  },
+  "headers": []
+}

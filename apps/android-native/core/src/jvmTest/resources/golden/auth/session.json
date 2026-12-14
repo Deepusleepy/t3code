@@ -1,0 +1,19 @@
+{
+  "authenticated": true,
+  "auth": {
+    "policy": "remote-reachable",
+    "bootstrapMethods": [
+      "one-time-token"
+    ],
+    "sessionMethods": [
+      "bearer-access-token"
+    ],
+    "sessionCookieName": "sample"
+  },
+  "scopes": [
+    "orchestration:read"
+  ],
+  "sessionMethod": "bearer-access-token",
+  "sessionId": "s1",
+  "expiresAt": "2027-01-14T08:00:00.000Z"
+}
