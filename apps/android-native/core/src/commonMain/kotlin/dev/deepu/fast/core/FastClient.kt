@@ -1,0 +1,66 @@
+package dev.deepu.fast.core
+
+import dev.deepu.fast.core.model.Answer
+import dev.deepu.fast.core.model.ApprovalDecision
+import dev.deepu.fast.core.model.ThreadListState
+import dev.deepu.fast.core.model.ThreadScreenState
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
+
+/**
+ * Everything the UI may ask of the client. All state is render-ready and all work runs off the
+ * calling thread. Every method is safe to call from the main thread and never blocks it.
+ */
+interface FastClient {
+  val environments: StateFlow<List<EnvironmentSummary>>
+  val threadList: StateFlow<ThreadListState>
+
+  suspend fun pair(input: String): PairResult
+
+  /** Starts reading cached rows for a thread the user is about to open (touch-down, list visibility). */
+  fun prefetch(ref: ThreadRef)
+
+  /** The returned session's state already holds cached rows when they were prefetched. */
+  fun openThread(ref: ThreadRef): ThreadSession
+
+  /** A signed-in URL for the host's own web UI at `path`, for screens the native app does not draw. */
+  suspend fun webUrl(environmentId: EnvironmentId, path: String): String?
+}
+
+interface ThreadSession : AutoCloseable {
+  val ref: ThreadRef
+  val state: StateFlow<ThreadScreenState>
+
+  fun loadOlder()
+
+  fun send(text: String)
+
+  fun stop()
+
+  fun respond(requestId: RuntimeRequestId, decision: ApprovalDecision, feedback: String? = null)
+
+  fun answer(requestId: RuntimeRequestId, answers: Map<String, Answer>)
+
+  fun dismissQuestion(requestId: RuntimeRequestId)
+}
+
+@Serializable
+data class EnvironmentSummary(
+  val id: EnvironmentId,
+  val label: String,
+  val origin: String,
+  val connection: ConnectionStatus,
+)
+
+@Serializable
+enum class ConnectionStatus { Connecting, Connected, Reconnecting, Offline, AuthExpired }
+
+@Serializable
+sealed interface PairResult {
+  @Serializable data class Paired(val environment: EnvironmentSummary) : PairResult
+
+  @Serializable data class Failed(val reason: PairFailure, val message: String) : PairResult
+}
+
+@Serializable
+enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }
