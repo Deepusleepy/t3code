@@ -1,0 +1,82 @@
+package dev.deepu.fast.core.net
+
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+
+class OkHttpTransport(
+  val client: OkHttpClient =
+    OkHttpClient.Builder()
+      .connectTimeout(15, TimeUnit.SECONDS)
+      .readTimeout(60, TimeUnit.SECONDS)
+      .pingInterval(0, TimeUnit.SECONDS)
+      .build()
+) : HttpTransport, WireSocketFactory {
+  override suspend fun execute(request: HttpRequest): HttpResponse {
+    val builder = Request.Builder().url(request.url)
+    for ((name, value) in request.headers) builder.addHeader(name, value)
+    val body =
+      request.body?.toRequestBody((request.contentType ?: "application/json").toMediaType())
+        ?: if (request.method == "POST") ByteArray(0).toRequestBody(null) else null
+    builder.method(request.method, body)
+    val call = client.newCall(builder.build())
+    return suspendCancellableCoroutine { continuation ->
+      continuation.invokeOnCancellation { call.cancel() }
+      call.enqueue(
+        object : Callback {
+          override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWithException(TransportUnreachable(e.message ?: "request failed", e))
+          }
+
+          override fun onResponse(call: Call, response: Response) {
+            val result = response.use { HttpResponse(it.code, it.body?.string().orEmpty()) }
+            continuation.resume(result)
+          }
+        }
+      )
+    }
+  }
+
+  override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket {
+    val builder = Request.Builder().url(url)
+    for ((name, value) in headers) builder.addHeader(name, value)
+    val socket =
+      client.newWebSocket(
+        builder.build(),
+        object : WebSocketListener() {
+          override fun onOpen(webSocket: WebSocket, response: Response) = listener.onOpen()
+
+          override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
+
+          override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = listener.onMessage(bytes.utf8())
+
+          override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+          }
+
+          override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(null, null)
+
+          override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+            listener.onClosed(t, response?.code)
+        },
+      )
+    return object : WireSocket {
+      override fun send(text: String): Boolean = socket.send(text)
+
+      override fun close() {
+        socket.close(1000, null)
+      }
+    }
+  }
+}

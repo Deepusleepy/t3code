@@ -1,0 +1,379 @@
+package dev.deepu.fast.core
+
+import dev.deepu.fast.core.auth.BearerAuthorizer
+import dev.deepu.fast.core.auth.CredentialStore
+import dev.deepu.fast.core.auth.EnvironmentHttp
+import dev.deepu.fast.core.auth.PairingFailed
+import dev.deepu.fast.core.auth.PairingLinks
+import dev.deepu.fast.core.auth.PairingParse
+import dev.deepu.fast.core.auth.RequestAuthorizer
+import dev.deepu.fast.core.commands.CommandPayloads
+import dev.deepu.fast.core.commands.Ids
+import dev.deepu.fast.core.commands.OutboxEntry
+import dev.deepu.fast.core.commands.OutboxState
+import dev.deepu.fast.core.feed.FeedDeriver
+import dev.deepu.fast.core.model.Answer
+import dev.deepu.fast.core.model.ApprovalDecision
+import dev.deepu.fast.core.model.SyncState
+import dev.deepu.fast.core.model.ThreadListRow
+import dev.deepu.fast.core.model.ThreadListSection
+import dev.deepu.fast.core.model.ThreadListState
+import dev.deepu.fast.core.model.ThreadScreenState
+import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.Liveness
+import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.store.CachedThread
+import dev.deepu.fast.core.store.Database
+import dev.deepu.fast.core.store.ThreadStore
+import dev.deepu.fast.core.sync.Backoff
+import dev.deepu.fast.core.sync.EnvironmentRuntime
+import dev.deepu.fast.core.sync.HttpFailure
+import dev.deepu.fast.core.sync.ThreadSync
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * The client behind [FastClient]. Every public method returns immediately; reads go to the reader
+ * connection, all reduction and writes to the writer, and the UI only collects StateFlows.
+ */
+class DefaultFastClient(
+  private val db: Database,
+  private val credentials: CredentialStore,
+  private val http: HttpTransport,
+  private val sockets: WireSocketFactory,
+  private val deriver: FeedDeriver,
+  private val scope: CoroutineScope,
+  private val nowMs: () -> Long,
+  private val wallClockMs: () -> Long = nowMs,
+  private val authorizer: RequestAuthorizer = BearerAuthorizer,
+  private val liveness: Liveness = Liveness(),
+  private val backoff: Backoff = Backoff(),
+  private val closeGraceMs: Long = 10_000,
+  private val cachedRowLimit: Int = 60,
+) : FastClient {
+  private val threadStore = ThreadStore(db)
+  private val runtimes = MutableStateFlow<Map<EnvironmentId, EnvironmentRuntime>>(emptyMap())
+  private val _environments = MutableStateFlow<List<EnvironmentSummary>>(emptyList())
+  override val environments: StateFlow<List<EnvironmentSummary>> = _environments.asStateFlow()
+  private val _threadList = MutableStateFlow(ThreadListState(emptyList(), emptyMap(), SyncState.Cached))
+  override val threadList: StateFlow<ThreadListState> = _threadList.asStateFlow()
+  private val prefetched = MutableStateFlow<Map<ThreadRef, Deferred<CachedThread>>>(emptyMap())
+  private val closing = HashMap<ThreadRef, Job>()
+  private val started = CompletableDeferred<Unit>()
+
+  /** Loads cached environments and list rows, then connects. Safe to call from the main thread. */
+  fun start() {
+    scope.launch(db.reader) {
+      val stored = db.read {
+        query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
+          StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), WireJson.parseToJsonElement(it.getText(3)) as JsonObject)
+        }
+      }
+      val rows = db.read {
+        query("SELECT env, row FROM list_rows") { it.getText(0) to WireJson.decodeFromString(ThreadListRow.serializer(), it.getText(1)) }
+      }
+      withContext(db.writer) {
+        for (environment in stored) {
+          val runtime = runtimeFor(environment)
+          runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second })
+        }
+      }
+      started.complete(Unit)
+      for (runtime in runtimes.value.values) runtime.start()
+    }
+  }
+
+  private data class StoredEnvironment(val id: EnvironmentId, val label: String, val origin: String, val descriptor: JsonObject)
+
+  private fun runtimeFor(environment: StoredEnvironment): EnvironmentRuntime {
+    runtimes.value[environment.id]?.let { return it }
+    val runtime =
+      EnvironmentRuntime(
+        environmentId = environment.id,
+        label = environment.label,
+        origin = environment.origin,
+        capabilities = (environment.descriptor["capabilities"] as? JsonObject) ?: JsonObject(emptyMap()),
+        scope = scope,
+        db = db,
+        threadStore = threadStore,
+        deriver = deriver,
+        http = http,
+        sockets = sockets,
+        credentials = credentials,
+        authorizer = authorizer,
+        nowMs = nowMs,
+        backoff = backoff,
+        liveness = liveness,
+      )
+    runtimes.value = runtimes.value + (environment.id to runtime)
+    observe()
+    return runtime
+  }
+
+  private var observers: List<Job> = emptyList()
+
+  private fun observe() {
+    for (job in observers) job.cancel()
+    val all = runtimes.value.values.toList()
+    if (all.isEmpty()) return
+    val summaries = all.map { runtime -> runtime.link.status }
+    val environmentsJob =
+      combine(summaries) { statuses ->
+          all.mapIndexed { index, runtime -> EnvironmentSummary(runtime.environmentId, runtime.label, runtime.origin, statuses[index]) }
+        }
+        .onEach { _environments.value = it }
+        .launchIn(scope)
+    val lists = all.map { runtime -> combine(runtime.shell.rows, runtime.shell.sync) { rows, sync -> rows to sync } }
+    val listJob =
+      combine(lists) { parts ->
+          val rows = if (parts.size == 1) parts[0].first else parts.flatMap { it.first }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey }))
+          val counts = rows.groupingBy { it.section }.eachCount()
+          ThreadListState(rows, ThreadListSection.entries.associateWith { counts[it] ?: 0 }, combinedSync(parts.map { it.second }))
+        }
+        .onEach { _threadList.value = it }
+        .launchIn(scope)
+    observers = listOf(environmentsJob, listJob)
+  }
+
+  private fun combinedSync(states: List<SyncState>): SyncState =
+    when {
+      states.isEmpty() -> SyncState.Cached
+      states.all { it == SyncState.Live } -> SyncState.Live
+      SyncState.CatchingUp in states -> SyncState.CatchingUp
+      SyncState.Connecting in states -> SyncState.Connecting
+      SyncState.Failed in states -> SyncState.Failed
+      else -> states.first()
+    }
+
+  override suspend fun pair(input: String): PairResult {
+    val target =
+      when (val parsed = PairingLinks.parse(input)) {
+        is PairingParse.Invalid -> return PairResult.Failed(PairFailure.InvalidLink, parsed.reason)
+        is PairingParse.Ok -> parsed.target
+      }
+    return try {
+      val environmentHttp = EnvironmentHttp(http)
+      val descriptor = environmentHttp.discover(target.origin)
+      val credential = environmentHttp.exchangeBearer(target, descriptor, wallClockMs())
+      credentials.save(credential)
+      val descriptorJson = WireJson.encodeToJsonElement(dev.deepu.fast.core.auth.EnvironmentDescriptor.serializer(), descriptor) as JsonObject
+      val stored = StoredEnvironment(credential.environmentId, descriptor.label, target.origin.value, descriptorJson)
+      started.await()
+      val runtime =
+        withContext(db.writer) {
+          db.writeBlocking {
+            execute(
+              "INSERT INTO environments(id, label, origin, descriptor, added_at) VALUES (?, ?, ?, ?, ?) " +
+                "ON CONFLICT(id) DO UPDATE SET label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor",
+              stored.id.value, stored.label, stored.origin, descriptorJson.toString(), wallClockMs(),
+            )
+          }
+          runtimeFor(stored)
+        }
+      runtime.start()
+      runtime.link.wake()
+      PairResult.Paired(EnvironmentSummary(runtime.environmentId, runtime.label, runtime.origin, runtime.link.status.value))
+    } catch (failed: PairingFailed) {
+      PairResult.Failed(failed.reason, failed.message ?: failed.reason.name)
+    }
+  }
+
+  override fun prefetch(ref: ThreadRef) {
+    if (prefetched.value.containsKey(ref)) return
+    val read = scope.async(db.reader, start = kotlinx.coroutines.CoroutineStart.LAZY) { threadStore.readTail(ref, cachedRowLimit) }
+    prefetched.update { if (it.containsKey(ref)) it else it + (ref to read) }
+    if (prefetched.value[ref] === read) read.start() else read.cancel()
+  }
+
+  override fun openThread(ref: ThreadRef): ThreadSession {
+    var cached: Deferred<CachedThread>? = null
+    prefetched.update { current ->
+      cached = current[ref]
+      current - ref
+    }
+    val ready = cached?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()
+    val session = DefaultThreadSession(ref, ready)
+    scope.launch(db.writer) {
+      closing.remove(ref)?.cancel()
+      val runtime = runtimes.value[ref.environmentId] ?: run {
+        started.await()
+        runtimes.value[ref.environmentId]
+      } ?: return@launch
+      val initial = ready ?: (cached ?: scope.async(db.reader) { threadStore.readTail(ref, cachedRowLimit) }).await()
+      val existing = runtime.threads[ref.threadId.value]
+      val sync = existing ?: ThreadSync(ref, runtime).also { runtime.threads[ref.threadId.value] = it }
+      sync.start(if (existing == null) initial else null)
+      session.attach(sync, runtime)
+      sendVisit(runtime, ref)
+    }
+    return session
+  }
+
+  private fun sendVisit(runtime: EnvironmentRuntime, ref: ThreadRef) {
+    val commandId = Ids.uuid()
+    submit(runtime, ref, "thread.visit", null, CommandPayloads.visit(commandId, ref.threadId, isoNow()), commandId)
+  }
+
+  private fun submit(runtime: EnvironmentRuntime, ref: ThreadRef, kind: String, messageId: String?, payload: JsonObject, commandId: String) {
+    runtime.outbox.submit(OutboxEntry(commandId, ref.threadId, kind, messageId, payload, OutboxState.Queued, wallClockMs(), 0))
+  }
+
+  private fun isoNow(): String = isoInstant(wallClockMs())
+
+  private fun scheduleRelease(ref: ThreadRef) {
+    scope.launch(db.writer) {
+      closing.remove(ref)?.cancel()
+      closing[ref] =
+        scope.launch(db.writer) {
+          delay(closeGraceMs)
+          val runtime = runtimes.value[ref.environmentId] ?: return@launch
+          val sync = runtime.threads.remove(ref.threadId.value) ?: return@launch
+          sync.stop()
+          closing.remove(ref)
+        }
+    }
+  }
+
+  override suspend fun webUrl(environmentId: EnvironmentId, path: String): String? {
+    val runtime = runtimes.value[environmentId] ?: return null
+    return try {
+      val body = runtime.authorized("POST", "/api/auth/pairing-token", """{"label":"Android web view"}""")
+      val credential = (WireJson.parseToJsonElement(body) as JsonObject).string("credential") ?: return null
+      runtime.origin + "/pair#token=" + credential
+    } catch (failure: HttpFailure) {
+      null
+    }
+  }
+
+  /** Reconnects every environment now, for app foreground and network changes. */
+  fun wake() {
+    for (runtime in runtimes.value.values) {
+      runtime.link.wake()
+      runtime.shell.refreshTime()
+    }
+  }
+
+  internal fun runtime(environmentId: EnvironmentId): EnvironmentRuntime? = runtimes.value[environmentId]
+
+  private inner class DefaultThreadSession(override val ref: ThreadRef, cached: CachedThread?) : ThreadSession {
+    private val _state = MutableStateFlow(initialState(cached))
+    override val state: StateFlow<ThreadScreenState> = _state.asStateFlow()
+    private val attached = CompletableDeferred<Pair<EnvironmentRuntime, ThreadSync>>()
+    private var forward: Job? = null
+    private var closed = false
+
+    private fun initialState(cached: CachedThread?): ThreadScreenState {
+      val empty = ThreadScreenState.empty(ref)
+      cached ?: return empty
+      val screen = cached.screen
+      return empty.copy(
+        rows = cached.rows,
+        header = screen?.header ?: empty.header,
+        pending = screen?.pending.orEmpty(),
+        history = screen?.history ?: empty.history,
+        composer = empty.composer.copy(modelLabel = screen?.modelLabel, canSend = true),
+      )
+    }
+
+    fun attach(sync: ThreadSync, runtime: EnvironmentRuntime) {
+      if (closed) return
+      attached.complete(runtime to sync)
+      forward = scope.launch { sync.state.collect { _state.value = it } }
+    }
+
+    private fun withRuntime(block: (EnvironmentRuntime, ThreadSync) -> Unit) {
+      scope.launch(db.writer) {
+        val (runtime, sync) = attached.await()
+        block(runtime, sync)
+      }
+    }
+
+    override fun loadOlder() {
+      withRuntime { _, sync -> scope.launch { sync.loadOlder() } }
+    }
+
+    override fun send(text: String) {
+      val trimmed = text.trim()
+      if (trimmed.isEmpty()) return
+      withRuntime { runtime, _ ->
+        val commandId = Ids.uuid()
+        val messageId = Ids.uuid()
+        submit(runtime, ref, "message.dispatch", messageId, CommandPayloads.send(commandId, ref.threadId, messageId, trimmed), commandId)
+      }
+    }
+
+    override fun stop() {
+      withRuntime { runtime, sync ->
+        val commandId = Ids.uuid()
+        val runId = sync.activeRunId()
+        sync.markStopRequested(runId)
+        if (runtime.supports("threadStop") || runId == null) {
+          submit(runtime, ref, "thread.stop", null, CommandPayloads.stopThread(commandId, ref.threadId), commandId)
+        } else {
+          submit(runtime, ref, "run.interrupt", null, CommandPayloads.interruptRun(commandId, ref.threadId, RunId(runId)), commandId)
+        }
+      }
+    }
+
+    override fun respond(requestId: RuntimeRequestId, decision: ApprovalDecision, feedback: String?) {
+      withRuntime { runtime, _ ->
+        val commandId = Ids.uuid()
+        submit(runtime, ref, "runtime-request.respond", null, CommandPayloads.respond(commandId, ref.threadId, requestId, decision, feedback), commandId)
+      }
+    }
+
+    override fun answer(requestId: RuntimeRequestId, answers: Map<String, Answer>) {
+      withRuntime { runtime, _ ->
+        val commandId = Ids.uuid()
+        submit(runtime, ref, "runtime-request.respond", null, CommandPayloads.answer(commandId, ref.threadId, requestId, answers), commandId)
+      }
+    }
+
+    override fun dismissQuestion(requestId: RuntimeRequestId) {
+      withRuntime { runtime, _ ->
+        val commandId = Ids.uuid()
+        submit(runtime, ref, "thread.user-input.dismiss", null, CommandPayloads.dismissQuestion(commandId, ref.threadId, requestId), commandId)
+      }
+    }
+
+    override fun close() {
+      if (closed) return
+      closed = true
+      forward?.cancel()
+      attached.cancel()
+      scheduleRelease(ref)
+    }
+  }
+}
+
+internal fun isoInstant(epochMs: Long): String {
+  val msOfDay = ((epochMs % 86_400_000L) + 86_400_000L) % 86_400_000L
+  val days = (epochMs - msOfDay) / 86_400_000L
+  val z = days + 719_468
+  val era = (if (z >= 0) z else z - 146_096) / 146_097
+  val doe = z - era * 146_097
+  val yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+  val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  val mp = (5 * doy + 2) / 153
+  val day = doy - (153 * mp + 2) / 5 + 1
+  val month = if (mp < 10) mp + 3 else mp - 9
+  val year = yoe + era * 400 + if (month <= 2) 1 else 0
+  fun pad(value: Long, width: Int) = value.toString().padStart(width, '0')
+  return "${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(msOfDay / 3_600_000, 2)}:${pad(msOfDay / 60_000 % 60, 2)}:${pad(msOfDay / 1_000 % 60, 2)}.${pad(msOfDay % 1_000, 3)}Z"
+}

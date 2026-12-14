@@ -89,7 +89,12 @@ for (const [index, name] of [[9, "error-invalid-request"], [10, "error-auth-inva
 // Framing
 const s3 = lines("section-3.jsonl") as any[];
 const framing = ["request-shell", "chunk-snapshot-and-marker", "ack", "interrupt", "exit-interrupt", "request-probe", "exit-success-value", "exit-success-null", "exit-fail-typed", "exit-die", "defect", "ping", "pong", "eof", "envelope-array"];
-s3.forEach((frame, index) => write("framing/" + framing[index], frame, { method: null, direction: "server", expect: framing[index]! }));
+const CLIENT_TAGS = new Set(["Request", "Ack", "Interrupt", "Ping", "Eof"]);
+const frameDirection = (frame: unknown): "client" | "server" => {
+  const first = (Array.isArray(frame) ? frame[0] : frame) as { _tag?: string };
+  return CLIENT_TAGS.has(first._tag ?? "") ? "client" : "server";
+};
+s3.forEach((frame, index) => write("framing/" + framing[index], frame, { method: null, direction: frameDirection(frame), expect: framing[index]! }));
 const dispatchExit = exitCodec(v.OrchestrationV2DispatchCommandResult, v.OrchestrationV2DispatchCommandError);
 write("framing/exit-typed-encoded", {
   _tag: "Exit",

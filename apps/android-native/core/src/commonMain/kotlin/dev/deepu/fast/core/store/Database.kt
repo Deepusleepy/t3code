@@ -1,0 +1,159 @@
+package dev.deepu.fast.core.store
+
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
+import androidx.sqlite.execSQL
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
+
+/**
+ * One SQLite file in WAL mode with exactly two connections: the writer, touched only on
+ * [writer], and the reader, touched only on [reader]. Both dispatchers are single-threaded so a
+ * connection is never used from two threads at once.
+ */
+class Database private constructor(
+  private val writeConnection: SQLiteConnection,
+  private val readConnection: SQLiteConnection,
+  val writer: CoroutineDispatcher,
+  val reader: CoroutineDispatcher,
+) {
+  private val writeStatements = Statements(writeConnection)
+  private val readStatements = Statements(readConnection)
+
+  companion object {
+    const val SCHEMA_VERSION = 1
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun open(
+      driver: SQLiteDriver,
+      path: String,
+      writer: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+      reader: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    ): Database {
+      val write = driver.open(path)
+      write.execSQL("PRAGMA journal_mode=WAL")
+      write.execSQL("PRAGMA synchronous=NORMAL")
+      write.execSQL("PRAGMA foreign_keys=OFF")
+      val version = write.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0) else 0L }
+      if (version != 0L && version != SCHEMA_VERSION.toLong()) {
+        for (table in Schema.tables) write.execSQL("DROP TABLE IF EXISTS $table")
+      }
+      for (statement in Schema.create) write.execSQL(statement)
+      write.execSQL("PRAGMA user_version=$SCHEMA_VERSION")
+      val read = driver.open(path)
+      read.execSQL("PRAGMA query_only=1")
+      return Database(write, read, writer, reader)
+    }
+  }
+
+  suspend fun <T> write(block: WriteScope.() -> T): T = withContext(writer) { writeBlocking(block) }
+
+  /** For callers already running on [writer]. */
+  fun <T> writeBlocking(block: WriteScope.() -> T): T {
+    writeConnection.execSQL("BEGIN IMMEDIATE")
+    try {
+      val result = WriteScope(writeStatements).block()
+      writeConnection.execSQL("COMMIT")
+      return result
+    } catch (error: Throwable) {
+      writeConnection.execSQL("ROLLBACK")
+      throw error
+    }
+  }
+
+  suspend fun <T> read(block: ReadScope.() -> T): T = withContext(reader) { ReadScope(readStatements).block() }
+
+  /** Reads with the writer connection, for state the writer is about to mutate. Call on [writer]. */
+  fun <T> readOnWriter(block: ReadScope.() -> T): T = ReadScope(writeStatements).block()
+
+  fun close() {
+    writeStatements.close()
+    readStatements.close()
+    writeConnection.close()
+    readConnection.close()
+  }
+}
+
+internal class Statements(private val connection: SQLiteConnection) {
+  private val cache = HashMap<String, SQLiteStatement>()
+
+  fun <T> use(sql: String, block: (SQLiteStatement) -> T): T {
+    val statement = cache.getOrPut(sql) { connection.prepare(sql) }
+    try {
+      return block(statement)
+    } finally {
+      statement.reset()
+      statement.clearBindings()
+    }
+  }
+
+  fun close() {
+    for (statement in cache.values) statement.close()
+    cache.clear()
+  }
+}
+
+open class ReadScope internal constructor(internal val statements: Statements) {
+  fun <T> query(sql: String, vararg args: Any?, row: (SQLiteStatement) -> T): List<T> =
+    statements.use(sql) { statement ->
+      bindAll(statement, args)
+      val out = ArrayList<T>()
+      while (statement.step()) out.add(row(statement))
+      out
+    }
+
+  fun <T> queryOne(sql: String, vararg args: Any?, row: (SQLiteStatement) -> T): T? =
+    statements.use(sql) { statement ->
+      bindAll(statement, args)
+      if (statement.step()) row(statement) else null
+    }
+}
+
+class WriteScope internal constructor(statements: Statements) : ReadScope(statements) {
+  fun execute(sql: String, vararg args: Any?) {
+    statements.use(sql) { statement ->
+      bindAll(statement, args)
+      while (statement.step()) Unit
+    }
+  }
+}
+
+internal fun bindAll(statement: SQLiteStatement, args: Array<out Any?>) {
+  for ((index, value) in args.withIndex()) {
+    val position = index + 1
+    when (value) {
+      null -> statement.bindNull(position)
+      is String -> statement.bindText(position, value)
+      is Long -> statement.bindLong(position, value)
+      is Int -> statement.bindLong(position, value.toLong())
+      is Boolean -> statement.bindLong(position, if (value) 1 else 0)
+      is Double -> statement.bindDouble(position, value)
+      else -> throw IllegalArgumentException("cannot bind ${value::class}")
+    }
+  }
+}
+
+fun SQLiteStatement.textOrNull(column: Int): String? = if (isNull(column)) null else getText(column)
+
+fun SQLiteStatement.longOrNull(column: Int): Long? = if (isNull(column)) null else getLong(column)
+
+internal object Schema {
+  val tables = listOf("environments", "shell_state", "shell_projects", "shell_threads", "list_rows", "thread_state", "thread_records", "feed_rows", "outbox")
+
+  val create =
+    listOf(
+      "CREATE TABLE IF NOT EXISTS environments(id TEXT PRIMARY KEY, label TEXT NOT NULL, origin TEXT NOT NULL, descriptor TEXT NOT NULL, added_at INTEGER NOT NULL) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS shell_state(env TEXT PRIMARY KEY, sequence INTEGER NOT NULL) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS shell_projects(env TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS shell_threads(env TEXT NOT NULL, id TEXT NOT NULL, location TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS list_rows(env TEXT NOT NULL, thread TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS thread_state(env TEXT NOT NULL, thread TEXT NOT NULL, sequence INTEGER NOT NULL, meta TEXT NOT NULL, visible TEXT NOT NULL, screen TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS thread_records(env TEXT NOT NULL, thread TEXT NOT NULL, coll INTEGER NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, thread, coll, id)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS feed_rows(env TEXT NOT NULL, thread TEXT NOT NULL, sort_key INTEGER NOT NULL, key TEXT NOT NULL, fold_key TEXT, revision INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread, sort_key)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS outbox(command_id TEXT PRIMARY KEY, env TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL, message_id TEXT, payload TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, attempts INTEGER NOT NULL) WITHOUT ROWID",
+      "CREATE INDEX IF NOT EXISTS outbox_thread ON outbox(env, thread)",
+    )
+}

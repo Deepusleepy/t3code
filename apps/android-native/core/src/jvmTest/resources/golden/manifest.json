@@ -70,7 +70,7 @@
     {
       "name": "framing/request-shell",
       "method": null,
-      "direction": "server",
+      "direction": "client",
       "expect": "request-shell"
     },
     {
@@ -82,13 +82,13 @@
     {
       "name": "framing/ack",
       "method": null,
-      "direction": "server",
+      "direction": "client",
       "expect": "ack"
     },
     {
       "name": "framing/interrupt",
       "method": null,
-      "direction": "server",
+      "direction": "client",
       "expect": "interrupt"
     },
     {
@@ -100,7 +100,7 @@
     {
       "name": "framing/request-probe",
       "method": null,
-      "direction": "server",
+      "direction": "client",
       "expect": "request-probe"
     },
     {
@@ -136,7 +136,7 @@
     {
       "name": "framing/ping",
       "method": null,
-      "direction": "server",
+      "direction": "client",
       "expect": "ping"
     },
     {
@@ -148,7 +148,7 @@
     {
       "name": "framing/eof",
       "method": null,
-      "direction": "server",
+      "direction": "client",
       "expect": "eof"
     },
     {
