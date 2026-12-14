@@ -1,0 +1,458 @@
+package dev.deepu.fast.core.markdown
+
+import dev.deepu.fast.core.model.InlineSpan
+import dev.deepu.fast.core.model.InlineStyle
+import dev.deepu.fast.core.model.MdInline
+
+object InlineParser {
+  private val EMPTY = MdInline("", emptyList())
+
+  fun parse(source: String): MdInline {
+    if (source.isEmpty()) return EMPTY
+    if (isPlain(source)) return MdInline(source, emptyList())
+    val out = StringBuilder(source.length)
+    val spans = ArrayList<InlineSpan>()
+    render(tokenize(source, 0, source.length), out, spans)
+    spans.sortWith(compareBy<InlineSpan> { it.start }.thenByDescending { it.end })
+    return MdInline(out.toString(), spans)
+  }
+
+  private fun isPlain(source: String): Boolean {
+    for (char in source) {
+      when (char) {
+        '*', '_', '~', '`', '[', ']', '!', '<', '\\', '&', '\n' -> return false
+      }
+    }
+    return !source.contains("http") && !source.contains("www.")
+  }
+
+  private sealed interface Node
+
+  private class Text(val value: String) : Node
+
+  private class Code(val value: String) : Node
+
+  private class Break : Node
+
+  private class Link(val url: String, val children: List<Node>) : Node
+
+  private class Delim(val char: Char, val originalCount: Int, val canOpen: Boolean, val canClose: Boolean) : Node {
+    var count = originalCount
+    var active = true
+    var opened: ArrayList<StylePair>? = null
+    var closed: ArrayList<StylePair>? = null
+  }
+
+  private class StylePair(val style: InlineStyle) {
+    var start = 0
+  }
+
+  private fun tokenize(source: String, from: Int, to: Int): List<Node> {
+    val nodes = ArrayList<Node>()
+    val text = StringBuilder()
+    fun flush() {
+      if (text.isNotEmpty()) {
+        nodes.add(Text(text.toString()))
+        text.setLength(0)
+      }
+    }
+    var index = from
+    while (index < to) {
+      val char = source[index]
+      when {
+        char == '\\' && index + 1 < to && source[index + 1] == '\n' -> {
+          flush()
+          nodes.add(Break())
+          index += 2
+        }
+        char == '\\' && index + 1 < to && isAsciiPunctuation(source[index + 1]) -> {
+          text.append(source[index + 1])
+          index += 2
+        }
+        char == '`' -> {
+          val runEnd = runEnd(source, index, to, '`')
+          val runLength = runEnd - index
+          val close = findBacktickRun(source, runEnd, to, runLength)
+          if (close < 0) {
+            text.append(source, index, runEnd)
+            index = runEnd
+          } else {
+            flush()
+            nodes.add(Code(codeSpanContent(source.substring(runEnd, close))))
+            index = close + runLength
+          }
+        }
+        char == '!' && index + 1 < to && source[index + 1] == '[' -> {
+          val link = parseLink(source, index + 1, to)
+          if (link == null) {
+            text.append(char)
+            index++
+          } else {
+            flush()
+            val alt = plainText(source.substring(index + 2, link.labelEnd))
+            nodes.add(Link(link.url, listOf(Text(alt.ifEmpty { "image" }))))
+            index = link.end
+          }
+        }
+        char == '[' -> {
+          val link = parseLink(source, index, to)
+          if (link == null) {
+            text.append(char)
+            index++
+          } else {
+            flush()
+            nodes.add(Link(link.url, tokenize(source, index + 1, link.labelEnd)))
+            index = link.end
+          }
+        }
+        char == '<' -> {
+          val close = source.indexOf('>', index + 1)
+          val candidate = if (close in (index + 1) until to) source.substring(index + 1, close) else null
+          if (candidate != null && isAutolink(candidate)) {
+            flush()
+            val url = if (candidate.contains('@') && !candidate.contains(':')) "mailto:$candidate" else candidate
+            nodes.add(Link(url, listOf(Text(candidate))))
+            index = close + 1
+          } else {
+            text.append(char)
+            index++
+          }
+        }
+        char == '*' || char == '_' || char == '~' -> {
+          val runEnd = runEnd(source, index, to, char)
+          val count = runEnd - index
+          val before = if (index > from) source[index - 1] else ' '
+          val after = if (runEnd < to) source[runEnd] else ' '
+          val left = !after.isWhitespace() && (!isPunctuation(after) || before.isWhitespace() || isPunctuation(before))
+          val right = !before.isWhitespace() && (!isPunctuation(before) || after.isWhitespace() || isPunctuation(after))
+          val canOpen: Boolean
+          val canClose: Boolean
+          when (char) {
+            '_' -> {
+              canOpen = left && (!right || isPunctuation(before))
+              canClose = right && (!left || isPunctuation(after))
+            }
+            '~' -> {
+              canOpen = left && count <= 2
+              canClose = right && count <= 2
+            }
+            else -> {
+              canOpen = left
+              canClose = right
+            }
+          }
+          if (!canOpen && !canClose) {
+            text.append(source, index, runEnd)
+          } else {
+            flush()
+            nodes.add(Delim(char, count, canOpen, canClose))
+          }
+          index = runEnd
+        }
+        char == '\n' -> {
+          var trimmed = text.length
+          while (trimmed > 0 && text[trimmed - 1] == ' ') trimmed--
+          text.setLength(trimmed)
+          flush()
+          nodes.add(Break())
+          index++
+          while (index < to && source[index] == ' ') index++
+        }
+        char == '&' -> {
+          val entity = decodeEntity(source, index, to)
+          if (entity == null) {
+            text.append(char)
+            index++
+          } else {
+            text.append(entity.first)
+            index = entity.second
+          }
+        }
+        (char == 'h' || char == 'w') && autolinkBoundary(source, index, from) -> {
+          val end = bareUrlEnd(source, index, to)
+          if (end < 0) {
+            text.append(char)
+            index++
+          } else {
+            flush()
+            val raw = source.substring(index, end)
+            nodes.add(Link(if (raw.startsWith("www.")) "http://$raw" else raw, listOf(Text(raw))))
+            index = end
+          }
+        }
+        else -> {
+          text.append(char)
+          index++
+        }
+      }
+    }
+    flush()
+    processEmphasis(nodes)
+    return nodes
+  }
+
+  private fun processEmphasis(nodes: List<Node>) {
+    val delims = nodes.filterIsInstance<Delim>()
+    if (delims.size < 2) return
+    for (closerIndex in delims.indices) {
+      val closer = delims[closerIndex]
+      if (!closer.canClose) continue
+      while (closer.active && closer.count > 0) {
+        var openerIndex = closerIndex - 1
+        var opener: Delim? = null
+        while (openerIndex >= 0) {
+          val candidate = delims[openerIndex]
+          if (
+            candidate.active &&
+              candidate.char == closer.char &&
+              candidate.canOpen &&
+              candidate.count > 0 &&
+              compatible(candidate, closer)
+          ) {
+            opener = candidate
+            break
+          }
+          openerIndex--
+        }
+        if (opener == null) break
+        val use =
+          when {
+            closer.char == '~' -> closer.count
+            opener.count >= 2 && closer.count >= 2 -> 2
+            else -> 1
+          }
+        val style =
+          when {
+            closer.char == '~' -> InlineStyle.Strike
+            use == 2 -> InlineStyle.Bold
+            else -> InlineStyle.Italic
+          }
+        opener.count -= use
+        closer.count -= use
+        val pair = StylePair(style)
+        (opener.opened ?: ArrayList<StylePair>(1).also { opener.opened = it }).add(pair)
+        (closer.closed ?: ArrayList<StylePair>(1).also { closer.closed = it }).add(pair)
+        for (between in openerIndex + 1 until closerIndex) delims[between].active = false
+      }
+    }
+  }
+
+  private fun compatible(opener: Delim, closer: Delim): Boolean {
+    if (closer.char == '~') return opener.count == closer.count
+    if (!(opener.canClose || closer.canOpen)) return true
+    val sum = opener.originalCount + closer.originalCount
+    return sum % 3 != 0 || (opener.originalCount % 3 == 0 && closer.originalCount % 3 == 0)
+  }
+
+  private fun render(nodes: List<Node>, out: StringBuilder, spans: MutableList<InlineSpan>) {
+    for (node in nodes) {
+      when (node) {
+        is Text -> out.append(node.value)
+        is Code -> {
+          val start = out.length
+          out.append(node.value)
+          if (out.length > start) spans.add(InlineSpan(start, out.length, InlineStyle.Code))
+        }
+        is Break -> out.append('\n')
+        is Link -> {
+          val start = out.length
+          render(node.children, out, spans)
+          if (out.length > start) spans.add(InlineSpan(start, out.length, InlineStyle.Link, node.url))
+        }
+        is Delim -> {
+          node.closed?.forEach { pair ->
+            if (out.length > pair.start) spans.add(InlineSpan(pair.start, out.length, pair.style))
+          }
+          repeat(node.count) { out.append(node.char) }
+          node.opened?.forEach { pair -> pair.start = out.length }
+        }
+      }
+    }
+  }
+
+  private class LinkMatch(val labelEnd: Int, val url: String, val end: Int)
+
+  private fun parseLink(source: String, open: Int, to: Int): LinkMatch? {
+    var depth = 0
+    var index = open
+    var labelEnd = -1
+    while (index < to) {
+      when (source[index]) {
+        '\\' -> index++
+        '`' -> {
+          val runEnd = runEnd(source, index, to, '`')
+          val close = findBacktickRun(source, runEnd, to, runEnd - index)
+          index = if (close < 0) runEnd - 1 else close + (runEnd - index) - 1
+        }
+        '[' -> depth++
+        ']' -> {
+          depth--
+          if (depth == 0) {
+            labelEnd = index
+            break
+          }
+        }
+      }
+      index++
+    }
+    if (labelEnd < 0 || labelEnd + 1 >= to || source[labelEnd + 1] != '(') return null
+    var cursor = labelEnd + 2
+    while (cursor < to && source[cursor] == ' ') cursor++
+    val url: String
+    if (cursor < to && source[cursor] == '<') {
+      val close = source.indexOf('>', cursor + 1)
+      if (close < 0 || close >= to) return null
+      url = source.substring(cursor + 1, close)
+      cursor = close + 1
+    } else {
+      val start = cursor
+      var parens = 0
+      while (cursor < to) {
+        val char = source[cursor]
+        if (char == '\\' && cursor + 1 < to) {
+          cursor += 2
+          continue
+        }
+        if (char.isWhitespace()) break
+        if (char == '(') parens++
+        if (char == ')') {
+          if (parens == 0) break
+          parens--
+        }
+        cursor++
+      }
+      url = source.substring(start, cursor)
+    }
+    while (cursor < to && source[cursor] == ' ') cursor++
+    if (cursor < to && (source[cursor] == '"' || source[cursor] == '\'')) {
+      val quote = source[cursor]
+      val close = source.indexOf(quote, cursor + 1)
+      if (close < 0 || close >= to) return null
+      cursor = close + 1
+      while (cursor < to && source[cursor] == ' ') cursor++
+    }
+    if (cursor >= to || source[cursor] != ')') return null
+    return LinkMatch(labelEnd, url, cursor + 1)
+  }
+
+  private fun plainText(source: String): String {
+    val inline = parse(source)
+    return inline.text
+  }
+
+  private fun runEnd(source: String, start: Int, to: Int, char: Char): Int {
+    var end = start
+    while (end < to && source[end] == char) end++
+    return end
+  }
+
+  private fun findBacktickRun(source: String, from: Int, to: Int, length: Int): Int {
+    var index = from
+    while (index < to) {
+      if (source[index] == '`') {
+        val end = runEnd(source, index, to, '`')
+        if (end - index == length) return index
+        index = end
+      } else {
+        index++
+      }
+    }
+    return -1
+  }
+
+  private fun codeSpanContent(raw: String): String {
+    val content = raw.replace('\n', ' ')
+    return if (content.length >= 2 && content.first() == ' ' && content.last() == ' ' && content.isNotBlank()) {
+      content.substring(1, content.length - 1)
+    } else {
+      content
+    }
+  }
+
+  private fun isAutolink(candidate: String): Boolean {
+    if (candidate.isEmpty() || candidate.any { it.isWhitespace() || it == '<' }) return false
+    val colon = candidate.indexOf(':')
+    if (colon in 2..32 && candidate.substring(0, colon).all { it.isLetterOrDigit() || it == '+' || it == '.' || it == '-' }) {
+      return true
+    }
+    val at = candidate.indexOf('@')
+    return at > 0 && candidate.indexOf('.', at) > at + 1
+  }
+
+  private fun autolinkBoundary(source: String, index: Int, from: Int): Boolean {
+    if (index > from) {
+      val before = source[index - 1]
+      if (!(before.isWhitespace() || before == '(' || before == '*' || before == '_' || before == '~')) return false
+    }
+    return source.startsWith("https://", index) || source.startsWith("http://", index) || source.startsWith("www.", index)
+  }
+
+  private fun bareUrlEnd(source: String, start: Int, to: Int): Int {
+    var end = start
+    while (end < to && !source[end].isWhitespace() && source[end] != '<' && source[end] != '`') end++
+    var parensOpen = 0
+    var parensClose = 0
+    for (index in start until end) {
+      if (source[index] == '(') parensOpen++
+      if (source[index] == ')') parensClose++
+    }
+    while (end > start) {
+      val last = source[end - 1]
+      if (last in "?!.,:*_~'\"") {
+        end--
+      } else if (last == ')' && parensClose > parensOpen) {
+        parensClose--
+        end--
+      } else {
+        break
+      }
+    }
+    val prefixLength = if (source.startsWith("www.", start)) 4 else if (source.startsWith("https://", start)) 8 else 7
+    if (end - start <= prefixLength) return -1
+    val host = source.substring(start + prefixLength, end)
+    return if (host.first().isLetterOrDigit()) end else -1
+  }
+
+  private val ENTITIES =
+    mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ", "copy" to "©")
+
+  private fun decodeEntity(source: String, start: Int, to: Int): kotlin.Pair<String, Int>? {
+    val semicolon = source.indexOf(';', start + 1)
+    if (semicolon < 0 || semicolon >= to || semicolon - start > 10) return null
+    val name = source.substring(start + 1, semicolon)
+    if (name.startsWith("#")) {
+      val code =
+        if (name.startsWith("#x") || name.startsWith("#X")) name.substring(2).toIntOrNull(16) else name.substring(1).toIntOrNull()
+      if (code == null || code <= 0 || code > 0x10FFFF) return null
+      return codePointString(code) to semicolon + 1
+    }
+    return ENTITIES[name]?.let { it to semicolon + 1 }
+  }
+
+  private fun codePointString(code: Int): String =
+    if (code < 0x10000) {
+      code.toChar().toString()
+    } else {
+      val offset = code - 0x10000
+      charArrayOf((0xD800 + (offset shr 10)).toChar(), (0xDC00 + (offset and 0x3FF)).toChar()).concatToString()
+    }
+
+  internal fun isAsciiPunctuation(char: Char): Boolean = char in "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
+  private fun isPunctuation(char: Char): Boolean =
+    isAsciiPunctuation(char) ||
+      when (char.category) {
+        CharCategory.CONNECTOR_PUNCTUATION,
+        CharCategory.DASH_PUNCTUATION,
+        CharCategory.START_PUNCTUATION,
+        CharCategory.END_PUNCTUATION,
+        CharCategory.INITIAL_QUOTE_PUNCTUATION,
+        CharCategory.FINAL_QUOTE_PUNCTUATION,
+        CharCategory.OTHER_PUNCTUATION,
+        CharCategory.MATH_SYMBOL,
+        CharCategory.CURRENCY_SYMBOL,
+        CharCategory.MODIFIER_SYMBOL,
+        CharCategory.OTHER_SYMBOL -> true
+        else -> false
+      }
+}
