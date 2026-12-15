@@ -3,9 +3,7 @@ package dev.deepu.fast.core.model
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadRef
-import kotlinx.serialization.Serializable
 
-@Serializable
 data class ThreadScreenState(
   val ref: ThreadRef,
   val header: ThreadHeader,
@@ -29,13 +27,10 @@ data class ThreadScreenState(
   }
 }
 
-@Serializable
 data class ThreadHeader(val title: String, val subtitle: String?, val status: RowStatus)
 
-@Serializable
 enum class HistoryState { Complete, HasOlder, LoadingOlder, OlderFailed }
 
-@Serializable
 data class ComposerState(
   val run: RunControl,
   val modelLabel: String?,
@@ -44,21 +39,18 @@ data class ComposerState(
   val stopFailed: Boolean = false,
 )
 
-@Serializable
 sealed interface RunControl {
-  @Serializable data object Idle : RunControl
+  data object Idle : RunControl
 
-  @Serializable data class Running(val runId: RunId, val sinceEpochMs: Long?) : RunControl
+  data class Running(val runId: RunId, val sinceEpochMs: Long?) : RunControl
 
-  @Serializable data class Stopping(val runId: RunId) : RunControl
+  data class Stopping(val runId: RunId) : RunControl
 }
 
-@Serializable
 sealed interface PendingCard {
   val requestId: RuntimeRequestId
 }
 
-@Serializable
 data class ApprovalCard(
   override val requestId: RuntimeRequestId,
   val kind: String,
@@ -71,10 +63,8 @@ data class ApprovalCard(
   val answerable: Boolean = true,
 ) : PendingCard
 
-@Serializable
 data class ApprovalOption(val decision: ApprovalDecision, val label: String, val warning: String? = null)
 
-@Serializable
 enum class ApprovalDecision(val wire: String) {
   Accept("accept"),
   AcceptForSession("acceptForSession"),
@@ -83,7 +73,6 @@ enum class ApprovalDecision(val wire: String) {
   Cancel("cancel"),
 }
 
-@Serializable
 data class QuestionCard(
   override val requestId: RuntimeRequestId,
   val questions: List<Question>,
@@ -92,7 +81,6 @@ data class QuestionCard(
   val answerable: Boolean = true,
 ) : PendingCard
 
-@Serializable
 data class Question(
   val id: String,
   val header: String?,
@@ -106,12 +94,10 @@ data class Question(
   val optional: Boolean = false,
 )
 
-@Serializable
 data class QuestionOption(val label: String, val description: String?, val value: String?)
 
-@Serializable
 sealed interface Answer {
-  @Serializable data class Single(val value: String) : Answer
+  data class Single(val value: String) : Answer
 
-  @Serializable data class Multi(val values: List<String>) : Answer
+  data class Multi(val values: List<String>) : Answer
 }

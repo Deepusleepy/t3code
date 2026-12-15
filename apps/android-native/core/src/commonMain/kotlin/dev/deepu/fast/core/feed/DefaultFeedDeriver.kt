@@ -22,7 +22,9 @@ internal class Slot(
   val item: TurnItem,
 ) {
   val key: String = "$visibility:${sourceThreadId.value}:${itemId.value}"
-  val activity: Activity by lazy(LazyThreadSafetyMode.NONE) { ActivityFactory.create(key, itemId, item) }
+  private var cachedActivity: Activity? = null
+  val activity: Activity
+    get() = cachedActivity ?: ActivityFactory.create(key, itemId, item).also { cachedActivity = it }
 }
 
 private class SegmentResult(val slots: ArrayList<Slot>, val context: SegmentContext, var rows: List<FeedRow>) {

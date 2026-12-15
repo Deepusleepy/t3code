@@ -128,7 +128,7 @@ internal class GroupEntry(override val id: String, override val runId: RunId?, o
 
 private class RunGroup(val key: String, val runless: Boolean, val startBoundary: Long?) {
   val entries = ArrayList<Entry>()
-  val steerSegments = ArrayList<kotlin.Pair<Int, MessageEntry>>()
+  var steerSegments: ArrayList<kotlin.Pair<Int, MessageEntry>>? = null
 
   val streaming: Boolean
     get() = entries.any { it is MessageEntry && it.streaming }
@@ -291,8 +291,9 @@ internal class SegmentDeriver(
       if (entry is MessageEntry && entry.isUser) {
         val steerGroup = if (entry.isSteer) entry.runId?.let { groups[it.value] } else null
         if (steerGroup != null && steerGroup.entries.isNotEmpty()) {
-          if (steerGroup.steerSegments.lastOrNull()?.first == steerGroup.entries.size) steerGroup.steerSegments.removeAt(steerGroup.steerSegments.size - 1)
-          steerGroup.steerSegments.add(steerGroup.entries.size to entry)
+          val steers = steerGroup.steerSegments ?: ArrayList<kotlin.Pair<Int, MessageEntry>>(2).also { steerGroup.steerSegments = it }
+          if (steers.lastOrNull()?.first == steerGroup.entries.size) steers.removeAt(steers.size - 1)
+          steers.add(steerGroup.entries.size to entry)
         }
         pendingBoundary = entry.createdAtMs
         runlessKey = if (entry.runId == null) "runless:${entry.id}" else null
@@ -317,9 +318,10 @@ internal class SegmentDeriver(
     var retainedSet: HashSet<String>? = null
     for (group in groupsBefore.values) {
       if (!group.streaming) {
+        val steers = group.steerSegments
         val steerSet =
-          if (group.steerSegments.isEmpty()) emptySet()
-          else group.steerSegments.mapTo(HashSet(group.steerSegments.size * 2)) { it.first }
+          if (steers == null || steers.isEmpty()) emptySet()
+          else steers.mapTo(HashSet(steers.size * 2)) { it.first }
         val kept = FoldReplies.retained(group.entries, steerSet)
         if (kept.isNotEmpty()) (retainedSet ?: HashSet<String>().also { retainedSet = it }).addAll(kept)
       }
@@ -530,11 +532,25 @@ internal class SegmentDeriver(
         end = maxNullable((terminal as? MessageEntry)?.updatedAtMs, lastEnd)
       }
       val interrupted = stopped || (latestMatches && (latest!!.status == "interrupted" || latest.status == "cancelled"))
-      val segments = ArrayList<Triple<String, List<Entry>, FoldKind>>()
-      val firstSteer = group.steerSegments.firstOrNull()?.first ?: group.entries.size
+      val steers = group.steerSegments
+      if (steers == null || steers.isEmpty()) {
+        (folds ?: ArrayList<Fold>().also { folds = it }).add(
+          Fold(
+            key = "run-fold:$runKey",
+            runKey = runKey,
+            kind = if (interrupted) FoldKind.Stopped else FoldKind.Worked,
+            startMs = start,
+            endMs = end,
+            hidden = hidden,
+          ),
+        )
+        continue
+      }
+      val segments = ArrayList<Triple<String, List<Entry>, FoldKind>>(steers.size + 1)
+      val firstSteer = steers[0].first
       segments.add(Triple(runKey, group.entries.subList(0, firstSteer), if (interrupted) FoldKind.Stopped else FoldKind.Worked))
-      group.steerSegments.forEachIndexed { index, (startIndex, steer) ->
-        val endIndex = group.steerSegments.getOrNull(index + 1)?.first ?: group.entries.size
+      steers.forEachIndexed { index, (startIndex, steer) ->
+        val endIndex = steers.getOrNull(index + 1)?.first ?: group.entries.size
         segments.add(Triple("$runKey:steer:${steer.id}", group.entries.subList(startIndex, endIndex), FoldKind.Continued))
       }
       segments.forEachIndexed { index, (key, entries, kind) ->
@@ -545,7 +561,7 @@ internal class SegmentDeriver(
           segmentStart = start
           segmentEnd = end
         } else {
-          val steer = group.steerSegments[index - 1].second
+          val steer = steers[index - 1].second
           segmentStart = steer.createdAtMs
           segmentEnd = entries.fold(null as Long?) { acc, entry -> maxNullable(acc, endOf(entry)) } ?: steer.createdAtMs
         }
@@ -895,19 +911,64 @@ internal object ToolGroupSummary {
       ToolAction.Update -> FeedLabels.plural(count, "Received 1 update", "Received $count updates")
     }
 
+  private val ACTIONS = ToolAction.entries
+
   fun summarize(all: List<Activity>): String {
-    val tools = all.filter { !it.isReasoning }
-    if (all.isNotEmpty() && tools.isEmpty()) return if (all.size == 1) "Thought" else "Thought (×${all.size})"
-    val steps = tools.filter { it.item !is TurnItem.ApprovalRequest }.ifEmpty { tools }
-    val groups = LinkedHashMap<ToolAction, ArrayList<Activity>>()
-    for (activity in steps) groups.getOrPut(activity.action) { ArrayList() }.add(activity)
-    data class Part(val index: Int, val count: Int, val priority: Int, val label: String)
-    val parts = groups.entries.mapIndexed { index, (action, members) -> Part(index, members.size, priority(action), label(action, count(action, members))) }
-    val selected = parts.sortedWith(compareBy<Part> { it.priority }.thenBy { it.index }).take(2).sortedBy { it.index }
-    val labels = selected.map { it.label }.toMutableList()
-    val remaining = steps.size - selected.sumOf { it.count }
-    if (remaining > 0) labels.add(FeedLabels.plural(remaining, "Performed 1 other action", "Performed $remaining other actions"))
-    val sentence = labels.mapIndexed { index, label -> if (index == 0) label else label.replaceFirstChar { it.lowercaseChar() } }
-    return FeedLabels.joinClauses(sentence)
+    var nonReasoningCount = 0
+    var nonApprovalCount = 0
+    for (i in all.indices) {
+      val a = all[i]
+      if (!a.isReasoning) {
+        nonReasoningCount++
+        if (a.item !is TurnItem.ApprovalRequest) nonApprovalCount++
+      }
+    }
+    if (all.isNotEmpty() && nonReasoningCount == 0) return if (all.size == 1) "Thought" else "Thought (×${all.size})"
+    val includeApprovals = nonApprovalCount == 0
+    val stepCount = if (includeApprovals) nonReasoningCount else nonApprovalCount
+    val buckets = arrayOfNulls<ArrayList<Activity>>(ACTIONS.size)
+    val order = IntArray(ACTIONS.size)
+    var orderCount = 0
+    for (i in all.indices) {
+      val a = all[i]
+      if (a.isReasoning) continue
+      if (!includeApprovals && a.item is TurnItem.ApprovalRequest) continue
+      val ord = a.action.ordinal
+      var list = buckets[ord]
+      if (list == null) {
+        list = ArrayList(4)
+        buckets[ord] = list
+        order[orderCount++] = ord
+      }
+      list.add(a)
+    }
+    if (orderCount == 0) return ""
+    if (orderCount == 1) {
+      val action = ACTIONS[order[0]]
+      return label(action, count(action, buckets[order[0]]!!))
+    }
+    var best1 = -1
+    var best2 = -1
+    for (i in 0 until orderCount) {
+      val prio = priority(ACTIONS[order[i]])
+      if (best1 < 0 || prio < priority(ACTIONS[order[best1]])) {
+        best2 = best1
+        best1 = i
+      } else if (best2 < 0 || prio < priority(ACTIONS[order[best2]])) {
+        best2 = i
+      }
+    }
+    val firstIdx = if (best1 < best2) best1 else best2
+    val secondIdx = if (best1 < best2) best2 else best1
+    val a1 = ACTIONS[order[firstIdx]]
+    val m1 = buckets[order[firstIdx]]!!
+    val a2 = ACTIONS[order[secondIdx]]
+    val m2 = buckets[order[secondIdx]]!!
+    val l1 = label(a1, count(a1, m1))
+    val l2 = label(a2, count(a2, m2)).replaceFirstChar { it.lowercaseChar() }
+    val remaining = stepCount - m1.size - m2.size
+    if (remaining <= 0) return "$l1 and $l2"
+    val l3 = FeedLabels.plural(remaining, "performed 1 other action", "performed $remaining other actions")
+    return "$l1, $l2, and $l3"
   }
 }
