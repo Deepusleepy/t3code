@@ -1,5 +1,10 @@
 package dev.deepu.fast.app
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import dev.deepu.fast.app.ui.ButtonTone
+import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.Txt
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -39,7 +44,7 @@ import dev.deepu.fast.core.ThreadRef
 private val transcriptRenderer = ComposeTranscript
 
 @Composable
-fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
+fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>, onResetLocalData: () -> Unit) {
   val startup by client.startup.collectAsState()
   when (val current = startup) {
     Startup.Ready -> {}
@@ -48,9 +53,7 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
       return
     }
     is Startup.Failed -> {
-      Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-        EmptyState("Could not open local data", current.reason, Modifier.align(Alignment.Center))
-      }
+      StartupFailed(current.reason, onResetLocalData)
       return
     }
   }
@@ -128,6 +131,27 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
             onOpenWeb = { path, title -> openWeb(route.ref.environmentId, path, title) },
           )
         is Route.Web -> WebScreen(client, route.environmentId, route.path, route.title, onBack = pop)
+      }
+    }
+  }
+}
+
+@Composable
+private fun StartupFailed(reason: String, onReset: () -> Unit) {
+  var confirming by rememberSaveable { mutableStateOf(false) }
+  Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+    EmptyState("Could not open local data", reason, Modifier.align(Alignment.Center)) {
+      Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 3)) {
+        Txt(
+          "Resetting removes cached threads, saved hosts and unsent messages from this device. You will pair again.",
+          Fast.type.bodyCentered,
+          Fast.colors.foregroundMuted,
+        )
+        FastButton(
+          if (confirming) "Confirm reset" else "Reset local data",
+          ButtonTone.Danger,
+          onClick = { if (confirming) onReset() else confirming = true },
+        )
       }
     }
   }

@@ -254,7 +254,7 @@ private fun HomeEmpty(environments: List<EnvironmentSummary>, sync: SyncState, o
 }
 
 private val ConnectionStatus.unreachable
-  get() = this == ConnectionStatus.Offline || this == ConnectionStatus.AuthExpired
+  get() = this == ConnectionStatus.Offline || this == ConnectionStatus.AuthExpired || this == ConnectionStatus.Reconnecting
 
 @Composable
 private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {
