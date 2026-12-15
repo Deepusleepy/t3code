@@ -163,9 +163,12 @@ fun ThreadScreen(
 private fun rememberTranscriptModel(session: ThreadSession, foldToggled: MutableSetHolder): State<TranscriptModel> {
   val initial = remember(session) { TranscriptModel.build(session.state.value.rows, foldToggled.value) }
   return produceState(initial, session) {
-    combine(session.state.map { it.rows }.distinctUntilChanged { old, new -> old === new }, snapshotFlow { foldToggled.value }, TranscriptModel::build)
+    var current = initial
+    combine(session.state.map { it.rows }.distinctUntilChanged { old, new -> old === new }, snapshotFlow { foldToggled.value }) { rows, toggled ->
+        TranscriptModel.build(rows, toggled, current).also { current = it }
+      }
       .flowOn(Dispatchers.Default)
-      .collect { value = it }
+      .collect { if (it !== value) value = it }
   }
 }
 

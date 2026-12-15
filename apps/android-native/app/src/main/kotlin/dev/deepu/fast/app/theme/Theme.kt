@@ -1,13 +1,15 @@
 package dev.deepu.fast.app.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -19,10 +21,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.deepu.fast.app.ui.MdPalette
+import dev.deepu.fast.app.ui.assistantMarkdown
 import dev.deepu.fast.core.model.CodeToken
 
 @Immutable
-data class FastColors(
+class FastColors(
   val isDark: Boolean,
   val screen: Color,
   val header: Color,
@@ -77,10 +81,21 @@ data class FastColors(
   val failedIcon = dangerForeground.copy(alpha = 0.4f)
   val navContainer = headerForeground.copy(alpha = 0.05f).compositeOver(header)
   val scrim = Color.Black.copy(alpha = if (isDark) 0.6f else 0.32f)
+  val busyForeground = foreground.copy(alpha = BUSY_ROW_ALPHA)
+  val busyForegroundMuted = foregroundMuted.copy(alpha = BUSY_ROW_ALPHA)
+  val busyForegroundTertiary = foregroundTertiary.copy(alpha = BUSY_ROW_ALPHA)
+  val busyIconMuted = iconMuted.copy(alpha = BUSY_ROW_ALPHA)
+  val busyProjectBg = groupedCard.copy(alpha = BUSY_ROW_ALPHA)
+  val busyStatusSky = statusSky.copy(alpha = BUSY_ROW_ALPHA)
+  val slimProjectBg = groupedCard.copy(alpha = SLIM_ICON_ALPHA)
+  val slimProjectFg = foregroundMuted.copy(alpha = SLIM_ICON_ALPHA)
 }
 
+private const val BUSY_ROW_ALPHA = 0.55f
+private const val SLIM_ICON_ALPHA = 0.4f
+
 @Immutable
-data class SyntaxColors(
+class SyntaxColors(
   val keyword: Color,
   val string: Color,
   val number: Color,
@@ -102,13 +117,13 @@ data class SyntaxColors(
       CodeToken.Constant -> constant
     }
 
-  private val spans = CodeToken.entries.map { SpanStyle(color = of(it)) }
+  private val spans = Array(CodeToken.entries.size) { SpanStyle(color = of(CodeToken.entries[it])) }
 
   fun span(token: CodeToken): SpanStyle = spans[token.ordinal]
 }
 
 @Immutable
-data class FastType(
+class FastType(
   val sans: FontFamily,
   val mono: FontFamily,
   val micro: TextStyle,
@@ -152,7 +167,7 @@ data class FastType(
 private const val TABULAR = "tnum"
 
 @Immutable
-data class FastSpace(
+class FastSpace(
   val unit: Dp,
   val gutter: Dp,
   val listTop: Dp,
@@ -190,7 +205,7 @@ data class FastSpace(
 )
 
 @Immutable
-data class FastRadius(
+class FastRadius(
   val row: Dp,
   val bubble: Dp,
   val card: Dp,
@@ -216,7 +231,7 @@ data class FastRadius(
 }
 
 @Immutable
-data class FastSizes(
+class FastSizes(
   val appBarHeight: Dp,
   val appBarBottomPad: Dp,
   val appBarMinTopPad: Dp,
@@ -259,10 +274,7 @@ data class FastSizes(
 )
 
 @Immutable
-data class FastMotion(
-  val shimmerSteps: Int,
-  val shimmerStepMs: Long,
-  val shimmerPauseMs: Long,
+class FastMotion(
   val timerTickMs: Long,
   val relativeTimeTickMs: Long,
   val copiedFlashMs: Long,
@@ -273,7 +285,7 @@ data class FastMotion(
 )
 
 @Immutable
-data class FastTheme(
+class FastTheme(
   val colors: FastColors,
   val syntax: SyntaxColors,
   val type: FastType,
@@ -281,9 +293,14 @@ data class FastTheme(
   val radius: FastRadius,
   val size: FastSizes,
   val motion: FastMotion,
-)
+) {
+  val textSelectionColors = TextSelectionColors(colors.primary, colors.selection)
+  val composerTextStyle = type.body.copy(color = colors.foreground)
+  val cursorBrush = SolidColor(colors.primary)
+  val assistantMd: MdPalette by lazy(LazyThreadSafetyMode.NONE) { colors.assistantMarkdown(type) }
+}
 
-private val lightColors =
+private fun makeLightColors() =
   FastColors(
     isDark = false,
     screen = Color(0xFFFCFCFC),
@@ -335,7 +352,7 @@ private val lightColors =
     selection = Color(0x521B4ED8),
   )
 
-private val darkColors =
+private fun makeDarkColors() =
   FastColors(
     isDark = true,
     screen = Color(0xFF0A0A0A),
@@ -387,7 +404,7 @@ private val darkColors =
     selection = Color(0x52346BF1),
   )
 
-private val lightSyntax =
+private fun makeLightSyntax() =
   SyntaxColors(
     keyword = Color(0xFFCF222E),
     string = Color(0xFF0A3069),
@@ -399,7 +416,7 @@ private val lightSyntax =
     constant = Color(0xFF0550AE),
   )
 
-private val darkSyntax =
+private fun makeDarkSyntax() =
   SyntaxColors(
     keyword = Color(0xFFFF7B72),
     string = Color(0xFFA5D6FF),
@@ -423,9 +440,9 @@ private fun style(family: FontFamily, size: Int, line: Int, weight: FontWeight =
     lineHeightStyle = tightLines,
   )
 
-private fun type(): FastType {
+private val sharedType by lazy(LazyThreadSafetyMode.NONE) {
   val sans = FontFamily.SansSerif
-  return FastType(
+  FastType(
     sans = sans,
     mono = FontFamily.Monospace,
     micro = style(sans, 11, 14),
@@ -446,7 +463,7 @@ private fun type(): FastType {
   )
 }
 
-private val space =
+private val space by lazy(LazyThreadSafetyMode.NONE) {
   FastSpace(
     unit = 3.5.dp,
     gutter = 16.dp,
@@ -483,8 +500,9 @@ private val space =
     composerPillPadV = 2.dp,
     composerFieldPadV = 10.5.dp,
   )
+}
 
-private val radius =
+private val radius by lazy(LazyThreadSafetyMode.NONE) {
   FastRadius(
     row = 20.dp,
     bubble = 20.dp,
@@ -498,8 +516,9 @@ private val radius =
     fab = 16.dp,
     field = 14.dp,
   )
+}
 
-private val sizes =
+private val sizes by lazy(LazyThreadSafetyMode.NONE) {
   FastSizes(
     appBarHeight = 56.dp,
     appBarBottomPad = 7.dp,
@@ -541,25 +560,27 @@ private val sizes =
     providerLabelMax = 140.dp,
     panelMaxHeightFraction = 0.55f,
   )
+}
 
-private val motion =
+private val motion by lazy(LazyThreadSafetyMode.NONE) {
   FastMotion(
-    shimmerSteps = 12,
-    shimmerStepMs = 112,
-    shimmerPauseMs = 1450,
     timerTickMs = 1_000,
     relativeTimeTickMs = 30_000,
     copiedFlashMs = 1_200,
-    busyRowAlpha = 0.55f,
+    busyRowAlpha = BUSY_ROW_ALPHA,
     pressedAlpha = 0.6f,
     disabledAlpha = 0.5f,
-    slimIconAlpha = 0.4f,
+    slimIconAlpha = SLIM_ICON_ALPHA,
   )
+}
 
-private val sharedType = type()
+val LightTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
+  FastTheme(makeLightColors(), makeLightSyntax(), sharedType, space, radius, sizes, motion)
+}
 
-val LightTheme = FastTheme(lightColors, lightSyntax, sharedType, space, radius, sizes, motion)
-val DarkTheme = FastTheme(darkColors, darkSyntax, sharedType, space, radius, sizes, motion)
+val DarkTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
+  FastTheme(makeDarkColors(), makeDarkSyntax(), sharedType, space, radius, sizes, motion)
+}
 
 val LocalFastTheme = staticCompositionLocalOf { LightTheme }
 

@@ -98,11 +98,10 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>, onResetL
     if (stack.pop()) holder.removeState(leaving)
   }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
-  val selection = TextSelectionColors(Fast.colors.primary, Fast.colors.selection)
   val openWeb: (EnvironmentId, String, String) -> Unit = { environment, path, title ->
     stack.push { id -> Route.Web(id, environment, path, title) }
   }
-  CompositionLocalProvider(LocalTextSelectionColors provides selection) {
+  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
     val route = stack.top
     holder.SaveableStateProvider(route.id) {
       when (route) {

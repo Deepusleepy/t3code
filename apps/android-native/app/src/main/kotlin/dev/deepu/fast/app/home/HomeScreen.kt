@@ -133,6 +133,9 @@ fun HomeScreen(
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
+  val currentOpen by rememberUpdatedState(onOpen)
+  val prefetch: (ThreadRef) -> Unit = remember(client) { client::prefetch }
+  val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   val currentEnvironments by rememberUpdatedState(environments)
   val currentOpenWeb by rememberUpdatedState(onOpenWeb)
   var choosing by remember { mutableStateOf<WebTarget?>(null) }
@@ -169,14 +172,24 @@ fun HomeScreen(
               modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
             ) {
-              item(key = TOP_SPACER_KEY, contentType = TOP_SPACER_KEY) { Spacer(Modifier.height(theme.space.listTop)) }
-              items(items.size, key = { items[it].key }, contentType = { items[it]::class }) { index ->
+              item(key = TOP_SPACER_KEY, contentType = TYPE_TOP) { Spacer(Modifier.height(theme.space.listTop)) }
+              items(
+                items.size,
+                key = { items[it].key },
+                contentType = { index ->
+                  when (val item = items[index]) {
+                    is HomeItem.Divider -> TYPE_DIVIDER
+                    is HomeItem.Thread -> if (item.slim) TYPE_SLIM else TYPE_CARD
+                    is HomeItem.Shelf -> TYPE_SHELF
+                    is HomeItem.ShowMore -> TYPE_MORE
+                  }
+                },
+              ) { index ->
                 when (val item = items[index]) {
                   is HomeItem.Divider -> DividerHeader(item.label)
                   is HomeItem.Thread -> {
-                    val ref = item.row.ref
-                    if (item.slim) ThreadSlimRow(item.row, onPrefetch = { client.prefetch(ref) }, onOpen = { onOpen(ref) })
-                    else ThreadCardRow(item.row, onPrefetch = { client.prefetch(ref) }, onOpen = { onOpen(ref) })
+                    if (item.slim) ThreadSlimRow(item.row, onPrefetch = prefetch, onOpen = openThread)
+                    else ThreadCardRow(item.row, onPrefetch = prefetch, onOpen = openThread)
                   }
                   is HomeItem.Shelf ->
                     ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
@@ -276,3 +289,9 @@ private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {
 }
 
 private const val TOP_SPACER_KEY = "home-top"
+private const val TYPE_TOP = 0
+private const val TYPE_DIVIDER = 1
+private const val TYPE_CARD = 2
+private const val TYPE_SLIM = 3
+private const val TYPE_SHELF = 4
+private const val TYPE_MORE = 5

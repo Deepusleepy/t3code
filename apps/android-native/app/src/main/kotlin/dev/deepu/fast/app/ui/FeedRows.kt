@@ -128,10 +128,9 @@ fun UserBubble(
 @Composable
 fun AssistantMessage(row: AssistantMessageRow, final: Boolean) {
   val theme = Fast.theme
-  val palette = remember(theme.colors) { theme.colors.assistantMarkdown() }
   MarkdownBlocks(
     row.blocks,
-    palette,
+    theme.assistantMd,
     Modifier
       .fillMaxWidth()
       .padding(horizontal = theme.space.assistantPadH)
@@ -142,7 +141,6 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean) {
 @Composable
 fun AssistantBlock(block: MdBlock, first: Boolean, last: Boolean, final: Boolean) {
   val theme = Fast.theme
-  val palette = remember(theme.colors) { theme.colors.assistantMarkdown() }
   Box(
     Modifier
       .fillMaxWidth()
@@ -152,7 +150,7 @@ fun AssistantBlock(block: MdBlock, first: Boolean, last: Boolean, final: Boolean
         bottom = if (!last) 0.dp else if (final) theme.space.assistantGapFinal else theme.space.assistantGap,
       )
   ) {
-    MarkdownBlock(block, palette)
+    MarkdownBlock(block, theme.assistantMd)
   }
 }
 
@@ -359,7 +357,6 @@ fun PlanCard(row: PlanRow) {
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.cardShape
-  val palette = remember(colors) { colors.assistantMarkdown() }
   Column(
     Modifier
       .fillMaxWidth()
@@ -370,7 +367,7 @@ fun PlanCard(row: PlanRow) {
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap),
   ) {
     Txt("Proposed plan", theme.type.bodyBold, colors.foreground)
-    MarkdownBlocks(row.blocks, palette)
+    MarkdownBlocks(row.blocks, theme.assistantMd)
   }
 }
 
