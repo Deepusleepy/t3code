@@ -213,9 +213,9 @@ class LiveServerTest {
     report.appendLine("stream: killed at ${killedAt} chars of block text, resumed to ${resumedText.toString().length}; matches a fresh snapshot")
 
     control("POST", "/stream?ms=40&chunk=8&bytes=40000")
-    streamSession.state.await("second run running") { it.composer.run is RunControl.Running }
+    val running = streamSession.state.await("second run running") { it.composer.run is RunControl.Running }.composer.run as RunControl.Running
     val stopAt = System.nanoTime()
-    streamSession.stop()
+    streamSession.stop(running.runId)
     streamSession.state.await("stopped", 30_000) { it.composer.run == RunControl.Idle }
     report.appendLine("stop to idle: ${(System.nanoTime() - stopAt) / 1_000_000} ms")
     streamSession.close()

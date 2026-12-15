@@ -44,8 +44,13 @@ class Database private constructor(
         val version = write.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0) else 0L }
         if (version != SCHEMA_VERSION.toLong()) Schema.migrate(write)
         val read = driver.open(path)
-        read.execSQL("PRAGMA busy_timeout=$BUSY_TIMEOUT_MS")
-        read.execSQL("PRAGMA query_only=1")
+        try {
+          read.execSQL("PRAGMA busy_timeout=$BUSY_TIMEOUT_MS")
+          read.execSQL("PRAGMA query_only=1")
+        } catch (failure: Throwable) {
+          runCatching { read.close() }
+          throw failure
+        }
         return Database(write, read, writer, reader)
       } catch (failure: Throwable) {
         runCatching { write.close() }

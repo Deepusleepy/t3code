@@ -52,8 +52,8 @@ class EnvironmentRuntime(
   @Volatile var capabilities: JsonObject = capabilities
     private set
   val link = EnvironmentLink(scope, sockets, { credentials.load(environmentId) }, authorizer, monotonicMs, liveness, backoff)
-  val shell = ShellSync(environmentId, { this.label }, db, scope, link, backoff, wallClockMs, reportError)
-  val outbox = Outbox(environmentId, db, scope, link.session, wallClockMs)
+  val shell = ShellSync(environmentId, { this.label }, db, scope, link, backoff, wallClockMs, monotonicMs, reportError)
+  val outbox = Outbox(environmentId, db, scope, link.session, wallClockMs, reportError)
   val threads = HashMap<String, ThreadSync>()
 
   fun start() {

@@ -266,7 +266,8 @@ private class FakeSession(
     }
   }
 
-  override fun stop() {
+  override fun stop(runId: RunId) {
+    if (runId != RunId("live-run-$turn")) return
     val current = stream ?: return
     current.cancel()
     stream = null
