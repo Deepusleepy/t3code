@@ -77,4 +77,22 @@ class TurnItemDecoderTest {
     assertEquals("", assistant.text)
     assertEquals("x", assistant.messageId)
   }
+
+  @Test
+  fun longBoundaryDoesNotWrapOverflow() {
+    val maxJson = Json.parseToJsonElement("""{"id":"x","type":"compaction","beforeTokenCount":9223372036854775807}""").jsonObject
+    val overflowJson = Json.parseToJsonElement("""{"id":"x","type":"compaction","beforeTokenCount":9223372036854775808}""").jsonObject
+    val maxItem = assertIs<TurnItem.Compaction>(TurnItemDecoder.decode(maxJson))
+    val overflowItem = assertIs<TurnItem.Compaction>(TurnItemDecoder.decode(overflowJson))
+    assertEquals(Long.MAX_VALUE, maxItem.beforeTokens)
+    assertEquals(Long.MAX_VALUE, overflowItem.beforeTokens)
+  }
+
+  @Test
+  fun truncateDoesNotSplitSurrogatePair() {
+    val input = "a".repeat(198) + "\uD83D\uDE00more"
+    val truncated = FeedLabels.truncate(input, FeedLabels.LABEL_MAX_LENGTH)
+    assertEquals("a".repeat(198) + "…", truncated)
+    assertTrue(truncated.none { it.isHighSurrogate() || it.isLowSurrogate() })
+  }
 }

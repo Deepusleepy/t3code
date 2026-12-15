@@ -12,17 +12,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import dev.deepu.fast.app.ui.MdPalette
-import dev.deepu.fast.app.ui.assistantMarkdown
 import dev.deepu.fast.core.model.CodeToken
 
 @Immutable
@@ -263,7 +265,6 @@ class FastSizes(
   val tableCellMaxWidth: Dp,
   val hairline: Dp,
   val composerMaxLines: Int,
-  val shimmerBand: Dp,
   val codeHeaderHeight: Dp,
   val iconCode: Dp,
   val listMarkerMinWidth: Dp,
@@ -278,11 +279,72 @@ class FastMotion(
   val timerTickMs: Long,
   val relativeTimeTickMs: Long,
   val copiedFlashMs: Long,
-  val busyRowAlpha: Float,
   val pressedAlpha: Float,
   val disabledAlpha: Float,
-  val slimIconAlpha: Float,
 )
+
+@Immutable
+class MdPalette(
+  val body: Color,
+  val strong: Color,
+  val link: Color,
+  val inlineCode: Color,
+  val codeBg: Color,
+  val codeText: Color,
+  val rule: Color,
+  val quoteBar: Color,
+  val boldSpan: SpanStyle,
+  val italicSpan: SpanStyle,
+  val strikeSpan: SpanStyle,
+  val codeSpan: SpanStyle,
+  val linkSpan: SpanStyle,
+  val linkStyles: TextLinkStyles,
+) {
+  val codeHeaderRule = codeText.copy(alpha = 0.2f)
+  val codeLabel = codeText.copy(alpha = 0.6f)
+  val tableHeader: MdPalette by lazy { withBody(strong) }
+
+  private fun withBody(body: Color) =
+    MdPalette(
+      body = body,
+      strong = strong,
+      link = link,
+      inlineCode = inlineCode,
+      codeBg = codeBg,
+      codeText = codeText,
+      rule = rule,
+      quoteBar = quoteBar,
+      boldSpan = boldSpan,
+      italicSpan = italicSpan,
+      strikeSpan = strikeSpan,
+      codeSpan = codeSpan,
+      linkSpan = linkSpan,
+      linkStyles = linkStyles,
+    )
+}
+
+private val sharedItalicSpan = SpanStyle(fontStyle = FontStyle.Italic)
+private val sharedStrikeSpan = SpanStyle(textDecoration = TextDecoration.LineThrough)
+
+fun FastColors.assistantMarkdown(type: FastType): MdPalette {
+  val linkSpan = SpanStyle(color = mdLink)
+  return MdPalette(
+    body = mdBody,
+    strong = mdStrong,
+    link = mdLink,
+    inlineCode = foregroundMuted,
+    codeBg = mdCodeBg,
+    codeText = mdCodeText,
+    rule = mdRule,
+    quoteBar = mdRule,
+    boldSpan = SpanStyle(fontWeight = type.bold, color = mdStrong),
+    italicSpan = sharedItalicSpan,
+    strikeSpan = sharedStrikeSpan,
+    codeSpan = SpanStyle(fontFamily = type.mono, fontSize = type.codeScale.em, color = foregroundMuted),
+    linkSpan = linkSpan,
+    linkStyles = TextLinkStyles(linkSpan),
+  )
+}
 
 @Immutable
 class FastTheme(
@@ -297,7 +359,7 @@ class FastTheme(
   val textSelectionColors = TextSelectionColors(colors.primary, colors.selection)
   val composerTextStyle = type.body.copy(color = colors.foreground)
   val cursorBrush = SolidColor(colors.primary)
-  val assistantMd: MdPalette by lazy(LazyThreadSafetyMode.NONE) { colors.assistantMarkdown(type) }
+  val assistantMd: MdPalette by lazy { colors.assistantMarkdown(type) }
 }
 
 private fun makeLightColors() =
@@ -440,30 +502,30 @@ private fun style(family: FontFamily, size: Int, line: Int, weight: FontWeight =
     lineHeightStyle = tightLines,
   )
 
-private val sharedType by lazy(LazyThreadSafetyMode.NONE) {
-  val sans = FontFamily.SansSerif
-  FastType(
-    sans = sans,
-    mono = FontFamily.Monospace,
-    micro = style(sans, 11, 14),
-    caption = style(sans, 12, 16),
-    label = style(sans, 13, 17),
-    footnote = style(sans, 14, 19),
-    body = style(sans, 16, 23),
-    headline = style(sans, 18, 23),
-    title = style(sans, 21, 28),
-    codeScale = 0.875f,
-    headingSizes = listOf(21.sp, 19.sp, 17.sp, 15.sp, 15.sp, 15.sp),
-    headingLineHeightScale = 1.35f,
-    eyebrowTracking = 1.1.sp,
-    regular = FontWeight.Normal,
-    medium = FontWeight.Medium,
-    semibold = FontWeight.SemiBold,
-    bold = FontWeight.Bold,
-  )
-}
+private val sharedType =
+  FontFamily.SansSerif.let { sans ->
+    FastType(
+      sans = sans,
+      mono = FontFamily.Monospace,
+      micro = style(sans, 11, 14),
+      caption = style(sans, 12, 16),
+      label = style(sans, 13, 17),
+      footnote = style(sans, 14, 19),
+      body = style(sans, 16, 23),
+      headline = style(sans, 18, 23),
+      title = style(sans, 21, 28),
+      codeScale = 0.875f,
+      headingSizes = listOf(21.sp, 19.sp, 17.sp, 15.sp, 15.sp, 15.sp),
+      headingLineHeightScale = 1.35f,
+      eyebrowTracking = 1.1.sp,
+      regular = FontWeight.Normal,
+      medium = FontWeight.Medium,
+      semibold = FontWeight.SemiBold,
+      bold = FontWeight.Bold,
+    )
+  }
 
-private val space by lazy(LazyThreadSafetyMode.NONE) {
+private val space =
   FastSpace(
     unit = 3.5.dp,
     gutter = 16.dp,
@@ -500,9 +562,8 @@ private val space by lazy(LazyThreadSafetyMode.NONE) {
     composerPillPadV = 2.dp,
     composerFieldPadV = 10.5.dp,
   )
-}
 
-private val radius by lazy(LazyThreadSafetyMode.NONE) {
+private val radius =
   FastRadius(
     row = 20.dp,
     bubble = 20.dp,
@@ -516,9 +577,8 @@ private val radius by lazy(LazyThreadSafetyMode.NONE) {
     fab = 16.dp,
     field = 14.dp,
   )
-}
 
-private val sizes by lazy(LazyThreadSafetyMode.NONE) {
+private val sizes =
   FastSizes(
     appBarHeight = 56.dp,
     appBarBottomPad = 7.dp,
@@ -551,7 +611,6 @@ private val sizes by lazy(LazyThreadSafetyMode.NONE) {
     tableCellMaxWidth = 260.dp,
     hairline = 1.dp,
     composerMaxLines = 4,
-    shimmerBand = 72.dp,
     codeHeaderHeight = 32.dp,
     iconCode = 14.dp,
     listMarkerMinWidth = 14.dp,
@@ -560,25 +619,21 @@ private val sizes by lazy(LazyThreadSafetyMode.NONE) {
     providerLabelMax = 140.dp,
     panelMaxHeightFraction = 0.55f,
   )
-}
 
-private val motion by lazy(LazyThreadSafetyMode.NONE) {
+private val motion =
   FastMotion(
     timerTickMs = 1_000,
     relativeTimeTickMs = 30_000,
     copiedFlashMs = 1_200,
-    busyRowAlpha = BUSY_ROW_ALPHA,
     pressedAlpha = 0.6f,
     disabledAlpha = 0.5f,
-    slimIconAlpha = SLIM_ICON_ALPHA,
   )
-}
 
-val LightTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
+val LightTheme: FastTheme by lazy {
   FastTheme(makeLightColors(), makeLightSyntax(), sharedType, space, radius, sizes, motion)
 }
 
-val DarkTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
+val DarkTheme: FastTheme by lazy {
   FastTheme(makeDarkColors(), makeDarkSyntax(), sharedType, space, radius, sizes, motion)
 }
 

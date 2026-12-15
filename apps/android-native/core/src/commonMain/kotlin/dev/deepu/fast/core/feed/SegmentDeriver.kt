@@ -155,6 +155,10 @@ internal class SegmentDeriver(
     return finish()
   }
 
+  private fun <T> HashSet<T>?.orAdd(value: T): HashSet<T> = (this ?: HashSet()).apply { add(value) }
+
+  private fun <T> HashSet<T>?.orAddAll(values: Collection<T>): HashSet<T> = (this ?: HashSet()).apply { addAll(values) }
+
   private fun buildEntries(): List<Entry> {
     var answeredQuestionMessageIds: HashMap<String, RunId?>? = null
     var compactPromptRuns: HashSet<RunId>? = null
@@ -163,15 +167,15 @@ internal class SegmentDeriver(
       val item = slots[index].item
       if (item is TurnItem.UserInputRequest && item.questionAnswer != null) {
         val requestId = item.questionAnswer.str("requestId") ?: item.requestId
-        (answeredQuestionMessageIds ?: HashMap<String, RunId?>().also { answeredQuestionMessageIds = it })["async-answer:$requestId"] =
-          item.header.runId
+        val map = answeredQuestionMessageIds ?: HashMap<String, RunId?>().also { answeredQuestionMessageIds = it }
+        map["async-answer:$requestId"] = item.header.runId
       }
       val runId = item.header.runId ?: continue
       if (item is TurnItem.UserMessage && item.attachments.isEmpty() && isCompactCommandText(item.text)) {
-        (compactPromptRuns ?: HashSet<RunId>().also { compactPromptRuns = it }).add(runId)
+        compactPromptRuns = compactPromptRuns.orAdd(runId)
       }
       if (item is TurnItem.Compaction) {
-        (compactedRuns ?: HashSet<RunId>().also { compactedRuns = it }).add(runId)
+        compactedRuns = compactedRuns.orAdd(runId)
       }
     }
     val entries = ArrayList<Entry>(slots.size)
@@ -183,17 +187,13 @@ internal class SegmentDeriver(
       if (item is TurnItem.TodoList || item is TurnItem.Checkpoint) continue
       if (item is TurnItem.AssistantMessage && header.status == ItemStatus.Cancelled && item.text.isEmpty() && item.attachmentCount == 0) continue
       if (item is TurnItem.UserMessage && item.inputIntent == "queued_turn" && header.status == ItemStatus.Pending) continue
-      if (item is TurnItem.UserMessage && answeredQuestionMessageIds != null &&
-        answeredQuestionMessageIds!!.containsKey(item.messageId) &&
-        answeredQuestionMessageIds!![item.messageId] == header.runId
-      ) {
+      val answered = answeredQuestionMessageIds
+      if (item is TurnItem.UserMessage && answered != null && answered.containsKey(item.messageId) && answered[item.messageId] == header.runId) {
         continue
       }
       if (item is TurnItem.RunInterruptRequest) continue
-      if (item is TurnItem.RunInterruptResult && header.runId != null &&
-        compactPromptRuns != null && compactedRuns != null &&
-        header.runId in compactPromptRuns!! && header.runId in compactedRuns!!
-      ) {
+      val runId = header.runId
+      if (item is TurnItem.RunInterruptResult && runId != null && compactPromptRuns?.contains(runId) == true && compactedRuns?.contains(runId) == true) {
         continue
       }
       when (item) {
@@ -323,13 +323,13 @@ internal class SegmentDeriver(
           if (steers == null || steers.isEmpty()) emptySet()
           else steers.mapTo(HashSet(steers.size * 2)) { it.first }
         val kept = FoldReplies.retained(group.entries, steerSet)
-        if (kept.isNotEmpty()) (retainedSet ?: HashSet<String>().also { retainedSet = it }).addAll(kept)
+        if (kept.isNotEmpty()) retainedSet = retainedSet.orAddAll(kept)
       }
     }
     for (index in feedEntries.indices) {
       val entry = feedEntries[index]
       if (entry is MessageEntry && entry.assistant?.phase == "final_answer") {
-        (retainedSet ?: HashSet<String>().also { retainedSet = it }).add(entry.id)
+        retainedSet = retainedSet.orAdd(entry.id)
       }
     }
     val retained: Set<String> = retainedSet ?: emptySet()
@@ -342,13 +342,14 @@ internal class SegmentDeriver(
       for (index in terminal + 1 until group.entries.size) {
         val entry = group.entries[index]
         if (entry is GroupEntry && !entry.isAgentGroup) {
-          (trailing ?: HashSet<String>().also { trailing = it }).add(entry.id)
+          trailing = trailing.orAdd(entry.id)
         }
       }
     }
     var sourceChanged = false
+    val trailingIds = trailing
     val source: List<Entry>
-    if (trailing == null) {
+    if (trailingIds == null) {
       var settled: ArrayList<Entry>? = null
       for (index in feedEntries.indices) {
         val raw = feedEntries[index]
@@ -368,7 +369,7 @@ internal class SegmentDeriver(
       for (index in feedEntries.indices) {
         val raw = feedEntries[index]
         val entry = settleReasoning(raw, context.isLast && index == feedEntries.size - 1)
-        if (entry is GroupEntry && entry.id in trailing!!) {
+        if (entry is GroupEntry && entry.id in trailingIds) {
           outSource.addAll(splitTrailing(entry))
           sourceChanged = true
         } else {
@@ -382,23 +383,23 @@ internal class SegmentDeriver(
     var compactionItemRuns: HashSet<RunId>? = null
     var failedRuns: HashSet<RunId>? = null
     if (context.latestRun?.status == "failed") {
-      failedRuns = HashSet<RunId>().apply { add(context.latestRun.runId) }
+      failedRuns = failedRuns.orAdd(context.latestRun.runId)
     }
     for (index in source.indices) {
       val entry = source[index]
       val runId = entry.runId
       if (entry is MessageEntry) {
         if (runId != null && entry.isCompactionCommand) {
-          (compactionCommandRuns ?: HashSet<RunId>().also { compactionCommandRuns = it }).add(runId)
+          compactionCommandRuns = compactionCommandRuns.orAdd(runId)
         }
       } else if (entry is GroupEntry) {
         if (runId != null && entry.isCompaction) {
-          (compactionItemRuns ?: HashSet<RunId>().also { compactionItemRuns = it }).add(runId)
+          compactionItemRuns = compactionItemRuns.orAdd(runId)
         }
         for (aIndex in entry.activities.indices) {
           val item = entry.activities[aIndex].item
           if (item is TurnItem.Error && item.header.status == ItemStatus.Failed && item.header.parentItemId == null) {
-            item.header.runId?.let { (failedRuns ?: HashSet<RunId>().also { f -> failedRuns = f }).add(it) }
+            item.header.runId?.let { failedRuns = failedRuns.orAdd(it) }
           }
         }
       }
@@ -421,7 +422,7 @@ internal class SegmentDeriver(
 
     val activeTail = source.lastOrNull()
     var liveFold: RunFoldRow? =
-      if (isWorking && activeRunId != null && (compactionCommandRuns == null || activeRunId !in compactionCommandRuns!!)) {
+      if (isWorking && activeRunId != null && compactionCommandRuns?.contains(activeRunId) != true) {
         rows.runFold("run-fold:${activeRunId.value}", activeRunId, FoldKind.Working, context.workingSinceMs, null, 0, 0)
       } else {
         null
@@ -440,12 +441,13 @@ internal class SegmentDeriver(
       }
       foldByAnchor?.get(entry.id)?.let { fold -> emitFold(fold, source) }
       val foldKey = foldKeyByEntry?.get(entry.id)
-      if (entry is MessageEntry && entry.runId != null && compactionItemRuns != null && entry.runId in compactionItemRuns!! && entry.isCompactionCommand) continue
+      val entryRunId = entry.runId
+      if (entry is MessageEntry && entryRunId != null && compactionItemRuns?.contains(entryRunId) == true && entry.isCompactionCommand) continue
       when (entry) {
         is MessageEntry -> emitMessage(entry, foldKey)
         is GroupEntry -> {
-          val isActiveTail = isWorking && entry === activeTail && entry.runId == activeRunId
-          val failedRun = entry.runId != null && entry.runId != activeRunId && failedRuns != null && entry.runId in failedRuns!!
+          val isActiveTail = isWorking && entry === activeTail && entryRunId == activeRunId
+          val failedRun = entryRunId != null && entryRunId != activeRunId && failedRuns?.contains(entryRunId) == true
           emitGroup(entry, foldKey, isActiveTail, failedRun)
         }
       }
@@ -453,13 +455,15 @@ internal class SegmentDeriver(
     if (liveFold != null && context.latestRun != null) emit(liveFold, null)
   }
 
+  private fun shouldSettleReasoning(activity: Activity, tail: Boolean, index: Int, size: Int): Boolean =
+    activity.isReasoning && activity.lifecycle == Lifecycle.InProgress && (!tail || index < size - 1)
+
   private fun settleReasoning(entry: Entry, tail: Boolean): Entry {
     if (entry !is GroupEntry) return entry
     val list = entry.activities
     var needsChange = false
     for (index in list.indices) {
-      val activity = list[index]
-      if (activity.isReasoning && activity.lifecycle == Lifecycle.InProgress && (!tail || index < list.size - 1)) {
+      if (shouldSettleReasoning(list[index], tail, index, list.size)) {
         needsChange = true
         break
       }
@@ -468,11 +472,7 @@ internal class SegmentDeriver(
     val activities = ArrayList<Activity>(list.size)
     for (index in list.indices) {
       val activity = list[index]
-      if (activity.isReasoning && activity.lifecycle == Lifecycle.InProgress && (!tail || index < list.size - 1)) {
-        activities.add(activity.settled())
-      } else {
-        activities.add(activity)
-      }
+      activities.add(if (shouldSettleReasoning(activity, tail, index, list.size)) activity.settled() else activity)
     }
     return GroupEntry(entry.id, entry.runId, entry.createdAtMs, activities)
   }
@@ -532,18 +532,13 @@ internal class SegmentDeriver(
         end = maxNullable((terminal as? MessageEntry)?.updatedAtMs, lastEnd)
       }
       val interrupted = stopped || (latestMatches && (latest!!.status == "interrupted" || latest.status == "cancelled"))
+      fun recordFold(key: String, kind: FoldKind, startMs: Long?, endMs: Long?, foldHidden: Set<String>) {
+        val list = folds ?: ArrayList<Fold>().also { folds = it }
+        list.add(Fold("run-fold:$key", key, kind, startMs, endMs, foldHidden))
+      }
       val steers = group.steerSegments
       if (steers == null || steers.isEmpty()) {
-        (folds ?: ArrayList<Fold>().also { folds = it }).add(
-          Fold(
-            key = "run-fold:$runKey",
-            runKey = runKey,
-            kind = if (interrupted) FoldKind.Stopped else FoldKind.Worked,
-            startMs = start,
-            endMs = end,
-            hidden = hidden,
-          ),
-        )
+        recordFold(runKey, if (interrupted) FoldKind.Stopped else FoldKind.Worked, start, end, hidden)
         continue
       }
       val segments = ArrayList<Triple<String, List<Entry>, FoldKind>>(steers.size + 1)
@@ -565,16 +560,7 @@ internal class SegmentDeriver(
           segmentStart = steer.createdAtMs
           segmentEnd = entries.fold(null as Long?) { acc, entry -> maxNullable(acc, endOf(entry)) } ?: steer.createdAtMs
         }
-        (folds ?: ArrayList<Fold>().also { folds = it }).add(
-          Fold(
-            key = "run-fold:$key",
-            runKey = key,
-            kind = kind,
-            startMs = segmentStart,
-            endMs = segmentEnd,
-            hidden = entries.mapNotNullTo(HashSet()) { if (it.id in hidden) it.id else null },
-          ),
-        )
+        recordFold(key, kind, segmentStart, segmentEnd, entries.mapNotNullTo(HashSet()) { if (it.id in hidden) it.id else null })
       }
     }
     return folds ?: emptyList()
@@ -727,6 +713,10 @@ internal class SegmentDeriver(
     emit(row, foldKey)
   }
 
+  private fun isActivityVisible(activity: Activity, failedRun: Boolean): Boolean =
+    (activity.visible && !isWorkspacePreparation(activity.item)) ||
+      (activity.lifecycle == Lifecycle.InProgress && (failedRun || (isWorking && activity.runId == activeRunId)))
+
   private fun emitActivityGroup(entry: GroupEntry, foldKey: String?, activeTail: Boolean, failedRun: Boolean) {
     val activities = entry.activities
     var hasInterrupt = false
@@ -740,11 +730,7 @@ internal class SegmentDeriver(
     if (!hasInterrupt) {
       var allVisible = true
       for (i in activities.indices) {
-        val a = activities[i]
-        val vis =
-          (a.visible && !isWorkspacePreparation(a.item)) ||
-            (a.lifecycle == Lifecycle.InProgress && (failedRun || (isWorking && a.runId == activeRunId)))
-        if (!vis) {
+        if (!isActivityVisible(activities[i], failedRun)) {
           allVisible = false
           break
         }
@@ -757,12 +743,7 @@ internal class SegmentDeriver(
       val visible = ArrayList<Activity>(activities.size)
       for (i in activities.indices) {
         val a = activities[i]
-        if (
-          (a.visible && !isWorkspacePreparation(a.item)) ||
-            (a.lifecycle == Lifecycle.InProgress && (failedRun || (isWorking && a.runId == activeRunId)))
-        ) {
-          visible.add(a)
-        }
+        if (isActivityVisible(a, failedRun)) visible.add(a)
       }
       if (visible.isEmpty()) return
       emitToolGroup(visible, "work:${activities[0].key}", foldKey, activeTail)
@@ -779,11 +760,7 @@ internal class SegmentDeriver(
       if (anchor == null) anchor = activity.key
       anchorById[activity.key] = anchor
     }
-    val visible =
-      activities.filter { activity ->
-        (activity.visible && !isWorkspacePreparation(activity.item)) ||
-          (activity.lifecycle == Lifecycle.InProgress && (failedRun || (isWorking && activity.runId == activeRunId)))
-      }
+    val visible = activities.filter { isActivityVisible(it, failedRun) }
     if (visible.isEmpty()) return
     var run = ArrayList<Activity>()
     fun flush(trailing: Boolean) {
@@ -868,7 +845,7 @@ internal class SegmentDeriver(
     for (index in out.indices) {
       val row = out[index]
       val foldKey = outFoldKeys[index]
-      val hiddenCount = if (row is RunFoldRow && row.kind != FoldKind.Working) hiddenCounts?.get(row.key) ?: 0 else -1
+      val hiddenCount = if (row is RunFoldRow && row.kind != FoldKind.Working) hiddenCounts?.get(row.key) ?: 0 else null
       result.add(rows.finalize(row, foldKey, hiddenCount))
     }
     return result

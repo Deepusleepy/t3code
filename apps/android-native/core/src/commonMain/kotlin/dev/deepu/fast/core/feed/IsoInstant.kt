@@ -2,23 +2,16 @@ package dev.deepu.fast.core.feed
 
 object IsoInstant {
   fun parseEpochMs(value: String?): Long? {
-    val ms = parseEpochMsPrimitive(value)
-    return if (ms == INVALID) null else ms
-  }
-
-  internal const val INVALID = Long.MIN_VALUE
-
-  internal fun parseEpochMsPrimitive(value: String?): Long {
-    if (value == null || value.length < 19) return INVALID
-    if (value[4] != '-' || value[7] != '-' || (value[10] != 'T' && value[10] != ' ')) return INVALID
-    if (value[13] != ':' || value[16] != ':') return INVALID
+    if (value == null || value.length < 19) return null
+    if (value[4] != '-' || value[7] != '-' || (value[10] != 'T' && value[10] != ' ')) return null
+    if (value[13] != ':' || value[16] != ':') return null
     val year = digits4(value, 0)
     val month = digits2(value, 5)
     val day = digits2(value, 8)
     val hour = digits2(value, 11)
     val minute = digits2(value, 14)
     val second = digits2(value, 17)
-    if ((year or month or day or hour or minute or second) < 0) return INVALID
+    if (year < 0 || month < 0 || day < 0 || hour < 0 || minute < 0 || second < 0) return null
     var index = 19
     val length = value.length
     var millis = 0
@@ -40,12 +33,12 @@ object IsoInstant {
         '+', '-' -> {
           val sign = if (tz == '-') -1 else 1
           val offsetHour = digits2(value, index + 1)
-          if (offsetHour < 0) return INVALID
+          if (offsetHour < 0) return null
           val minuteStart = if (index + 3 < length && value[index + 3] == ':') index + 4 else index + 3
           val offsetMinute = digits2(value, minuteStart).let { if (it < 0) 0 else it }
           offsetMinutes = sign * (offsetHour * 60 + offsetMinute)
         }
-        else -> return INVALID
+        else -> return null
       }
     }
     val days = daysFromCivil(year, month, day)

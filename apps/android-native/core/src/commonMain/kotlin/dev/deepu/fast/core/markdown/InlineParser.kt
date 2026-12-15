@@ -27,7 +27,7 @@ object InlineParser {
     if (isPlain(source)) return MdInline(source, emptyList())
     val out = StringBuilder(source.length)
     val spans = ArrayList<InlineSpan>(8)
-    render(source, tokenize(source, 0, source.length), out, spans)
+    render(tokenize(source, 0, source.length), out, spans)
     if (spans.size > 1 && !isSorted(spans)) spans.sortWith(SPAN_COMPARATOR)
     return MdInline(out.toString(), if (spans.isEmpty()) emptyList() else spans)
   }
@@ -57,8 +57,6 @@ object InlineParser {
 
   private sealed interface Node
 
-  private class TextSlice(val start: Int, val end: Int) : Node
-
   private class Text(val value: String) : Node
 
   private class Code(val value: String) : Node
@@ -80,44 +78,13 @@ object InlineParser {
 
   private fun tokenize(source: String, from: Int, to: Int): List<Node> {
     val nodes = ArrayList<Node>(16)
-    var buf: StringBuilder? = null
-    var sliceStart = -1
-    var sliceEnd = -1
+    val text = StringBuilder(32)
     var delimCount = 0
 
     fun flush() {
-      val b = buf
-      if (b != null && b.isNotEmpty()) {
-        nodes.add(Text(b.toString()))
-        b.setLength(0)
-      } else if (sliceStart >= 0 && sliceEnd > sliceStart) {
-        nodes.add(TextSlice(sliceStart, sliceEnd))
-      }
-      sliceStart = -1
-      sliceEnd = -1
-    }
-
-    fun materializeBuf(): StringBuilder {
-      val target = buf ?: StringBuilder(32).also { buf = it }
-      if (sliceStart >= 0 && sliceEnd > sliceStart) {
-        target.append(source, sliceStart, sliceEnd)
-        sliceStart = -1
-        sliceEnd = -1
-      }
-      return target
-    }
-
-    fun appendRaw(start: Int, end: Int) {
-      val b = buf
-      if (b != null && b.isNotEmpty()) {
-        b.append(source, start, end)
-      } else if (sliceStart < 0) {
-        sliceStart = start
-        sliceEnd = end
-      } else if (sliceEnd == start) {
-        sliceEnd = end
-      } else {
-        materializeBuf().append(source, start, end)
+      if (text.isNotEmpty()) {
+        nodes.add(Text(text.toString()))
+        text.setLength(0)
       }
     }
 
@@ -131,7 +98,7 @@ object InlineParser {
           index += 2
         }
         char == '\\' && index + 1 < to && isAsciiPunctuation(source[index + 1]) -> {
-          materializeBuf().append(source[index + 1])
+          text.append(source[index + 1])
           index += 2
         }
         char == '`' -> {
@@ -139,7 +106,7 @@ object InlineParser {
           val runLength = runEnd - index
           val close = findBacktickRun(source, runEnd, to, runLength)
           if (close < 0) {
-            appendRaw(index, runEnd)
+            text.append(source, index, runEnd)
             index = runEnd
           } else {
             flush()
@@ -150,7 +117,7 @@ object InlineParser {
         char == '!' && index + 1 < to && source[index + 1] == '[' -> {
           val link = parseLink(source, index + 1, to)
           if (link == null) {
-            appendRaw(index, index + 1)
+            text.append(char)
             index++
           } else {
             flush()
@@ -162,7 +129,7 @@ object InlineParser {
         char == '[' -> {
           val link = parseLink(source, index, to)
           if (link == null) {
-            appendRaw(index, index + 1)
+            text.append(char)
             index++
           } else {
             flush()
@@ -179,7 +146,7 @@ object InlineParser {
             nodes.add(Link(url, listOf(Text(candidate))))
             index = close + 1
           } else {
-            appendRaw(index, index + 1)
+            text.append(char)
             index++
           }
         }
@@ -207,7 +174,7 @@ object InlineParser {
             }
           }
           if (!canOpen && !canClose) {
-            appendRaw(index, runEnd)
+            text.append(source, index, runEnd)
           } else {
             flush()
             nodes.add(Delim(char, count, canOpen, canClose))
@@ -216,14 +183,9 @@ object InlineParser {
           index = runEnd
         }
         char == '\n' -> {
-          val b = buf
-          if (b != null && b.isNotEmpty()) {
-            var trimmed = b.length
-            while (trimmed > 0 && b[trimmed - 1] == ' ') trimmed--
-            b.setLength(trimmed)
-          } else if (sliceStart >= 0) {
-            while (sliceEnd > sliceStart && source[sliceEnd - 1] == ' ') sliceEnd--
-          }
+          var trimmed = text.length
+          while (trimmed > 0 && text[trimmed - 1] == ' ') trimmed--
+          text.setLength(trimmed)
           flush()
           nodes.add(Break)
           index++
@@ -232,17 +194,17 @@ object InlineParser {
         char == '&' -> {
           val entity = decodeEntity(source, index, to)
           if (entity == null) {
-            appendRaw(index, index + 1)
+            text.append(char)
             index++
           } else {
-            materializeBuf().append(entity.first)
+            text.append(entity.first)
             index = entity.second
           }
         }
         (char == 'h' || char == 'w') && autolinkBoundary(source, index, from) -> {
           val end = bareUrlEnd(source, index, to)
           if (end < 0) {
-            appendRaw(index, index + 1)
+            text.append(char)
             index++
           } else {
             flush()
@@ -252,7 +214,7 @@ object InlineParser {
           }
         }
         else -> {
-          appendRaw(index, index + 1)
+          text.append(char)
           index++
         }
       }
@@ -318,10 +280,9 @@ object InlineParser {
     return sum % 3 != 0 || (opener.originalCount % 3 == 0 && closer.originalCount % 3 == 0)
   }
 
-  private fun render(source: String, nodes: List<Node>, out: StringBuilder, spans: MutableList<InlineSpan>) {
+  private fun render(nodes: List<Node>, out: StringBuilder, spans: MutableList<InlineSpan>) {
     for (i in nodes.indices) {
       when (val node = nodes[i]) {
-        is TextSlice -> out.append(source, node.start, node.end)
         is Text -> out.append(node.value)
         is Code -> {
           val start = out.length
@@ -331,7 +292,7 @@ object InlineParser {
         Break -> out.append('\n')
         is Link -> {
           val start = out.length
-          render(source, node.children, out, spans)
+          render(node.children, out, spans)
           if (out.length > start) spans.add(InlineSpan(start, out.length, InlineStyle.Link, node.url))
         }
         is Delim -> {

@@ -22,7 +22,7 @@ internal object RowHash {
     blockHashes: LongArray? = null,
     hasher: StableHasher = StableHasher(),
     foldKeyOverride: String? = row.foldKey,
-    hiddenCountOverride: Int = -1,
+    hiddenCountOverride: Int? = null,
   ): Long {
     hasher.reset().string(row.key).string(foldKeyOverride)
     when (row) {
@@ -36,7 +36,7 @@ internal object RowHash {
       is AssistantMessageRow -> blocks(hasher.int(2).string(row.messageId.value).bool(row.streaming), row.blocks, blockHashes)
       is ReasoningRow -> hasher.int(3).string(row.itemId.value).string(row.text).bool(row.streaming).string(row.summary)
       is RunFoldRow -> {
-        val hidden = if (hiddenCountOverride >= 0) hiddenCountOverride else row.hiddenRowCount
+        val hidden = hiddenCountOverride ?: row.hiddenRowCount
         hasher.int(4).string(row.runId.value).int(row.kind.ordinal).nullableLong(row.startedAtEpochMs).nullableLong(row.endedAtEpochMs)
           .int(hidden).int(row.agentCount)
       }

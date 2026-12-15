@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,23 +25,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.em
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.theme.FastColors
-import dev.deepu.fast.app.theme.FastType
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.theme.MdPalette
 import dev.deepu.fast.app.theme.SyntaxColors
 import dev.deepu.fast.core.model.CodeSpan
 import dev.deepu.fast.core.model.InlineStyle
@@ -56,53 +48,6 @@ import dev.deepu.fast.core.model.MdParagraph
 import dev.deepu.fast.core.model.MdQuote
 import dev.deepu.fast.core.model.MdRule
 import dev.deepu.fast.core.model.MdTable
-
-@Immutable
-class MdPalette(
-  val body: Color,
-  val strong: Color,
-  val link: Color,
-  val inlineCode: Color,
-  val codeBg: Color,
-  val codeText: Color,
-  val rule: Color,
-  val quoteBar: Color,
-  val boldSpan: SpanStyle,
-  val italicSpan: SpanStyle,
-  val strikeSpan: SpanStyle,
-  val codeSpan: SpanStyle,
-  val linkSpan: SpanStyle,
-  val linkStyles: TextLinkStyles,
-) {
-  val codeHeaderRule = codeText.copy(alpha = 0.2f)
-  val codeLabel = codeText.copy(alpha = 0.6f)
-  val tableHeader: MdPalette by lazy(LazyThreadSafetyMode.NONE) {
-    MdPalette(strong, strong, link, inlineCode, codeBg, codeText, rule, quoteBar, boldSpan, italicSpan, strikeSpan, codeSpan, linkSpan, linkStyles)
-  }
-}
-
-private val sharedItalicSpan = SpanStyle(fontStyle = FontStyle.Italic)
-private val sharedStrikeSpan = SpanStyle(textDecoration = TextDecoration.LineThrough)
-
-fun FastColors.assistantMarkdown(type: FastType): MdPalette {
-  val linkSpan = SpanStyle(color = mdLink)
-  return MdPalette(
-    body = mdBody,
-    strong = mdStrong,
-    link = mdLink,
-    inlineCode = foregroundMuted,
-    codeBg = mdCodeBg,
-    codeText = mdCodeText,
-    rule = mdRule,
-    quoteBar = mdRule,
-    boldSpan = SpanStyle(fontWeight = type.bold, color = mdStrong),
-    italicSpan = sharedItalicSpan,
-    strikeSpan = sharedStrikeSpan,
-    codeSpan = SpanStyle(fontFamily = type.mono, fontSize = type.codeScale.em, color = foregroundMuted),
-    linkSpan = linkSpan,
-    linkStyles = TextLinkStyles(linkSpan),
-  )
-}
 
 fun MdInline.toAnnotated(palette: MdPalette): AnnotatedString {
   if (spans.isEmpty()) return AnnotatedString(text)
@@ -253,23 +198,12 @@ fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) 
       )
     }
     Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+      val codeModifier = Modifier.padding(theme.space.codePad)
       if (block.highlights.isEmpty()) {
-        BasicText(
-          block.code,
-          Modifier.padding(theme.space.codePad),
-          style = type.code,
-          color = { palette.codeText },
-          softWrap = false,
-        )
+        BasicText(block.code, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
       } else {
         val text = remember(block, theme.syntax) { highlighted(block.code, block.highlights, theme.syntax) }
-        BasicText(
-          text,
-          Modifier.padding(theme.space.codePad),
-          style = type.code,
-          color = { palette.codeText },
-          softWrap = false,
-        )
+        BasicText(text, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
       }
     }
   }

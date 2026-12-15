@@ -101,6 +101,12 @@ class FeedBenchmarkTest {
     val full = List(15) { measure { DefaultFeedDeriver().derive(input, null).rows.size.toLong() } }
     report("full derive 3000 items", full)
 
+    val warmupThread = SyntheticThread(turns = 50, liveTail = true)
+    val warmupDeriver = DefaultFeedDeriver()
+    var warmupOut = warmupDeriver.derive(warmupThread.input(), null)
+    repeat(1_500) { warmupOut = warmupDeriver.derive(warmupThread.appendToTail(" tok"), warmupOut) }
+    sink = sink xor warmupOut.rows.last().revision
+
     val deriver = DefaultFeedDeriver()
     var output = deriver.derive(input, null)
     repeat(200) { output = deriver.derive(thread.appendToTail(" tok"), output) }

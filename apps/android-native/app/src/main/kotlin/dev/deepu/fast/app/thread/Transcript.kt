@@ -99,28 +99,28 @@ class TranscriptModel private constructor(
     val row = rows[r]
     if (row is AssistantMessageRow && row.blocks.size > 1) {
       return when (row.blocks[blockOf(item, r)]) {
-        is MdParagraph -> 100
-        is MdHeading -> 101
-        is MdCode -> 102
-        is MdList -> 103
-        is MdQuote -> 104
-        is MdTable -> 105
-        MdRule -> 106
-        is MdImage -> 107
+        is MdParagraph -> TYPE_BLOCK_PARAGRAPH
+        is MdHeading -> TYPE_BLOCK_HEADING
+        is MdCode -> TYPE_BLOCK_CODE
+        is MdList -> TYPE_BLOCK_LIST
+        is MdQuote -> TYPE_BLOCK_QUOTE
+        is MdTable -> TYPE_BLOCK_TABLE
+        MdRule -> TYPE_BLOCK_RULE
+        is MdImage -> TYPE_BLOCK_IMAGE
       }
     }
     return when (row) {
-      is UserMessageRow -> 1
-      is AssistantMessageRow -> 2
-      is RunFoldRow -> 3
-      is WorkGroupRow -> 4
-      is ReasoningRow -> 5
-      is SubagentRow -> 6
-      is PlanRow -> 7
-      is ErrorRow -> 8
-      is NoticeRow -> 9
-      is DividerRow -> 10
-      is UnsupportedRow -> 11
+      is UserMessageRow -> TYPE_USER
+      is AssistantMessageRow -> TYPE_ASSISTANT
+      is RunFoldRow -> TYPE_RUN_FOLD
+      is WorkGroupRow -> TYPE_WORK_GROUP
+      is ReasoningRow -> TYPE_REASONING
+      is SubagentRow -> TYPE_SUBAGENT
+      is PlanRow -> TYPE_PLAN
+      is ErrorRow -> TYPE_ERROR
+      is NoticeRow -> TYPE_NOTICE
+      is DividerRow -> TYPE_DIVIDER
+      is UnsupportedRow -> TYPE_UNSUPPORTED
     }
   }
 
@@ -141,6 +141,26 @@ class TranscriptModel private constructor(
 
   companion object {
     private const val BLOCK_SEPARATOR = '#'
+    internal const val TYPE_HISTORY = 0
+    private const val TYPE_USER = 1
+    private const val TYPE_ASSISTANT = 2
+    private const val TYPE_RUN_FOLD = 3
+    private const val TYPE_WORK_GROUP = 4
+    private const val TYPE_REASONING = 5
+    private const val TYPE_SUBAGENT = 6
+    private const val TYPE_PLAN = 7
+    private const val TYPE_ERROR = 8
+    private const val TYPE_NOTICE = 9
+    private const val TYPE_DIVIDER = 10
+    private const val TYPE_UNSUPPORTED = 11
+    private const val TYPE_BLOCK_PARAGRAPH = 100
+    private const val TYPE_BLOCK_HEADING = 101
+    private const val TYPE_BLOCK_CODE = 102
+    private const val TYPE_BLOCK_LIST = 103
+    private const val TYPE_BLOCK_QUOTE = 104
+    private const val TYPE_BLOCK_TABLE = 105
+    private const val TYPE_BLOCK_RULE = 106
+    private const val TYPE_BLOCK_IMAGE = 107
 
     val Empty = TranscriptModel(emptyList(), emptySet(), IntArray(0), emptyList())
 
@@ -334,7 +354,7 @@ object ComposeTranscript : TranscriptRenderer {
         PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom),
     ) {
       if (history != HistoryState.Complete) {
-        item(key = HISTORY_KEY, contentType = 0) { HistoryHeader(history, actions.onLoadOlder) }
+        item(key = HISTORY_KEY, contentType = TranscriptModel.TYPE_HISTORY) { HistoryHeader(history, actions.onLoadOlder) }
       }
       items(
         count = model.count,

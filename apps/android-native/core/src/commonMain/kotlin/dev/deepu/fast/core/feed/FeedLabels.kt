@@ -39,7 +39,12 @@ object FeedLabels {
 
   fun compact(value: String): String = truncate(collapseWhitespace(value), LABEL_MAX_LENGTH)
 
-  fun truncate(value: String, max: Int): String = if (value.length <= max) value else value.substring(0, max - 1).trimEnd() + "…"
+  fun truncate(value: String, max: Int): String {
+    if (value.length <= max) return value
+    var end = max - 1
+    if (end > 0 && value[end - 1].isHighSurrogate()) end--
+    return value.substring(0, end).trimEnd() + "…"
+  }
 
   fun collapseWhitespace(value: String): String {
     val len = value.length
@@ -90,7 +95,6 @@ object FeedLabels {
 
   fun plural(count: Int, one: String, other: String): String = if (count == 1) one else other
 
-  private val THOUGHT_HEADING = Regex("""^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)""")
   private val MARKDOWN_LINK = Regex("""!?\[([^\]]*)]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)""")
   private val LINE_MARKER = Regex("""(?m)^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+""")
   private val SENTENCE_END = Regex("""[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?""")
@@ -172,18 +176,11 @@ object FeedLabels {
       wordEnd++
     }
     val start = lastSlash + 1
-    val wLen = wordEnd - start
-    if (wLen !in 2..4) return false
-    return when (wLen) {
-      2 -> command[start] == 's' && command[start + 1] == 'h'
-      3 ->
-        (command[start] == 'z' || command[start] == 'k') && command[start + 1] == 's' && command[start + 2] == 'h'
-      4 ->
-        (command[start] == 'b' && command[start + 1] == 'a' && command[start + 2] == 's' && command[start + 3] == 'h') ||
-          (command[start] == 'd' && command[start + 1] == 'a' && command[start + 2] == 's' && command[start + 3] == 'h') ||
-          (command[start] == 'f' && command[start + 1] == 'i' && command[start + 2] == 's' && command[start + 3] == 'h')
-      else -> false
+    val wordLen = wordEnd - start
+    for (shell in SHELLS) {
+      if (shell.length == wordLen && command.regionMatches(start, shell, 0, wordLen)) return true
     }
+    return false
   }
 
   private fun unwrapShell(command: String): String? {

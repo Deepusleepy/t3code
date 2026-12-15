@@ -27,7 +27,7 @@ internal class Slot(
     get() = cachedActivity ?: ActivityFactory.create(key, itemId, item).also { cachedActivity = it }
 }
 
-private class SegmentResult(val slots: ArrayList<Slot>, val context: SegmentContext, var rows: List<FeedRow>) {
+private class MutableSegment(val slots: ArrayList<Slot>, val context: SegmentContext, var rows: List<FeedRow>) {
   val key: String
     get() = slots[0].key
 }
@@ -62,7 +62,7 @@ private class ThreadFeedState {
 
   private var slots = ArrayList<Slot>()
   private val slotByItem = HashMap<String, Slot>()
-  private var segments = ArrayList<SegmentResult>()
+  private var segments = ArrayList<MutableSegment>()
   private val rows = RowFactory()
   private var thinkingRow: FeedRow? = null
   private var boundsSlots: List<Slot> = emptyList()
@@ -86,12 +86,12 @@ private class ThreadFeedState {
     val current = decode(input)
     val latest = latestRunOf(input)
     val latestRun = latest?.let { LatestRun(it.id, it.status, it.startedAtEpochMs, it.completedAtEpochMs) }
-    val workingSince = if (latestRun?.unsettled == true) latest.startedAtEpochMs ?: latest.requestedAtEpochMs else null
+    val workingSince = workingSinceOf(latest, latestRun)
     val segmentStarts = boundsFor(current, latestRun?.runId)
 
     val prior = segments
-    var byKey: HashMap<String, SegmentResult>? = null
-    val next = ArrayList<SegmentResult>(segmentStarts.size)
+    var byKey: HashMap<String, MutableSegment>? = null
+    val next = ArrayList<MutableSegment>(segmentStarts.size)
     val output = ArrayList<FeedRow>(current.size + 1)
     var compacting = false
     for (index in segmentStarts.indices) {
@@ -105,7 +105,7 @@ private class ThreadFeedState {
         if (positional != null && positional.key == firstSlotKey) {
           positional
         } else {
-          val map = byKey ?: HashMap<String, SegmentResult>(prior.size * 2).also { map -> for (segment in prior) map[segment.key] = segment }
+          val map = byKey ?: HashMap<String, MutableSegment>(prior.size * 2).also { map -> for (segment in prior) map[segment.key] = segment }
           byKey = map
           map[firstSlotKey]
         }
@@ -151,28 +151,37 @@ private class ThreadFeedState {
     return result
   }
 
+  private fun workingSinceOf(latest: RunInfo?, latestRun: LatestRun?): Long? =
+    if (latest != null && latestRun?.unsettled == true) latest.startedAtEpochMs ?: latest.requestedAtEpochMs else null
+
+  private fun runContextMatches(latest: RunInfo?): Boolean {
+    val prevLatest = lastLatestRun
+    if (latest == null) return prevLatest == null && lastWorkingSince == null
+    if (
+      prevLatest == null ||
+        latest.id != prevLatest.runId ||
+        latest.status != prevLatest.status ||
+        latest.startedAtEpochMs != prevLatest.startedAtMs ||
+        latest.completedAtEpochMs != prevLatest.completedAtMs
+    ) {
+      return false
+    }
+    return workingSinceOf(latest, prevLatest) == lastWorkingSince
+  }
+
+  private fun patchAssistantRow(key: String, assistant: TurnItem.AssistantMessage, foldKey: String?): FeedRow {
+    val draft = rows.assistant(key, MessageId(assistant.messageId), assistant.text, true)
+    val row = rows.finalize(draft, foldKey)
+    rows.previous[key] = row
+    return row
+  }
+
   private fun tryStreamingFastPath(input: FeedInput, previous: FeedOutput): FeedOutput? {
     val visible = input.visible
     val existing = slots
     val changedIndex = findSingleChange(visible, existing)
     if (changedIndex == MULTIPLE_CHANGES) return null
-    val latest = latestRunOf(input)
-    val prevLatest = lastLatestRun
-    if (latest == null) {
-      if (prevLatest != null || lastWorkingSince != null) return null
-    } else {
-      if (
-        prevLatest == null ||
-          latest.id != prevLatest.runId ||
-          latest.status != prevLatest.status ||
-          latest.startedAtEpochMs != prevLatest.startedAtMs ||
-          latest.completedAtEpochMs != prevLatest.completedAtMs
-      ) {
-        return null
-      }
-      val workingSince = if (prevLatest.unsettled) latest.startedAtEpochMs ?: latest.requestedAtEpochMs else null
-      if (workingSince != lastWorkingSince) return null
-    }
+    if (!runContextMatches(latestRunOf(input))) return null
 
     if (changedIndex < 0) {
       val pending = PendingCards.derive(input, existing, decodeRetained(input.retainedRequests), previous.pending)
@@ -213,9 +222,7 @@ private class ThreadFeedState {
     slotByItem[newSlot.itemId.value] = newSlot
     lastSeg.slots[changedIndex - lastSegStart] = newSlot
 
-    val draft = rows.assistant(key, MessageId(newAssistant.messageId), newAssistant.text, true)
-    val row = rows.finalize(draft, segRows[localRowIdx].foldKey)
-    rows.previous[key] = row
+    val row = patchAssistantRow(key, newAssistant, segRows[localRowIdx].foldKey)
 
     val nextSegRows = ArrayList<FeedRow>(segRows)
     nextSegRows[localRowIdx] = row
@@ -232,33 +239,17 @@ private class ThreadFeedState {
   private fun findSingleChange(visible: List<VisibleItem>, existing: ArrayList<Slot>): Int {
     val size = visible.size
     var changedIndex = -1
-    if (visible is ArrayList<VisibleItem>) {
-      for (i in 0 until size) {
-        val v = visible[i]
-        val s = existing[i]
-        if (
-          s.json !== v.item ||
-            (s.itemId.value !== v.sourceItemId.value && s.itemId.value != v.sourceItemId.value) ||
-            (s.sourceThreadId.value !== v.sourceThreadId.value && s.sourceThreadId.value != v.sourceThreadId.value) ||
-            (s.visibility !== v.visibility && s.visibility != v.visibility)
-        ) {
-          if (changedIndex >= 0) return MULTIPLE_CHANGES
-          changedIndex = i
-        }
-      }
-    } else {
-      for (i in 0 until size) {
-        val v = visible[i]
-        val s = existing[i]
-        if (
-          s.json !== v.item ||
-            (s.itemId.value !== v.sourceItemId.value && s.itemId.value != v.sourceItemId.value) ||
-            (s.sourceThreadId.value !== v.sourceThreadId.value && s.sourceThreadId.value != v.sourceThreadId.value) ||
-            (s.visibility !== v.visibility && s.visibility != v.visibility)
-        ) {
-          if (changedIndex >= 0) return MULTIPLE_CHANGES
-          changedIndex = i
-        }
+    for (i in 0 until size) {
+      val v = visible[i]
+      val s = existing[i]
+      if (
+        s.json !== v.item ||
+          s.itemId.value != v.sourceItemId.value ||
+          s.sourceThreadId.value != v.sourceThreadId.value ||
+          s.visibility != v.visibility
+      ) {
+        if (changedIndex >= 0) return MULTIPLE_CHANGES
+        changedIndex = i
       }
     }
     return changedIndex
@@ -272,7 +263,7 @@ private class ThreadFeedState {
     return best
   }
 
-  private fun rederive(current: ArrayList<Slot>, start: Int, end: Int, context: SegmentContext): SegmentResult {
+  private fun rederive(current: ArrayList<Slot>, start: Int, end: Int, context: SegmentContext): MutableSegment {
     val slice = ArrayList<Slot>(end - start)
     for (i in start until end) slice.add(current[i])
     val derived = SegmentDeriver(slice, context, rows).derive()
@@ -280,10 +271,10 @@ private class ThreadFeedState {
       val row = derived[i]
       rows.previous[row.key] = row
     }
-    return SegmentResult(slice, context, derived)
+    return MutableSegment(slice, context, derived)
   }
 
-  private fun patchStreaming(cached: SegmentResult, current: ArrayList<Slot>, start: Int, end: Int): SegmentResult? {
+  private fun patchStreaming(cached: MutableSegment, current: ArrayList<Slot>, start: Int, end: Int): MutableSegment? {
     val size = end - start
     if (cached.slots.size != size) return null
     var patched: ArrayList<FeedRow>? = null
@@ -298,13 +289,10 @@ private class ThreadFeedState {
       val rowsOut = patched ?: ArrayList(cached.rows).also { patched = it }
       val at = rowsOut.indexOfFirst { it.key == key }
       if (at < 0) return null
-      val draft = rows.assistant(key, MessageId(new.messageId), new.text, true)
-      val row = rows.finalize(draft, rowsOut[at].foldKey)
-      rows.previous[key] = row
-      rowsOut[at] = row
+      rowsOut[at] = patchAssistantRow(key, new, rowsOut[at].foldKey)
     }
     for (offset in 0 until size) cached.slots[offset] = current[start + offset]
-    if (patched != null) cached.rows = patched!!
+    if (patched != null) cached.rows = patched
     return cached
   }
 

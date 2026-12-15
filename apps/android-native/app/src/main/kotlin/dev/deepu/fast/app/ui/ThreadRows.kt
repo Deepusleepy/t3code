@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import dev.deepu.fast.app.theme.Fast
@@ -50,7 +51,7 @@ fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
 private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatus.Working || this == RowStatus.Waiting
 
 fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Unit, onOpen: (ThreadRef) -> Unit): Modifier =
-  pointerInput(ref) {
+  pointerInput(ref, onPress, onOpen) {
     detectTapGestures(
       onPress = {
         onPress(ref)
@@ -64,7 +65,7 @@ fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Unit, onOpen: (
 fun ProjectBadge(title: String, modifier: Modifier = Modifier, bg: Color = Fast.colors.groupedCard, fg: Color = Fast.colors.foregroundMuted) {
   val theme = Fast.theme
   Box(
-    modifier.size(theme.size.projectIcon).background(bg, CircleShape),
+    modifier.size(theme.size.projectIcon).clip(CircleShape).background(bg),
     contentAlignment = Alignment.Center,
   ) {
     Txt(
@@ -109,7 +110,7 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (
   val recede = row.status == RowStatus.Idle && !row.unread
   val titleColor =
     when {
-      busy -> if (recede) colors.busyForegroundMuted else colors.busyForeground
+      busy -> colors.busyForeground
       recede -> colors.foregroundMuted
       else -> colors.foreground
     }

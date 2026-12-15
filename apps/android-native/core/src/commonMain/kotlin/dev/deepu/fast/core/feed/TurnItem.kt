@@ -414,7 +414,8 @@ internal fun JsonObject.long(key: String): Long? {
 
 private fun parseFastLong(s: String): Long? {
   val len = s.length
-  if (len == 0 || len > 19) return null
+  if (len == 0) return null
+  if (len >= 19) return s.toLongOrNull()
   var i = 0
   val neg = s[0] == '-'
   if (neg) {

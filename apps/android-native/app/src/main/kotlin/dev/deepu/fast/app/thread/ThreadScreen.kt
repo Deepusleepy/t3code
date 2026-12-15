@@ -168,7 +168,7 @@ private fun rememberTranscriptModel(session: ThreadSession, foldToggled: Mutable
         TranscriptModel.build(rows, toggled, current).also { current = it }
       }
       .flowOn(Dispatchers.Default)
-      .collect { if (it !== value) value = it }
+      .collect { value = it }
   }
 }
 
