@@ -230,6 +230,9 @@ internal class Subscription<S : Any, V>(
    * The session [state] is current on, or [NO_SESSION] while it is not known to be current. Current
    * means the catch-up of this session ended with proof and nothing the host sent since was refused.
    */
+  val isLive: Boolean
+    get() = attempt?.phase === Phase.Live
+
   val currentOn: Long
     get() = if (attempt?.phase === Phase.Live && whole) epoch else NO_SESSION
 

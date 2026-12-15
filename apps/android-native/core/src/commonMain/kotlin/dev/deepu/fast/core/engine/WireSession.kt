@@ -227,9 +227,9 @@ private constructor(
 
   override fun onMessage(text: String) {
     lastInboundMs = nowMs()
-    if (firstPingMs != NO_PING) firstPingMs = NO_PING
-    if (lastPingMs != NO_PING) lastPingMs = NO_PING
-    if (probe.load() != null) probe.exchange(null)?.complete(true)
+    firstPingMs = NO_PING
+    lastPingMs = NO_PING
+    probe.exchange(null)?.complete(true)
     try {
       slicer.slice(text, router)
     } catch (fault: RuntimeException) {

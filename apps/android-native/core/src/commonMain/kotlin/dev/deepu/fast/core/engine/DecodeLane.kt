@@ -49,9 +49,15 @@ internal class DecodeLane<V>(
 
   private class End(val end: StreamEnd) : Work
 
-  private class Offload(val queue: Channel<Work>, val worker: Job)
+  private sealed interface Lane {
+    data object Idle : Lane
 
-  private val offload = AtomicReference<Any?>(null)
+    class Running(val queue: Channel<Work>, val worker: Job) : Lane
+
+    data object Closed : Lane
+  }
+
+  private val lane = AtomicReference<Lane>(Lane.Idle)
   private val queued = AtomicInt(0)
   private val pending = AtomicLong(0)
   private val owed = AtomicInt(0)
@@ -104,25 +110,25 @@ internal class DecodeLane<V>(
   /** Stops decoding and delivering. The attempt's handle is cancelled by whoever replaces the attempt. */
   fun close() {
     stopped = true
-    val prior = offload.exchange(CLOSED)
-    if (prior is Offload) {
+    val prior = lane.exchange(Lane.Closed)
+    if (prior is Lane.Running) {
       prior.queue.close()
       prior.worker.cancel()
     }
   }
 
   private fun enqueue(work: Work) {
-    val target = ensureOffload() ?: return
+    val target = startLane() ?: return
     queued.incrementAndFetch()
     if (target.queue.trySend(work).isFailure) queued.fetchAndDecrement()
   }
 
-  private fun ensureOffload(): Offload? {
+  private fun startLane(): Lane.Running? {
     while (true) {
-      when (val current = offload.load()) {
-        is Offload -> return current
-        CLOSED -> return null
-        null -> {
+      when (val current = lane.load()) {
+        is Lane.Running -> return current
+        Lane.Closed -> return null
+        Lane.Idle -> {
           val queue = Channel<Work>(Channel.UNLIMITED)
           val worker =
             scope.launch(start = CoroutineStart.LAZY) {
@@ -134,8 +140,8 @@ internal class DecodeLane<V>(
                 queued.fetchAndDecrement()
               }
             }
-          val created = Offload(queue, worker)
-          if (offload.compareAndSet(null, created)) {
+          val created = Lane.Running(queue, worker)
+          if (lane.compareAndSet(Lane.Idle, created)) {
             worker.start()
             return created
           }
@@ -180,7 +186,6 @@ internal class DecodeLane<V>(
   }
 
   companion object {
-    const val INLINE_CHARS = 16 * 1024
-    private val CLOSED = Any()
+    const val INLINE_CHARS = 2 * 1024
   }
 }

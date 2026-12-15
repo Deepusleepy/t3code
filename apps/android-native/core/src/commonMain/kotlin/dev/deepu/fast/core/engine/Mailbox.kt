@@ -97,14 +97,14 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
 
   private fun turn(inPlace: Boolean, owed: Int) {
     var missed = owed
-    val most = if (inPlace) 1 else MAX_TURN
+    var remaining = if (inPlace) 1 else MAX_TURN
     while (true) {
       if (unseen.load() < 0) {
         close()
         return
       }
       var handled = 0
-      while (handled < most && !stopping && isScopeActive()) {
+      while (handled < remaining && !stopping && isScopeActive()) {
         val message = next() ?: break
         handled++
         try {
@@ -114,6 +114,7 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
           answer(message, failure)
         }
       }
+      remaining -= handled
       if (handled > 0) {
         try {
           turnEnded()
@@ -134,7 +135,7 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
         }
         if (missed == 0) return
       }
-      if (inPlace) {
+      if (inPlace || remaining == 0) {
         handOff(missed)
         return
       }

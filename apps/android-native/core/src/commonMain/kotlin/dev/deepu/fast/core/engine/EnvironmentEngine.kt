@@ -205,6 +205,7 @@ private constructor(
   private var inFront = true
   private var leftFrontCount = 0L
   private var closing = false
+  private var grace: Job? = null
   private var expiry: Job? = null
   private var expiryAtMs = NO_EXPIRY
 
@@ -326,7 +327,10 @@ private constructor(
       is Call.SessionDown -> sessionDown(call.session)
       is Call.HostSaid -> hostSaid(call.session, call.info)
       is Call.Probed -> probed(call.session, call.alive)
-      is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) wire.pause()
+      is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) {
+        grace = null
+        wire.pause()
+      }
       is Call.Expired -> if (call.atMs == expiryAtMs) {
         expiryAtMs = NO_EXPIRY
         reconcile(trim = false)
@@ -342,8 +346,8 @@ private constructor(
   private fun leased(owner: ThreadOwner) {
     if (closing) return
     val isNew = admitIfNew(owner)
-    config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
     reconcile(trim = false)
+    config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
     owner.opened()
     if (isNew) owner.receipts(outbox.receipts.value)
   }
@@ -522,15 +526,19 @@ private constructor(
     for (entry in residents.values) entry.owner.flush()
     reconcile(trim = false)
     val left = ++leftFrontCount
-    offTurn {
-      delay(bounds.backgroundGraceMs)
-      Call.GraceOver(left)
-    }
+    grace?.cancel()
+    grace =
+      offTurn {
+        delay(bounds.backgroundGraceMs)
+        Call.GraceOver(left)
+      }
   }
 
   private fun cameToFront() {
     if (inFront || closing) return
     inFront = true
+    grace?.cancel()
+    grace = null
     val held = session
     when {
       !wire.isRunning -> wire.start()
@@ -554,6 +562,8 @@ private constructor(
     closing = true
     config.cacheFeed.leave(config.owner)
     expiry?.cancel()
+    grace?.cancel()
+    grace = null
     wire.pause()
     val stored = ArrayList<CompletableDeferred<Unit>>(residents.size + 1)
     for (entry in residents.values) {

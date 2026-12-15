@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Seq
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -64,6 +65,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private var deadlineToken = 0L
   private var deadlineTimer: Job? = null
   private var retryTimer: Job? = null
+  @Volatile private var live = false
 
   /** For an owner that lost the race to exist and never got a message. */
   fun discard() {
@@ -125,8 +127,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   /** [message] will never be handled. Whoever waits on it is answered here, on any thread. */
   protected open fun undelivered(message: M, cause: Throwable?) = Unit
 
-  /** [chars] of wire text reached the machine in this turn. */
-  protected open fun received(chars: Int) = Unit
+  /** [values] weighing [chars] of wire text reached the machine in this turn. */
+  protected open fun received(values: List<V>, chars: Int) = Unit
 
   /** Ends the owner after the message being handled. Its timers, reads and fetches end with it. */
   protected fun stop() {
@@ -143,7 +145,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private fun dispatch(message: Turn<V, M>) {
     when (message) {
       is Turn.Decoded -> {
-        received(message.chars)
+        received(message.values, message.chars)
         subscription.values(message.attempt, message.values)
         if (message.attempt == laneAttempt) lane?.applied(message.chars)
       }
@@ -170,6 +172,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
       is Turn.DeadlineTick -> deadlineTick(message.token)
       is Turn.Retry -> subscription.retry(message.token)
     }
+    val nowLive = subscription.isLive
+    if (nowLive != live) live = nowLive
   }
 
   private fun later(afterMs: Long, message: Turn<V, M>): Job =
@@ -201,20 +205,27 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   private inner class Output(private val attempt: Long) : LaneOutput<V> {
     override fun decoded(values: List<V>, chars: Int) {
-      mailbox.deliverOffMain(Turn.Decoded(attempt, values, chars))
+      val message = Turn.Decoded(attempt, values, chars)
+      if (canDrainInPlace(values, chars)) mailbox.deliverOffMain(message) else mailbox.post(message)
     }
 
     override fun undecodable(detail: String, form: OptIn?) {
-      mailbox.deliverOffMain(Turn.Undecodable(attempt, detail, form))
+      mailbox.post(Turn.Undecodable(attempt, detail, form))
     }
 
     override fun overflow(pendingChars: Long) {
-      mailbox.deliverOffMain(Turn.Overflowed(attempt, pendingChars))
+      mailbox.post(Turn.Overflowed(attempt, pendingChars))
     }
 
     override fun ended(end: StreamEnd) {
-      mailbox.deliverOffMain(Turn.Ended(attempt, end))
+      mailbox.post(Turn.Ended(attempt, end))
     }
+  }
+
+  private fun canDrainInPlace(values: List<V>, chars: Int): Boolean {
+    if (!live || chars > INLINE_DRAIN_CHARS || values.isEmpty() || values.size > INLINE_DRAIN_VALUES) return false
+    for (index in values.indices) if (spec.classify(values[index]) != ValueKind.Delta) return false
+    return true
   }
 
   final override fun subscribe(attempt: Long, payload: String): StreamHandle {
@@ -254,5 +265,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   private companion object {
     const val NO_ATTEMPT = 0L
+    const val INLINE_DRAIN_CHARS = 2 * 1024
+    const val INLINE_DRAIN_VALUES = 4
   }
 }

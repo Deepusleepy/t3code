@@ -101,9 +101,9 @@ private constructor(
     abstract val departure: Departure
   }
 
-  private class Message(row: StoredOperation, override val kind: OperationKind.Message, var mayHaveLeft: Boolean) : Sendable(row.id, row.thread, row.commandId, row.payload, row.status) {
+  private class Message(row: StoredOperation, override val kind: OperationKind.Message, target: RunId?, var mayHaveLeft: Boolean) : Sendable(row.id, row.thread, row.commandId, row.payload, row.status) {
     var gen = row.gen
-    override val departure = Departure.Message(row.thread, CommandWire.targetRun(row.payload))
+    override val departure = Departure.Message(row.thread, target)
     var order = row.order
     var attempts = row.attempts
     val unresolvedSends = HashSet<Long>(4)
@@ -170,11 +170,12 @@ private constructor(
       val messageId = newId()
       val payload = CommandWire.message(command, commandId, messageId)
       val now = nowMs()
+      val target = command.mode.targetRun
       val isFree = ops.values.none { op -> op.thread == command.thread && blocksThread(op) }
-      val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, CommandWire.targetRun(payload)), session) == GateAnswer.Go
+      val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target), session) == GateAnswer.Go
       val result = store.submit(NewSubmission(OperationId(newId()), env, gen, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null))
       if (result is SubmitResult.Submitted) {
-        val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), mayHaveLeft = false)
+        val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), target, mayHaveLeft = false)
         ops[op.id] = op
         if (goesNow && !leaveOrSettle(op)) {
           if (op.phase == ReceiptStatus.Uncertain) op.phase = ReceiptStatus.Saved
@@ -576,7 +577,7 @@ private constructor(
 
   private fun restore(row: StoredOperation): Op =
     when (val kind = row.kind) {
-      is OperationKind.Message -> Message(row, kind, mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0)
+      is OperationKind.Message -> Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0)
       is OperationKind.Control, OperationKind.ImportedControl -> Imported(row)
     }
 

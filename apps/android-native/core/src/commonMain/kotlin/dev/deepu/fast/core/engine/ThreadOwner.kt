@@ -84,6 +84,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var paint: ThreadState? = null
   private var paintAsked = false
   private var changed = false
+  private var checkControls = false
   private var fillCursor: String? = null
   private var fillGen = 0L
   private var turnChars = 0L
@@ -190,8 +191,16 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  override fun received(chars: Int) {
+  override fun received(values: List<ThreadStreamValue>, chars: Int) {
     turnChars += chars
+    if (!checkControls && !controls.isEmpty) {
+      for (index in values.indices) {
+        if (values[index] !is ThreadStreamValue.TextDelta) {
+          checkControls = true
+          break
+        }
+      }
+    }
   }
 
   override fun turnEnded(changes: Changes) {
@@ -214,8 +223,11 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
     if (changes.any(Changes.Content + Changes.Amended)) writes.moved() else if (changes.any(Changes.Completed + Changes.Basis)) writes.retry()
     turnChars = 0
-    val current = subscription.freshness == Freshness.Current
-    if (current && !controls.isEmpty && controls.resolve(subscription.state, subscription.completions, outbox::superseded)) changed = true
+    if (changes.any(CONTROL_CHANGES)) checkControls = true
+    if (checkControls && subscription.freshness == Freshness.Current) {
+      checkControls = false
+      if (!controls.isEmpty && controls.resolve(subscription.state, subscription.completions, outbox::superseded)) changed = true
+    }
     if (changes.isEmpty && !changed) return
     changed = false
     val live = subscription.state
@@ -300,6 +312,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (awaitingEcho.isNotEmpty()) checkEchoes()
     val before = controls.outcomes
     if (controls.receipts(receipts, subscription.completions)) subscription.refresh()
+    if (!controls.isEmpty) checkControls = true
     if (controls.outcomes !== before) changed = true
   }
 
@@ -396,5 +409,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     const val REPORT_GROWTH_BYTES = 64L * 1024
     const val HEAP_PER_BLOB_BYTE = 4L
     const val HEAP_PER_WIRE_CHAR = 1L
+    val CONTROL_CHANGES = Changes.Freshness + Changes.Completed + Changes.Replaced + Changes.Restored + Changes.Amended + Changes.Terminal + Changes.Cleared
   }
 }

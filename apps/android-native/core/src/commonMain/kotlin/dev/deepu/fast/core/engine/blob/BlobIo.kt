@@ -35,9 +35,9 @@ private const val FIRST_WRITE_OF_ID = 0
 internal inline fun <reified E : Enum<E>> codes(vararg order: E): Codes<E> = Codes(order.asList(), enumValues<E>().asList())
 
 /** Writes model fields. An id is written whole once and by its index afterwards, so a thread's ids cost their bytes once. */
-internal class Out(capacity: Int, idCapacity: Int = 64) {
+internal class Out(capacity: Int) {
   val w = BlobWriter(ModelBlobs.FORMAT, capacity)
-  private val ids = HashMap<String, Int>(idCapacity)
+  private val ids = HashMap<String, Int>()
 
   fun bool(value: Boolean) = w.bool(value)
 
@@ -97,8 +97,8 @@ internal class Out(capacity: Int, idCapacity: Int = 64) {
   }
 }
 
-internal class In(val r: BlobReader, idCapacity: Int = 64) {
-  private val ids = ArrayList<String>(idCapacity)
+internal class In(val r: BlobReader) {
+  private val ids = ArrayList<String>()
 
   fun bool(): Boolean = r.bool()
 

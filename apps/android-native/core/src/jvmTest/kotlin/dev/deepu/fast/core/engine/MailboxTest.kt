@@ -79,6 +79,20 @@ class MailboxTest {
   }
 
   @Test
+  fun aBusyOwnerHandsOffAfterATurnSoASiblingRunsOnOneThread() = runTest {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val order = ArrayList<String>()
+    val busy = Recorded(backgroundScope + dispatcher) { message -> order += "a:$message" }
+    val sibling = Recorded(backgroundScope + dispatcher) { message -> order += "b:$message" }
+    repeat(100) { busy.box.post(it.toString()) }
+    sibling.box.post("now")
+    runCurrent()
+    val siblingAt = order.indexOf("b:now")
+    assertTrue(siblingAt in 1 until 100, "sibling waited for the whole burst (index $siblingAt)")
+    assertEquals(101, order.size)
+  }
+
+  @Test
   fun messagesFromManyThreadsAreHandledOneAtATimeInEachSendersOrderAndNoneIsLost() {
     val senders = 8
     val each = 20_000

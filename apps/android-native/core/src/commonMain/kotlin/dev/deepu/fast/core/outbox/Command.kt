@@ -22,6 +22,9 @@ import kotlinx.serialization.json.put
 
 /** How a message joins a thread. Each maps to exactly one wire form; none is rewritten into another. */
 sealed interface SendMode {
+  val targetRun: RunId?
+    get() = null
+
   /** The server decides: start now, or steer or queue behind active work. */
   data object Auto : SendMode
 
@@ -29,10 +32,16 @@ sealed interface SendMode {
   data object Queue : SendMode
 
   /** Into the run the user saw. */
-  data class Steer(val run: RunId) : SendMode
+  data class Steer(val run: RunId) : SendMode {
+    override val targetRun: RunId
+      get() = run
+  }
 
   /** Restarts the run the user saw with this message. */
-  data class Restart(val run: RunId) : SendMode
+  data class Restart(val run: RunId) : SendMode {
+    override val targetRun: RunId
+      get() = run
+  }
 }
 
 /** An attachment the host already stores, in the wire's `ChatAttachment` shape. */
@@ -85,13 +94,14 @@ data class RequestShown(val request: RuntimeRequest, val card: ShownCard?) {
     fun of(state: ThreadState, request: RuntimeRequestId): RequestShown? {
       val record = state.requests[request.value] ?: return null
       var card: ShownCard? = null
-      state.items.forEach { item ->
-        if (card != null) return@forEach
-        when (item) {
-          is TurnItem.ApprovalRequest -> if (item.requestId == request) card = ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options)
-          is TurnItem.UserInputRequest -> if (item.requestId == request) card = ShownCard.Input(item.questions, item.messageResponseMode, item.answer)
-          else -> Unit
-        }
+      state.items.any { item ->
+        card =
+          when (item) {
+            is TurnItem.ApprovalRequest -> if (item.requestId == request) ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options) else null
+            is TurnItem.UserInputRequest -> if (item.requestId == request) ShownCard.Input(item.questions, item.messageResponseMode, item.answer) else null
+            else -> null
+          }
+        card != null
       }
       return RequestShown(record, card)
     }
