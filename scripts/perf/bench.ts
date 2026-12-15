@@ -10,6 +10,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { perfApp } from "./apps.ts";
+import { ScrcpyRecorder, pushServer, type ScrcpyOptions } from "./scrcpy.ts";
 import { analyzeRecording, type VisualResult } from "./visual.ts";
 
 function arg(name: string, fallback?: string): string {
@@ -33,6 +34,21 @@ const coldReps = Number(arg("cold-reps", "10"));
 const openReps = Number(arg("open-reps", "5"));
 const only = arg("only", "").split(",").filter(Boolean);
 const RECORD_SIZE = arg("record-size", "576x1264");
+const recorderKind = arg("recorder", process.env.PERF_RECORDER ?? "screenrecord");
+if (!["screenrecord", "scrcpy", "none"].includes(recorderKind))
+  throw new Error(`--recorder must be screenrecord, scrcpy or none, got ${recorderKind}`);
+const scrcpy: ScrcpyOptions | null =
+  recorderKind === "scrcpy"
+    ? {
+        serial,
+        serverJar: arg("scrcpy-server", process.env.PERF_SCRCPY_SERVER ?? ""),
+        version: arg("scrcpy-version", process.env.PERF_SCRCPY_VERSION ?? "5.1"),
+        maxSize: Number(RECORD_SIZE.split("x")[1]),
+        bitRate: 6_000_000,
+        port: Number(arg("scrcpy-port", "47790")),
+      }
+    : null;
+if (scrcpy) pushServer(scrcpy);
 
 NodeFS.mkdirSync(NodePath.join(out, "evidence"), { recursive: true });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -281,26 +297,48 @@ async function timedRun(
   action: () => ReturnType<typeof amStart>,
   extra: () => Record<string, unknown> = () => ({}),
 ): Promise<Sample> {
-  const remote = "/data/local/tmp/perf-rec.mp4";
-  shell(`rm -f ${remote}`);
-  const recorder = NodeChildProcess.spawn(
-    "adb",
-    [
-      ...(serial ? ["-s", serial] : []),
-      "shell",
-      `screenrecord --time-limit ${seconds} --size ${RECORD_SIZE} --bit-rate 6000000 ${remote}`,
-    ],
-    { stdio: "ignore" },
-  );
-  const recorded = new Promise<void>((resolve) => recorder.on("exit", () => resolve()));
+  const local = NodePath.join(out, "video", `${caseName}-${rep}.mp4`);
+  NodeFS.mkdirSync(NodePath.dirname(local), { recursive: true });
+  let finish: () => Promise<ReadonlyArray<number> | null>;
+  if (recorderKind === "none") {
+    finish = async () => {
+      await sleep(seconds * 1000);
+      return null;
+    };
+  } else if (scrcpy) {
+    const recorder = await ScrcpyRecorder.start(scrcpy, local.replace(/\.mp4$/, ".h264"));
+    await recorder.firstFrameSeen;
+    const stopAt = Date.now() + seconds * 1000;
+    finish = async () => {
+      await sleep(Math.max(0, stopAt - Date.now()));
+      const recording = await recorder.stop();
+      ScrcpyRecorder.toMp4(recording.h264Path, local);
+      return recording.realtimeUs;
+    };
+  } else {
+    const remote = "/data/local/tmp/perf-rec.mp4";
+    shell(`rm -f ${remote}`);
+    const recorder = NodeChildProcess.spawn(
+      "adb",
+      [
+        ...(serial ? ["-s", serial] : []),
+        "shell",
+        `screenrecord --time-limit ${seconds} --size ${RECORD_SIZE} --bit-rate 6000000 ${remote}`,
+      ],
+      { stdio: "ignore" },
+    );
+    const recorded = new Promise<void>((resolve) => recorder.on("exit", () => resolve()));
+    finish = async () => {
+      await recorded;
+      adb(["pull", remote, local]);
+      return null;
+    };
+  }
   await sleep(800);
   const from = cursor();
   const am = action();
   const start = await waitForLog(startPattern, from, 5_000);
-  await recorded;
-  const local = NodePath.join(out, "video", `${caseName}-${rep}.mp4`);
-  NodeFS.mkdirSync(NodePath.dirname(local), { recursive: true });
-  adb(["pull", remote, local]);
+  const frameClock = await finish();
   const base = {
     case: caseName,
     rep,
@@ -309,9 +347,10 @@ async function timedRun(
     launchState: am.launchState,
   };
   if (!start) return { ...base, ok: false, reason: "no ActivityTaskManager START line" };
+  if (recorderKind === "none") return { ...base, ok: true, recorder: "none", ...extra() };
   let visual: VisualResult;
   try {
-    visual = analyzeRecording(local, start.realtimeUs, seconds * 1000);
+    visual = analyzeRecording(local, start.realtimeUs, seconds * 1000, frameClock ?? undefined);
   } catch (error) {
     return { ...base, ok: false, reason: `recording analysis failed: ${String(error)}` };
   }
@@ -352,6 +391,15 @@ async function timedRun(
 }
 
 const restoreSettings: Array<() => void> = [];
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  process.once(signal, () => {
+    try {
+      forceStop();
+      for (const restore of restoreSettings) restore();
+      adb(["reverse", "--remove", `tcp:${serverPort}`]);
+    } catch {}
+    process.exit(130);
+  });
 function prepareDevice() {
   const timeout = shell("settings get system screen_off_timeout").trim();
   const hideErrors = shell("settings get global hide_error_dialogs").trim();

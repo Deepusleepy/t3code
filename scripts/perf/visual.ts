@@ -88,8 +88,15 @@ export interface VisualResult {
   readonly timeline: ReadonlyArray<readonly [number, number]>;
 }
 
-export function analyzeRecording(path: string, startUs: number, windowMs: number): VisualResult {
-  const clock = frameClock(NodeFS.readFileSync(path));
+export function analyzeRecording(
+  path: string,
+  startUs: number,
+  windowMs: number,
+  frameRealtimeUs?: ReadonlyArray<number>,
+): VisualResult {
+  const clock = frameRealtimeUs
+    ? { realtimeUs: frameRealtimeUs, version: 0 }
+    : frameClock(NodeFS.readFileSync(path));
   const decoded = decodeGray(path);
   const count = Math.min(decoded.length, clock.realtimeUs.length);
   if (count < 2) throw new Error(`only ${count} frames decoded`);
