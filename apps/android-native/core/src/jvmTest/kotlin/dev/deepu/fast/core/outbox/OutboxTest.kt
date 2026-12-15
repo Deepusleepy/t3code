@@ -47,12 +47,12 @@ class OutboxTest {
 
   private class Rig(val storage: Storage, val outbox: Outbox, val gen: Long, val temp: TempStorage?, val errors: List<Throwable>)
 
-  private suspend fun TestScope.rig(storage: Storage? = null, driver: CountingDriver = CountingDriver()): Rig {
+  private suspend fun TestScope.rig(storage: Storage? = null, driver: CountingDriver = CountingDriver(), guard: DispatchGuard = DispatchGuard { _, _ -> TargetRun.Unknown }): Rig {
     val temp = if (storage == null) TempStorage() else null
     val opened = storage ?: temp!!.open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
     val gen = opened.user.registration(env)?.owner?.gen ?: opened.pair("e1").owner.gen
     val errors = ArrayList<Throwable>()
-    val outbox = Outbox.open(env, opened.user, backgroundScope, { testScheduler.currentTime }, errors::add)
+    val outbox = Outbox.open(env, opened.user, backgroundScope, { testScheduler.currentTime }, errors::add, guard = guard)
     return Rig(opened, outbox, gen, temp, errors)
   }
 
@@ -613,5 +613,80 @@ class OutboxTest {
     settle()
     assertTrue(withTimeout(10_000) { rig.outbox.discard(id) }, "the outbox still answers after an error")
     assertEquals(listOf("outbox bug"), rig.errors.map { it.message })
+  }
+
+  @Test
+  fun operationsThatNeedNothingMoreAreForgottenOldestFirstAndOneTheUserMustSeeStays() = runTest {
+    val host = FakeHost(backgroundScope)
+    val ledger = CommandLedger(host, refuseText("refused"))
+    val rig = rig()
+    link(host, rig)
+    val refused = rig.outbox.message("refused", 1, t2)
+    rig.outbox.awaitStatus(refused, ReceiptStatus.Rejected("OrchestratorCommandRejectedError"))
+    val sent = (1..200).map { index -> rig.outbox.message("m$index", index.toLong()).also { rig.outbox.awaitStatus(it, ReceiptStatus.Accepted) } }
+    val kept = rig.outbox.receipts.value
+    assertTrue(kept.size <= 66, "the outbox still holds ${kept.size} operations")
+    assertEquals(ReceiptStatus.Rejected("OrchestratorCommandRejectedError"), kept[refused]?.status)
+    assertEquals(ReceiptStatus.Accepted, kept[sent.last()]?.status)
+    assertFalse(sent.first() in kept)
+    assertEquals(sent.takeLast(kept.size - 1), kept.keys.filter { it != refused })
+    assertEquals((1..200).map { "m$it" }, ledger.texts())
+    assertTrue(rig.errors.isEmpty())
+  }
+
+  @Test
+  fun aTargetedMessageSavedOfflineWaitsWhileItsThreadCatchesUpAndHoldsBackOnlyItsOwnThread() = runTest {
+    var answer = TargetRun.Unsettled
+    val asked = ArrayList<Pair<ThreadId, RunId>>()
+    val host = FakeHost(backgroundScope)
+    val ledger = CommandLedger(host)
+    val rig = rig(guard = { thread, run -> asked += thread to run; answer })
+    val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
+    val behind = rig.outbox.message("behind", 2)
+    val elsewhere = rig.outbox.message("elsewhere", 1, t2)
+    link(host, rig)
+    rig.outbox.awaitStatus(elsewhere, ReceiptStatus.Accepted)
+    settle()
+    assertEquals(listOf<String?>("elsewhere"), ledger.texts())
+    assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Saved), listOf(rig.outbox.status(steer), rig.outbox.status(behind)))
+    assertEquals(setOf(t1 to RunId("r1")), asked.toSet())
+    answer = TargetRun.Active
+    settle()
+    assertEquals(1, dispatches(host).size)
+    rig.outbox.recheck()
+    rig.outbox.awaitStatus(behind, ReceiptStatus.Accepted)
+    assertEquals(listOf<String?>("elsewhere", "steer", "behind"), ledger.texts())
+    assertEquals(1, host.connections.size)
+  }
+
+  @Test
+  fun aTargetedMessageWhoseRunEndedWhileItWaitedIsRefusedHereAndNeverSentEvenAfterARestart() = runTest {
+    val host = FakeHost(backgroundScope)
+    val ledger = CommandLedger(host)
+    val rig = rig(guard = { _, _ -> TargetRun.Ended })
+    val steer = rig.outbox.message("steer", 1, mode = SendMode.Restart(RunId("r1")))
+    val plain = rig.outbox.message("plain", 2)
+    val linked = link(host, rig)
+    rig.outbox.awaitStatus(plain, ReceiptStatus.Accepted)
+    assertEquals(ReceiptStatus.Rejected(Outbox.TARGET_RUN_ENDED), rig.outbox.status(steer))
+    assertEquals(listOf<String?>("plain"), ledger.texts())
+    linked.cancel()
+    rig.outbox.close()
+    val again = rig(rig.storage)
+    assertEquals(ReceiptStatus.Rejected(Outbox.TARGET_RUN_ENDED), again.outbox.status(steer))
+    link(host, again)
+    settle()
+    assertEquals(listOf<String?>("plain"), ledger.texts())
+  }
+
+  @Test
+  fun aTargetedMessageGoesWhenThisDeviceCannotTellAndTheHostDecides() = runTest {
+    val host = FakeHost(backgroundScope)
+    val ledger = CommandLedger(host)
+    val rig = rig()
+    val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
+    link(host, rig)
+    rig.outbox.awaitStatus(steer, ReceiptStatus.Accepted)
+    assertEquals(listOf<String?>("steer"), ledger.texts())
   }
 }

@@ -7,6 +7,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import java.io.File
 import java.lang.ref.WeakReference
@@ -456,6 +459,93 @@ class CacheStoreTest {
     assertTrue(events.size <= 1_025, "an unread stream held ${events.size} events")
     assertEquals(CacheEvent.Lagged, events.last(), "a reader that fell behind is told so after the events that were kept")
     assertEquals(CacheEvent.Durable(CacheKey(s.owner, CacheResource.Thread(ThreadId("t0"))), 1), events.first())
+    s.storage.close()
+  }
+
+  @Test
+  fun aDeletionAndItsReplacementInOneFailedBatchNeverBringTheDeletedCursorBack() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 100))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) {
+      it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_resume BEGIN SELECT RAISE(ABORT, 'disk says no'); END")
+      it.execSQL("CREATE TRIGGER no_replace BEFORE UPDATE ON thread_resume BEGIN SELECT RAISE(ABORT, 'disk says no'); END")
+    }
+    s.cache.submit(CacheChange.ThreadDeleted(s.owner, t1, 2))
+    s.cache.submit(base(s.owner, t1, revision = 3, seq = 300))
+    s.cache.flush()
+    assertTrue(s.events.any { it is CacheEvent.WriteFailed })
+    assertNull(s.cache.resumeBase(s.owner, t1), "the deleted cursor is readable right after the failed batch")
+    assertNull(s.cache.paint(s.owner, t1))
+    withConnection(s.temp.paths.cache) {
+      it.execSQL("DROP TRIGGER no_delete")
+      it.execSQL("DROP TRIGGER no_replace")
+    }
+    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 4, bytes(4)))
+    s.cache.opened(s.owner, t2, 1)
+    s.cache.flush()
+    assertEquals(0L, rows(s.temp.paths.cache, t1), "the deletion never committed although a later write went through")
+    assertNull(s.cache.resumeBase(s.owner, t1))
+    s.storage.close()
+    val reopened = s.temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+    assertNull(reopened.cache.resumeBase(s.owner, t1), "the deleted cursor came back after a restart")
+    assertNull(reopened.cache.paint(s.owner, t1))
+    reopened.close()
+  }
+
+  /** Refuses the next [refusals] connections to the cache file once [armed]. */
+  private class RefusingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
+    var armed = false
+    var refusals = 0
+
+    override fun open(fileName: String): SQLiteConnection {
+      if (armed && File(fileName).name == "cache.db" && refusals-- > 0) throw IllegalStateException("cannot open the cache")
+      return delegate.open(fileName)
+    }
+  }
+
+  private suspend fun TestScope.deletionWithNoWriter(refusals: Int) {
+    val first = opened()
+    first.cache.submit(base(first.owner, t1, revision = 1, seq = 100))
+    first.cache.flush()
+    first.storage.close()
+    val driver = RefusingDriver()
+    val second = first.temp.open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
+    val events = CacheEvents(second)
+    assertEquals(100L, second.cache.resumeBase(first.owner, t1)?.seq)
+    driver.refusals = refusals
+    driver.armed = true
+    second.cache.submit(CacheChange.ThreadDeleted(first.owner, t1, 2))
+    second.cache.flush()
+    assertTrue(events.all.any { it is CacheEvent.WriteFailed }, "the failed open went unreported")
+    assertNull(second.cache.resumeBase(first.owner, t1))
+    second.close()
+    driver.armed = false
+    val third = first.temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+    assertNull(third.cache.resumeBase(first.owner, t1), "the deleted cursor came back after a restart")
+    assertNull(third.cache.paint(first.owner, t1))
+    assertNull(third.cache.manifest(first.owner, t1))
+    third.close()
+  }
+
+  @Test fun aDeletionWhoseWriterFailedToOpenOnceIsFinishedByTheTimeTheStoreCloses() = runTest { deletionWithNoWriter(refusals = 1) }
+
+  @Test fun aDeletionWhoseWriterNeverOpenedStillStaysGoneAfterARestart() = runTest { deletionWithNoWriter(refusals = Int.MAX_VALUE) }
+
+  @Test
+  fun theFenceAgainstLateWritesHoldsForThreadsWhoseOwnFenceWasFoldedAway() = runTest {
+    val s = opened(CacheBudget(maxThreads = 10_000))
+    val count = 2_500
+    for (index in 1..count) s.cache.submit(base(s.owner, ThreadId("k$index"), revision = index.toLong(), seq = index.toLong()))
+    s.cache.flush()
+    s.cache.submit(base(s.owner, ThreadId("k1"), revision = 1, seq = 999))
+    s.cache.submit(base(s.owner, ThreadId("fresh"), revision = 2, seq = 999))
+    s.cache.flush()
+    assertEquals(1L, s.cache.resumeBase(s.owner, ThreadId("k1"))?.seq, "a late write overwrote a newer base")
+    assertNull(s.cache.resumeBase(s.owner, ThreadId("fresh")), "a write older than the folded fences was taken")
+    s.cache.submit(base(s.owner, ThreadId("k1"), revision = count + 1L, seq = 5_000))
+    s.cache.flush()
+    assertEquals(5_000L, s.cache.resumeBase(s.owner, ThreadId("k1"))?.seq)
     s.storage.close()
   }
 }
