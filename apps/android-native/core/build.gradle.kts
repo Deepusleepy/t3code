@@ -37,5 +37,6 @@ tasks.withType<Test>().configureEach {
   } else {
     filter.excludeTestsMatching("*PerfTest")
     filter.excludeTestsMatching("*FeedBenchmarkTest")
+    filter.excludeTestsMatching("*SyncBenchmarkTest")
   }
 }
