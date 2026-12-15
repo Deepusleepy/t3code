@@ -78,8 +78,8 @@ class UserStoreTest {
     val stored = user.operations(env)
     val writes: List<suspend () -> Any?> =
       listOf(
-        { user.recordAttempts(held(old), listOf(id to 3), 9) },
-        { user.refundAttempts(held(old), listOf(AttemptRefund(id, 0, neverLeft = true))) },
+        { user.startAttempts(held(old), listOf(id to 3), 9) },
+        { user.refundAttempts(held(old), listOf(AttemptRefund(id, 0, neverLeft = true, withheld = OverReason.TargetRunEnded))) },
         { user.markFailed(held(old), id) },
         { user.markRejected(held(old), id, "OrchestratorCommandRejectedError") },
         { user.markWithheld(held(old), id, OverReason.TargetRunEnded) },

@@ -33,9 +33,9 @@ class StorageDispatchers(val user: CoroutineDispatcher, val cacheReader: Corouti
  * A hold on one grant by whatever sends through it. [isCurrent] turns false for good when the hold
  * is released, or the moment the environment is paired again or forgotten, before the new
  * registration exists; what was given to [onRevoked] has then finished, even if the caller that
- * revoked it was cancelled. Every write a user starts through the grant checks [isCurrent] in its
- * transaction; what the host said about operations already sent is recorded while the registration
- * lasts, so a stopping engine still settles them.
+ * revoked it was cancelled. A write that can cause a send or changes a draft checks [isCurrent] in
+ * its transaction. A write that only settles or downgrades an operation already sent needs only the
+ * grant's registration, so a stopping engine still settles what the host answered.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class GrantLease internal constructor(val owner: Owner, current: Boolean, private val released: (GrantLease) -> Unit) {

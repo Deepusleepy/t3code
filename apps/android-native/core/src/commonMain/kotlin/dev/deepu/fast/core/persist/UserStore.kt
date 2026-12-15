@@ -44,7 +44,12 @@ class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long
   fun floor(env: EnvironmentId): Long = live[env] ?: unallocated
 }
 
-/** An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new command id. [firstSentAtMs] is null only while no send of that command id may have left this device. */
+/**
+ * An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new
+ * command id. [firstSentAtMs] is null only while no send of that command id may have left this
+ * device. [unreadable] is set when its stored reason is one this version cannot read; it then loads
+ * as [ReceiptStatus.Failed], so only a tap sends it, and the gate is asked again first.
+ */
 data class StoredOperation(
   val id: OperationId,
   val env: EnvironmentId,
@@ -58,9 +63,12 @@ data class StoredOperation(
   val firstSentAtMs: Long?,
   val createdAtMs: Long,
   val order: Long,
+  val unreadable: UnreadableReason?,
 )
 
-internal class AttemptRefund(val id: OperationId, val attempts: Int, val neverLeft: Boolean)
+class UnreadableReason(val operation: OperationId, val stored: String?) : IllegalStateException("operation ${operation.value} holds a reason this version cannot read: $stored")
+
+internal class AttemptRefund(val id: OperationId, val attempts: Int, val neverLeft: Boolean, val withheld: OverReason?)
 
 /** [grant] is the grant the message was sent through. It is stored only while that grant is held and still the environment's. */
 class NewSubmission(
@@ -84,7 +92,8 @@ class GrantRevoked(val owner: Owner) : IllegalStateException("generation ${owner
  * the given dispatcher. Commits are fully synchronous, so a submission is on disk before its first send.
  * Every draft and outbox write names the grant it is made through, and checks in its own
  * transaction that the grant is still the environment's registration, so nothing written through a
- * grant that was paired again or forgotten ever lands.
+ * grant that was paired again or forgotten ever lands. A write that can cause a send or changes a
+ * draft also needs the grant to still be held; see [GrantLease].
  */
 class UserStore private constructor(private val sql: Sql, private val dispatcher: CoroutineDispatcher) {
   companion object {
@@ -272,22 +281,29 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   suspend fun operations(env: EnvironmentId): List<StoredOperation> =
     onStore { query("SELECT $OPERATION_COLUMNS FROM outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
 
-  internal suspend fun recordAttempts(grant: GrantLease, attempts: List<Pair<OperationId, Int>>, firstSentAtMs: Long) =
+  internal suspend fun startAttempts(grant: GrantLease, attempts: List<Pair<OperationId, Int>>, firstSentAtMs: Long) =
     through(grant) {
       for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = COALESCE(first_sent_at, ?) WHERE op = ?", count, firstSentAtMs, id.value)
     }
 
-  /** Gives back attempts proven never to have left this device. The first-send mark goes only when no send of the command id may have left at all. */
+  /**
+   * Gives back attempts proven never to have left this device. The first-send mark goes only when no
+   * send of the command id may have left at all, and an operation that was told it may have landed
+   * becomes withheld in the same commit.
+   */
   internal suspend fun refundAttempts(grant: GrantLease, refunds: List<AttemptRefund>) =
     recording(grant) {
-      for (refund in refunds) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? THEN NULL ELSE first_sent_at END WHERE op = ?", refund.attempts, refund.neverLeft, refund.id.value)
+      for (refund in refunds) {
+        exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? THEN NULL ELSE first_sent_at END WHERE op = ?", refund.attempts, refund.neverLeft, refund.id.value)
+        refund.withheld?.let { withheld(refund.id, it) }
+      }
     }
 
   internal suspend fun markFailed(grant: GrantLease, id: OperationId) = recording(grant) { exec("UPDATE outbox SET status = '$FAILED', reason = NULL WHERE op = ?", id.value) }
 
   internal suspend fun markRejected(grant: GrantLease, id: OperationId, reason: String) = recording(grant) { exec("UPDATE outbox SET status = '$REJECTED', reason = ? WHERE op = ?", reason, id.value) }
 
-  internal suspend fun markWithheld(grant: GrantLease, id: OperationId, reason: OverReason) = recording(grant) { exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value) }
+  internal suspend fun markWithheld(grant: GrantLease, id: OperationId, reason: OverReason) = recording(grant) { withheld(id, reason) }
 
   internal suspend fun markUnconfirmed(grant: GrantLease, id: OperationId, reason: OverReason) = recording(grant) { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason.name, id.value) }
 
@@ -338,6 +354,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   suspend fun close() = withContext(dispatcher + NonCancellable) { sql.close() }
 
+  private fun Sql.withheld(id: OperationId, reason: OverReason) = exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value)
+
   private fun Sql.holds(grant: GrantLease): Boolean = grant.isCurrent && registered(grant.owner)
 
   private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
@@ -363,27 +381,34 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     Registration(Owner(EnvironmentId(row.getText(0)), row.getLong(1)), row.getText(2), row.getText(3), row.getText(4), CredentialRef(row.getText(5)), row.getLong(6))
 
   private fun operation(row: SQLiteStatement): StoredOperation {
+    val id = OperationId(row.getText(0))
     val attempts = row.getLong(11).toInt()
+    val state = row.getText(9)
+    val reason = row.text(10)
+    val isOver = state == WITHHELD || state == UNCONFIRMED
+    val over = if (isOver) OverReason.entries.firstOrNull { it.name == reason } else null
+    val status =
+      when (state) {
+        FAILED -> ReceiptStatus.Failed
+        REJECTED -> reason?.let(ReceiptStatus::Rejected) ?: ReceiptStatus.Failed
+        WITHHELD -> over?.let(ReceiptStatus::Withheld) ?: ReceiptStatus.Failed
+        UNCONFIRMED -> over?.let(ReceiptStatus::Unconfirmed) ?: ReceiptStatus.Failed
+        else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+      }
     return StoredOperation(
-      id = OperationId(row.getText(0)),
+      id = id,
       env = EnvironmentId(row.getText(1)),
       thread = ThreadId(row.getText(2)),
       gen = row.getLong(3),
       kind = row.text(4)?.let { OperationKind.Message(it, row.getText(5), row.long(6)) } ?: OperationKind.ImportedControl,
       commandId = row.getText(7),
       payload = row.getText(8),
-      status =
-        when (row.getText(9)) {
-          FAILED -> ReceiptStatus.Failed
-          REJECTED -> row.text(10)?.let(ReceiptStatus::Rejected) ?: ReceiptStatus.Failed
-          WITHHELD -> ReceiptStatus.Withheld(OverReason.valueOf(row.getText(10)))
-          UNCONFIRMED -> ReceiptStatus.Unconfirmed(OverReason.valueOf(row.getText(10)))
-          else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else ReceiptStatus.Saved
-        },
+      status = status,
       attempts = attempts,
       firstSentAtMs = row.long(12),
       createdAtMs = row.getLong(13),
       order = row.getLong(14),
+      unreadable = if (isOver && over == null) UnreadableReason(id, reason) else null,
     )
   }
 }

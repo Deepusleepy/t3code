@@ -856,6 +856,54 @@ class OutboxTest {
   }
 
   @Test
+  fun aMessageProvenNeverToHaveLeftIsToldWithheldEvenWhenStorageFirstRefusedToSaySo() = runTest {
+    var answer: GateAnswer = GateAnswer.Go
+    val arrived = CompletableDeferred<DispatchOutcome>()
+    val rig = rig(gate = { _, _ -> answer })
+    rig.outbox.connect({ arrived }, SESSION)
+    val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
+    rig.outbox.awaitStatus(steer, ReceiptStatus.Sending)
+    rig.outbox.disconnect()
+    rig.outbox.connect({ error("nothing more may leave") }, SESSION + 1)
+    answer = GateAnswer.Over(OverReason.TargetRunEnded)
+    rig.outbox.awaitStatus(steer, ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded))
+    withConnection(rig.temp!!.paths.user) { it.execSQL("CREATE TRIGGER no_withheld BEFORE UPDATE OF status ON outbox WHEN NEW.status = 'Withheld' BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    arrived.complete(DispatchOutcome.NotSent)
+    settle()
+    assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.outbox.status(steer))
+    assertEquals(1, rig.errors.size)
+    withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_withheld") }
+    rig.outbox.recheck()
+    rig.outbox.awaitStatus(steer, ReceiptStatus.Withheld(OverReason.TargetRunEnded))
+    rig.outbox.close()
+    val again = rig(rig.storage)
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), again.outbox.status(steer), "what the user was told is what is stored")
+    assertEquals(1, rig.errors.size)
+  }
+
+  @Test
+  fun aStoredReasonThisVersionCannotReadCostsOneMessageATapAndIsReported() = runTest {
+    val host = FakeHost(backgroundScope)
+    val ledger = CommandLedger(host)
+    val gone = DispatchGate { departure, _ -> if (departure is Departure.Message && departure.run != null) GateAnswer.Over(OverReason.TargetRunEnded) else GateAnswer.Go }
+    val rig = rig(gate = gone)
+    rig.outbox.connect({ error("nothing may leave") }, SESSION)
+    val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
+    rig.outbox.awaitStatus(steer, ReceiptStatus.Withheld(OverReason.TargetRunEnded))
+    rig.outbox.close()
+    withConnection(rig.temp!!.paths.user) { it.execSQL("UPDATE outbox SET reason = 'ReasonFromANewerVersion'") }
+    val again = rig(rig.storage, gate = gone)
+    assertEquals(ReceiptStatus.Failed, again.outbox.status(steer))
+    assertEquals(1, again.errors.size, "the unreadable row is reported")
+    link(host, again)
+    val plain = again.outbox.message("plain", 2, t2)
+    again.outbox.awaitStatus(plain, ReceiptStatus.Accepted)
+    assertTrue(again.outbox.tap(steer))
+    again.outbox.awaitStatus(steer, ReceiptStatus.Withheld(OverReason.TargetRunEnded))
+    assertEquals(listOf<String?>("plain"), ledger.texts())
+  }
+
+  @Test
   fun aControlTheGateProvesOverIsWithheldAndNoTapSendsIt() = runTest {
     var answer: GateAnswer = GateAnswer.Over(OverReason.RequestClosed)
     val host = FakeHost(backgroundScope)

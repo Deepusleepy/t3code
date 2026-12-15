@@ -150,7 +150,10 @@ private constructor(
   private val sendScope = CoroutineScope(scope.coroutineContext + sends)
 
   init {
-    for (row in stored) ops[row.id] = restore(row)
+    for (row in stored) {
+      ops[row.id] = restore(row)
+      row.unreadable?.let(onError)
+    }
     publish()
   }
 
@@ -463,7 +466,7 @@ private constructor(
     }
     if (starting.isEmpty()) return
     try {
-      store.recordAttempts(grant, starting.map { it.id to it.attempts + 1 }, nowMs())
+      store.startAttempts(grant, starting.map { it.id to it.attempts + 1 }, nowMs())
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
@@ -477,7 +480,7 @@ private constructor(
       if (answer == GateAnswer.Go) {
         op.attempts++
       } else {
-        returned += AttemptRefund(op.id, op.attempts, neverLeft = !op.mayHaveLeft && op.attempts == 0)
+        returned += AttemptRefund(op.id, op.attempts, neverLeft = !op.mayHaveLeft && op.attempts == 0, withheld = null)
         if (answer is GateAnswer.Over) over(op, answer.reason)
       }
     }
@@ -504,25 +507,22 @@ private constructor(
 
   private suspend fun refundProvenNonSends() {
     if (!refundsDue) return
-    refundsDue = false
     val refunding = ops.values.filterIsInstance<Message>().filter { it.refunds > 0 }
-    if (refunding.isEmpty()) return
-    try {
-      store.refundAttempts(grant, refunding.map { AttemptRefund(it.id, it.attempts - it.refunds, neverLeft = !it.mayHaveLeft && it.attempts == it.refunds) })
-      for (op in refunding) {
-        op.attempts -= op.refunds
-        if (op.attempts > 0 || op.mayHaveLeft) continue
-        when (val phase = op.phase) {
-          ReceiptStatus.Uncertain -> op.phase = ReceiptStatus.Saved
-          is ReceiptStatus.Unconfirmed -> {
-            store.markWithheld(grant, op.id, phase.reason)
-            op.phase = ReceiptStatus.Withheld(phase.reason)
-          }
-          else -> Unit
-        }
+    val refunds =
+      refunding.map { op ->
+        val attempts = op.attempts - op.refunds
+        val neverLeft = !op.mayHaveLeft && attempts == 0
+        AttemptRefund(op.id, attempts, neverLeft, withheld = (op.phase as? ReceiptStatus.Unconfirmed)?.reason?.takeIf { neverLeft })
       }
-    } finally {
-      for (op in refunding) op.refunds = 0
+    if (refunds.isNotEmpty()) store.refundAttempts(grant, refunds)
+    refundsDue = false
+    for ((op, refund) in refunding.zip(refunds)) {
+      op.attempts = refund.attempts
+      op.refunds = 0
+      when {
+        refund.withheld != null -> op.phase = ReceiptStatus.Withheld(refund.withheld)
+        refund.neverLeft && op.phase == ReceiptStatus.Uncertain -> op.phase = ReceiptStatus.Saved
+      }
     }
   }
 
