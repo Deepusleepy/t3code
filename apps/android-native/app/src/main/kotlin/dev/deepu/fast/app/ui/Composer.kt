@@ -3,6 +3,7 @@ package dev.deepu.fast.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -58,40 +59,50 @@ fun Composer(
       .padding(top = theme.space.composerBandTop, bottom = theme.space.composerBandBottom),
     contentAlignment = Alignment.Center,
   ) {
-    Row(
-      Modifier
-        .widthIn(max = size.readableMaxWidth)
-        .fillMaxWidth()
-        .background(colors.composerSurface, pill)
-        .border(size.hairline, colors.composerBorder, pill)
-        .padding(vertical = theme.space.composerPillPadV),
-      verticalAlignment = Alignment.Bottom,
-    ) {
-      IconButton(
-        Glyphs.Plus,
-        "Attach",
-        onClick = {},
-        enabled = false,
-        tint = colors.icon,
-        iconSize = theme.size.iconComposer,
-        modifier = Modifier.size(size.composerRow),
-      )
-      BasicTextField(
-        state = text,
-        modifier = Modifier.weight(1f).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
-        textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
-        cursorBrush = SolidColor(colors.primary),
-        lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        decorator = { field ->
-          Box(contentAlignment = Alignment.CenterStart) {
-            if (text.text.isEmpty()) Txt("Ask anything", type.body, colors.placeholder, maxLines = 1)
-            field()
-          }
-        },
-      )
-      val slot = sendSlot(composer, text.text.isNotBlank())
-      SendButton(slot, onSend, onStop)
+    Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
+      if (composer.stopFailed) {
+        Txt(
+          "Stop didn't go through. Tap Stop to try again.",
+          type.labelMedium,
+          colors.dangerForeground,
+          Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f),
+          maxLines = 1,
+        )
+      }
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .background(colors.composerSurface, pill)
+          .border(size.hairline, colors.composerBorder, pill)
+          .padding(vertical = theme.space.composerPillPadV),
+        verticalAlignment = Alignment.Bottom,
+      ) {
+        IconButton(
+          Glyphs.Plus,
+          "Attach",
+          onClick = {},
+          enabled = false,
+          tint = colors.icon,
+          iconSize = theme.size.iconComposer,
+          modifier = Modifier.size(size.composerRow),
+        )
+        BasicTextField(
+          state = text,
+          modifier = Modifier.weight(1f).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
+          textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
+          cursorBrush = SolidColor(colors.primary),
+          lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
+          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+          decorator = { field ->
+            Box(contentAlignment = Alignment.CenterStart) {
+              if (text.text.isEmpty()) Txt("Ask anything", type.body, colors.placeholder, maxLines = 1)
+              field()
+            }
+          },
+        )
+        val slot = sendSlot(composer, text.text.isNotBlank())
+        SendButton(slot, onSend, onStop)
+      }
     }
   }
 }
