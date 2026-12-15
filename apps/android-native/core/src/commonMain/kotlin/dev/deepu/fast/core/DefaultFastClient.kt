@@ -36,7 +36,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -94,7 +93,7 @@ class DefaultFastClient(
 
   /** Loads cached environments and list rows, then connects. Safe to call from the main thread. */
   fun start() {
-    scope.launch(Dispatchers.IO) {
+    scope.launch(IoDispatcher) {
       try {
         load()
       } catch (cancelled: CancellationException) {

@@ -7,6 +7,9 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.model.FeedRow
 import dev.deepu.fast.core.model.RunFoldRow
+import dev.deepu.fast.core.testing.readTestResource
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -23,10 +26,7 @@ object FeedFixtures {
   const val BASE_MS = 1_797_321_600_000L
   val THREAD = ThreadId("t1")
 
-  fun resource(name: String): String =
-    requireNotNull(FeedFixtures::class.java.getResourceAsStream("/feed/$name")) { "missing fixture $name" }
-      .bufferedReader()
-      .use { it.readText() }
+  fun resource(name: String): String = readTestResource("feed/$name")
 
   fun load(name: String): FeedInput = input(Json.parseToJsonElement(resource(name)).jsonObject)
 
@@ -92,7 +92,8 @@ object FeedFixtures {
     }
   }
 
-  fun iso(epochMs: Long): String = java.time.Instant.ofEpochMilli(epochMs).toString()
+  @OptIn(ExperimentalTime::class)
+  fun iso(epochMs: Long): String = Instant.fromEpochMilliseconds(epochMs).toString()
 
   private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 

@@ -1,12 +1,12 @@
 package dev.deepu.fast.core.store
 
+import dev.deepu.fast.core.IoDispatcher
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.commands.DISPATCH_KIND
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -32,8 +32,8 @@ class Database private constructor(
     fun open(
       driver: SQLiteDriver,
       path: String,
-      writer: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
-      reader: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+      writer: CoroutineDispatcher = IoDispatcher.limitedParallelism(1),
+      reader: CoroutineDispatcher = IoDispatcher.limitedParallelism(1),
     ): Database {
       val write = driver.open(path)
       try {
