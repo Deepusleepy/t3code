@@ -4,6 +4,7 @@ import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.model.MdBlock
 import dev.deepu.fast.core.model.MdCode
 import dev.deepu.fast.core.model.MdHeading
+import dev.deepu.fast.core.model.MdParagraph
 import dev.deepu.fast.core.model.MdRule
 import dev.deepu.fast.core.present.ChunkedList
 
@@ -57,6 +58,10 @@ internal object StreamingParser {
       return StreamingMarkdown(text, previous.blocks.set(previous.blocks.size - 1, grown), previous.openStart, previous.joinStart, open, true, previous.afterText)
     }
     val count = previous.blocks.size
+    if (count > 0 && growsOpenParagraph(previous, lastLine, added)) {
+      val paragraph = MdParagraph(InlineParser.parse(paragraphContent(open)))
+      return StreamingMarkdown(text, previous.blocks.set(count - 1, paragraph), previous.openStart, previous.joinStart, open, false, previous.afterText)
+    }
     return if (count >= 2 && mayJoinPrevious(previous)) {
       val slice = text.slice(previous.joinStart, previous.openStart) + open
       settle(text, previous.blocks, count - 2, previous.joinStart, slice, -1, false, previous)
@@ -108,6 +113,30 @@ internal object StreamingParser {
     val open = if (openAt == 0) slice else slice.substring(openAt)
     val afterText = if (openAt == 0) afterTextBefore else lineBeforeHasText(slice, openAt)
     return StreamingMarkdown(source, blocks, openStart, joinStart, open, isPlainOpenFence(parsed.last(), open), afterText)
+  }
+
+  private fun growsOpenParagraph(previous: StreamingMarkdown, lastLine: Int, added: String): Boolean {
+    if (previous.blocks[previous.blocks.size - 1] !is MdParagraph) return false
+    if (lastLine >= previous.open.length || !previous.open[lastLine].isLetter()) return false
+    return added.indexOf('\n') < 0 && added.indexOf('\r') < 0 && added.indexOf('\t') < 0
+  }
+
+  private fun paragraphContent(open: String): String {
+    if (open.indexOf('\n') < 0) return open.trim()
+    val content = StringBuilder(open.length)
+    var start = 0
+    while (true) {
+      val newline = open.indexOf('\n', start)
+      val end = if (newline < 0) open.length else newline
+      var s = start
+      var e = end
+      while (s < e && open[s].isWhitespace()) s++
+      while (e > s && open[e - 1].isWhitespace()) e--
+      if (start > 0) content.append('\n')
+      content.append(open, s, e)
+      if (newline < 0) return content.toString()
+      start = newline + 1
+    }
   }
 
   private fun startOf(markdown: StreamingMarkdown, index: Int): Int =

@@ -18,6 +18,7 @@ import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.ThreadManifest
+import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.Front
 import dev.deepu.fast.core.runtime.Residents
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -77,6 +78,10 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
   val view: StateFlow<ThreadView>
     get() = owner.view
 
+  /** The thread as the screen shows it. Published by the thread's owner, the same flow for every lease on it. */
+  val model: StateFlow<ThreadModel>
+    get() = owner.model
+
   /** Checks [intent] against the thread as it is now and, only if it still applies, hands it to the outbox in the same step. */
   suspend fun submit(intent: ThreadIntent): IntentResult = owner.submit(owner.freshOperation(), intent).await()
 
@@ -87,6 +92,22 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
 
   /** A frame showing this thread was drawn. From then on the thread stays in memory for a while after its last lease ends. */
   internal fun markViewed() = owner.markViewed()
+
+  /** A frame showing [model] was drawn. A model another owner published is not a report and changes nothing. */
+  internal fun presented(model: ThreadModel) {
+    if (model.owner !== owner.modelOwner) return
+    owner.markViewed()
+    owner.presented(model.revision)
+  }
+
+  internal val presenterWork: Pair<Long, Long>
+    get() = owner.presenterWork
+
+  /** The keys of the first and last visible rows. A key that is not a row changes nothing. */
+  fun viewport(firstRow: String, lastRow: String) = owner.viewport(firstRow, lastRow)
+
+  /** The fold rows whose open state the user flipped from the default. */
+  fun folds(toggled: Set<String>) = owner.folds(toggled.toSet())
 
   fun release() {
     if (open.exchange(false)) released(owner)
@@ -363,6 +384,7 @@ private constructor(
         if (entry != null && entry.owner === call.owner && !call.owner.isLeased) {
           entry.idleSinceMs = config.elapsedMs()
           call.owner.flush()
+          if (call.owner.isViewed) call.owner.retained()
         }
         reconcile(trim = false)
       }

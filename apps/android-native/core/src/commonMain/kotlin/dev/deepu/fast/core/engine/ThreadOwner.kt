@@ -8,7 +8,12 @@ import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.markdown.StreamingMarkdown
+import dev.deepu.fast.core.markdown.StreamingParser
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
@@ -70,6 +75,20 @@ internal sealed interface ThreadMessage {
   class Receipts(val receipts: Map<OperationId, Receipt>) : ThreadMessage
 
   class Retire(val stored: CompletableDeferred<Unit>?, val unwritten: Unwritten) : ThreadMessage
+
+  data object Present : ThreadMessage
+
+  class Presented(val revision: Long) : ThreadMessage
+
+  class Viewport(val first: String, val last: String) : ThreadMessage
+
+  class Folds(val toggled: Set<String>) : ThreadMessage
+
+  class Parsed(val key: String, val source: TextChunks, val doc: StreamingMarkdown?) : ThreadMessage
+
+  class Project(val title: String?) : ThreadMessage
+
+  data object Retained : ThreadMessage
 }
 
 /**
@@ -86,6 +105,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private val viewed = AtomicBoolean(false)
   private val published = MutableStateFlow(ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION))
   val view: StateFlow<ThreadView> = published.asStateFlow()
+
+  /** The identity every model of this owner carries, so a report names the owner it came from. */
+  val modelOwner = Any()
+  private val models = MutableStateFlow(ThreadPresenter.opening(modelOwner))
+  val model: StateFlow<ThreadModel> = models.asStateFlow()
+  private var presenter: ThreadPresenter? = null
+  private var allFast = true
+  private var presentAsked = false
+  private var windowMoved = false
+  private var project: String? = null
+  private var threadReceipts: List<Receipt> = emptyList()
+  private var presentedBytes = 0L
 
   private val controls = ControlFollowUp(thread)
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
@@ -104,6 +135,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   val isLeased: Boolean
     get() = leases.load() > 0
+
+  /** Structural derives and token patches this owner's presenter ran. */
+  val presenterWork: Pair<Long, Long>
+    get() = presenter?.let { it.derives to it.patches } ?: (0L to 0L)
 
   val isViewed: Boolean
     get() = viewed.load()
@@ -169,6 +204,28 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Receipts(receipts))
   }
 
+  /** A frame showing [revision] was drawn. */
+  fun presented(revision: Long) {
+    post(ThreadMessage.Presented(revision))
+  }
+
+  fun viewport(first: String, last: String) {
+    post(ThreadMessage.Viewport(first, last))
+  }
+
+  fun folds(toggled: Set<String>) {
+    post(ThreadMessage.Folds(toggled))
+  }
+
+  fun project(title: String?) {
+    post(ThreadMessage.Project(title))
+  }
+
+  /** The last lease ended and the thread stays in memory for a while. */
+  fun retained() {
+    post(ThreadMessage.Retained)
+  }
+
   /** Stops the stream, writes what is unwritten unless told to drop it, and ends the owner. [stored] completes once that write is on its way to the cache. */
   fun retire(stored: CompletableDeferred<Unit>?, unwritten: Unwritten) {
     post(ThreadMessage.Retire(stored, unwritten))
@@ -179,7 +236,24 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       ThreadMessage.Opened -> {
         subscription.renew()
         loadPaint()
+        val held = presenter ?: newPresenter()
+        held.leased()
+        if (held.stale || held.published == null) held.needsDerive = true
       }
+      ThreadMessage.Present -> presentAsked = false
+      is ThreadMessage.Presented -> presenter?.presented(message.revision)
+      is ThreadMessage.Viewport -> if (presenter?.viewport(message.first, message.last) == true) windowMoved = true
+      is ThreadMessage.Folds -> presenter?.folds(message.toggled)
+      is ThreadMessage.Parsed -> {
+        val held = presenter
+        if (held != null && isLeased) publish(held.parsed(message.key, message.source, message.doc, published.value))
+      }
+      is ThreadMessage.Project ->
+        if (message.title != project) {
+          project = message.title
+          presenter?.needsDerive = true
+        }
+      ThreadMessage.Retained -> if (!isLeased) presenter?.retain()
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)
       is ThreadMessage.BaseLoaded -> {
@@ -217,6 +291,16 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   override fun received(values: List<ThreadStreamValue>, chars: Int) {
     turnChars += chars
+    val held = presenter
+    if (held != null) {
+      val items = subscription.state?.items
+      for (index in values.indices) {
+        val value = values[index]
+        if (!spec.isFastDelta(value)) allFast = false
+        else if (items != null) held.note(value as ThreadStreamValue.TextDelta, items)
+        else held.needsDerive = true
+      }
+    }
     if (!checkControls && !controls.isEmpty) {
       for (index in values.indices) {
         if (values[index] !is ThreadStreamValue.TextDelta) {
@@ -252,11 +336,75 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       checkControls = false
       if (!controls.isEmpty && controls.resolve(subscription.state, subscription.completions, outbox::superseded)) changed = true
     }
-    if (changes.isEmpty && !changed) return
-    changed = false
-    val live = subscription.state
-    published.value = ThreadView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, controls.outcomes, subscription.currentOn)
-    if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
+    if (!changes.isEmpty || changed) {
+      changed = false
+      val live = subscription.state
+      published.value = ThreadView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, controls.outcomes, subscription.currentOn)
+      if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
+    }
+    present(changes, inPlace)
+  }
+
+  /**
+   * Structural changes always derive, whatever the credit. Text without credit waits in the dirty
+   * rows. A costly patch moves to the pool and stays a patch. The socket reader never derives.
+   */
+  private fun present(changes: Changes, inPlace: Boolean) {
+    val held = presenter ?: return
+    val fast = allFast
+    allFast = true
+    val view = published.value
+    if (!isLeased) {
+      val freshness = view.freshness
+      if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) publish(derive(held, view))
+      else if (!changes.isEmpty || held.hasDirty || held.needsDerive) held.stale = true
+      return
+    }
+    val state = view.state
+    val contentPatch = held.isContentPatch(changes, fast, state)
+    if (inPlace) {
+      if (contentPatch && held.patchesInline(state!!)) {
+        if (held.hasCredit) publish(held.patch(view, leased = true))
+        return
+      }
+      if (!contentPatch) held.needsDerive = true
+      if (!presentAsked) presentAsked = post(ThreadMessage.Present)
+      return
+    }
+    if (held.needsDerive || !contentPatch) {
+      publish(derive(held, view))
+      return
+    }
+    var model: ThreadModel? = null
+    if (windowMoved) {
+      windowMoved = false
+      model = held.applyWindow(view)
+    }
+    if (held.hasDirty && held.hasCredit) model = held.patch(view, leased = true) ?: model
+    if (held.needsDerive) model = derive(held, view)
+    publish(model)
+  }
+
+  private fun derive(held: ThreadPresenter, view: ThreadView): ThreadModel {
+    windowMoved = false
+    val model = held.present(view, threadReceipts, project, emptyList())
+    val bytes = held.window.bytes + model.rows.size * ROW_BYTES
+    if (kotlin.math.abs(bytes - presentedBytes) >= REPORT_GROWTH_BYTES) {
+      presentedBytes = bytes
+      measured(approxBytes)
+    }
+    return model
+  }
+
+  private fun publish(model: ThreadModel?) {
+    if (model != null && model !== models.value) models.value = model
+  }
+
+  private fun newPresenter(): ThreadPresenter {
+    val created = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars)
+    created.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+    presenter = created
+    return created
   }
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) =
@@ -354,6 +502,11 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun followReceipts(receipts: Map<OperationId, Receipt>) {
+    val mine = receipts.values.filter { it.thread == thread }
+    if (mine != threadReceipts) {
+      threadReceipts = mine
+      presenter?.needsDerive = true
+    }
     var waiting: ArrayList<String>? = null
     for (receipt in receipts.values) {
       val kind = receipt.kind
@@ -453,7 +606,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun measured(bytes: Long) {
     approxBytes = bytes
     reportedBytes = bytes
-    parts.toEngine(EngineMessage.ModelBytes(this, bytes))
+    parts.toEngine(EngineMessage.ModelBytes(this, bytes + presentedBytes))
   }
 
   private companion object {
@@ -461,6 +614,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     const val REPORT_GROWTH_BYTES = 64L * 1024
     const val HEAP_PER_BLOB_BYTE = 4L
     const val HEAP_PER_WIRE_CHAR = 1L
+    const val ROW_BYTES = 64L
     val CONTROL_CHANGES = Changes.Freshness + Changes.Completed + Changes.Replaced + Changes.Restored + Changes.Amended + Changes.Terminal + Changes.Cleared
   }
 }

@@ -28,7 +28,7 @@ class StreamingMarkdownTest {
 
   @Test
   fun codeListAndTableRepliesStreamedACharacterAtATimeEqualAFullParseAtEveryPrefix() {
-    for (fixture in listOf(CODE, LIST, TABLE, MIXED)) streamEverywhere(fixture) { 1 }
+    for (fixture in listOf(CODE, LIST, TABLE, MIXED, TAILS)) streamEverywhere(fixture) { 1 }
   }
 
   @Test
@@ -187,6 +187,8 @@ class StreamingMarkdownTest {
     val TABLE =
       "| Name | Size | Note |\n| --- | ---: | :--- |\n| alpha | 1 | `code` here |\n| beta | 22 | **bold** |\n| gamma | 333 | a \\| pipe |\n\n" +
         "Text after the table.\n\na | b\n--|--\n1 | 2\n"
+    val TAILS =
+      "| a | b |\n|---|---|\n| 1 | 2 |\nafter text | more\nplain after\n\n- item one\nlazy text | x\nmore lazy\n\n> quote\nlazy quote | y\n\nh | i\nnext | j\n---|---\nz"
     val MIXED =
       "Intro\n#tag continues\nIntro two\n---\n\n## Heading\nPara under\n===\n\n***\n\n![img](https://example.invalid/a.png)\n\n" +
         "Line with trailing\r\nwindows ending\n\n\tTabbed code\n\nEnd *em* and **strong** and [link](https://example.invalid)."

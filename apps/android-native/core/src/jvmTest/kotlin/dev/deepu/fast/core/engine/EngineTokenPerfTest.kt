@@ -91,26 +91,6 @@ class EngineTokenPerfTest {
     }
   }
 
-  private fun longThread(rows: Int): Pair<JsonObject, List<JsonObject>> {
-    val plain = HeavyThread.plain()
-    val projection = plain.obj("projection")!!
-    val items = ArrayList((projection.getValue("turnItems") as JsonArray).map { it as JsonObject })
-    val visible = ArrayList((projection.getValue("visibleTurnItems") as JsonArray).map { it as JsonObject })
-    val template = items.last { it.string("type") == "command_execution" }
-    var ordinal = items.size
-    while (visible.size < rows) {
-      ordinal++
-      val item = JsonObject(template + ("id" to JsonPrimitive("i-row-$ordinal")) + ("ordinal" to JsonPrimitive(ordinal)))
-      items += item
-      visible += JsonObject(visible.last() + ("position" to JsonPrimitive(visible.size)) + ("sourceItemId" to JsonPrimitive("i-row-$ordinal")) + ("item" to item))
-    }
-    val grown = JsonObject(projection + ("turnItems" to JsonArray(items)) + ("visibleTurnItems" to JsonArray(visible)))
-    val snapshot = JsonObject(plain + ("projection" to grown) + ("latestLocalTurnOrdinal" to JsonPrimitive(ordinal)))
-    val sequence = snapshot.long("snapshotSequence")!!
-    val streaming = listOf(68L, 69L, 70L).mapIndexed { index, source -> json(lifecycle.event(source).toString().replace("\"t1\"", "\"${thread.value}\"")).at(sequence + 1 + index) }
-    return snapshot to streaming
-  }
-
   private fun token(stream: String, sequence: Long, offset: Int): String =
     """{"_tag":"Chunk","requestId":"$stream","values":[{"kind":"text-delta","sequence":$sequence,"target":"message","id":"m2","mirrorItemId":"i2","offset":$offset,"chunk":"$CHUNK","occurredAt":"2026-12-15T08:00:00.000Z"}]}"""
 
@@ -155,7 +135,7 @@ class EngineTokenPerfTest {
     val pools = listOf("engine", "owners", "decode", "store").associateWith(::pool)
     val dispatchers = pools.mapValues { it.value.asCoroutineDispatcher() }
     val scope = CoroutineScope(SupervisorJob())
-    val (snapshot, streaming) = longThread(ROWS)
+    val (snapshot, streaming) = longThread(ROWS, thread)
     val host = DirectHost(snapshot, streaming)
     val driver = CountingDriver()
     val errors = CopyOnWriteArrayList<Throwable>()

@@ -17,6 +17,8 @@ import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.long
+import dev.deepu.fast.core.net.obj
+import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.Storage
@@ -202,6 +204,28 @@ internal class Trace(name: String) {
   fun event(sequence: Long): JsonObject = events.first { it.long("sequence") == sequence }
 
   fun through(sequence: Long): List<JsonObject> = events.filter { it.long("sequence")!! <= sequence }
+}
+
+/** A thread of [rows] visible rows whose message m2 (mirrored by item i2) is streaming after the three events it returns. */
+internal fun longThread(rows: Int, thread: ThreadId): Pair<JsonObject, List<JsonObject>> {
+  val lifecycle = Trace("lifecycle")
+  val plain = HeavyThread.plain()
+  val projection = plain.obj("projection")!!
+  val items = ArrayList((projection.getValue("turnItems") as JsonArray).map { it as JsonObject })
+  val visible = ArrayList((projection.getValue("visibleTurnItems") as JsonArray).map { it as JsonObject })
+  val template = items.last { it.string("type") == "command_execution" }
+  var ordinal = items.size
+  while (visible.size < rows) {
+    ordinal++
+    val item = JsonObject(template + ("id" to JsonPrimitive("i-row-$ordinal")) + ("ordinal" to JsonPrimitive(ordinal)))
+    items += item
+    visible += JsonObject(visible.last() + ("position" to JsonPrimitive(visible.size)) + ("sourceItemId" to JsonPrimitive("i-row-$ordinal")) + ("item" to item))
+  }
+  val grown = JsonObject(projection + ("turnItems" to JsonArray(items)) + ("visibleTurnItems" to JsonArray(visible)))
+  val snapshot = JsonObject(plain + ("projection" to grown) + ("latestLocalTurnOrdinal" to JsonPrimitive(ordinal)))
+  val sequence = snapshot.long("snapshotSequence")!!
+  val streaming = listOf(68L, 69L, 70L).mapIndexed { index, source -> json(lifecycle.event(source).toString().replace("\"t1\"", "\"${thread.value}\"")).at(sequence + 1 + index) }
+  return snapshot to streaming
 }
 
 internal fun JsonObject.at(sequence: Long): JsonObject = JsonObject(this + ("sequence" to JsonPrimitive(sequence)))

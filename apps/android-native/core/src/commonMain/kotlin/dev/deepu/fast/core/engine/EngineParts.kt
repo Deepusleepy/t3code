@@ -34,6 +34,10 @@ data class EngineBounds(
   val softPendingChars: Long = 2L * 1024 * 1024,
   /** Past this the stream is recovered instead of buffered. */
   val hardPendingChars: Long = 32L * 1024 * 1024,
+  /** Token patches published and not yet reported drawn. At this many the owner stops patching until a frame is drawn. */
+  val unpresentedPatches: Int = 2,
+  /** An open markdown block longer than this is patched on the owner's pool, not the socket reader. */
+  val inlineOpenBlockChars: Int = 4_096,
 )
 
 enum class ViewSource {
