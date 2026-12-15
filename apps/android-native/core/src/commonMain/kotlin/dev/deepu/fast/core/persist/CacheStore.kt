@@ -5,8 +5,10 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -29,8 +31,9 @@ sealed interface CacheResource {
 data class CacheKey(val owner: Owner, val resource: CacheResource)
 
 /**
- * One serialized change for one resource. Revisions are per resource and increase; the writer
- * drops a change at or below the newest revision it accepted for that resource.
+ * One serialized change for one resource. Revisions come from one counter for the whole store
+ * ([CacheRevisions]); the writer drops a change at or below the newest revision it accepted for
+ * that resource.
  */
 sealed interface CacheChange {
   val owner: Owner
@@ -57,6 +60,14 @@ sealed interface CacheChange {
   }
 }
 
+/** The one source of revisions for every change submitted to a cache. A later change always carries a higher one, whatever resource it is for. */
+@OptIn(ExperimentalAtomicApi::class)
+class CacheRevisions {
+  private val last = AtomicLong(0)
+
+  fun next(): Long = last.incrementAndFetch()
+}
+
 sealed interface CacheEvent {
   /** [revision] is exactly the newest revision of [key] now on disk. */
   data class Durable(val key: CacheKey, val revision: Long) : CacheEvent
@@ -75,6 +86,13 @@ sealed interface CacheEvent {
 
   /** A stored blob from another format version or damaged. It reads as a miss; the next write replaces it. */
   data class Unreadable(val key: CacheKey, val failure: BlobFormatException) : CacheEvent
+
+  /**
+   * The deletions of [keys] did not commit, and neither the cache file nor the note kept outside it
+   * could be marked. The threads read as gone for as long as this process lives; if it ends before
+   * a later write commits them, the next open may show them again.
+   */
+  data class DeletionUnrecorded(val keys: Set<CacheKey>, val failure: Throwable) : CacheEvent
 
   /** The reader fell more than [CacheBudget.maxUnreadEvents] behind and the events after the ones it kept were dropped. The manifests hold the current state. */
   data object Lagged : CacheEvent
@@ -99,6 +117,13 @@ class CacheEventStream internal constructor(capacity: Int) {
   suspend fun receive(): CacheEvent = tryReceive() ?: channel.receive()
 }
 
+/** A durable note, kept outside the cache file, that the file holds something it must not. The next open throws the file away. */
+interface CacheStaleFlag {
+  suspend fun raise()
+
+  suspend fun lower()
+}
+
 data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: Int = 256, val maxUnreadEvents: Int = 1024)
 
 class ResumeBase(val basis: Blob, val seq: Long, val resume: Blob)
@@ -110,7 +135,8 @@ class ThreadManifest(val seq: Long?, val bytes: Long, val lastOpenMs: Long?)
  * connection opens at start; the writer opens on the first write. Writes are queued as immutable
  * change sets and committed in batches, one transaction per batch, off the caller's thread. What
  * happened to them arrives on the event stream; the writer never runs caller code, and its failure
- * never cancels the caller's scope.
+ * never cancels the caller's scope. A deleted thread reads as gone from the moment its deletion is
+ * submitted, whatever else is queued for it and whether or not the write succeeds.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class CacheStore
@@ -123,6 +149,7 @@ private constructor(
   scope: CoroutineScope,
   private val budget: CacheBudget,
   private val events: CacheEventStream,
+  private val staleFlag: CacheStaleFlag,
 ) {
   companion object {
     const val SCHEMA = 3
@@ -145,6 +172,8 @@ private constructor(
       )
 
     private const val STALE = 0
+    private const val MAX_FENCES = 1024
+    private const val MAX_TOMBSTONES = 4096
 
     /**
      * Opens only the reader. A file from another schema, one SQLite cannot read, or one a failed
@@ -160,6 +189,7 @@ private constructor(
       scope: CoroutineScope,
       events: CacheEventStream,
       grants: GrantFloors,
+      staleFlag: CacheStaleFlag,
       budget: CacheBudget = CacheBudget(),
     ): CacheStore {
       val serialReader = readerDispatcher.limitedParallelism(1)
@@ -170,7 +200,7 @@ private constructor(
           openReader(driver, path) ?: error("cache.db unreadable after recreation")
         }
         val oldest = reader.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
-        CacheStore(driver, path, reader, serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events).apply {
+        CacheStore(driver, path, reader, serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events, staleFlag).apply {
           for ((env, gen) in oldest) if (gen < grants.floor(env)) retire(env, grants.floor(env))
         }
       }
@@ -216,25 +246,38 @@ private constructor(
     class Flush(val done: CompletableDeferred<Unit>) : Command
   }
 
-  private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deleted: Set<CacheKey>) {
+  /** [deleting] counts deletions submitted and not yet seen by the writer; [deleted] holds those it saw and has not committed. */
+  private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deleted: Set<CacheKey>, val deleting: Map<CacheKey, Int>) {
     fun owner(owner: Owner): Boolean = owner.gen < (retiredBelow[owner.env] ?: Long.MIN_VALUE)
 
-    fun key(key: CacheKey): Boolean = owner(key.owner) || key in deleted
+    fun key(key: CacheKey): Boolean = owner(key.owner) || key in deleted || key in deleting
+
+    fun submitted(key: CacheKey): Hidden = Hidden(retiredBelow, deleted, deleting + (key to (deleting[key] ?: 0) + 1))
+
+    fun staged(key: CacheKey, unfinished: Boolean): Hidden {
+      val left = (deleting[key] ?: 1) - 1
+      return Hidden(retiredBelow, if (unfinished) deleted + key else deleted, if (left > 0) deleting + (key to left) else deleting - key)
+    }
   }
 
   private val inbox = Channel<Command>(Channel.UNLIMITED)
   private val writerSupervisor = SupervisorJob(scope.coroutineContext[Job])
   private val writerJob = scope.launch(writerDispatcher + writerSupervisor, CoroutineStart.LAZY) { runWriter() }.apply { invokeOnCompletion(::stopTakingWrites) }
   private var writer: Sql? = null
-  private val hidden = AtomicReference(Hidden(emptyMap(), emptySet()))
+  private val hidden = AtomicReference(Hidden(emptyMap(), emptySet(), emptyMap()))
   private val accepted = HashMap<CacheKey, Long>()
+  private var acceptedFloor = 0L
   private val retryable = HashMap<CacheKey, Long>()
-  private val tombstones = HashSet<CacheKey>()
-  private val unfinishedDeletions = HashMap<CacheKey, CacheChange.ThreadDeleted>()
+  private val tombstones = LinkedHashSet<CacheKey>()
+  private val unfinishedDeletions = LinkedHashMap<CacheKey, CacheChange.ThreadDeleted>()
   private val unfinishedRetirements = LinkedHashMap<EnvironmentId, Long>()
   private var markedStale = false
+  private var flagRaised = false
 
-  fun submit(change: CacheChange) = enqueue(Command.Change(change))
+  fun submit(change: CacheChange) {
+    if (change is CacheChange.ThreadDeleted) updateHidden { it.submitted(change.key) }
+    enqueue(Command.Change(change))
+  }
 
   /** A cached open: one tiny row, no blob. */
   fun opened(owner: Owner, thread: ThreadId, atMs: Long) = enqueue(Command.Opened(owner, thread, atMs))
@@ -245,7 +288,7 @@ private constructor(
    * read as gone and are deleted with the next write or at the next open.
    */
   fun retire(env: EnvironmentId, belowGen: Long): Deferred<Unit> {
-    updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deleted) }
+    updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deleted, it.deleting) }
     val done = CompletableDeferred<Unit>()
     enqueue(Command.Retire(env, belowGen, done))
     return done
@@ -331,6 +374,7 @@ private constructor(
         while (true) batch += inbox.tryReceive().getOrNull() ?: break
         commit(batch)
       }
+      if (unfinishedDeletions.isNotEmpty() || unfinishedRetirements.isNotEmpty()) write(emptyMap(), emptyMap())
     } finally {
       withContext(NonCancellable) { writer?.close() }
       writer = null
@@ -350,7 +394,7 @@ private constructor(
     writerSupervisor.complete()
   }
 
-  private fun commit(batch: List<Command>) {
+  private suspend fun commit(batch: List<Command>) {
     val pending = LinkedHashMap<CacheKey, CacheChange>()
     val opens = LinkedHashMap<Pair<Owner, ThreadId>, Long>()
     val waiting = ArrayList<CompletableDeferred<Unit>>()
@@ -384,27 +428,52 @@ private constructor(
       for (done in waiting + retired) done.completeExceptionally(failure)
       throw failure
     }
+    boundFences()
     for (done in waiting) done.complete(Unit)
   }
 
+  /** A deletion is remembered here, apart from the batch, so a later change for the same thread cannot take its place. */
   private fun stage(change: CacheChange, pending: MutableMap<CacheKey, CacheChange>) {
+    val taken = accept(change, pending)
+    if (change !is CacheChange.ThreadDeleted) return
+    if (taken) unfinishedDeletions[change.key] = change
+    updateHidden { it.staged(change.key, taken) }
+  }
+
+  private fun accept(change: CacheChange, pending: MutableMap<CacheKey, CacheChange>): Boolean {
     val key = change.key
-    if (hidden.load().owner(key.owner)) return
+    if (hidden.load().owner(key.owner)) return false
     val queued = pending[key]
-    if (change is CacheChange.ThreadPaint && key in tombstones && queued !is CacheChange.ThreadBase) return
+    if (change is CacheChange.ThreadPaint && key in tombstones && queued !is CacheChange.ThreadBase) return false
     val newest = accepted[key]
-    if (newest != null && change.revision <= newest && retryable[key] != change.revision) return
+    if (newest == null && change.revision <= acceptedFloor) return false
+    if (newest != null && change.revision <= newest && retryable[key] != change.revision) return false
     accepted[key] = maxOf(change.revision, newest ?: Long.MIN_VALUE)
     retryable.remove(key)
-    if (change is CacheChange.ThreadDeleted) tombstones += key
+    if (change is CacheChange.ThreadDeleted) {
+      tombstones += key
+      if (tombstones.size > MAX_TOMBSTONES) tombstones.remove(tombstones.first())
+    }
     pending[key] =
       if (change is CacheChange.ThreadPaint && queued is CacheChange.ThreadBase) CacheChange.ThreadBase(queued.owner, queued.thread, change.revision, queued.basis, queued.seq, change.paint, queued.resume)
       else change
+    return true
   }
 
-  private fun write(pending: Map<CacheKey, CacheChange>, opens: Map<Pair<Owner, ThreadId>, Long>): Exception? {
+  /** Keeps the fence table small: the oldest fences fold into one floor, which holds because revisions come from one counter. */
+  private fun boundFences() {
+    if (accepted.size <= MAX_FENCES) return
+    for ((key, revision) in accepted.entries.sortedBy { it.value }.take(accepted.size - MAX_FENCES / 2)) {
+      if (key in retryable || key in unfinishedDeletions) continue
+      accepted.remove(key)
+      acceptedFloor = maxOf(acceptedFloor, revision)
+    }
+  }
+
+  /** Unfinished deletions run first, so a base queued behind one lands on an empty thread and a failed batch leaves the thread hidden. */
+  private suspend fun write(pending: Map<CacheKey, CacheChange>, opens: Map<Pair<Owner, ThreadId>, Long>): Exception? {
     val retiring = LinkedHashMap(unfinishedRetirements)
-    val deleting = unfinishedDeletions.filterKeys { it !in pending }
+    val deleting = LinkedHashMap(unfinishedDeletions)
     val written = ArrayList<CacheEvent>()
     try {
       val sql = writer ?: openWriter().also { writer = it }
@@ -415,10 +484,10 @@ private constructor(
         }
         for ((key, deletion) in deleting) {
           deleteThread(deletion.owner, deletion.thread)
-          written += CacheEvent.Durable(key, deletion.revision)
+          if (key !in pending) written += CacheEvent.Durable(key, deletion.revision)
         }
         for ((key, change) in pending) {
-          apply(change)
+          if (change !is CacheChange.ThreadDeleted) apply(change)
           written += CacheEvent.Durable(key, change.revision)
         }
         for ((at, atMs) in opens) {
@@ -431,16 +500,13 @@ private constructor(
         if (markedStale) script("PRAGMA user_version=$SCHEMA")
       }
     } catch (failure: Exception) {
-      for ((key, change) in pending) {
-        retryable[key] = change.revision
-        if (change is CacheChange.ThreadDeleted) unfinishedDeletions[key] = change
-      }
-      publishDeletions()
+      for ((key, change) in pending) retryable[key] = change.revision
       if (unfinishedDeletions.isNotEmpty()) markStale(failure)
       events.emit(CacheEvent.WriteFailed(pending.keys + deleting.keys, retiring.keys.toSet(), failure))
       return failure
     }
     markedStale = false
+    lowerStaleFlag()
     for ((env, belowGen) in retiring) if (unfinishedRetirements[env] == belowGen) unfinishedRetirements.remove(env)
     unfinishedDeletions.clear()
     for ((key, change) in pending) if (change is CacheChange.ThreadBase) tombstones -= key
@@ -451,17 +517,47 @@ private constructor(
 
   private fun publishDeletions() {
     val deleted = unfinishedDeletions.keys.toSet()
-    if (hidden.load().deleted != deleted) updateHidden { Hidden(it.retiredBelow, deleted) }
+    if (hidden.load().deleted != deleted) updateHidden { Hidden(it.retiredBelow, deleted, it.deleting) }
   }
 
-  private fun markStale(failure: Exception) {
-    val sql = writer ?: return
-    if (markedStale) return
+  /**
+   * Makes sure a deletion that did not commit cannot come back after the process ends: the file is
+   * marked stale, or, when there is no writer to mark it with, a note goes to user.db. Either makes
+   * the next open start with an empty cache.
+   */
+  private suspend fun markStale(failure: Exception) {
+    if (markedStale || flagRaised) return
+    val sql = writer
+    if (sql != null) {
+      try {
+        sql.script("PRAGMA user_version=$STALE")
+        markedStale = true
+        return
+      } catch (unmarked: Exception) {
+        failure.addSuppressed(unmarked)
+      }
+    }
     try {
-      sql.script("PRAGMA user_version=$STALE")
-      markedStale = true
+      staleFlag.raise()
+      flagRaised = true
+    } catch (cancelled: CancellationException) {
+      throw cancelled
     } catch (unmarked: Exception) {
       failure.addSuppressed(unmarked)
+      events.emit(CacheEvent.DeletionUnrecorded(unfinishedDeletions.keys.toSet(), failure))
+    }
+  }
+
+  /** A note that cannot be lowered stays raised and is tried again after the next commit; at worst the next open rebuilds a cache it did not need to. */
+  private suspend fun lowerStaleFlag() {
+    if (!flagRaised) return
+    try {
+      staleFlag.lower()
+      flagRaised = false
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (stillRaised: Exception) {
+      flagRaised = true
     }
   }
 

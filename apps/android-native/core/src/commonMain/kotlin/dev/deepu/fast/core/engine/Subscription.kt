@@ -351,6 +351,16 @@ internal class Subscription<S : Any, V>(
     if (rebase) baseGen++
   }
 
+  /** Gives up the base and asks for a fresh window. What is held stays shown until the replacement is adopted. */
+  fun rewindow() {
+    val current = attempt
+    dropBase()
+    if (current == null) return
+    current.handle.cancel()
+    attempt = null
+    start()
+  }
+
   /** A new lease on a stream that gave up starts it again. */
   fun renew() {
     if (!gaveUp) return

@@ -42,6 +42,9 @@ sealed interface StreamFault {
   data class StaleFill(val cursor: String) : StreamFault
 
   data class FillFailed(val reason: String) : StreamFault
+
+  /** The state could not be turned into a cache entry. It stays in memory and nothing was written. */
+  data class StoreFailed(val reason: String) : StreamFault
 }
 
 fun interface FaultSink {

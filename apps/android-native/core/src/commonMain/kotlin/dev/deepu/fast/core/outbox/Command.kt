@@ -107,6 +107,10 @@ object CommandWire {
       is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
     }
 
+  /** The run a stored message was aimed at, or null for one the host may place itself. */
+  internal fun targetRun(payload: String): RunId? =
+    (((Json.parseToJsonElement(payload) as? JsonObject)?.get("dispatchMode") as? JsonObject)?.get("targetRunId") as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::RunId)
+
   internal fun rekey(payload: String, commandId: String): String {
     val parsed = Json.parseToJsonElement(payload) as JsonObject
     return JsonObject(LinkedHashMap(parsed).apply { put("commandId", JsonPrimitive(commandId)) }).toString()

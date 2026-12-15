@@ -54,7 +54,13 @@ private constructor(
     ): Storage {
       val events = CacheEventStream(budget.maxUnreadEvents)
       val user = UserStore.open(driver, paths.user, dispatchers.user)
-      val openCache = suspend { CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, user.grantFloors(), budget) }
+      val openCache = suspend {
+        if (user.cacheIsStale()) {
+          files.delete(paths.cache)
+          user.cacheStale.lower()
+        }
+        CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, user.grantFloors(), user.cacheStale, budget)
+      }
       val cache =
         try {
           openCache()
@@ -69,6 +75,9 @@ private constructor(
   }
 
   private val lifecycle = Mutex()
+
+  /** Revisions for every cache change of this process. They outlive a cache that is thrown away and reopened. */
+  val cacheRevisions = CacheRevisions()
 
   var cache: CacheStore = cache
     private set

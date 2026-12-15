@@ -1,5 +1,7 @@
 package dev.deepu.fast.core.outbox
 
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
@@ -30,6 +32,15 @@ sealed interface DispatchOutcome {
 }
 
 /** One session's way to the host. A lost reply is never a failure. */
+/**
+ * Asked before a targeted message leaves late: after waiting behind another message, for a session,
+ * or for a second attempt. The run it names may have ended since the user chose it.
+ */
+fun interface DispatchGuard {
+  /** False when [run] is known to have ended, true when it is known active, null when this device cannot tell. */
+  fun targetIsActive(thread: ThreadId, run: RunId): Boolean?
+}
+
 fun interface CommandPort {
   suspend fun dispatch(payload: String): DispatchOutcome
 }

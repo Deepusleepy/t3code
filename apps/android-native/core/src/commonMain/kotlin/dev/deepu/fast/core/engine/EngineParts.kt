@@ -1,0 +1,100 @@
+package dev.deepu.fast.core.engine
+
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.persist.CacheChange
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.Storage
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+
+/** Where the engine runs. [owners] is the bounded pool every stream owner shares; [decode] takes decoding, encoding and store reads. */
+class EngineDispatchers(val engine: CoroutineDispatcher, val owners: CoroutineDispatcher, val decode: CoroutineDispatcher)
+
+data class EngineBounds(
+  /** Threads kept in memory. Threads on screen are admitted past it; recently viewed ones leave first. */
+  val maxResident: Int = 6,
+  val maxModelBytes: Long = 16L * 1024 * 1024,
+  /** How long a thread stays resident and subscribed after its last lease ended. */
+  val retainedMs: Long = 180_000,
+  /** How long the socket outlives the app going to the background. */
+  val backgroundGraceMs: Long = 60_000,
+  val probeMs: Long = 1_500,
+  /** The quiet stretch after which an idle thread is written to the cache. */
+  val settleMs: Long = 500,
+  val connectBaseMs: Long = 500,
+  val connectMaxMs: Long = 15_000,
+  val healthyMs: Long = 60_000,
+  /** Decoded work one stream may have waiting for its owner before the host stops getting credit. */
+  val softPendingChars: Long = 2L * 1024 * 1024,
+  /** Past this the stream is recovered instead of buffered. */
+  val hardPendingChars: Long = 32L * 1024 * 1024,
+)
+
+enum class ViewSource {
+  /** State this process received from the host. */
+  Live,
+
+  /** The stored tail of an earlier visit. For display only: it never backs an action. */
+  Paint,
+}
+
+/** What became of a stop or a decision whose reply never arrived, once the thread caught up again. */
+enum class ControlOutcome {
+  /** The thread is catching up to find out. */
+  Checking,
+
+  /** The state the user acted on still stands, so the same tap may go again. Nothing is resent without it. */
+  RetryOffered,
+
+  /** The thread moved on: the decision landed or no longer applies. */
+  Superseded,
+}
+
+/** One published version of a thread. [revision] only grows; the same [state] instance means nothing in it changed. */
+class ThreadView(val revision: Long, val state: ThreadState?, val source: ViewSource, val freshness: Freshness, val controls: Map<OperationId, ControlOutcome>)
+
+class ShellView(val revision: Long, val state: ShellState?, val source: ViewSource, val freshness: Freshness)
+
+sealed interface LinkState {
+  data object Connecting : LinkState
+
+  data object Online : LinkState
+
+  /** [retryInMs] is null while nothing is scheduled, as in the background. */
+  data class Offline(val reason: String, val retryInMs: Long?) : LinkState
+
+  /** The host refused the grant. Only pairing again helps. */
+  data object Unauthorized : LinkState
+}
+
+internal sealed interface EngineMessage {
+  /** A change on its way to the cache. [seq] is the cursor the change makes durable, or [Seq.None]. */
+  class Write(val change: CacheChange, val seq: Seq) : EngineMessage
+
+  class ModelBytes(val thread: ThreadId, val bytes: Long) : EngineMessage
+
+  class BaseUnreadable(val thread: ThreadId) : EngineMessage
+}
+
+/** What every owner of one engine shares. */
+internal class EngineParts(
+  val owner: Owner,
+  val forms: FormLedger,
+  val ids: AttemptIds,
+  val limits: StreamLimits,
+  val bounds: EngineBounds,
+  val nowMs: () -> Long,
+  val faults: FaultSink,
+  val onError: (Throwable) -> Unit,
+  val scope: CoroutineScope,
+  val dispatchers: EngineDispatchers,
+  val storage: Storage,
+  val fills: FillPort,
+  val toEngine: (EngineMessage) -> Unit,
+) {
+  val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)
+}

@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
  * moment the user acts on a live session; nothing ever sends one later on its own. All state is
  * confined to one coroutine; network calls run beside it and report back, so nothing waits on the
  * network while holding state. A failure inside that coroutine goes to onError and never stops it.
+ * What it keeps in memory about operations that need nothing more is capped; the oldest go first.
  */
 @OptIn(ExperimentalUuidApi::class)
 class Outbox
@@ -40,6 +41,7 @@ private constructor(
   private val newId: () -> String,
   private val maxAttempts: Int,
   private val onError: (Throwable) -> Unit,
+  private val guard: DispatchGuard,
   private var gen: Long,
   stored: List<StoredOperation>,
 ) {
@@ -53,7 +55,12 @@ private constructor(
       onError: (Throwable) -> Unit,
       newId: () -> String = { Uuid.random().toString() },
       maxAttempts: Int = 3,
-    ): Outbox = Outbox(env, store, scope, nowMs, newId, maxAttempts, onError, store.registration(env)?.owner?.gen ?: 0L, store.operations(env))
+      guard: DispatchGuard = DispatchGuard { _, _ -> null },
+    ): Outbox = Outbox(env, store, scope, nowMs, newId, maxAttempts, onError, guard, store.registration(env)?.owner?.gen ?: 0L, store.operations(env))
+
+    /** The local refusal of a message whose target run ended while it waited. */
+    const val TARGET_RUN_ENDED = "TargetRunEnded"
+    private const val MAX_SETTLED = 64
   }
 
   private sealed class Op(val id: OperationId, val thread: ThreadId, var commandId: String, var payload: String, var phase: ReceiptStatus.Progress) {
@@ -63,6 +70,7 @@ private constructor(
 
   private class Message(row: StoredOperation, override val kind: OperationKind.Message) : Op(row.id, row.thread, row.commandId, row.payload, row.status) {
     var gen = row.gen
+    val target = CommandWire.targetRun(row.payload)
     var order = row.order
     var attempts = row.attempts
     val unresolvedSends = HashSet<Long>(4)
@@ -229,6 +237,7 @@ private constructor(
         }
         guarded { refundProvenNonSends() }
         guarded { pump() }
+        forgetOldSettled()
         publish()
       }
     } catch (failure: Throwable) {
@@ -295,6 +304,11 @@ private constructor(
     val starting = ArrayList<Message>()
     for (op in messages) {
       if (op.thread in blocked) continue
+      if ((op.phase == ReceiptStatus.Saved || op.phase == ReceiptStatus.Uncertain) && targetEnded(op)) {
+        op.phase = ReceiptStatus.Rejected(TARGET_RUN_ENDED)
+        store.markRejected(op.id, TARGET_RUN_ENDED)
+        continue
+      }
       if (blocksThread(op)) blocked += op.thread
       if (op.phase != ReceiptStatus.Saved && op.phase != ReceiptStatus.Uncertain) continue
       when {
@@ -320,6 +334,22 @@ private constructor(
       dispatch(op, port)
     }
   }
+
+  private fun targetEnded(op: Message): Boolean = op.target != null && guard.targetIsActive(op.thread, op.target) == false
+
+  /** Operations that wait for nothing, on the wire or from the user's store, are dropped oldest first past the cap. */
+  private fun forgetOldSettled() {
+    if (ops.size <= MAX_SETTLED) return
+    var settled = ops.values.count(::isSettled)
+    val each = ops.values.iterator()
+    while (settled > MAX_SETTLED && each.hasNext()) {
+      if (!isSettled(each.next())) continue
+      each.remove()
+      settled--
+    }
+  }
+
+  private fun isSettled(op: Op): Boolean = op.phase == ReceiptStatus.Echoed || op.phase == ReceiptStatus.Accepted || (op is LiveControl && op.phase != ReceiptStatus.Sending)
 
   private suspend fun refundProvenNonSends() {
     if (!refundsDue) return

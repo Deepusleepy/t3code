@@ -50,7 +50,7 @@ data class SessionLoss(val reason: String)
  * request ids, acknowledgement windows and pings.
  */
 interface SessionPort {
-  /** Asked once per socket, beside the first subscribes and never ahead of them. */
+  /** Asked once per socket. No subscribe waits for the answer. */
   val info: Deferred<ServerInfo>
 
   val ended: Deferred<SessionLoss>
@@ -76,8 +76,11 @@ enum class ConnectFailureKind {
 class ConnectFailure(val kind: ConnectFailureKind, cause: Throwable? = null) : Exception("connect failed: $kind", cause)
 
 fun interface SessionConnector {
-  /** Opens a socket for the engine's grant. Throws [ConnectFailure]. */
-  suspend fun connect(): SessionPort
+  /**
+   * Opens a socket for the engine's grant. [ackWindow] is how many chunks per acknowledgement the
+   * host last said it supports, or 1 when it never said. Throws [ConnectFailure].
+   */
+  suspend fun connect(ackWindow: Int): SessionPort
 }
 
 /** One HTTP reply the engine cannot use. */

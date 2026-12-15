@@ -96,6 +96,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     internal const val LEGACY_IMPORT = "legacy_import"
     const val IMPORTED_GEN = 0L
     private const val NEXT_GEN = "next_gen"
+    private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, rejection, attempts, first_sent_at, created_at, seq"
 
@@ -158,6 +159,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         unallocatedGen()
       }
     }
+
+  /** Raised by the cache writer when a deletion could not be committed or marked in the cache file itself. */
+  internal val cacheStale: CacheStaleFlag =
+    object : CacheStaleFlag {
+      override suspend fun raise() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO NOTHING", CACHE_STALE) }
+
+      override suspend fun lower() = onStore { exec("DELETE FROM meta WHERE key = ?", CACHE_STALE) }
+    }
+
+  internal suspend fun cacheIsStale(): Boolean = onStore { queryOne("SELECT value FROM meta WHERE key = ?", CACHE_STALE) { true } ?: false }
 
   internal suspend fun grantFloors(): GrantFloors =
     onStore { GrantFloors(query("SELECT env, gen FROM registrations") { EnvironmentId(it.getText(0)) to it.getLong(1) }.toMap(), unallocatedGen()) }
