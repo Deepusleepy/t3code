@@ -101,7 +101,7 @@ private constructor(
       }
       val outbox =
         try {
-          Outbox.open(config.owner.env, config.owner.gen, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate)
+          Outbox.open(config.owner, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate)
         } catch (failure: Throwable) {
           job.cancel()
           grant.release()
@@ -109,7 +109,7 @@ private constructor(
         }
       val engine = EnvironmentEngine(config, threads, outbox, job, grant)
       engine.start()
-      grant.onRevoked(engine::close)
+      grant.onRevoked { engine.stop(Unwritten.Drop) }
       return engine
     }
 
@@ -155,7 +155,7 @@ private constructor(
 
     class Expired(val atMs: Long) : Call
 
-    class Close(val done: CompletableDeferred<Unit>) : Call
+    class Close(val done: CompletableDeferred<Unit>, val unwritten: Unwritten) : Call
 
     class Closed(val done: CompletableDeferred<Unit>) : Call
   }
@@ -258,8 +258,8 @@ private constructor(
     mailbox.post(Call.InFront(false))
   }
 
-  /** Saves only a revision newer than the one stored or sent, so a save that arrives late changes nothing. */
-  suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(config.owner.env, thread, revision, text)
+  /** Saves only a revision newer than the one stored or sent, and only while this engine's grant is the environment's, so a save that arrives late changes nothing. */
+  suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(config.owner, thread, revision, text)
 
   /** Releases a message held from an older grant or from the old app. A decision the old app queued is never released. */
   suspend fun confirm(operation: OperationId): Boolean = outbox.confirm(operation).await()
@@ -267,9 +267,11 @@ private constructor(
   suspend fun discard(operation: OperationId): Boolean = outbox.discard(operation).await()
 
   /** Stores what is unwritten, closes the socket and stops every owner. Closing twice is the same as closing once. */
-  suspend fun close() {
+  suspend fun close() = stop(Unwritten.Store)
+
+  private suspend fun stop(unwritten: Unwritten) {
     val done = CompletableDeferred<Unit>()
-    mailbox.post(Call.Close(done))
+    mailbox.post(Call.Close(done, unwritten))
     done.await()
     outbox.close()
     job.cancelAndJoin()
@@ -335,7 +337,7 @@ private constructor(
         expiryAtMs = NO_EXPIRY
         reconcile(trim = false)
       }
-      is Call.Close -> close(call.done)
+      is Call.Close -> close(call.done, call.unwritten)
       is Call.Closed -> {
         call.done.complete(Unit)
         mailbox.stop()
@@ -418,7 +420,7 @@ private constructor(
     if (!entry.owner.tryRetire()) return
     residents.remove(thread)
     forget(entry.owner)
-    entry.owner.retire(null)
+    entry.owner.retire(null, Unwritten.Store)
     outbox.forget(thread)
   }
 
@@ -558,7 +560,7 @@ private constructor(
     held.close()
   }
 
-  private fun close(done: CompletableDeferred<Unit>) {
+  private fun close(done: CompletableDeferred<Unit>, unwritten: Unwritten) {
     closing = true
     config.cacheFeed.leave(config.owner)
     expiry?.cancel()
@@ -568,9 +570,9 @@ private constructor(
     val stored = ArrayList<CompletableDeferred<Unit>>(residents.size + 1)
     for (entry in residents.values) {
       entry.owner.tryRetire()
-      stored += CompletableDeferred<Unit>().also(entry.owner::retire)
+      stored += CompletableDeferred<Unit>().also { entry.owner.retire(it, unwritten) }
     }
-    stored += CompletableDeferred<Unit>().also(shellOwner::close)
+    stored += CompletableDeferred<Unit>().also { shellOwner.close(it, unwritten) }
     residents.clear()
     threads.store(emptyMap())
     offTurn {

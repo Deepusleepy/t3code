@@ -27,7 +27,7 @@ internal sealed interface ShellMessage {
 
   data object WriteLost : ShellMessage
 
-  class Close(val stored: CompletableDeferred<Unit>) : ShellMessage
+  class Close(val stored: CompletableDeferred<Unit>, val unwritten: Unwritten) : ShellMessage
 }
 
 internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
@@ -52,9 +52,9 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     post(ShellMessage.WriteLost)
   }
 
-  /** Stops the stream and ends the owner. [stored] completes once the last paint is on its way to the cache. */
-  fun close(stored: CompletableDeferred<Unit>) {
-    post(ShellMessage.Close(stored))
+  /** Stops the stream and ends the owner. [stored] completes once the last paint is on its way to the cache, or at once when it is dropped. */
+  fun close(stored: CompletableDeferred<Unit>, unwritten: Unwritten) {
+    post(ShellMessage.Close(stored, unwritten))
   }
 
   override fun receive(message: ShellMessage) {
@@ -68,7 +68,10 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
       ShellMessage.WriteLost -> unwritten = true
       is ShellMessage.Close -> {
         dropStream()
-        write(message.stored)
+        when (message.unwritten) {
+          Unwritten.Store -> write(message.stored)
+          Unwritten.Drop -> message.stored.complete(Unit)
+        }
         stop()
       }
     }

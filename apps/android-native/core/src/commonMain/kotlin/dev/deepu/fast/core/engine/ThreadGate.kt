@@ -3,7 +3,7 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.outbox.Departure
 import dev.deepu.fast.core.outbox.GateAnswer
-import dev.deepu.fast.core.outbox.Outbox
+import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.WaitReason
 
 /**
@@ -15,6 +15,8 @@ import dev.deepu.fast.core.outbox.WaitReason
 internal object ThreadGate {
   private val NOT_CURRENT = GateAnswer.Wait(WaitReason.ThreadNotCurrent)
   private val DENIED = GateAnswer.Wait(WaitReason.AccessDenied)
+  private val TARGET_RUN_ENDED = GateAnswer.Over(OverReason.TargetRunEnded)
+  private val TARGET_THREAD_GONE = GateAnswer.Over(OverReason.TargetThreadGone)
 
   fun answer(view: ThreadView?, departure: Departure, session: Long): GateAnswer =
     when (departure) {
@@ -26,12 +28,12 @@ internal object ThreadGate {
     if (view == null) return NOT_CURRENT
     if (view.freshness == Freshness.Forbidden) return DENIED
     val state = view.state.takeIf { view.source == ViewSource.Live }
-    if (view.freshness == Freshness.Deleted || state?.isDeleted == true) return GateAnswer.Over(Outbox.TARGET_THREAD_GONE)
+    if (view.freshness == Freshness.Deleted || state?.isDeleted == true) return TARGET_THREAD_GONE
     val status = state?.runs?.get(run.value)?.status
     return when {
-      status != null && !status.isActive -> GateAnswer.Over(Outbox.TARGET_RUN_ENDED)
+      status != null && !status.isActive -> TARGET_RUN_ENDED
       session == Subscription.NO_SESSION || view.currentOn != session -> NOT_CURRENT
-      status == null -> GateAnswer.Over(Outbox.TARGET_RUN_ENDED)
+      status == null -> TARGET_RUN_ENDED
       else -> GateAnswer.Go
     }
   }
@@ -42,9 +44,15 @@ internal object ThreadGate {
     val refusal = ThreadIntents.refusal(departure.command, departure.shown, state, view.freshness) ?: if (view.currentOn == session) null else IntentRefusal.NotCurrent
     return when (refusal) {
       null -> GateAnswer.Go
-      IntentRefusal.NotCurrent -> NOT_CURRENT
+      IntentRefusal.NotCurrent, IntentRefusal.UnknownOperation -> NOT_CURRENT
       IntentRefusal.Forbidden -> DENIED
-      else -> GateAnswer.Over(refusal.name)
+      IntentRefusal.ThreadDeleted -> GateAnswer.Over(OverReason.ThreadDeleted)
+      IntentRefusal.RunEnded -> GateAnswer.Over(OverReason.RunEnded)
+      IntentRefusal.RunNotExecuting -> GateAnswer.Over(OverReason.RunNotExecuting)
+      IntentRefusal.UnknownRequest -> GateAnswer.Over(OverReason.UnknownRequest)
+      IntentRefusal.RequestClosed -> GateAnswer.Over(OverReason.RequestClosed)
+      IntentRefusal.RequestChanged -> GateAnswer.Over(OverReason.RequestChanged)
+      IntentRefusal.PromptNotShown -> GateAnswer.Over(OverReason.PromptNotShown)
     }
   }
 }

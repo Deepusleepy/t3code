@@ -6,6 +6,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
 import kotlin.jvm.JvmInline
@@ -61,11 +62,10 @@ data class StoredOperation(
 
 internal class AttemptRefund(val id: OperationId, val attempts: Int, val neverLeft: Boolean)
 
-/** [gen] is the grant the message was sent through. It is stored only while that is still the environment's grant. */
+/** [owner] is the grant the message was sent through. It is stored only while that is still the environment's grant. */
 class NewSubmission(
   val id: OperationId,
-  val env: EnvironmentId,
-  val gen: Long,
+  val owner: Owner,
   val thread: ThreadId,
   val messageId: String,
   val text: String,
@@ -76,9 +76,15 @@ class NewSubmission(
   val firstAttemptAtMs: Long? = null,
 )
 
+/** A write through a grant the environment no longer has, because it was paired again or forgotten. Nothing was written. */
+class GrantRevoked(val owner: Owner) : IllegalStateException("generation ${owner.gen} of ${owner.env.value} is no longer its grant")
+
 /**
  * user.db: registrations, drafts and the outbox. One connection, used only on its own serial view of
  * the given dispatcher. Commits are fully synchronous, so a submission is on disk before its first send.
+ * Every draft and outbox write names the grant it is made through, and checks in its own
+ * transaction that the grant is still the environment's registration, so nothing written through a
+ * grant that was paired again or forgotten ever lands.
  */
 class UserStore private constructor(private val sql: Sql, private val dispatcher: CoroutineDispatcher) {
   companion object {
@@ -135,6 +141,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
+
+  private suspend fun <T> through(owner: Owner, write: Sql.() -> T): T =
+    onStore {
+      transaction {
+        if (!holds(owner)) throw GrantRevoked(owner)
+        write()
+      }
+    }
 
   suspend fun registrations(): List<Registration> = onStore { query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration) }
 
@@ -194,13 +208,20 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  /** Saves [text] only when [revision] is newer than everything stored, so a delayed autosave never resurrects sent or newer text. */
-  suspend fun saveDraft(env: EnvironmentId, thread: ThreadId, revision: Long, text: String): Boolean =
+  /**
+   * Saves [text] only when [revision] is newer than everything stored, so a delayed autosave never
+   * resurrects sent or newer text, and only while [owner] is still the environment's grant, so an
+   * editor of a grant that was paired again or forgotten never writes over the next one's draft.
+   */
+  suspend fun saveDraft(owner: Owner, thread: ThreadId, revision: Long, text: String): Boolean =
     onStore {
-      update(
-        "INSERT INTO drafts(env, thread, revision, text) VALUES (?, ?, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET revision = excluded.revision, text = excluded.text WHERE excluded.revision > drafts.revision",
-        env.value, thread.value, revision, text,
-      ) > 0
+      transaction {
+        holds(owner) &&
+          update(
+            "INSERT INTO drafts(env, thread, revision, text) VALUES (?, ?, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET revision = excluded.revision, text = excluded.text WHERE excluded.revision > drafts.revision",
+            owner.env.value, thread.value, revision, text,
+          ) > 0
+      }
     }
 
   /**
@@ -212,7 +233,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   suspend fun submit(submission: NewSubmission): SubmitResult =
     onStore {
       transaction {
-        val env = submission.env.value
+        val env = submission.owner.env.value
         val thread = submission.thread.value
         val revision = submission.draftRevision
         val sent = queryOne("SELECT sent_revision, sent_op FROM drafts WHERE env = ? AND thread = ? AND sent_revision IS NOT NULL", env, thread) { SentRevision(it.getLong(0), OperationId(it.getText(1))) }
@@ -220,11 +241,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           sent != null && revision == sent.revision -> return@transaction SubmitResult.Duplicate(sent.operation)
           sent != null && revision < sent.revision -> return@transaction SubmitResult.Stale
         }
-        val gen = queryOne("SELECT gen FROM registrations WHERE env = ?", env) { it.getLong(0) }
-        if (gen != submission.gen) return@transaction SubmitResult.NotRegistered
+        if (!holds(submission.owner)) return@transaction SubmitResult.NotRegistered
         exec(
           "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
-          submission.id.value, env, thread, gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
+          submission.id.value, env, thread, submission.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
         )
         exec(
           "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
@@ -237,49 +257,41 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   suspend fun operations(env: EnvironmentId): List<StoredOperation> =
     onStore { query("SELECT $OPERATION_COLUMNS FROM outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
 
-  internal suspend fun recordAttempts(attempts: List<Pair<OperationId, Int>>, firstSentAtMs: Long) =
-    onStore {
-      transaction {
-        for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = COALESCE(first_sent_at, ?) WHERE op = ?", count, firstSentAtMs, id.value)
-      }
+  internal suspend fun recordAttempts(owner: Owner, attempts: List<Pair<OperationId, Int>>, firstSentAtMs: Long) =
+    through(owner) {
+      for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = COALESCE(first_sent_at, ?) WHERE op = ?", count, firstSentAtMs, id.value)
     }
 
   /** Gives back attempts proven never to have left this device. The first-send mark goes only when no send of the command id may have left at all. */
-  internal suspend fun refundAttempts(refunds: List<AttemptRefund>) =
-    onStore {
-      transaction {
-        for (refund in refunds) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? THEN NULL ELSE first_sent_at END WHERE op = ?", refund.attempts, refund.neverLeft, refund.id.value)
-      }
+  internal suspend fun refundAttempts(owner: Owner, refunds: List<AttemptRefund>) =
+    through(owner) {
+      for (refund in refunds) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? THEN NULL ELSE first_sent_at END WHERE op = ?", refund.attempts, refund.neverLeft, refund.id.value)
     }
 
-  internal suspend fun markFailed(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$FAILED', reason = NULL WHERE op = ?", id.value) }
+  internal suspend fun markFailed(owner: Owner, id: OperationId) = through(owner) { exec("UPDATE outbox SET status = '$FAILED', reason = NULL WHERE op = ?", id.value) }
 
-  internal suspend fun markRejected(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$REJECTED', reason = ? WHERE op = ?", reason, id.value) }
+  internal suspend fun markRejected(owner: Owner, id: OperationId, reason: String) = through(owner) { exec("UPDATE outbox SET status = '$REJECTED', reason = ? WHERE op = ?", reason, id.value) }
 
-  internal suspend fun markWithheld(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason, id.value) }
+  internal suspend fun markWithheld(owner: Owner, id: OperationId, reason: OverReason) = through(owner) { exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value) }
 
-  internal suspend fun markUnconfirmed(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason, id.value) }
+  internal suspend fun markUnconfirmed(owner: Owner, id: OperationId, reason: OverReason) = through(owner) { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason.name, id.value) }
 
-  internal suspend fun reopen(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0 WHERE op = ?", id.value) }
+  internal suspend fun reopen(owner: Owner, id: OperationId) = through(owner) { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0 WHERE op = ?", id.value) }
 
-  internal suspend fun requeue(id: OperationId, commandId: String, payload: String): Long =
-    onStore {
-      transaction {
-        val order = nextOrder()
-        exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', reason = NULL, attempts = 0, first_sent_at = NULL WHERE op = ?", order, commandId, payload, id.value)
-        order
-      }
+  internal suspend fun requeue(owner: Owner, id: OperationId, commandId: String, payload: String): Long =
+    through(owner) {
+      val order = nextOrder()
+      exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', reason = NULL, attempts = 0, first_sent_at = NULL WHERE op = ?", order, commandId, payload, id.value)
+      order
     }
 
-  internal suspend fun confirmMessage(id: OperationId, gen: Long): Long? =
-    onStore {
-      transaction {
-        val order = nextOrder()
-        if (update("UPDATE outbox SET gen = ?, seq = ? WHERE op = ? AND message_id IS NOT NULL", gen, order, id.value) == 0) null else order
-      }
+  internal suspend fun confirmMessage(owner: Owner, id: OperationId): Long? =
+    through(owner) {
+      val order = nextOrder()
+      if (update("UPDATE outbox SET gen = ?, seq = ? WHERE op = ? AND message_id IS NOT NULL", owner.gen, order, id.value) == 0) null else order
     }
 
-  internal suspend fun delete(id: OperationId) = onStore { exec("DELETE FROM outbox WHERE op = ?", id.value) }
+  internal suspend fun delete(owner: Owner, id: OperationId) = through(owner) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
 
   internal suspend fun legacyImportDone(): Boolean = onStore { importDone() }
 
@@ -308,6 +320,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
 
   suspend fun close() = withContext(dispatcher + NonCancellable) { sql.close() }
+
+  private fun Sql.holds(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
 
   private fun Sql.importDone(): Boolean = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { true } ?: false
 
@@ -343,8 +357,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         when (row.getText(9)) {
           FAILED -> ReceiptStatus.Failed
           REJECTED -> row.text(10)?.let(ReceiptStatus::Rejected) ?: ReceiptStatus.Failed
-          WITHHELD -> ReceiptStatus.Withheld(row.getText(10))
-          UNCONFIRMED -> ReceiptStatus.Unconfirmed(row.getText(10))
+          WITHHELD -> ReceiptStatus.Withheld(OverReason.valueOf(row.getText(10)))
+          UNCONFIRMED -> ReceiptStatus.Unconfirmed(OverReason.valueOf(row.getText(10)))
           else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else ReceiptStatus.Saved
         },
       attempts = attempts,

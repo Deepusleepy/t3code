@@ -437,7 +437,7 @@ internal class Subscription<S : Any, V>(
   }
 
   /** Asks for the state whole again when what is held missed something the host sent. True when it did. */
-  fun recover(): Boolean {
+  fun recoverIfDiverged(): Boolean {
     if (freshness != DIVERGED) return false
     rewindow()
     return true

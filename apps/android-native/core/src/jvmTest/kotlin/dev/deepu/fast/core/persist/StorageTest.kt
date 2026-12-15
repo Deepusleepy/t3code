@@ -54,8 +54,8 @@ class StorageTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
     val owner = storage.pair("e1").owner
     storage.pair("e2")
-    storage.user.saveDraft(env, thread, 1, "draft")
-    storage.user.submit(NewSubmission(OperationId("op"), env, owner.gen, thread, "m", "text", 2, "c", "{}", 1))
+    storage.user.saveDraft(owner, thread, 1, "draft")
+    storage.user.submit(NewSubmission(OperationId("op"), owner, thread, "m", "text", 2, "c", "{}", 1))
     storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
     storage.cache.flush()
     storage.forgetHost(env)
@@ -74,7 +74,7 @@ class StorageTest {
   fun repairingTheCacheEmptiesItAndKeepsUserData() = runTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     val owner = storage.pair("e1").owner
-    storage.user.saveDraft(env, thread, 1, "draft")
+    storage.user.saveDraft(owner, thread, 1, "draft")
     storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
     storage.cache.flush()
     storage.repairCache()

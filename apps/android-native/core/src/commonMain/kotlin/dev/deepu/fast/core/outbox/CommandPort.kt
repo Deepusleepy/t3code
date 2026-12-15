@@ -61,6 +61,26 @@ enum class WaitReason {
   AccessDenied,
 }
 
+/** What proved an operation over. It is shown with a withheld or unconfirmed receipt, and a message stores it. */
+enum class OverReason {
+  /** A message into a run: the run ended. */
+  TargetRunEnded,
+
+  /** A message into a run: its thread is gone. */
+  TargetThreadGone,
+  ThreadDeleted,
+  RunEnded,
+
+  /** A stop: the run is waiting its turn, so there is nothing to stop. */
+  RunNotExecuting,
+  UnknownRequest,
+  RequestClosed,
+  RequestChanged,
+
+  /** A decision: the thread holds the request but not the card that says what it asks. */
+  PromptNotShown,
+}
+
 sealed interface GateAnswer {
   data object Go : GateAnswer
 
@@ -68,7 +88,7 @@ sealed interface GateAnswer {
   data class Wait(val reason: WaitReason) : GateAnswer
 
   /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It never goes, now or later. */
-  data class Over(val reason: String) : GateAnswer
+  data class Over(val reason: OverReason) : GateAnswer
 }
 
 /**

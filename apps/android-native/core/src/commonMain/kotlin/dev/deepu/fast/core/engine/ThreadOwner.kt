@@ -61,7 +61,7 @@ internal sealed interface ThreadMessage {
 
   class Receipts(val receipts: Map<OperationId, Receipt>) : ThreadMessage
 
-  class Retire(val stored: CompletableDeferred<Unit>?) : ThreadMessage
+  class Retire(val stored: CompletableDeferred<Unit>?, val unwritten: Unwritten) : ThreadMessage
 }
 
 /**
@@ -147,9 +147,9 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Receipts(receipts))
   }
 
-  /** Stops the stream, writes what is unwritten and ends the owner. [stored] completes once that write is on its way to the cache. */
-  fun retire(stored: CompletableDeferred<Unit>?) {
-    post(ThreadMessage.Retire(stored))
+  /** Stops the stream, writes what is unwritten unless told to drop it, and ends the owner. [stored] completes once that write is on its way to the cache. */
+  fun retire(stored: CompletableDeferred<Unit>?, unwritten: Unwritten) {
+    post(ThreadMessage.Retire(stored, unwritten))
   }
 
   override fun receive(message: ThreadMessage) {
@@ -177,6 +177,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       is ThreadMessage.Receipts -> followReceipts(message.receipts)
       is ThreadMessage.Retire -> {
         dropStream()
+        if (message.unwritten == Unwritten.Drop) writes.dropped()
         writes.last(message.stored)
         stop()
       }
@@ -270,8 +271,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val state = subscription.state
     val freshness = subscription.freshness
     val refusal = ThreadIntents.refusal(intent, state, freshness)
+    subscription.recoverIfDiverged()
     if (refusal != null) {
-      if (refusal == IntentRefusal.NotCurrent) subscription.recover()
       reply.complete(IntentResult.Refused(refusal))
       return
     }

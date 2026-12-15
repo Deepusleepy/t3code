@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import androidx.sqlite.execSQL
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
@@ -7,14 +8,15 @@ import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.string
-import dev.deepu.fast.core.outbox.Outbox
-import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
 import java.io.IOException
@@ -75,10 +77,10 @@ class EngineDispatchSafetyTest {
   @Test
   fun aSteerThatMayHaveLandedStaysUnconfirmedUnderItsOneCommandIdThroughARestartAndATap() = runTest {
     val (rig, _, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
-    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
     rig.threads.getValue("t1").answers = false
     rig.restart()
-    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
     val again = rig.engine.open(T1)
     rig.pass(1_000)
     rig.threads.getValue("t1").answers = true
@@ -87,7 +89,7 @@ class EngineDispatchSafetyTest {
     assertEquals(Freshness.Current, again.view.value.freshness)
     assertEquals(IntentResult.Retried(false), again.submit(ThreadIntent.Retry(steer)))
     rig.pass(60_000)
-    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
     assertEquals(1, rig.dispatches().size)
     assertEquals(1, rig.ledger.committed.size)
     rig.assertQuiet()
@@ -106,13 +108,40 @@ class EngineDispatchSafetyTest {
     thread.happen(lifecycle.event(73))
     rig.pass(5_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.status(steer))
     thread.answers = false
     rig.restart()
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.status(steer))
     rig.pass(60_000)
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.status(steer))
     assertTrue(rig.dispatches().isEmpty(), "${rig.dispatches()}")
+  }
+
+  @Test
+  fun aSteerWhoseWithheldStatusCouldNotBeStoredIsNotShownWithheldAndIsStoredSoOnceItCanBe() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    rig.host.killAll()
+    rig.pass(50)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    withConnection(rig.temp.paths.user) { it.execSQL("CREATE TRIGGER no_terminal_status BEFORE UPDATE OF status ON outbox BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    thread.happen(lifecycle.event(73))
+    rig.pass(5_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertTrue(rig.errors.any { "disk says no" in it.toString() }, "the failed write is reported: ${rig.errors}")
+    val stored = rig.storage.user.operations(rig.owner.env).single().status
+    assertEquals(stored, rig.status(steer), "what the user is told is what is stored")
+    withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_terminal_status") }
+    rig.errors.clear()
+    rig.restart()
+    rig.pass(5_000)
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.status(steer))
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.storage.user.operations(rig.owner.env).single().status)
+    assertTrue(rig.dispatches().isEmpty(), "${rig.dispatches()}")
+    rig.assertQuiet()
   }
 
   private suspend fun TestScope.steerIntoAThreadThisGrantIsThenDenied(mayHaveLeft: Boolean): Triple<EngineRig, HostThread, OperationId> {

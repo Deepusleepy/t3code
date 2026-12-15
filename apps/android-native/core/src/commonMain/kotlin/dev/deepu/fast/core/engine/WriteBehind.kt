@@ -111,3 +111,8 @@ internal class WriteBehind(
     return true
   }
 }
+
+internal enum class Unwritten {
+  Store,
+  Drop,
+}

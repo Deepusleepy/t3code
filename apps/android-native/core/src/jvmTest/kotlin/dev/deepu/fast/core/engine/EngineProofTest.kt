@@ -1,13 +1,18 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
@@ -377,6 +382,53 @@ class EngineProofTest {
     assertIs<IntentResult.Issued>(lease.submit(lease.approval()))
     rig.pass(500)
     assertEquals(listOf<String?>("runtime-request.respond"), rig.ledger.kinds())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRetryOfARefusedDecisionOnAThreadThatMissedSomethingFetchesItWholeOnceAndSendsOnlyOnTheNextTap() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 113)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    rig.commandScript = { CommandLedger.refusal(it) }
+    val refused = assertIs<IntentResult.Issued>(lease.submit(lease.approval())).operation
+    rig.pass(1_000)
+    rig.commandScript = { null }
+    thread.inject(JsonObject(lifecycle.snapshot + ("historyGapCursor" to JsonPrimitive("gap")) + ("snapshotSequence" to JsonPrimitive(125))))
+    rig.pass(500)
+    assertEquals(Freshness.Stale(StaleReason.Diverged), lease.view.value.freshness)
+    val asked = thread.asks.size
+    assertEquals(IntentResult.Refused(IntentRefusal.NotCurrent), lease.submit(ThreadIntent.Retry(refused)))
+    rig.pass(60_000)
+    assertEquals(listOf<Long?>(null), thread.asks.drop(asked), "the tap asked for the thread whole, once")
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertTrue(rig.ledger.committed.isEmpty(), "${rig.ledger.kinds()}")
+    assertEquals(IntentResult.Retried(true), lease.submit(ThreadIntent.Retry(refused)))
+    rig.pass(500)
+    assertEquals(listOf<String?>("runtime-request.respond"), rig.ledger.kinds())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSteerSavedOnAThreadThatMissedSomethingFetchesItWholeOnceAndLeavesWithoutAReconnect() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    thread.inject(JsonObject(lifecycle.snapshot + ("historyGapCursor" to JsonPrimitive("gap")) + ("snapshotSequence" to JsonPrimitive(125))))
+    rig.pass(500)
+    assertEquals(Freshness.Stale(StaleReason.Diverged), lease.view.value.freshness)
+    val asked = thread.asks.size
+    val connections = rig.host.connections.size
+    val steer = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("for r1", emptyList(), SendMode.Steer(RunId("r1")), 1))).result).operation.id
+    rig.pass(60_000)
+    assertEquals(listOf<Long?>(null), thread.asks.drop(asked), "the steer asked for the thread whole, once")
+    assertEquals(connections, rig.host.connections.size)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[steer]?.status)
+    assertEquals(listOf<String?>("for r1"), rig.ledger.texts())
     rig.assertQuiet()
   }
 }

@@ -2,6 +2,7 @@ package dev.deepu.fast.core.outbox
 
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
@@ -61,7 +62,7 @@ class OutboxTest {
     val opened = storage ?: temp!!.open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
     val gen = opened.user.registration(env)?.owner?.gen ?: opened.pair("e1").owner.gen
     val errors = ArrayList<Throwable>()
-    val outbox = Outbox.open(env, gen, opened.user, backgroundScope, { testScheduler.currentTime }, errors::add, gate)
+    val outbox = Outbox.open(Owner(env, gen), opened.user, backgroundScope, { testScheduler.currentTime }, errors::add, gate)
     return Rig(opened, outbox, gen, temp, errors)
   }
 
@@ -709,23 +710,23 @@ class OutboxTest {
   fun aMessageIntoARunThatEndedBeforeItLeftIsWithheldKeepsItsCommandAndIsNeverSentEvenAfterARestart() = runTest {
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
-    val gone = DispatchGate { departure, _ -> if (departure is Departure.Message && departure.run != null) GateAnswer.Over(Outbox.TARGET_RUN_ENDED) else GateAnswer.Go }
+    val gone = DispatchGate { departure, _ -> if (departure is Departure.Message && departure.run != null) GateAnswer.Over(OverReason.TargetRunEnded) else GateAnswer.Go }
     val rig = rig(gate = gone)
     val steer = rig.outbox.message("steer", 1, mode = SendMode.Restart(RunId("r1")))
     val command = rig.storage.user.operations(env).first().commandId
     val plain = rig.outbox.message("plain", 2)
     val linked = link(host, rig)
     rig.outbox.awaitStatus(plain, ReceiptStatus.Accepted)
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.outbox.status(steer))
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.outbox.status(steer))
     assertFalse(rig.outbox.tap(steer), "nothing sends a message into a run that is gone")
     assertEquals(listOf<String?>("plain"), ledger.texts())
     linked.cancel()
     rig.outbox.close()
     val again = rig(rig.storage)
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), again.outbox.status(steer), "what the user was told is what is stored")
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), again.outbox.status(steer), "what the user was told is what is stored")
     link(host, again)
     settle()
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), again.outbox.status(steer))
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), again.outbox.status(steer))
     assertFalse(again.outbox.tap(steer), "a gate that would now let it go sends nothing the user was told will not be sent")
     settle()
     assertEquals(listOf<String?>("plain"), ledger.texts())
@@ -744,18 +745,18 @@ class OutboxTest {
     settle()
     assertEquals(1, dispatches(host).size)
     val command = rig.storage.user.operations(env).single().commandId
-    answer = GateAnswer.Over(Outbox.TARGET_RUN_ENDED)
-    rig.outbox.awaitStatus(steer, ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED))
+    answer = GateAnswer.Over(OverReason.TargetRunEnded)
+    rig.outbox.awaitStatus(steer, ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded))
     val after = rig.outbox.message("after", 2)
     rig.outbox.awaitStatus(after, ReceiptStatus.Accepted)
     assertFalse(rig.outbox.tap(steer))
     linked.cancel()
     rig.outbox.close()
     val again = rig(rig.storage)
-    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), again.outbox.status(steer), "what the user was told is what is stored")
+    assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), again.outbox.status(steer), "what the user was told is what is stored")
     link(host, again)
     settle()
-    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), again.outbox.status(steer))
+    assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), again.outbox.status(steer))
     assertFalse(again.outbox.tap(steer), "a gate that would now let it go sends nothing that may already have landed")
     testScheduler.advanceTimeBy(30_000)
     runCurrent()
@@ -777,19 +778,19 @@ class OutboxTest {
       CommandLedger(host)
       val temp = TempStorage()
       val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
-      val rig = rig(storage, gate = { _, _ -> if (asks++ == 0) GateAnswer.Go else GateAnswer.Over(Outbox.TARGET_RUN_ENDED) })
+      val rig = rig(storage, gate = { _, _ -> if (asks++ == 0) GateAnswer.Go else GateAnswer.Over(OverReason.TargetRunEnded) })
       if (online) {
         link(host, rig)
         settle()
       }
       val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
       if (!online) link(host, rig)
-      rig.outbox.awaitStatus(steer, ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED))
+      rig.outbox.awaitStatus(steer, ReceiptStatus.Withheld(OverReason.TargetRunEnded))
       settle()
       assertTrue(asks >= 2, "asked $asks times")
       assertEquals(emptyList(), dispatches(host), "online=$online")
       val stored = storage.user.operations(env).single()
-      assertEquals(Triple(0, null, ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED)), Triple(stored.attempts, stored.firstSentAtMs, stored.status), "online=$online")
+      assertEquals(Triple(0, null, ReceiptStatus.Withheld(OverReason.TargetRunEnded)), Triple(stored.attempts, stored.firstSentAtMs, stored.status), "online=$online")
       assertTrue(rig.errors.isEmpty())
     }
   }
@@ -809,10 +810,10 @@ class OutboxTest {
     settle()
     assertEquals(ReceiptStatus.Rejected("OrchestratorCommandRejectedError") to WaitReason.ThreadNotCurrent, rig.outbox.receipts.value.getValue(steer).let { it.status to it.waitingOn })
     assertEquals(command, rig.storage.user.operations(env).single().commandId, "a tap the gate kept back gives the message no new command")
-    answer = GateAnswer.Over(Outbox.TARGET_RUN_ENDED)
+    answer = GateAnswer.Over(OverReason.TargetRunEnded)
     assertFalse(rig.outbox.tap(steer))
     settle()
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED) to null, rig.outbox.receipts.value.getValue(steer).let { it.status to it.waitingOn })
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded) to null, rig.outbox.receipts.value.getValue(steer).let { it.status to it.waitingOn })
     answer = GateAnswer.Go
     assertFalse(rig.outbox.tap(steer))
     linked.cancel()
@@ -820,7 +821,7 @@ class OutboxTest {
     val again = rig(rig.storage)
     link(host, again)
     settle()
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), again.outbox.status(steer))
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), again.outbox.status(steer))
     assertEquals(command, rig.storage.user.operations(env).single().commandId)
     assertEquals(listOf(command), dispatches(host).map { it.payload.string("commandId") })
     assertEquals(emptyList(), ledger.texts())
@@ -838,14 +839,14 @@ class OutboxTest {
       rig.outbox.awaitStatus(steer, ReceiptStatus.Sending)
       rig.outbox.disconnect()
       rig.outbox.connect({ error("nothing more may leave") }, SESSION + 1)
-      answer = GateAnswer.Over(Outbox.TARGET_RUN_ENDED)
-      rig.outbox.awaitStatus(steer, ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED))
-      assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), rig.storage.user.operations(env).single().status)
+      answer = GateAnswer.Over(OverReason.TargetRunEnded)
+      rig.outbox.awaitStatus(steer, ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded))
+      assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.storage.user.operations(env).single().status)
       arrived.complete(reply)
       if (reply is DispatchOutcome.Refused) {
         rig.outbox.awaitStatus(steer, ReceiptStatus.Rejected(reply.reason))
         assertFalse(rig.outbox.retry(steer, t1, SESSION + 1).await())
-        rig.outbox.awaitStatus(steer, ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED))
+        rig.outbox.awaitStatus(steer, ReceiptStatus.Withheld(OverReason.TargetRunEnded))
       } else {
         rig.outbox.awaitStatus(steer, ReceiptStatus.Accepted)
         assertEquals(emptyList(), rig.storage.user.operations(env))
@@ -856,7 +857,7 @@ class OutboxTest {
 
   @Test
   fun aControlTheGateProvesOverIsWithheldAndNoTapSendsIt() = runTest {
-    var answer: GateAnswer = GateAnswer.Over("RequestClosed")
+    var answer: GateAnswer = GateAnswer.Over(OverReason.RequestClosed)
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
     val rig = rig(gate = { departure, _ -> if (departure is Departure.Control) answer else GateAnswer.Go })
@@ -864,7 +865,7 @@ class OutboxTest {
     rig.outbox.awaitStatus(rig.outbox.message("first", 1), ReceiptStatus.Accepted)
     val stop = rig.outbox.issue(ControlCommand.Stop(t1, RunId("r1")))
     settle()
-    assertEquals(ReceiptStatus.Withheld("RequestClosed"), rig.outbox.status(stop))
+    assertEquals(ReceiptStatus.Withheld(OverReason.RequestClosed), rig.outbox.status(stop))
     answer = GateAnswer.Go
     assertFalse(rig.outbox.tap(stop))
     settle()
@@ -901,7 +902,7 @@ class OutboxTest {
     var answeredAt = -1
     val writes = ArrayList<Pair<Int, Int>>()
     val errors = ArrayList<Throwable>()
-    val outbox = Outbox.open(env, gen, storage.user, backgroundScope + counted, { testScheduler.currentTime }, errors::add, { _, _ -> GateAnswer.Go.also { answeredAt = counted.ran } })
+    val outbox = Outbox.open(Owner(env, gen), storage.user, backgroundScope + counted, { testScheduler.currentTime }, errors::add, { _, _ -> GateAnswer.Go.also { answeredAt = counted.ran } })
     val replies = ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted, DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted, DispatchOutcome.Accepted))
     val port = CommandPort {
       writes += answeredAt to counted.ran

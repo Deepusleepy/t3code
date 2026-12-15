@@ -3,7 +3,9 @@ package dev.deepu.fast.core.persist
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
 import kotlin.test.Test
@@ -18,9 +20,10 @@ import kotlinx.coroutines.test.runTest
 class UserStoreTest {
   private val env = EnvironmentId("e1")
   private val thread = ThreadId("t1")
+  private val owner = Owner(env, 1)
 
   private fun submission(id: String, revision: Long, text: String = "hello", gen: Long = 1) =
-    NewSubmission(OperationId(id), env, gen, thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
+    NewSubmission(OperationId(id), Owner(env, gen), thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
 
   @Test
   fun generationsAreNeverReusedAcrossRepairAndForget() = runTest {
@@ -40,8 +43,8 @@ class UserStoreTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     storage.pair("e1")
     val user = storage.user
-    assertTrue(user.saveDraft(env, thread, 1, "hello"))
-    assertTrue(user.saveDraft(env, thread, 2, "hello wor"))
+    assertTrue(user.saveDraft(owner, thread, 1, "hello"))
+    assertTrue(user.saveDraft(owner, thread, 2, "hello wor"))
     assertIs<SubmitResult.Submitted>(user.submit(submission("a", 1)))
     assertEquals("hello wor", user.draft(env, thread)?.text)
     assertIs<SubmitResult.Submitted>(user.submit(submission("b", 2)))
@@ -55,11 +58,45 @@ class UserStoreTest {
     storage.pair("e1")
     val user = storage.user
     assertIs<SubmitResult.Submitted>(user.submit(submission("a", 3)))
-    assertEquals(false, user.saveDraft(env, thread, 3, "hello"))
-    assertEquals(false, user.saveDraft(env, thread, 2, "hel"))
+    assertEquals(false, user.saveDraft(owner, thread, 3, "hello"))
+    assertEquals(false, user.saveDraft(owner, thread, 2, "hel"))
     assertNull(user.draft(env, thread)?.text)
-    assertTrue(user.saveDraft(env, thread, 4, "next"))
+    assertTrue(user.saveDraft(owner, thread, 4, "next"))
     assertEquals("next", user.draft(env, thread)?.text)
+    storage.close()
+  }
+
+  @Test
+  fun nothingIsWrittenThroughAGrantThatWasPairedAgainOrForgotten() = runTest {
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val old = storage.pair("e1").owner
+    val user = storage.user
+    val id = OperationId("a")
+    assertTrue(user.saveDraft(old, thread, 1, "draft"))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("a", 2, gen = old.gen)))
+    val newer = storage.pair("e1").owner
+    val stored = user.operations(env)
+    val writes: List<suspend () -> Any?> =
+      listOf(
+        { user.recordAttempts(old, listOf(id to 3), 9) },
+        { user.refundAttempts(old, listOf(AttemptRefund(id, 0, neverLeft = true))) },
+        { user.markFailed(old, id) },
+        { user.markRejected(old, id, "OrchestratorCommandRejectedError") },
+        { user.markWithheld(old, id, OverReason.TargetRunEnded) },
+        { user.markUnconfirmed(old, id, OverReason.TargetRunEnded) },
+        { user.reopen(old, id) },
+        { user.requeue(old, id, "c-again", "{}") },
+        { user.confirmMessage(old, id) },
+        { user.delete(old, id) },
+      )
+    for (write in writes) assertFailsWith<GrantRevoked> { write() }
+    assertEquals(false, user.saveDraft(old, thread, 3, "late"))
+    assertEquals(SubmitResult.NotRegistered, user.submit(submission("b", 3, gen = old.gen)))
+    assertEquals(stored, user.operations(env))
+    assertEquals(Draft(2, null, SentRevision(2, id)), user.draft(env, thread))
+    storage.forgetHost(env)
+    assertEquals(false, user.saveDraft(newer, thread, 4, "forgotten"))
+    assertNull(user.draft(env, thread))
     storage.close()
   }
 
@@ -70,7 +107,7 @@ class UserStoreTest {
     val user = storage.user
     assertIs<SubmitResult.Submitted>(user.submit(submission("a", 1)))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("b", 1)))
-    user.delete(OperationId("a"))
+    user.delete(owner, OperationId("a"))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("c", 1)))
     assertEquals(SubmitResult.Stale, user.submit(submission("d", 0)))
     assertEquals(emptyList(), user.operations(env))
@@ -141,12 +178,12 @@ class UserStoreTest {
     assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")), kept.map { it.status })
     assertEquals(listOf("c-a" to 0, "c-b" to 2, "c-c" to 3, "c-d" to 1), kept.map { it.commandId to it.attempts })
     assertEquals(listOf(1L, 2L, 3L, 4L), kept.map { it.order })
-    user.markWithheld(OperationId("a"), "TargetRunEnded")
-    user.markUnconfirmed(OperationId("b"), "TargetRunEnded")
+    user.markWithheld(owner, OperationId("a"), OverReason.TargetRunEnded)
+    user.markUnconfirmed(owner, OperationId("b"), OverReason.TargetRunEnded)
     user.close()
     val again = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher)
     assertEquals(
-      listOf(ReceiptStatus.Withheld("TargetRunEnded"), ReceiptStatus.Unconfirmed("TargetRunEnded"), ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")),
+      listOf(ReceiptStatus.Withheld(OverReason.TargetRunEnded), ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")),
       again.operations(env).map { it.status },
     )
     assertEquals(listOf("c-a", "c-b"), again.operations(env).take(2).map { it.commandId })

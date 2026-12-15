@@ -49,7 +49,7 @@ sealed interface ReceiptStatus {
    * was proven over. A message into a run that ended, a stop of a run that is no longer executing, a
    * decision on a request that closed or changed. A message keeps this through a restart.
    */
-  data class Withheld(val reason: String) : Progress
+  data class Withheld(val reason: OverReason) : Progress
 
   /**
    * A message into a run that may have reached the host, whose run is gone now. Whether it landed is
@@ -57,7 +57,7 @@ sealed interface ReceiptStatus {
    * one. It ends when the thread shows the message, when a late reply proves the host took or
    * refused it, or when the user discards it.
    */
-  data class Unconfirmed(val reason: String) : Progress
+  data class Unconfirmed(val reason: OverReason) : Progress
 
   /** Nothing went out: a stop or a decision the gate kept back for what [Receipt.waitingOn] names, or a message this device could not record. Retry sends it. */
   data object NotSent : Progress

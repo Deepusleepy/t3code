@@ -363,14 +363,14 @@ class SubscriptionTest {
   @Test
   fun aStateThatMissedARejectedValueIsNotCurrentUntilItWasAskedForWholeAgain() {
     val machine = live()
-    assertFalse(machine.recover(), "a current state is not asked for again")
+    assertFalse(machine.recoverIfDiverged(), "a current state is not asked for again")
     machine.values(host.attempt, listOf(Value.Bad()))
     val asked = host.payloads.size
-    assertTrue(machine.recover())
+    assertTrue(machine.recoverIfDiverged())
     assertEquals(asked + 1, host.payloads.size)
     assertTrue(host.payloads.last().startsWith("after=-1"))
     assertEquals(Freshness.Syncing, machine.freshness)
-    assertFalse(machine.recover(), "one request is enough")
+    assertFalse(machine.recoverIfDiverged(), "one request is enough")
     assertEquals(Sum(Seq(5), 10), machine.state)
     machine.values(host.attempt, listOf(Value.Snapshot(8, 20), Value.Marker()))
     assertEquals(Freshness.Current, machine.freshness)

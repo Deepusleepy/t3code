@@ -1,6 +1,6 @@
 package dev.deepu.fast.core.outbox
 
-import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.persist.AttemptRefund
@@ -46,12 +46,13 @@ import kotlinx.coroutines.launch
  * needed, or with the reason the outbox stopped. All state is confined to one coroutine; network
  * calls run beside it and report back. A failure inside that coroutine goes to onError and never
  * stops it. What is kept in memory about operations that need nothing more is capped, apart from
- * those the user may still act on, which are never dropped to make room.
+ * those the user may still act on, which are never dropped to make room. Every write names the
+ * outbox's grant, so none lands once the environment was paired again or forgotten.
  */
 @OptIn(ExperimentalUuidApi::class)
 class Outbox
 private constructor(
-  private val env: EnvironmentId,
+  private val owner: Owner,
   private val store: UserStore,
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
@@ -59,18 +60,16 @@ private constructor(
   private val maxAttempts: Int,
   private val onError: (Throwable) -> Unit,
   private val gate: DispatchGate,
-  private val gen: Long,
   stored: List<StoredOperation>,
 ) {
   companion object {
     /**
      * Loads the environment's stored operations before the outbox exists, so no call can see it half
-     * loaded. [gen] is the grant this outbox sends through: messages stored under an older one stay
+     * loaded. [owner] is the grant this outbox sends through: messages stored under an older one stay
      * held, and nothing is stored once the environment was paired again.
      */
     suspend fun open(
-      env: EnvironmentId,
-      gen: Long,
+      owner: Owner,
       store: UserStore,
       scope: CoroutineScope,
       nowMs: () -> Long,
@@ -78,13 +77,8 @@ private constructor(
       gate: DispatchGate,
       newId: () -> String = { Uuid.random().toString() },
       maxAttempts: Int = 3,
-    ): Outbox = Outbox(env, store, scope, nowMs, newId, maxAttempts, onError, gate, gen, store.operations(env))
+    ): Outbox = Outbox(owner, store, scope, nowMs, newId, maxAttempts, onError, gate, store.operations(owner.env))
 
-    /** Why a message into a run was held back: the run it names is no longer active. */
-    const val TARGET_RUN_ENDED = "TargetRunEnded"
-
-    /** Why a message into a run was held back: its thread is gone. */
-    const val TARGET_THREAD_GONE = "TargetThreadGone"
     private const val MAX_SETTLED = 64
     private const val NO_SESSION = -1L
     private val WAIT_FOR_SESSION = GateAnswer.Wait(WaitReason.NoSession)
@@ -173,7 +167,7 @@ private constructor(
       val target = command.mode.targetRun
       val isFree = ops.values.none { op -> op.thread == command.thread && blocksThread(op) }
       val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target), session) == GateAnswer.Go
-      val result = store.submit(NewSubmission(OperationId(newId()), env, gen, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null))
+      val result = store.submit(NewSubmission(OperationId(newId()), owner, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null))
       if (result is SubmitResult.Submitted) {
         val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), target, mayHaveLeft = false)
         ops[op.id] = op
@@ -244,8 +238,8 @@ private constructor(
     ask {
       val op = ops[id] as? Message ?: return@ask false
       if (!isHeld(op)) return@ask false
-      op.order = store.confirmMessage(op.id, gen) ?: return@ask false
-      op.gen = gen
+      op.order = store.confirmMessage(owner, op.id) ?: return@ask false
+      op.gen = owner.gen
       if (awaitsTap(op)) reopen(op)
       true
     }
@@ -255,7 +249,7 @@ private constructor(
     ask {
       val op = ops[id] ?: return@ask false
       if (op.phase == ReceiptStatus.Sending) return@ask false
-      if (op !is Control) store.delete(id)
+      if (op !is Control) store.delete(owner, id)
       ops.remove(id)
       true
     }
@@ -265,7 +259,7 @@ private constructor(
     post {
       val op = ops.values.firstOrNull { it is Message && it.thread == thread && it.kind.messageId == messageId } ?: return@post
       if (op.phase == ReceiptStatus.Echoed) return@post
-      if (op.phase != ReceiptStatus.Accepted) store.delete(op.id)
+      if (op.phase != ReceiptStatus.Accepted) store.delete(owner, op.id)
       op.phase = ReceiptStatus.Echoed
     }
 
@@ -369,20 +363,24 @@ private constructor(
       }
     }
 
-  private suspend fun over(op: Sendable, reason: String) {
-    op.waitingOn = null
+  private suspend fun over(op: Sendable, reason: OverReason) {
     when (op) {
       is Message -> {
         val refused = op.phase is ReceiptStatus.Rejected
-        if (!refused && (op.mayHaveLeft || op.unresolvedSends.isNotEmpty())) {
-          op.phase = ReceiptStatus.Unconfirmed(reason)
-          store.markUnconfirmed(op.id, reason)
-        } else {
-          op.phase = ReceiptStatus.Withheld(reason)
-          store.markWithheld(op.id, reason)
+        val told = if (!refused && (op.mayHaveLeft || op.unresolvedSends.isNotEmpty())) ReceiptStatus.Unconfirmed(reason) else ReceiptStatus.Withheld(reason)
+        try {
+          if (told is ReceiptStatus.Unconfirmed) store.markUnconfirmed(owner, op.id, reason) else store.markWithheld(owner, op.id, reason)
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onError(failure)
+          return
         }
+        op.waitingOn = null
+        op.phase = told
       }
       is Control -> {
+        op.waitingOn = null
         op.superseded = true
         if (op.dispatch == 0L) op.phase = ReceiptStatus.Withheld(reason)
       }
@@ -403,7 +401,7 @@ private constructor(
           }
         }
       }
-      ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(op.id)
+      ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(owner, op.id)
       else -> return false
     }
     op.resetAttempts()
@@ -429,7 +427,7 @@ private constructor(
   private suspend fun rekeyRefused(op: Message) {
     val commandId = newId()
     val payload = CommandWire.rekey(op.payload, commandId)
-    op.order = store.requeue(op.id, commandId, payload)
+    op.order = store.requeue(owner, op.id, commandId, payload)
     op.resetAttempts()
     op.mayHaveLeft = false
     op.commandId = commandId
@@ -451,7 +449,7 @@ private constructor(
               op.attempts < maxAttempts -> starting += op
               op.unresolvedSends.isEmpty() -> {
                 op.phase = ReceiptStatus.Failed
-                store.markFailed(op.id)
+                store.markFailed(owner, op.id)
               }
             }
           is GateAnswer.Wait -> Unit
@@ -462,7 +460,7 @@ private constructor(
     }
     if (starting.isEmpty()) return
     try {
-      store.recordAttempts(starting.map { it.id to it.attempts + 1 }, nowMs())
+      store.recordAttempts(owner, starting.map { it.id to it.attempts + 1 }, nowMs())
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
@@ -480,7 +478,7 @@ private constructor(
         if (answer is GateAnswer.Over) over(op, answer.reason)
       }
     }
-    if (returned.isNotEmpty()) store.refundAttempts(returned)
+    if (returned.isNotEmpty()) store.refundAttempts(owner, returned)
   }
 
   private fun forgetOldSettled() {
@@ -507,15 +505,15 @@ private constructor(
     val refunding = ops.values.filterIsInstance<Message>().filter { it.refunds > 0 }
     if (refunding.isEmpty()) return
     try {
-      store.refundAttempts(refunding.map { AttemptRefund(it.id, it.attempts - it.refunds, neverLeft = !it.mayHaveLeft && it.attempts == it.refunds) })
+      store.refundAttempts(owner, refunding.map { AttemptRefund(it.id, it.attempts - it.refunds, neverLeft = !it.mayHaveLeft && it.attempts == it.refunds) })
       for (op in refunding) {
         op.attempts -= op.refunds
         if (op.attempts > 0 || op.mayHaveLeft) continue
         when (val phase = op.phase) {
           ReceiptStatus.Uncertain -> op.phase = ReceiptStatus.Saved
           is ReceiptStatus.Unconfirmed -> {
+            store.markWithheld(owner, op.id, phase.reason)
             op.phase = ReceiptStatus.Withheld(phase.reason)
-            store.markWithheld(op.id, phase.reason)
           }
           else -> Unit
         }
@@ -543,15 +541,15 @@ private constructor(
     when (outcome) {
       DispatchOutcome.Accepted -> {
         op.phase = ReceiptStatus.Accepted
-        if (op !is Control) store.delete(id)
+        if (op !is Control) store.delete(owner, id)
       }
       is DispatchOutcome.Refused -> {
         op.phase = ReceiptStatus.Rejected(outcome.reason)
-        if (op !is Control) store.markRejected(id, outcome.reason)
+        if (op !is Control) store.markRejected(owner, id, outcome.reason)
       }
       is DispatchOutcome.Ambiguous -> {
         op.phase = ReceiptStatus.Failed
-        if (op !is Control) store.markFailed(id)
+        if (op !is Control) store.markFailed(owner, id)
       }
       DispatchOutcome.NotSent -> op.phase = if (op is Message) ReceiptStatus.Uncertain else ReceiptStatus.NotSent
       DispatchOutcome.SessionLost, DispatchOutcome.NoReply -> op.phase = ReceiptStatus.Uncertain
@@ -570,7 +568,7 @@ private constructor(
 
   private fun isHeld(op: Op): Boolean =
     when (op) {
-      is Message -> op.gen < gen && op.phase != ReceiptStatus.Accepted && op.phase != ReceiptStatus.Echoed
+      is Message -> op.gen < owner.gen && op.phase != ReceiptStatus.Accepted && op.phase != ReceiptStatus.Echoed
       is Imported -> true
       is Control -> false
     }

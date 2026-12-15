@@ -194,4 +194,18 @@ class EngineGateTest {
     assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(auto("later"))).reason)
     assertEquals(listOf(rig.owner.gen), rig.storage.user.operations(rig.owner.env).map { it.gen }, "nothing of the old grant's engine is stored under the new grant")
   }
+
+  @Test
+  fun pairingAgainNeverWritesTheOldGrantsUnwrittenThreadsToTheCacheItDeletesNext() = runTest {
+    val (rig, thread, lease) = current(through = 60)
+    thread.happen(*lifecycle.through(70).filter { it.long("sequence")!! > 60 }.toTypedArray())
+    rig.pass(1_000)
+    assertEquals(70L, lease.view.value.live().cursor.value)
+    val before = rig.storage.cacheRevisions.next()
+    val newer = rig.storage.pair("e1").owner
+    rig.pass(1_000)
+    assertEquals(before + 1, rig.storage.cacheRevisions.next(), "the old grant wrote to the cache that pairing deletes")
+    assertTrue(newer.gen > rig.owner.gen)
+    rig.assertQuiet()
+  }
 }

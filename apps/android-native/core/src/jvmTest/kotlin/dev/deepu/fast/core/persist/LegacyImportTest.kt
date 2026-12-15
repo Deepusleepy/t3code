@@ -61,7 +61,7 @@ class LegacyImportTest {
     val dispatcher = StandardTestDispatcher(testScheduler)
     val first = temp.open(backgroundScope, dispatcher)
     assertEquals(LegacyImportResult.Imported, first.importLegacy { File(it).exists() })
-    first.user.delete(OperationId("c-pending"))
+    first.user.delete(checkNotNull(first.user.registration(EnvironmentId("e1"))).owner, OperationId("c-pending"))
     first.close()
     val second = temp.open(backgroundScope, dispatcher)
     assertEquals(LegacyImportResult.AlreadyImported, second.importLegacy { File(it).exists() })

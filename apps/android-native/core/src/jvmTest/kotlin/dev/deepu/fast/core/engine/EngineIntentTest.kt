@@ -8,13 +8,14 @@ import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
-import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ApprovalDecision
-import dev.deepu.fast.core.outbox.Outbox
+import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
 import kotlin.test.Test
@@ -147,7 +148,7 @@ class EngineIntentTest {
     rig.host.refuseUpgrades = null
     rig.pass(60_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
-    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.engine.receipts.value[steer]?.status)
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.engine.receipts.value[steer]?.status)
     assertTrue(rig.dispatches().isEmpty())
     assertEquals(IntentRefusal.RunEnded, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Send("faster", emptyList(), SendMode.Steer(r1), 2))).reason)
     val current = lease.send("faster", SendMode.Steer(r2), 3)
@@ -200,6 +201,57 @@ class EngineIntentTest {
     assertEquals(listOf<String?>("newer"), rig.ledger.texts())
     assertTrue(rig.engine.saveDraft(T1, 6, "typed after the tap"))
     assertEquals("typed after the tap", rig.storage.user.draft(env, T1)?.text)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDraftSaveThatArrivesLateFromTheGrantBeforeAPairingChangesNothing() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    val env = EnvironmentId("e1")
+    val old = rig.engine
+    assertTrue(old.saveDraft(T1, 1, "base"))
+    rig.repair()
+    assertEquals("base", rig.storage.user.draft(env, T1)?.text, "pairing again keeps the last saved draft")
+    assertTrue(rig.engine.saveDraft(T1, 2, "typed after pairing"))
+    assertFalse(old.saveDraft(T1, 3, "typed before pairing, saved late"))
+    rig.restart()
+    assertEquals("typed after pairing", rig.storage.user.draft(env, T1)?.text)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDraftSaveThatArrivesLateFromAGrantThePairingItselfStoppedChangesNothing() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    val env = EnvironmentId("e1")
+    val old = rig.engine
+    assertTrue(old.saveDraft(T1, 1, "base"))
+    rig.storage.pair("e1")
+    assertFalse(old.saveDraft(T1, 3, "typed before pairing, saved late"))
+    rig.repair()
+    assertTrue(rig.engine.saveDraft(T1, 2, "typed after pairing"))
+    assertFalse(old.saveDraft(T1, 4, "typed before pairing, saved later still"))
+    rig.restart()
+    assertEquals("typed after pairing", rig.storage.user.draft(env, T1)?.text)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDraftSaveThatArrivesLateFromAForgottenHostNeverBringsItsTextBack() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    val env = EnvironmentId("e1")
+    val old = rig.engine
+    assertTrue(old.saveDraft(T1, 1, "old"))
+    rig.storage.forgetHost(env)
+    assertNull(rig.storage.user.draft(env, T1))
+    assertFalse(old.saveDraft(T1, 2, "typed before forgetting, saved late"))
+    rig.repair()
+    assertNull(rig.storage.user.draft(env, T1))
     rig.assertQuiet()
   }
 }

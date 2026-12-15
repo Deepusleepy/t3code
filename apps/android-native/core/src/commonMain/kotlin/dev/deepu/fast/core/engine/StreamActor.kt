@@ -223,7 +223,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   }
 
   private fun canDrainInPlace(values: List<V>, chars: Int): Boolean {
-    if (!live || chars > INLINE_DRAIN_CHARS || values.isEmpty() || values.size > INLINE_DRAIN_VALUES) return false
+    if (!live || chars > DecodeLane.INLINE_CHARS || values.isEmpty() || values.size > INLINE_DRAIN_VALUES) return false
     for (index in values.indices) if (spec.classify(values[index]) != ValueKind.Delta) return false
     return true
   }
@@ -265,7 +265,6 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   private companion object {
     const val NO_ATTEMPT = 0L
-    const val INLINE_DRAIN_CHARS = 2 * 1024
     const val INLINE_DRAIN_VALUES = 4
   }
 }
