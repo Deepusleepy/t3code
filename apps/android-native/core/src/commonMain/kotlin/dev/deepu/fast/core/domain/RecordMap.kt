@@ -61,10 +61,14 @@ class RecordMap<V : Any> private constructor(
     if (recentInBase == 0) {
       for (value in base.values) action(value)
     } else {
-      val updated = updatedBaseRecords()
-      for ((id, value) in base) action(updated[id] ?: value)
+      for ((id, value) in base) {
+        val at = recentIndexOf(id)
+        action(if (at >= 0) recentValues[at] as V else value)
+      }
     }
-    for (at in recentKeys.indices) if (!base.containsKey(recentKeys[at])) action(recentValues[at] as V)
+    if (recentKeys.size > recentInBase) {
+      for (at in recentKeys.indices) if (!base.containsKey(recentKeys[at])) action(recentValues[at] as V)
+    }
   }
 
   @Suppress("UNCHECKED_CAST")
@@ -72,10 +76,14 @@ class RecordMap<V : Any> private constructor(
     if (recentInBase == 0) {
       for (value in base.values) if (predicate(value)) return true
     } else {
-      val updated = updatedBaseRecords()
-      for ((id, value) in base) if (predicate(updated[id] ?: value)) return true
+      for ((id, value) in base) {
+        val at = recentIndexOf(id)
+        if (predicate(if (at >= 0) recentValues[at] as V else value)) return true
+      }
     }
-    for (at in recentKeys.indices) if (!base.containsKey(recentKeys[at]) && predicate(recentValues[at] as V)) return true
+    if (recentKeys.size > recentInBase) {
+      for (at in recentKeys.indices) if (!base.containsKey(recentKeys[at]) && predicate(recentValues[at] as V)) return true
+    }
     return false
   }
 
@@ -91,18 +99,11 @@ class RecordMap<V : Any> private constructor(
     if (recentKeys.isEmpty()) return -1
     var slot = slotOf(id)
     while (true) {
-      val at = recentSlots[slot] - 1
+      val at = (recentSlots[slot].toInt() and 0xFF) - 1
       if (at < 0) return -1
       if (recentKeys[at] == id) return at
       slot = (slot + 1) and SLOT_MASK
     }
-  }
-
-  @Suppress("UNCHECKED_CAST")
-  private fun updatedBaseRecords(): HashMap<String, V> {
-    val updated = HashMap<String, V>(recentInBase * 2)
-    for (at in recentKeys.indices) if (base.containsKey(recentKeys[at])) updated[recentKeys[at]] = recentValues[at] as V
-    return updated
   }
 
   @Suppress("UNCHECKED_CAST")
@@ -115,7 +116,7 @@ class RecordMap<V : Any> private constructor(
 
   companion object {
     const val FOLD_NEW_AT = 32
-    const val RECENT_CAP = 64
+    const val RECENT_CAP = 128
     private const val SLOT_COUNT = RECENT_CAP * 2
     private const val SLOT_MASK = SLOT_COUNT - 1
     private const val NO_ENTRY: Byte = 0
