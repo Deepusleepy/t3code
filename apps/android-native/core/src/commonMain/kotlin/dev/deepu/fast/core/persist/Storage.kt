@@ -33,7 +33,9 @@ class StorageDispatchers(val user: CoroutineDispatcher, val cacheReader: Corouti
  * A hold on one grant by whatever sends through it. [isCurrent] turns false for good when the hold
  * is released, or the moment the environment is paired again or forgotten, before the new
  * registration exists; what was given to [onRevoked] has then finished, even if the caller that
- * revoked it was cancelled. Every write through the grant checks [isCurrent] in its transaction.
+ * revoked it was cancelled. Every write a user starts through the grant checks [isCurrent] in its
+ * transaction; what the host said about operations already sent is recorded while the registration
+ * lasts, so a stopping engine still settles them.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class GrantLease internal constructor(val owner: Owner, current: Boolean, private val released: (GrantLease) -> Unit) {
@@ -56,7 +58,7 @@ class GrantLease internal constructor(val owner: Owner, current: Boolean, privat
 
   internal suspend fun revoke() {
     current.store(false)
-    stop.exchange(null)?.invoke()
+    stop.exchange(null)?.let { withContext(NonCancellable) { it() } }
   }
 }
 
@@ -199,14 +201,13 @@ private constructor(
       user.close()
     }
 
-  private suspend fun revoke(env: EnvironmentId) =
-    withContext(NonCancellable) {
-      for (lease in leases.load()) {
-        if (lease.owner.env != env) continue
-        drop(lease)
-        lease.revoke()
-      }
+  private suspend fun revoke(env: EnvironmentId) {
+    for (lease in leases.load()) {
+      if (lease.owner.env != env) continue
+      drop(lease)
+      lease.revoke()
     }
+  }
 
   private fun drop(lease: GrantLease) {
     while (true) {

@@ -76,7 +76,7 @@ class NewSubmission(
   val firstAttemptAtMs: Long? = null,
 )
 
-/** A write through a grant that was released, or that the environment no longer has because it was paired again or forgotten. Nothing was written. */
+/** A write through a grant the environment no longer has, because it was paired again or forgotten, or a user's write through a released grant. Nothing was written. */
 class GrantRevoked(val owner: Owner) : IllegalStateException("generation ${owner.gen} of ${owner.env.value} is no longer its grant")
 
 /**
@@ -150,6 +150,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
+  private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T =
+    onStore {
+      transaction {
+        if (!registered(grant.owner)) throw GrantRevoked(grant.owner)
+        write()
+      }
+    }
+
   suspend fun registrations(): List<Registration> = onStore { query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration) }
 
   suspend fun registration(env: EnvironmentId): Registration? = onStore { registrationOf(env) }
@@ -214,8 +222,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
    * editor whose engine closed, or whose grant was paired again or forgotten, never writes over the
    * next one's draft.
    */
-  suspend fun saveDraft(grant: GrantLease, thread: ThreadId, revision: Long, text: String): Boolean =
-    onStore {
+  suspend fun saveDraft(grant: GrantLease, thread: ThreadId, revision: Long, text: String): Boolean {
+    if (!grant.isCurrent) return false
+    return onStore {
       transaction {
         holds(grant) &&
           update(
@@ -224,6 +233,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           ) > 0
       }
     }
+  }
 
   /**
    * Stores the submission and clears that draft revision in one transaction, with its first attempt
@@ -231,8 +241,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
    * stays. A second submission of the same revision returns the first. The grant is checked in the
    * same transaction, so a send through a grant that was paired again meanwhile stores nothing.
    */
-  suspend fun submit(submission: NewSubmission): SubmitResult =
-    onStore {
+  suspend fun submit(submission: NewSubmission): SubmitResult {
+    if (!submission.grant.isCurrent) return SubmitResult.NotRegistered
+    return onStore {
       transaction {
         val env = submission.grant.owner.env.value
         val thread = submission.thread.value
@@ -254,6 +265,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         SubmitResult.Submitted(checkNotNull(operationOf(submission.id)))
       }
     }
+  }
 
   suspend fun operations(env: EnvironmentId): List<StoredOperation> =
     onStore { query("SELECT $OPERATION_COLUMNS FROM outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
@@ -265,17 +277,17 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   /** Gives back attempts proven never to have left this device. The first-send mark goes only when no send of the command id may have left at all. */
   internal suspend fun refundAttempts(grant: GrantLease, refunds: List<AttemptRefund>) =
-    through(grant) {
+    recording(grant) {
       for (refund in refunds) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? THEN NULL ELSE first_sent_at END WHERE op = ?", refund.attempts, refund.neverLeft, refund.id.value)
     }
 
-  internal suspend fun markFailed(grant: GrantLease, id: OperationId) = through(grant) { exec("UPDATE outbox SET status = '$FAILED', reason = NULL WHERE op = ?", id.value) }
+  internal suspend fun markFailed(grant: GrantLease, id: OperationId) = recording(grant) { exec("UPDATE outbox SET status = '$FAILED', reason = NULL WHERE op = ?", id.value) }
 
-  internal suspend fun markRejected(grant: GrantLease, id: OperationId, reason: String) = through(grant) { exec("UPDATE outbox SET status = '$REJECTED', reason = ? WHERE op = ?", reason, id.value) }
+  internal suspend fun markRejected(grant: GrantLease, id: OperationId, reason: String) = recording(grant) { exec("UPDATE outbox SET status = '$REJECTED', reason = ? WHERE op = ?", reason, id.value) }
 
-  internal suspend fun markWithheld(grant: GrantLease, id: OperationId, reason: OverReason) = through(grant) { exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value) }
+  internal suspend fun markWithheld(grant: GrantLease, id: OperationId, reason: OverReason) = recording(grant) { exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value) }
 
-  internal suspend fun markUnconfirmed(grant: GrantLease, id: OperationId, reason: OverReason) = through(grant) { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason.name, id.value) }
+  internal suspend fun markUnconfirmed(grant: GrantLease, id: OperationId, reason: OverReason) = recording(grant) { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason.name, id.value) }
 
   internal suspend fun reopen(grant: GrantLease, id: OperationId) = through(grant) { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0 WHERE op = ?", id.value) }
 
@@ -292,7 +304,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       if (update("UPDATE outbox SET gen = ?, seq = ? WHERE op = ? AND message_id IS NOT NULL", grant.owner.gen, order, id.value) == 0) null else order
     }
 
-  internal suspend fun delete(grant: GrantLease, id: OperationId) = through(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
+  internal suspend fun discard(grant: GrantLease, id: OperationId) = through(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
+
+  internal suspend fun settle(grant: GrantLease, id: OperationId) = recording(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
 
   internal suspend fun legacyImportDone(): Boolean = onStore { importDone() }
 
@@ -322,8 +336,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   suspend fun close() = withContext(dispatcher + NonCancellable) { sql.close() }
 
-  private fun Sql.holds(grant: GrantLease): Boolean =
-    grant.isCurrent && queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", grant.owner.env.value, grant.owner.gen) { true } ?: false
+  private fun Sql.holds(grant: GrantLease): Boolean = grant.isCurrent && registered(grant.owner)
+
+  private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
 
   private fun Sql.importDone(): Boolean = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { true } ?: false
 

@@ -249,6 +249,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
   val pool = CountedDispatcher(dispatcher)
   val decode = HeldDispatcher(dispatcher)
+  val owners = HeldDispatcher(pool)
 
   val disk = HeldDispatcher(dispatcher)
 
@@ -316,7 +317,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, now, liveness),
           fills = fills,
           scope = scope,
-          dispatchers = EngineDispatchers(pool, pool, decode),
+          dispatchers = EngineDispatchers(pool, owners, decode),
           nowMs = now,
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,

@@ -87,7 +87,8 @@ class UserStoreTest {
         { user.reopen(held(old), id) },
         { user.requeue(held(old), id, "c-again", "{}") },
         { user.confirmMessage(held(old), id) },
-        { user.delete(held(old), id) },
+        { user.discard(held(old), id) },
+        { user.settle(held(old), id) },
       )
     for (write in writes) assertFailsWith<GrantRevoked> { write() }
     assertEquals(false, user.saveDraft(held(old), thread, 3, "late"))
@@ -107,7 +108,7 @@ class UserStoreTest {
     val user = storage.user
     assertIs<SubmitResult.Submitted>(user.submit(submission("a", 1)))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("b", 1)))
-    user.delete(held(owner), OperationId("a"))
+    user.discard(held(owner), OperationId("a"))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("c", 1)))
     assertEquals(SubmitResult.Stale, user.submit(submission("d", 0)))
     assertEquals(emptyList(), user.operations(env))

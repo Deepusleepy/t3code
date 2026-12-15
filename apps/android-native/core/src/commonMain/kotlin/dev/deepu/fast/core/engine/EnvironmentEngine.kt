@@ -281,6 +281,7 @@ private constructor(
   private suspend fun stop(unwritten: Unwritten) =
     withContext(NonCancellable) {
       val done = CompletableDeferred<Unit>()
+      job.invokeOnCompletion { done.complete(Unit) }
       mailbox.post(Call.Close(done, unwritten))
       done.await()
       outbox.close()

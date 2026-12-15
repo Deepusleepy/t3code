@@ -311,6 +311,51 @@ class EngineIntentTest {
   }
 
   @Test
+  fun aMessageTheHostAcceptedIsNotSentAgainAfterARepairThatWasCancelled() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 70)
+    rig.start()
+    val env = EnvironmentId("e1")
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    rig.host.faults.delay(150) { it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("delivered", emptyList(), SendMode.Auto, 1))).result)
+    rig.pass(15)
+    rig.disk.holding = true
+    rig.pass(500)
+    val pairing = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { rig.storage.pair("e1") }
+    pairing.cancel()
+    testScheduler.runCurrent()
+    rig.disk.release()
+    pairing.join()
+    rig.restart()
+    rig.pass(2_000)
+    assertEquals(1, rig.host.requestsFor(CommandLedger.DISPATCH).size)
+    assertEquals(1, rig.ledger.committed.size)
+    assertEquals(emptyList(), rig.storage.user.operations(env))
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aForgetWhoseEngineScopeEndsMidShutdownReturnsAndLeavesStorageUsable() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    val parent = Job(backgroundScope.coroutineContext[Job])
+    rig.scope = backgroundScope + parent
+    rig.start()
+    val env = EnvironmentId("e1")
+    rig.owners.holding = true
+    val forget = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { rig.storage.forgetHost(env) }
+    testScheduler.runCurrent()
+    parent.cancel()
+    rig.owners.release()
+    rig.pass(1_000)
+    assertTrue(forget.isCompleted)
+    assertNull(rig.storage.user.registration(env))
+    assertEquals(EnvironmentId("e2"), rig.storage.pair("e2").owner.env)
+  }
+
+  @Test
   fun aDraftSaveThatArrivesLateFromAForgottenHostNeverBringsItsTextBack() = runTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 60)

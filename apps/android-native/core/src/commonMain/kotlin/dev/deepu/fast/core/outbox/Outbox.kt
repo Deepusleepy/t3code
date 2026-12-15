@@ -251,7 +251,7 @@ private constructor(
     ask {
       val op = ops[id] ?: return@ask false
       if (op.phase == ReceiptStatus.Sending) return@ask false
-      if (op !is Control) store.delete(grant, id)
+      if (op !is Control) store.discard(grant, id)
       ops.remove(id)
       true
     }
@@ -261,7 +261,7 @@ private constructor(
     post {
       val op = ops.values.firstOrNull { it is Message && it.thread == thread && it.kind.messageId == messageId } ?: return@post
       if (op.phase == ReceiptStatus.Echoed) return@post
-      if (op.phase != ReceiptStatus.Accepted) store.delete(grant, op.id)
+      if (op.phase != ReceiptStatus.Accepted) store.settle(grant, op.id)
       op.phase = ReceiptStatus.Echoed
     }
 
@@ -543,7 +543,7 @@ private constructor(
     when (outcome) {
       DispatchOutcome.Accepted -> {
         op.phase = ReceiptStatus.Accepted
-        if (op !is Control) store.delete(grant, id)
+        if (op !is Control) store.settle(grant, id)
       }
       is DispatchOutcome.Refused -> {
         op.phase = ReceiptStatus.Rejected(outcome.reason)
