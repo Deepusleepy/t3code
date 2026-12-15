@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -49,7 +50,7 @@ fun Composer(
   val colors = theme.colors
   val type = theme.type
   val size = theme.size
-  val pill = RoundedCornerShape(theme.radius.composer)
+  val pill = theme.radius.composerShape
   Box(
     modifier
       .fillMaxWidth()
@@ -78,7 +79,7 @@ fun Composer(
       BasicTextField(
         state = text,
         modifier = Modifier.weight(1f).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
-        textStyle = type.body.copy(color = colors.foreground),
+        textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
         cursorBrush = SolidColor(colors.primary),
         lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -103,7 +104,7 @@ private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
     when (slot) {
       SendSlot.Send, SendSlot.Queue -> colors.primary to colors.primaryForeground
       SendSlot.Stop, SendSlot.Stopping -> colors.danger to colors.dangerForeground
-      SendSlot.Disabled -> colors.foreground.copy(alpha = 0.12f) to colors.foreground.copy(alpha = 0.38f)
+      SendSlot.Disabled -> colors.sendDisabledFill to colors.sendDisabledIcon
     }
   val glyph =
     when (slot) {
@@ -120,6 +121,8 @@ private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
       }
     },
     modifier = Modifier.size(theme.size.composerRow),
+    enabled = slot != SendSlot.Stopping && slot != SendSlot.Disabled,
+    fadeWhenDisabled = false,
   ) {
     Box(Modifier.size(theme.size.sendCircle).background(fill, CircleShape), contentAlignment = Alignment.Center) {
       Icon(glyph, tint, theme.size.iconSmall)

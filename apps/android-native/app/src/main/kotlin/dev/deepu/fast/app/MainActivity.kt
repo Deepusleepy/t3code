@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,14 +44,21 @@ data class LaunchRequest(
 
 class MainActivity : ComponentActivity() {
   private val launches = MutableStateFlow(LaunchRequest(0))
+  private lateinit var client: FastClient
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     val requested = if (BuildConfig.LAUNCH_AUTOMATION) ClientKind.parse(intent?.getStringExtra(LaunchRequest.EXTRA_CLIENT)) else null
-    val client = (application as FastApp).client(requested)
-    if (savedInstanceState == null) launches.value = LaunchRequest.from(intent, 1)
+    client = (application as FastApp).client(requested)
+    launches.value =
+      if (savedInstanceState == null) LaunchRequest.from(intent, 1) else LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
     setContent { FastThemeProvider { FastAppRoot(client, launches) } }
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putLong(STATE_LAUNCH_SEQ, launches.value.seq)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -60,6 +68,13 @@ class MainActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
-    (application as FastApp).wake()
+    client.onForeground()
+  }
+
+  override fun onStop() {
+    client.onBackground()
+    super.onStop()
   }
 }
+
+private const val STATE_LAUNCH_SEQ = "launch_seq"

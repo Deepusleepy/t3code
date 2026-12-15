@@ -25,6 +25,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +65,7 @@ import dev.deepu.fast.core.model.PendingCard
 import dev.deepu.fast.core.model.ApprovalCard
 import dev.deepu.fast.core.model.ApprovalDecision
 import dev.deepu.fast.core.model.QuestionCard
+import dev.deepu.fast.core.model.RunControl
 import dev.deepu.fast.core.model.SyncState
 
 val stringSetSaver = listSaver<MutableSetHolder, String>({ it.value.toList() }, { MutableSetHolder(it.toSet()) })
@@ -86,7 +95,7 @@ fun ThreadScreen(
   val state by session.state.collectAsStateWithLifecycle()
   val expanded = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val foldToggled = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
-  val visible = remember(state.rows, foldToggled.value) { visibleRows(state.rows, foldToggled.value) }
+  val transcript by rememberTranscriptModel(session, foldToggled)
   val handle = renderer.rememberHandle()
   val text = rememberTextFieldState()
   val webPath = threadWebPath(ref)
@@ -98,6 +107,8 @@ fun ThreadScreen(
         onToggleFold = foldToggled::toggle,
         onOpenWeb = { onOpenWeb(webPath, session.state.value.header.title) },
         onLoadOlder = session::loadOlder,
+        onRetry = session::retry,
+        onDiscard = session::discard,
       )
     }
   LaunchedEffect(autoSend) {
@@ -110,7 +121,7 @@ fun ThreadScreen(
   val theme = Fast.theme
   val context = LocalContext.current
   val is24Hour = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
-  ProvideTicker(theme.motion.timerTickMs) {
+  ProvideTicker(if (state.composer.run is RunControl.Idle) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
     CompositionLocalProvider(LocalIs24Hour provides is24Hour) {
       Column(Modifier.fillMaxSize().background(theme.colors.header)) {
         AppBar(
@@ -130,21 +141,31 @@ fun ThreadScreen(
           IconButton(Glyphs.Terminal, onClick = { onOpenWeb("$webPath?panel=terminal", "Terminal") })
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-          if (visible.isEmpty() && state.sync != SyncState.Cached && state.sync != SyncState.Live) {
+          if (transcript.count == 0 && state.sync != SyncState.Cached && state.sync != SyncState.Live) {
             EmptyState("Loading messages", "Reading this conversation from the environment.", Modifier.align(Alignment.Center))
-          } else if (visible.isEmpty()) {
+          } else if (transcript.count == 0) {
             EmptyState(
               "No conversation yet",
               "Ask the agent to inspect the repo, run a command, or continue the active thread.",
               Modifier.align(Alignment.Center),
             )
           }
-          renderer.Render(visible, state.history, expanded.value, foldToggled.value, actions, handle, Modifier.fillMaxSize())
+          renderer.Render(transcript, state.history, expanded.value, actions, handle, Modifier.fillMaxSize())
           ScrollToEndButton(handle, Modifier.align(Alignment.BottomCenter))
         }
         BottomPanels(state.pending, state.composer, session, text, handle)
       }
     }
+  }
+}
+
+@Composable
+private fun rememberTranscriptModel(session: ThreadSession, foldToggled: MutableSetHolder): State<TranscriptModel> {
+  val initial = remember(session) { TranscriptModel.build(session.state.value.rows, foldToggled.value) }
+  return produceState(initial, session) {
+    combine(session.state.map { it.rows }.distinctUntilChanged { old, new -> old === new }, snapshotFlow { foldToggled.value }, TranscriptModel::build)
+      .flowOn(Dispatchers.Default)
+      .collect { value = it }
   }
 }
 

@@ -15,7 +15,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import dev.deepu.fast.core.PairResult
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,6 +28,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.thread.ComposeTranscript
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.app.web.WebScreen
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -53,6 +53,8 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
       BackStack(opened, opened.size.toLong())
     }
   var pendingAutoSend by rememberSaveable { mutableStateOf(initial.autoSend) }
+  val holder = rememberSaveableStateHolder()
+  val replaceAll: (make: (String) -> Route) -> Unit = { make -> stack.replaceAll(make).forEach(holder::removeState) }
   LaunchedEffect(Unit) {
     launches.collect { request ->
       val pairingUrl = request.pairingUrl
@@ -61,16 +63,12 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
       handled = request.seq
       when {
         pairingUrl != null ->
-          if (BuildConfig.LAUNCH_AUTOMATION) {
-            if (client.pair(pairingUrl) is PairResult.Paired) stack.replaceAll { id -> Route.Home(id) }
-          } else {
-            if (stack.routes.size == 1 && stack.top is Route.Pair) stack.replaceAll { id -> Route.Pair(id, pairingUrl) }
-            else stack.push { id -> Route.Pair(id, pairingUrl) }
-          }
+          if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
+          else stack.push { id -> Route.Pair(id, pairingUrl) }
         thread != null -> {
           val top = stack.top
           if (!(top is Route.Thread && top.ref == thread)) {
-            stack.replaceAll { id -> Route.Home(id) }
+            replaceAll { id -> Route.Home(id) }
             stack.push { id -> Route.Thread(id, thread) }
           }
         }
@@ -78,16 +76,14 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
     }
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-  val holder = rememberSaveableStateHolder()
   val pop: () -> Unit = {
     val leaving = stack.top.id
     if (stack.pop()) holder.removeState(leaving)
   }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val selection = TextSelectionColors(Fast.colors.primary, Fast.colors.selection)
-  val openWeb: (String, String) -> Unit = { path, title ->
-    val environment = client.environments.value.firstOrNull()
-    if (environment != null) stack.push { id -> Route.Web(id, environment.id, path, title) }
+  val openWeb: (EnvironmentId, String, String) -> Unit = { environment, path, title ->
+    stack.push { id -> Route.Web(id, environment, path, title) }
   }
   CompositionLocalProvider(LocalTextSelectionColors provides selection) {
     val route = stack.top
@@ -97,7 +93,8 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
           PairScreen(
             client,
             initialLink = route.link,
-            onPaired = { stack.replaceAll { id -> Route.Home(id) } },
+            pairImmediately = BuildConfig.LAUNCH_AUTOMATION && route.link != null,
+            onPaired = { replaceAll { id -> Route.Home(id) } },
             onBack = if (stack.routes.size > 1) pop else null,
           )
         is Route.Home ->
@@ -116,7 +113,7 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
             autoSend = pendingAutoSend,
             onAutoSendConsumed = { pendingAutoSend = null },
             onBack = pop,
-            onOpenWeb = { path, title -> stack.push { id -> Route.Web(id, route.ref.environmentId, path, title) } },
+            onOpenWeb = { path, title -> openWeb(route.ref.environmentId, path, title) },
           )
         is Route.Web -> WebScreen(client, route.environmentId, route.path, route.title, onBack = pop)
       }

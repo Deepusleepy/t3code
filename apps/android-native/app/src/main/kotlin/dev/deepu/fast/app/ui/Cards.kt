@@ -31,12 +31,13 @@ import dev.deepu.fast.core.model.Answer
 import dev.deepu.fast.core.model.ApprovalCard
 import dev.deepu.fast.core.model.ApprovalDecision
 import dev.deepu.fast.core.model.Question
+import dev.deepu.fast.core.model.QuestionOption
 import dev.deepu.fast.core.model.QuestionCard
 
 @Composable
 private fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
   val theme = Fast.theme
-  val shape = RoundedCornerShape(theme.radius.card)
+  val shape = theme.radius.cardShape
   Column(
     modifier
       .fillMaxWidth()
@@ -64,13 +65,13 @@ fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit)
   CardFrame {
     Txt(
       "APPROVAL NEEDED",
-      type.caption.copy(fontWeight = type.bold, letterSpacing = type.eyebrowTracking),
+      type.eyebrow,
       colors.foregroundMuted,
       maxLines = 1,
     )
-    Txt(card.title, type.headline.copy(fontWeight = type.bold), colors.foreground)
+    Txt(card.title, type.headlineBold, colors.foreground)
     Box(Modifier.heightIn(max = theme.size.approvalDetailMaxHeight).verticalScroll(rememberScrollState())) {
-      Txt(card.detail, type.footnote.copy(fontFamily = type.mono), colors.foregroundMuted)
+      Txt(card.detail, type.footnoteMono, colors.foregroundMuted)
     }
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
@@ -122,7 +123,7 @@ fun QuestionCardView(
       }
     }
     val answers = collectAnswers(card.questions, selections, customAnswers)
-    val complete = card.questions.all { q -> !q.required || answers.containsKey(q.id) }
+    val complete = card.questions.all { q -> q.isSatisfied(selections[q.id].orEmpty(), answers[q.id]) }
     FastButton(
       "Submit answers",
       if (complete) ButtonTone.Primary else ButtonTone.Secondary,
@@ -133,7 +134,7 @@ fun QuestionCardView(
     if (card.dismissible) {
       Txt(
         "Dismiss without answering",
-        type.footnote.copy(fontWeight = type.medium),
+        type.footnoteMedium,
         colors.primaryText,
         Modifier.align(Alignment.CenterHorizontally).padding(vertical = theme.space.unit * 2).tap(onClick = onDismiss),
       )
@@ -151,14 +152,27 @@ private fun collectAnswers(
     val typed = custom[q.id]?.text?.toString()?.trim().orEmpty()
     val picked = selections[q.id].orEmpty()
     when {
-      q.multiSelect && (picked.isNotEmpty() || typed.isNotEmpty()) ->
-        result[q.id] = Answer.Multi(picked.toList() + listOfNotNull(typed.ifEmpty { null }))
+      q.multiSelect -> {
+        val values = (picked + listOfNotNull(typed.ifEmpty { null })).toList()
+        if (values.isNotEmpty() || !q.required) result[q.id] = Answer.Multi(values)
+      }
       typed.isNotEmpty() -> result[q.id] = Answer.Single(typed)
       picked.isNotEmpty() -> result[q.id] = Answer.Single(picked.first())
+      !q.required && q.options.isEmpty() -> result[q.id] = Answer.Single("")
     }
   }
   return result
 }
+
+private fun Question.isSatisfied(picked: Set<String>, answer: Answer?): Boolean =
+  when {
+    multiSelect && minSelections > 0 -> picked.size >= minSelections || (!required && picked.isEmpty())
+    required -> answer != null && (answer !is Answer.Multi || answer.values.isNotEmpty())
+    else -> true
+  }
+
+private val QuestionOption.answerValue: String
+  get() = value ?: label.trim()
 
 @Composable
 private fun QuestionBlock(question: Question, selected: Set<String>, custom: TextFieldState?, onSelect: (String) -> Unit) {
@@ -167,14 +181,20 @@ private fun QuestionBlock(question: Question, selected: Set<String>, custom: Tex
   val type = theme.type
   Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
     val header = question.header
-    if (header != null) Txt(header, type.footnote.copy(fontWeight = type.medium), colors.foregroundMuted)
+    if (header != null) Txt(header, type.footnoteMedium, colors.foregroundMuted)
     Txt(question.prompt, type.body, colors.foreground)
-    if (question.multiSelect) Txt("Select all that apply", type.label, colors.foregroundMuted)
-    val shape = RoundedCornerShape(theme.radius.optionGroup)
+    if (question.multiSelect) {
+      Txt(
+        if (question.minSelections > 1) "Select at least ${question.minSelections}" else "Select all that apply",
+        type.label,
+        colors.foregroundMuted,
+      )
+    }
+    val shape = theme.radius.optionGroupShape
     Column(Modifier.fillMaxWidth().background(colors.groupedCard, shape)) {
       question.options.forEachIndexed { index, option ->
         if (index > 0) Box(Modifier.fillMaxWidth().height(theme.size.hairline).background(colors.borderSubtle))
-        val value = option.value ?: option.label
+        val value = option.answerValue
         val isSelected = value in selected
         Row(
           Modifier
@@ -197,7 +217,7 @@ private fun QuestionBlock(question: Question, selected: Set<String>, custom: Tex
       }
     }
     if (question.allowCustomAnswer && custom != null) {
-      val shape = RoundedCornerShape(theme.radius.small * 2)
+      val shape = theme.radius.fieldShape
       BasicTextField(
         state = custom,
         modifier =
@@ -206,7 +226,7 @@ private fun QuestionBlock(question: Question, selected: Set<String>, custom: Tex
             .background(colors.card, shape)
             .border(theme.size.hairline, colors.border, shape)
             .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
-        textStyle = type.body.copy(color = colors.foreground),
+        textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
         cursorBrush = SolidColor(colors.primary),
         lineLimits = TextFieldLineLimits.MultiLine(1, 3),
         decorator = { field ->

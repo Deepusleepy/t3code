@@ -123,21 +123,45 @@ private class FakeSession(
   private var stream: Job? = null
   private var turn = 0
 
+  private var all: List<FeedRow> = emptyList()
+  private var loadedFrom = 0
+
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun completedRows(transcript: Deferred<List<FeedRow>>) = transcript.getCompleted()
 
   init {
     if (transcript.isCompleted) {
-      mutable.update { it.copy(rows = completedRows(transcript)) }
+      showTail(completedRows(transcript))
     } else {
-      scope.launch {
-        val rows = transcript.await()
-        mutable.update { it.copy(rows = rows + it.rows) }
-      }
+      scope.launch { showTail(transcript.await()) }
     }
   }
 
-  override fun loadOlder() {}
+  private fun showTail(rows: List<FeedRow>) {
+    all = rows
+    loadedFrom = turnStartAtOrBefore(rows.size - FIRST_PAGE_ROWS)
+    mutable.update {
+      it.copy(rows = rows.subList(loadedFrom, rows.size) + it.rows, history = if (loadedFrom > 0) HistoryState.HasOlder else HistoryState.Complete)
+    }
+  }
+
+  private fun turnStartAtOrBefore(index: Int): Int {
+    var i = index.coerceIn(0, all.size)
+    while (i > 0 && all.getOrNull(i) !is UserMessageRow) i--
+    return i
+  }
+
+  override fun loadOlder() {
+    if (mutable.value.history != HistoryState.HasOlder) return
+    mutable.update { it.copy(history = HistoryState.LoadingOlder) }
+    scope.launch {
+      delay(OLDER_PAGE_DELAY_MS)
+      val from = turnStartAtOrBefore(loadedFrom - OLDER_PAGE_ROWS)
+      val page = all.subList(from, loadedFrom)
+      loadedFrom = from
+      mutable.update { it.copy(rows = page + it.rows, history = if (from > 0) HistoryState.HasOlder else HistoryState.Complete) }
+    }
+  }
 
   override fun send(text: String) {
     val trimmed = text.trim()
@@ -166,7 +190,7 @@ private class FakeSession(
     val entry = WorkEntry(ItemId("live-w-$turn"), WorkKind.Command, "Running pnpm run test --filter sync", null, true, false, null)
     var revision = 1L
     appendRows(listOf(WorkGroupRow(workKey, foldKey, revision, "Running pnpm", true, false, listOf(entry))))
-    delay(600)
+    delay(TOOL_RUN_MS)
     val done = entry.copy(label = "Ran pnpm run test --filter sync", live = false, exitCode = 0)
     replaceRow(workKey) { WorkGroupRow(workKey, foldKey, ++revision, "Ran pnpm", false, false, listOf(done)) }
     val full = FakeData.streamingReply()
@@ -269,3 +293,8 @@ private class FakeSession(
     scope.coroutineContext[Job]?.cancel()
   }
 }
+
+private const val TOOL_RUN_MS = 3_000L
+private const val FIRST_PAGE_ROWS = 200
+private const val OLDER_PAGE_ROWS = 300
+private const val OLDER_PAGE_DELAY_MS = 300L

@@ -26,7 +26,7 @@ class NavTab(val label: String, val glyph: Glyph, val onClick: () -> Unit)
 fun BottomNav(tabs: List<NavTab>, selected: Int, modifier: Modifier = Modifier) {
   val theme = Fast.theme
   val colors = theme.colors
-  val container = colors.headerForeground.copy(alpha = 0.05f).compositeOver(colors.header)
+  val container = colors.navContainer
   Row(
     modifier
       .fillMaxWidth()
@@ -51,7 +51,7 @@ fun BottomNav(tabs: List<NavTab>, selected: Int, modifier: Modifier = Modifier) 
         ) {
           Icon(tab.glyph, tint, theme.size.icon)
         }
-        Txt(tab.label, theme.type.label.copy(fontWeight = theme.type.medium), tint, maxLines = 1)
+        Txt(tab.label, theme.type.labelMedium, tint, maxLines = 1)
       }
     }
   }

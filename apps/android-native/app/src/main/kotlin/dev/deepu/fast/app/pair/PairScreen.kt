@@ -38,9 +38,11 @@ import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.PairResult
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 
 @Composable
-fun PairScreen(client: FastClient, initialLink: String?, onPaired: () -> Unit, onBack: (() -> Unit)?) {
+fun PairScreen(client: FastClient, initialLink: String?, pairImmediately: Boolean, onPaired: () -> Unit, onBack: (() -> Unit)?) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -48,6 +50,25 @@ fun PairScreen(client: FastClient, initialLink: String?, onPaired: () -> Unit, o
   var error by rememberSaveable { mutableStateOf<String?>(null) }
   var busy by remember { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
+  val currentPaired by rememberUpdatedState(onPaired)
+  val pair: () -> Unit = {
+    busy = true
+    error = null
+    scope.launch {
+      when (val result = client.pair(link.text.toString())) {
+        is PairResult.Paired -> currentPaired()
+        is PairResult.Failed -> error = result.message
+      }
+      busy = false
+    }
+  }
+  var autoPairStarted by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(Unit) {
+    if (pairImmediately && !autoPairStarted) {
+      autoPairStarted = true
+      pair()
+    }
+  }
   Column(Modifier.fillMaxSize().background(theme.colors.header)) {
     AppBar(title = "Add environment", subtitle = null, onBack = onBack)
     Box(
@@ -62,13 +83,13 @@ fun PairScreen(client: FastClient, initialLink: String?, onPaired: () -> Unit, o
         Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(theme.space.gutter),
         verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
       ) {
-        Txt("Paste a pairing link", type.headline.copy(fontWeight = type.bold), colors.foreground)
+        Txt("Paste a pairing link", type.headlineBold, colors.foreground)
         Txt(
           "On the computer running your environment, open Settings › Connections and create a pairing link. Paste it here.",
           type.footnote,
           colors.foregroundMuted,
         )
-        val shape = RoundedCornerShape(theme.radius.field)
+        val shape = theme.radius.fieldShape
         BasicTextField(
           state = link,
           modifier =
@@ -77,7 +98,7 @@ fun PairScreen(client: FastClient, initialLink: String?, onPaired: () -> Unit, o
               .background(colors.card, shape)
               .border(theme.size.hairline, colors.border, shape)
               .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
-          textStyle = type.body.copy(color = colors.foreground),
+          textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
           cursorBrush = SolidColor(colors.primary),
           lineLimits = TextFieldLineLimits.MultiLine(1, 4),
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -95,17 +116,7 @@ fun PairScreen(client: FastClient, initialLink: String?, onPaired: () -> Unit, o
           ButtonTone.Primary,
           enabled = !busy && link.text.isNotBlank(),
           modifier = Modifier.fillMaxWidth(),
-          onClick = {
-            busy = true
-            error = null
-            scope.launch {
-              when (val result = client.pair(link.text.toString())) {
-                is PairResult.Paired -> onPaired()
-                is PairResult.Failed -> error = result.message
-              }
-              busy = false
-            }
-          },
+          onClick = pair,
         )
       }
     }

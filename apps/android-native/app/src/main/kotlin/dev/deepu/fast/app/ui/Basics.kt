@@ -24,13 +24,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
+import android.graphics.Matrix
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,20 +75,22 @@ fun PressFade(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
+  fadeWhenDisabled: Boolean = true,
   content: @Composable () -> Unit,
 ) {
   val interaction = remember { MutableInteractionSource() }
-  val pressed by interaction.collectIsPressedAsState()
+  val pressed = interaction.collectIsPressedAsState()
   val motion = Fast.motion
   Box(
     modifier
-      .alpha(
-        when {
-          !enabled -> motion.disabledAlpha
-          pressed -> motion.pressedAlpha
-          else -> 1f
-        }
-      )
+      .graphicsLayer {
+        alpha =
+          when {
+            !enabled -> if (fadeWhenDisabled) motion.disabledAlpha else 1f
+            pressed.value -> motion.pressedAlpha
+            else -> 1f
+          }
+      }
       .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
     contentAlignment = Alignment.Center,
   ) {
@@ -121,7 +127,7 @@ fun FastButton(
       ButtonTone.Secondary -> colors.secondary to colors.secondaryForeground
       ButtonTone.Danger -> colors.danger to colors.dangerForeground
     }
-  val shape = RoundedCornerShape(Fast.radius.button)
+  val shape = Fast.radius.buttonShape
   PressFade(
     onClick = onClick,
     enabled = enabled,
@@ -132,7 +138,7 @@ fun FastButton(
         .then(if (tone == ButtonTone.Secondary) Modifier.border(Fast.size.hairline, colors.secondaryBorder, shape) else Modifier)
         .padding(horizontal = Fast.space.cardPad),
   ) {
-    Txt(label, Fast.type.footnote.copy(fontWeight = Fast.type.medium), text, maxLines = 1)
+    Txt(label, Fast.type.footnoteMedium, text, maxLines = 1)
   }
 }
 
@@ -150,8 +156,8 @@ fun EmptyState(title: String, detail: String, modifier: Modifier = Modifier, act
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2),
   ) {
-    Txt(title, type.title.copy(fontWeight = type.bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center), colors.foreground)
-    Txt(detail, type.body.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), colors.foregroundMuted)
+    Txt(title, type.titleCentered, colors.foreground)
+    Txt(detail, type.bodyCentered, colors.foregroundMuted)
     if (action != null) {
       Box(Modifier.padding(top = Fast.space.unit * 2)) { action() }
     }
@@ -206,41 +212,55 @@ fun ShimmerText(text: String, style: TextStyle, modifier: Modifier = Modifier, m
   }
   val bandPx = with(LocalDensity.current) { Fast.size.shimmerBand.toPx() }
   val base = colors.foregroundMuted
-  val highlight = colors.foreground
-  val stops = remember(base, highlight) { shimmerStops(base, highlight) }
+  val sweep = remember(colors.foreground, bandPx) { SweepBrush(colors.foreground, bandPx) }
+  val layout = remember { TextLayoutHolder() }
   BasicText(
     text = text,
     modifier =
-      modifier
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
-          drawContent()
-          val current = step.intValue
-          if (current >= 0) {
-            val travel = size.width + bandPx
-            val start = -bandPx + travel * current / (motion.shimmerSteps - 1)
-            drawRect(
-              Brush.horizontalGradient(*stops, startX = start, endX = start + bandPx),
-              blendMode = BlendMode.SrcIn,
-            )
-          }
-        },
+      modifier.drawWithContent {
+        drawContent()
+        val current = step.intValue
+        val laidOut = layout.result
+        if (current >= 0 && laidOut != null) {
+          val travel = size.width + bandPx
+          sweep.moveTo(-bandPx + travel * current / (motion.shimmerSteps - 1))
+          drawText(laidOut, sweep)
+        }
+      },
     style = style,
     color = { base },
     maxLines = maxLines,
     overflow = TextOverflow.Ellipsis,
+    onTextLayout = layout::update,
   )
 }
 
-private fun shimmerStops(base: Color, highlight: Color): Array<Pair<Float, Color>> =
-  arrayOf(
-    0f to base,
-    0.15f to lerpColor(base, highlight, 0.12f),
-    0.35f to lerpColor(base, highlight, 0.55f),
-    0.5f to highlight,
-    0.65f to lerpColor(base, highlight, 0.55f),
-    0.85f to lerpColor(base, highlight, 0.12f),
-    1f to base,
-  )
+private class TextLayoutHolder {
+  var result: TextLayoutResult? = null
+    private set
 
-private fun lerpColor(a: Color, b: Color, t: Float): Color = androidx.compose.ui.graphics.lerp(a, b, t)
+  fun update(laidOut: TextLayoutResult) {
+    result = laidOut
+  }
+}
+
+private class SweepBrush(highlight: Color, private val bandPx: Float) : ShaderBrush() {
+  private val colors = SWEEP_ALPHAS.map { highlight.copy(alpha = highlight.alpha * it) }
+  private val position = Matrix()
+  private var shader: Shader? = null
+
+  fun moveTo(x: Float) {
+    position.setTranslate(x, 0f)
+    shader?.setLocalMatrix(position)
+  }
+
+  override fun createShader(size: Size): Shader =
+    shader ?: LinearGradientShader(Offset.Zero, Offset(bandPx, 0f), colors, SWEEP_STOPS).also {
+      it.setLocalMatrix(position)
+      shader = it
+    }
+}
+
+private val SWEEP_STOPS = listOf(0f, 0.15f, 0.35f, 0.5f, 0.65f, 0.85f, 1f)
+private val SWEEP_ALPHAS = listOf(0f, 0.12f, 0.55f, 1f, 0.55f, 0.12f, 0f)
+
