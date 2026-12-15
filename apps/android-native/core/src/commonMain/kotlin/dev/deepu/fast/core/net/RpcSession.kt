@@ -39,7 +39,10 @@ sealed interface SessionEnd {
   data object ClosedByClient : SessionEnd
 }
 
-class ConnectionLost(val end: SessionEnd) : RuntimeException("connection lost: $end")
+open class ConnectionLost(val end: SessionEnd) : RuntimeException("connection lost: $end")
+
+/** The session had already ended, so the request never left this device. */
+class RequestNotSent(end: SessionEnd) : ConnectionLost(end)
 
 /** The socket stayed up but no reply came; the server may or may not have acted. */
 class ReplyTimeout(val tag: String) : RuntimeException("$tag got no reply")
@@ -141,11 +144,11 @@ private constructor(
     val id = nextRequestId()
     val result = CompletableDeferred<JsonElement>()
     lock.withLock {
-      ended.takeIf { it.isCompleted }?.let { throw ConnectionLost(it.getCompleted()) }
+      ended.takeIf { it.isCompleted }?.let { throw RequestNotSent(it.getCompleted()) }
       unary[id] = tag to result
     }
     try {
-      if (!socket.send(RpcFrames.request(id, tag, payload))) throw ConnectionLost(SessionEnd.Closed(TransportUnreachable("send refused"), null))
+      if (!socket.send(RpcFrames.request(id, tag, payload))) throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null))
       return withTimeoutOrNull(liveness.replyTimeoutMs) { result.await() } ?: throw ReplyTimeout(tag)
     } finally {
       if (!result.isCompleted) withContext(NonCancellable) { lock.withLock { unary.remove(id) } }
@@ -156,12 +159,12 @@ private constructor(
     val id = nextRequestId()
     val stream = RpcStream(id, tag, this)
     lock.withLock {
-      ended.takeIf { it.isCompleted }?.let { throw ConnectionLost(it.getCompleted()) }
+      ended.takeIf { it.isCompleted }?.let { throw RequestNotSent(it.getCompleted()) }
       streams[id] = stream
     }
     if (!socket.send(RpcFrames.request(id, tag, payload))) {
       lock.withLock { streams.remove(id) }
-      throw ConnectionLost(SessionEnd.Closed(TransportUnreachable("send refused"), null))
+      throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null))
     }
     return stream
   }

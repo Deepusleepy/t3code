@@ -3,6 +3,8 @@ package dev.deepu.fast.core.persist
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.store.Database
 import java.io.File
 import kotlin.test.Test
@@ -40,14 +42,14 @@ class LegacyImportTest {
     val imported = storage.user.operations(EnvironmentId("e1"))
     assertEquals(listOf("c-pending", "c-rejected", "c-decision"), imported.map { it.commandId })
     val queuedDecision = imported.last()
-    assertEquals(OperationKind.Control to null, queuedDecision.kind to queuedDecision.messageId)
+    assertEquals(OperationKind.Control, queuedDecision.kind)
     assertEquals(Triple(decision, 1, 61L), Triple(queuedDecision.payload, queuedDecision.attempts, queuedDecision.firstSentAtMs))
     val pending = imported.first()
     assertEquals(payload, pending.payload)
     assertEquals(Triple(2, 21L, 20L), Triple(pending.attempts, pending.firstSentAtMs, pending.createdAtMs))
-    assertEquals(ThreadId("t1") to "m-pending", pending.thread to pending.messageId)
-    assertEquals(listOf(OperationOrigin.Legacy), imported.map { it.origin }.distinct())
-    assertEquals(listOf(StoredStatus.Pending, StoredStatus.Rejected, StoredStatus.Pending), imported.map { it.status })
+    assertEquals(ThreadId("t1") to OperationKind.Message("m-pending", "hi", null), pending.thread to pending.kind)
+    assertEquals(listOf(ReceiptStatus.Uncertain, ReceiptStatus.Rejected(""), ReceiptStatus.Uncertain), imported.map { it.status })
+    assertEquals(listOf(UserStore.IMPORTED_GEN), imported.map { it.gen }.distinct())
     assertEquals(true, imported.all { it.gen < host.owner.gen }, "older than any grant, so held until confirmed")
     storage.close()
   }
@@ -75,5 +77,20 @@ class LegacyImportTest {
     writeLegacy(temp.paths.legacy)
     assertEquals(LegacyImportResult.AlreadyImported, storage.importLegacy { File(it).exists() })
     storage.close()
+  }
+
+  @Test
+  fun aFullResetNeverBringsTheOldAppsCommandsBack() = runTest {
+    val temp = TempStorage()
+    writeLegacy(temp.paths.legacy)
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val first = temp.open(backgroundScope, dispatcher)
+    assertEquals(LegacyImportResult.Imported, first.importLegacy { File(it).exists() })
+    first.fullReset()
+    val reopened = temp.open(backgroundScope, dispatcher)
+    assertEquals(LegacyImportResult.NothingToImport, reopened.importLegacy { File(it).exists() })
+    assertEquals(emptyList(), reopened.user.registrations())
+    assertEquals(false, File(temp.paths.legacy + "-wal").exists() || File(temp.paths.legacy).exists())
+    reopened.close()
   }
 }

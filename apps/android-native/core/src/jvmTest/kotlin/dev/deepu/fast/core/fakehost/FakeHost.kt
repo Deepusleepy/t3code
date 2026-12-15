@@ -42,37 +42,66 @@ fun interface StreamHandler {
   fun open(stream: HostStream)
 }
 
-/** The host's end of one subscription. Values pass through the request's shaping before they are framed. */
+/**
+ * The host's end of one subscription. Values pass through the request's shaping before they are
+ * framed. As upstream's RPC server does, a stream holds one unacknowledged chunk at a time: values
+ * emitted meanwhile wait and leave together as the next chunk once the client acknowledges, and the
+ * exit follows the last acknowledgement.
+ */
 class HostStream internal constructor(val request: ClientRequest, private val connection: FakeHost.Connection, private val shape: (List<JsonElement>) -> List<JsonElement>) {
   var open = true
     private set
 
   var acks = 0
-    internal set
+    private set
+
+  private var awaitingAck = false
+  private var ending = false
+  private val waiting = ArrayList<JsonElement>()
 
   fun emit(vararg values: JsonElement) = emit(values.toList())
 
-  fun emit(values: List<JsonElement>) {
-    if (!open) return
-    val shaped = shape(values)
-    if (shaped.isNotEmpty()) connection.send(request.id, "Chunk", HostWire.chunk(request.id, shaped))
-  }
+  fun emit(values: List<JsonElement>) = enqueue(shape(values))
 
-  /** Replays recorded chunk frames under this subscription's request id. */
+  /** Replays recorded chunk values exactly as recorded, with no shaping. */
   fun replay(chunks: JsonArray) {
-    for (chunk in chunks) emit(((chunk as JsonObject)["values"] as JsonArray).toList())
+    for (chunk in chunks) enqueue(((chunk as JsonObject)["values"] as JsonArray).toList())
   }
 
   fun end() {
-    if (!open) return
-    open = false
-    connection.send(request.id, "Exit", HostWire.exitSuccess(request.id, JsonNull))
+    if (!open || ending) return
+    ending = true
+    if (!awaitingAck) exit()
+  }
+
+  internal fun acknowledged() {
+    acks++
+    awaitingAck = false
+    if (waiting.isNotEmpty()) flush() else if (ending) exit()
   }
 
   internal fun interrupted() {
     if (!open) return
     open = false
     connection.send(request.id, "Exit", HostWire.exitInterrupt(request.id))
+  }
+
+  private fun enqueue(values: List<JsonElement>) {
+    if (!open || ending || values.isEmpty()) return
+    waiting += values
+    if (!awaitingAck) flush()
+  }
+
+  private fun flush() {
+    awaitingAck = true
+    val values = waiting.toList()
+    waiting.clear()
+    connection.send(request.id, "Chunk", HostWire.chunk(request.id, values))
+  }
+
+  private fun exit() {
+    open = false
+    connection.send(request.id, "Exit", HostWire.exitSuccess(request.id, JsonNull))
   }
 }
 
@@ -235,7 +264,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       val requestId = (frame["requestId"] as? JsonPrimitive)?.content
       when ((frame["_tag"] as? JsonPrimitive)?.content) {
         "Ping" -> send(null, "Pong", HostWire.PONG)
-        "Ack" -> subscriptions[requestId]?.let { it.acks++ }
+        "Ack" -> subscriptions[requestId]?.acknowledged()
         "Interrupt" -> subscriptions.remove(requestId)?.interrupted()
         "Request" -> request(frame)
       }

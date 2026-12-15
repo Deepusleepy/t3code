@@ -4,6 +4,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.SubmitResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -18,7 +19,7 @@ class UserStoreTest {
   private val thread = ThreadId("t1")
 
   private fun submission(id: String, revision: Long, text: String = "hello") =
-    NewSubmission(OperationId(id), env, thread, "m-$id", revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
+    NewSubmission(OperationId(id), env, thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
 
   @Test
   fun generationsAreNeverReusedAcrossRepairAndForget() = runTest {
@@ -40,9 +41,9 @@ class UserStoreTest {
     val user = storage.user
     assertTrue(user.saveDraft(env, thread, 1, "hello"))
     assertTrue(user.saveDraft(env, thread, 2, "hello wor"))
-    assertIs<SubmitResult.Created>(user.submit(submission("a", 1)))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("a", 1)))
     assertEquals("hello wor", user.draft(env, thread)?.text)
-    assertIs<SubmitResult.Created>(user.submit(submission("b", 2)))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("b", 2)))
     assertNull(user.draft(env, thread)?.text)
     storage.close()
   }
@@ -52,7 +53,7 @@ class UserStoreTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     storage.pair("e1")
     val user = storage.user
-    assertIs<SubmitResult.Created>(user.submit(submission("a", 3)))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("a", 3)))
     assertEquals(false, user.saveDraft(env, thread, 3, "hello"))
     assertEquals(false, user.saveDraft(env, thread, 2, "hel"))
     assertNull(user.draft(env, thread)?.text)
@@ -66,12 +67,13 @@ class UserStoreTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     storage.pair("e1")
     val user = storage.user
-    assertIs<SubmitResult.Created>(user.submit(submission("a", 1)))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("a", 1)))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("b", 1)))
     user.delete(OperationId("a"))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("c", 1)))
     assertEquals(SubmitResult.Stale, user.submit(submission("d", 0)))
     assertEquals(emptyList(), user.operations(env))
+    assertEquals(SentRevision(1, OperationId("a")), user.draft(env, thread)?.sent)
     storage.close()
   }
 
@@ -80,7 +82,7 @@ class UserStoreTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     assertEquals(SubmitResult.NotRegistered, storage.user.submit(submission("a", 1)))
     val gen = storage.pair("e1").owner.gen
-    val created = storage.user.submit(submission("a", 1)) as SubmitResult.Created
+    val created = storage.user.submit(submission("a", 1)) as SubmitResult.Submitted
     assertEquals(gen, created.operation.gen)
     assertEquals("c-a", created.operation.commandId)
     storage.close()

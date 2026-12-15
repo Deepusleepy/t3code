@@ -3,6 +3,7 @@ package dev.deepu.fast.core.outbox
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
+import dev.deepu.fast.core.net.RequestNotSent
 import dev.deepu.fast.core.net.RpcFailed
 import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.WireJson
@@ -15,14 +16,20 @@ sealed interface DispatchOutcome {
   /** The host proved it committed nothing, so the next attempt must be a new command. */
   data class Refused(val reason: String) : DispatchOutcome
 
-  /** No answer arrived. The command may have committed; the same id and payload are safe to send again. */
-  data object Unknown : DispatchOutcome
+  /** The session had ended before the command left this device. Nothing reached the host. */
+  data object NotSent : DispatchOutcome
+
+  /** The session ended after the command left. It may have committed; only a later session may send it again. */
+  data object SessionLost : DispatchOutcome
+
+  /** The session stayed up but no reply came. The command may have committed; the same id and payload are safe to send again. */
+  data object NoReply : DispatchOutcome
 
   /** The host answered with a failure that does not prove a refusal. */
   data class Ambiguous(val reason: String) : DispatchOutcome
 }
 
-/** One session's way to the host. A lost reply is [DispatchOutcome.Unknown], never a failure. */
+/** One session's way to the host. A lost reply is never a failure. */
 fun interface CommandPort {
   suspend fun dispatch(payload: String): DispatchOutcome
 }
@@ -32,10 +39,12 @@ class RpcCommandPort(private val session: RpcSession) : CommandPort {
     try {
       session.call(CommandWire.DISPATCH, WireJson.parseToJsonElement(payload) as JsonObject)
       DispatchOutcome.Accepted
+    } catch (notSent: RequestNotSent) {
+      DispatchOutcome.NotSent
     } catch (lost: ConnectionLost) {
-      DispatchOutcome.Unknown
+      DispatchOutcome.SessionLost
     } catch (timeout: ReplyTimeout) {
-      DispatchOutcome.Unknown
+      DispatchOutcome.NoReply
     } catch (failed: RpcFailed) {
       if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
     }

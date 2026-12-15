@@ -4,17 +4,16 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.persist.NewSubmission
 import dev.deepu.fast.core.persist.OperationId
-import dev.deepu.fast.core.persist.OperationKind
-import dev.deepu.fast.core.persist.OperationOrigin
 import dev.deepu.fast.core.persist.StoredOperation
-import dev.deepu.fast.core.persist.StoredStatus
-import dev.deepu.fast.core.persist.SubmitResult
 import dev.deepu.fast.core.persist.UserStore
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,93 +21,73 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-enum class HoldReason { OlderGrant, Imported }
-
-/** The local outcome of one operation. Separate from what the thread shows: [Accepted] is the host's reply, [Echoed] is the thread showing the message. */
-sealed interface ReceiptStatus {
-  /** Committed on this device; waiting for a connection or for an earlier message in the thread. */
-  data object Saved : ReceiptStatus
-
-  data object Sending : ReceiptStatus
-
-  /** The reply was lost. A message goes again with the same id and payload; a control waits for the user. */
-  data object Uncertain : ReceiptStatus
-
-  data object Accepted : ReceiptStatus
-
-  data object Echoed : ReceiptStatus
-
-  /** The outcome stayed unknown. Retry sends the same command again. */
-  data object Failed : ReceiptStatus
-
-  /** The host proved it refused the command. Retry sends a new one. */
-  data class Rejected(val reason: String) : ReceiptStatus
-
-  /** A control issued with no live session. Nothing went out. */
-  data object NotSent : ReceiptStatus
-
-  /** Submitted under another grant or imported from the old app. It goes only after the user confirms. */
-  data class Held(val reason: HoldReason) : ReceiptStatus
-}
-
-data class Receipt(val id: OperationId, val thread: ThreadId, val messageId: String?, val draftRevision: Long?, val text: String?, val status: ReceiptStatus)
-
-sealed interface SendResult {
-  data class Submitted(val id: OperationId) : SendResult
-
-  /** A second tap on a revision already submitted. [id] is the first submission. */
-  data class Duplicate(val id: OperationId) : SendResult
-
-  data object Stale : SendResult
-
-  data object NotRegistered : SendResult
-}
-
 /**
  * One environment's outbox. Messages are durable: each is stored with its exact payload before its
- * first send, sent in order per thread, and resent with the same command id while the outcome is
- * unknown. Controls (stop and decisions) skip that order, live in memory, and are sent only on the
- * session they were issued on; the only stored controls are decisions imported from the old app,
- * held until confirmed. All state is confined to one coroutine; network calls run beside it
- * and report back, so nothing waits on the network while holding state.
+ * first send, sent in order per thread one at a time, and resent with the same command id while the
+ * outcome is unknown, up to a budget counted before each send. Controls (stop and decisions) skip
+ * that order and go out only at the moment the user acts on a live session; nothing ever sends one
+ * later on its own. All state is confined to one coroutine; network calls run beside it and report
+ * back, so nothing waits on the network while holding state.
  */
 @OptIn(ExperimentalUuidApi::class)
-class Outbox(
+class Outbox
+private constructor(
   private val env: EnvironmentId,
   private val store: UserStore,
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
-  private val newId: () -> String = { Uuid.random().toString() },
-  private val maxAttempts: Int = 3,
-  private val onError: (Throwable) -> Unit = {},
+  private val newId: () -> String,
+  private val maxAttempts: Int,
+  private val onError: (Throwable) -> Unit,
+  private var gen: Long,
+  stored: List<StoredOperation>,
 ) {
-  private enum class Phase { Saved, Sending, Uncertain, Accepted, Echoed, Failed, Rejected, NotSent }
+  companion object {
+    /** Loads the environment's stored operations before the outbox exists, so no call can see it half loaded. */
+    suspend fun open(
+      env: EnvironmentId,
+      store: UserStore,
+      scope: CoroutineScope,
+      nowMs: () -> Long,
+      onError: (Throwable) -> Unit,
+      newId: () -> String = { Uuid.random().toString() },
+      maxAttempts: Int = 3,
+    ): Outbox = Outbox(env, store, scope, nowMs, newId, maxAttempts, onError, store.registration(env)?.owner?.gen ?: 0L, store.operations(env))
+  }
 
-  private class Op(
-    val id: OperationId,
-    val thread: ThreadId,
-    val isMessage: Boolean,
-    val stored: Boolean,
-    val messageId: String?,
-    val draftRevision: Long?,
-    val text: String?,
-    val origin: OperationOrigin,
-    var commandId: String,
-    var payload: String,
-    var gen: Long,
-    var order: Long,
-    var phase: Phase,
-    var attempts: Int,
-    var rejection: String = "",
-  )
+  private sealed class Op(val id: OperationId, val thread: ThreadId, var commandId: String, var payload: String, var phase: ReceiptStatus.Progress) {
+    abstract val kind: OperationKind
+    var dispatch = 0L
+  }
+
+  private class Message(row: StoredOperation, override val kind: OperationKind.Message) : Op(row.id, row.thread, row.commandId, row.payload, row.status) {
+    var gen = row.gen
+    var order = row.order
+    var attempts = row.attempts
+  }
+
+  private class LiveControl(id: OperationId, thread: ThreadId, commandId: String, payload: String) : Op(id, thread, commandId, payload, ReceiptStatus.NotSent) {
+    override val kind = OperationKind.Control
+  }
+
+  private class ImportedControl(row: StoredOperation) : Op(row.id, row.thread, row.commandId, row.payload, row.status) {
+    override val kind = OperationKind.Control
+    var confirmed = false
+  }
 
   private val inbox = Channel<suspend () -> Unit>(Channel.UNLIMITED)
   private val ops = LinkedHashMap<OperationId, Op>()
   private val _receipts = MutableStateFlow<Map<OperationId, Receipt>>(emptyMap())
   val receipts: StateFlow<Map<OperationId, Receipt>> = _receipts.asStateFlow()
   private var port: CommandPort? = null
-  private var gen = 0L
-  private var controlOrder = 0L
+  private var dispatches = 0L
+  private val sends = SupervisorJob(scope.coroutineContext[Job])
+  private val sendScope = CoroutineScope(scope.coroutineContext + sends)
+
+  init {
+    for (row in stored) ops[row.id] = restore(row)
+    publish()
+  }
 
   private val actor =
     scope.launch {
@@ -125,36 +104,24 @@ class Outbox(
       }
     }
 
-  /** Loads stored messages. A send interrupted by process death counts as uncertain. */
-  suspend fun load() =
+  suspend fun send(command: MessageCommand, draftRevision: Long): SubmitResult =
     onActor {
-      gen = store.registration(env)?.owner?.gen ?: 0L
-      for (stored in store.operations(env)) ops.getOrPut(stored.id) { op(stored) }
-    }
-
-  suspend fun send(command: MessageCommand, draftRevision: Long): SendResult =
-    onActor {
-      val id = OperationId(newId())
       val commandId = newId()
       val messageId = newId()
       val payload = CommandWire.message(command, commandId, messageId)
-      when (val result = store.submit(NewSubmission(id, env, command.thread, messageId, draftRevision, commandId, payload, nowMs()))) {
-        is SubmitResult.Created -> {
-          ops[id] = op(result.operation, text = command.text)
-          SendResult.Submitted(id)
-        }
-        is SubmitResult.Duplicate -> SendResult.Duplicate(result.id)
-        SubmitResult.Stale -> SendResult.Stale
-        SubmitResult.NotRegistered -> SendResult.NotRegistered
-      }
+      val result = store.submit(NewSubmission(OperationId(newId()), env, command.thread, messageId, command.text, draftRevision, commandId, payload, nowMs()))
+      if (result is SubmitResult.Submitted) ops[result.operation.id] = restore(result.operation)
+      result
     }
 
+  /** Sends now on the live session, or records [ReceiptStatus.NotSent] when there is none. Never sent later on its own. */
   suspend fun control(command: ControlCommand): OperationId =
     onActor {
-      val id = OperationId(newId())
       val commandId = newId()
-      ops[id] = Op(id, command.thread, false, false, null, null, null, OperationOrigin.Native, commandId, CommandWire.control(command, commandId), gen, ++controlOrder, if (port == null) Phase.NotSent else Phase.Saved, 0)
-      id
+      val op = LiveControl(OperationId(newId()), command.thread, commandId, CommandWire.control(command, commandId))
+      ops[op.id] = op
+      port?.let { start(op, it) }
+      op.id
     }
 
   /** A live session under grant [generation]. Messages from an older grant stay held. */
@@ -168,39 +135,57 @@ class Outbox(
   fun disconnect() =
     post {
       port = null
-      for (op in ops.values) if (op.phase == Phase.Sending) op.phase = Phase.Uncertain
+      for (op in ops.values) if (op.phase == ReceiptStatus.Sending) op.phase = ReceiptStatus.Uncertain
     }
 
   /**
    * One tap. An unknown outcome is sent again as the same command; a proven refusal becomes a new
-   * command. Returns false when the operation is not waiting for the user.
+   * command at the back of its thread's queue. A control goes only on a live session. Returns false
+   * when the operation is not waiting for the user or cannot go now.
    */
   suspend fun retry(id: OperationId): Boolean =
     onActor {
-      val op = ops[id] ?: return@onActor false
-      if (!awaitsUser(op)) return@onActor false
-      requeue(op)
-      true
+      when (val op = ops[id]) {
+        is Message -> !isHeld(op) && reopen(op)
+        is LiveControl -> resend(op)
+        is ImportedControl -> op.confirmed && resend(op)
+        null -> false
+      }
     }
 
-  /** Sends a held operation under the current grant, at the back of its thread's queue. */
+  /**
+   * Releases a held operation. A message joins the current grant at the back of its thread's queue.
+   * An imported decision is sent now on the live session, once, and stays held across restarts until
+   * the host accepts it; without a live session nothing changes and this returns false.
+   */
   suspend fun confirm(id: OperationId): Boolean =
     onActor {
-      val op = ops[id] ?: return@onActor false
-      if (!isHeld(op)) return@onActor false
-      val confirmed = store.confirm(id, gen) ?: return@onActor false
-      op.gen = confirmed.gen
-      op.order = confirmed.order
-      if (needsTap(op)) requeue(op)
-      true
+      when (val op = ops[id]) {
+        is Message -> {
+          if (!isHeld(op)) return@onActor false
+          op.order = store.confirmMessage(op.id, gen) ?: return@onActor false
+          op.gen = gen
+          if (awaitsTap(op)) reopen(op)
+          true
+        }
+        is ImportedControl -> {
+          val port = port
+          if (op.confirmed || port == null) return@onActor false
+          op.confirmed = true
+          if (op.phase is ReceiptStatus.Rejected) rekey(op)
+          start(op, port)
+          true
+        }
+        is LiveControl, null -> false
+      }
     }
 
   /** Stops tracking an operation that is not on the wire. A message already sent may still appear in the thread. */
   suspend fun discard(id: OperationId): Boolean =
     onActor {
       val op = ops[id] ?: return@onActor false
-      if (op.phase == Phase.Sending) return@onActor false
-      if (op.stored) store.delete(id)
+      if (op.phase == ReceiptStatus.Sending) return@onActor false
+      if (op !is LiveControl) store.delete(id)
       ops.remove(id)
       true
     }
@@ -208,138 +193,158 @@ class Outbox(
   /** The thread shows [messageId]. Terminal: later replies about it are ignored. */
   fun echoed(thread: ThreadId, messageId: String) =
     post {
-      val op = ops.values.firstOrNull { it.isMessage && it.thread == thread && it.messageId == messageId } ?: return@post
-      if (op.phase == Phase.Echoed) return@post
-      if (op.phase != Phase.Accepted) store.delete(op.id)
-      op.phase = Phase.Echoed
+      val op = ops.values.firstOrNull { it is Message && it.thread == thread && it.kind.messageId == messageId } ?: return@post
+      if (op.phase == ReceiptStatus.Echoed) return@post
+      if (op.phase != ReceiptStatus.Accepted) store.delete(op.id)
+      op.phase = ReceiptStatus.Echoed
     }
 
   /** Drops settled receipts of a thread that left residency. */
   fun forget(thread: ThreadId) =
-    post { ops.values.removeAll { it.thread == thread && (it.phase == Phase.Echoed || (!it.isMessage && it.phase == Phase.Accepted)) } }
+    post { ops.values.removeAll { it.thread == thread && (it.phase == ReceiptStatus.Echoed || (it !is Message && it.phase == ReceiptStatus.Accepted)) } }
 
+  /** Cancels in-flight sends, then stops the outbox. A cancelled send counts as uncertain when the outbox opens again. */
   suspend fun close() {
+    sends.cancelAndJoin()
     inbox.close()
     actor.join()
   }
 
-  private suspend fun requeue(op: Op) {
-    if (op.phase == Phase.Rejected) {
-      val commandId = newId()
-      val payload = CommandWire.rekey(op.payload, commandId)
-      if (op.stored) store.rekey(op.id, commandId, payload)
-      op.commandId = commandId
-      op.payload = payload
-    } else if (op.stored) store.setStatus(op.id, StoredStatus.Pending, attempts = 0)
+  private suspend fun reopen(op: Message): Boolean {
+    when (op.phase) {
+      is ReceiptStatus.Rejected -> rekey(op)
+      ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(op.id)
+      else -> return false
+    }
     op.attempts = 0
-    op.phase = if (!op.isMessage && port == null) Phase.NotSent else Phase.Saved
+    op.phase = ReceiptStatus.Saved
+    return true
+  }
+
+  private suspend fun resend(op: Op): Boolean {
+    val port = port ?: return false
+    when (op.phase) {
+      ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.NotSent -> Unit
+      is ReceiptStatus.Rejected -> rekey(op)
+      else -> return false
+    }
+    start(op, port)
+    return true
+  }
+
+  private suspend fun rekey(op: Op) {
+    val commandId = newId()
+    val payload = CommandWire.rekey(op.payload, commandId)
+    val order = if (op is LiveControl) null else store.requeue(op.id, commandId, payload)
+    if (op is Message && order != null) op.order = order
+    op.commandId = commandId
+    op.payload = payload
   }
 
   private suspend fun pump() {
     val port = port ?: return
-    val blocked = HashSet<ThreadId>()
-    for (op in ops.values.sortedBy { it.order }) {
-      if (isHeld(op)) continue
-      if (!op.isMessage) {
-        if (op.phase == Phase.Saved) start(op, port)
-        continue
-      }
+    val messages = ops.values.filterIsInstance<Message>().filterNot(::isHeld).sortedBy { it.order }
+    val blocked = messages.filter { it.phase == ReceiptStatus.Sending }.mapTo(HashSet()) { it.thread }
+    val starting = ArrayList<Message>()
+    for (op in messages) {
       if (op.thread in blocked) continue
       when (op.phase) {
-        Phase.Saved, Phase.Uncertain -> {
-          start(op, port)
+        ReceiptStatus.Saved, ReceiptStatus.Uncertain -> {
           blocked += op.thread
+          if (op.attempts < maxAttempts) starting += op
+          else {
+            op.phase = ReceiptStatus.Failed
+            store.markFailed(op.id)
+          }
         }
-        Phase.Sending, Phase.Failed -> blocked += op.thread
-        Phase.Accepted, Phase.Echoed, Phase.Rejected, Phase.NotSent -> Unit
+        ReceiptStatus.Sending, ReceiptStatus.Failed, ReceiptStatus.NotSent -> blocked += op.thread
+        ReceiptStatus.Accepted, ReceiptStatus.Echoed, is ReceiptStatus.Rejected -> Unit
       }
+    }
+    if (starting.isEmpty()) return
+    try {
+      store.recordAttempts(starting.map { it.id to it.attempts + 1 }, nowMs())
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      for (op in starting) op.phase = if (op.attempts == 0) ReceiptStatus.NotSent else ReceiptStatus.Failed
+      onError(failure)
+      return
+    }
+    for (op in starting) {
+      op.attempts++
+      start(op, port)
     }
   }
 
-  private suspend fun start(op: Op, port: CommandPort) {
-    val attempt = op.attempts + 1
-    if (op.stored) store.recordAttempt(op.id, attempt, nowMs())
-    op.attempts = attempt
-    op.phase = Phase.Sending
+  private fun start(op: Op, port: CommandPort) {
+    val token = ++dispatches
+    op.dispatch = token
+    op.phase = ReceiptStatus.Sending
     val payload = op.payload
-    scope.launch {
-      val outcome = port.dispatch(payload)
-      post { finished(op.id, attempt, payload, outcome) }
+    sendScope.launch {
+      val outcome =
+        try {
+          port.dispatch(payload)
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          DispatchOutcome.Ambiguous(failure.toString())
+        }
+      post { finished(op.id, token, port, outcome) }
     }
   }
 
-  private suspend fun finished(id: OperationId, attempt: Int, payload: String, outcome: DispatchOutcome) {
+  private suspend fun finished(id: OperationId, token: Long, from: CommandPort, outcome: DispatchOutcome) {
+    if ((outcome == DispatchOutcome.NotSent || outcome == DispatchOutcome.SessionLost) && port === from) port = null
     val op = ops[id] ?: return
-    if (op.attempts != attempt || op.payload != payload || (op.phase != Phase.Sending && op.phase != Phase.Uncertain)) return
-    op.phase =
-      when (outcome) {
-        DispatchOutcome.Accepted -> Phase.Accepted
-        DispatchOutcome.Unknown -> if (op.isMessage && attempt >= maxAttempts) Phase.Failed else Phase.Uncertain
-        is DispatchOutcome.Ambiguous -> Phase.Failed
-        is DispatchOutcome.Refused -> Phase.Rejected.also { op.rejection = outcome.reason }
+    if (op.dispatch != token || (op.phase != ReceiptStatus.Sending && op.phase != ReceiptStatus.Uncertain)) return
+    when (outcome) {
+      DispatchOutcome.Accepted -> {
+        op.phase = ReceiptStatus.Accepted
+        if (op !is LiveControl) store.delete(id)
       }
-    if (!op.stored) return
-    when (op.phase) {
-      Phase.Accepted -> store.delete(id)
-      Phase.Failed -> store.setStatus(id, StoredStatus.Failed)
-      Phase.Rejected -> store.setStatus(id, StoredStatus.Rejected)
-      else -> Unit
+      is DispatchOutcome.Refused -> {
+        op.phase = ReceiptStatus.Rejected(outcome.reason)
+        if (op !is LiveControl) store.markRejected(id, outcome.reason)
+      }
+      is DispatchOutcome.Ambiguous -> {
+        op.phase = ReceiptStatus.Failed
+        if (op !is LiveControl) store.markFailed(id)
+      }
+      DispatchOutcome.NotSent ->
+        op.phase =
+          if (op is Message) {
+            op.attempts--
+            store.refundAttempt(id, op.attempts)
+            if (op.attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+          } else ReceiptStatus.NotSent
+      DispatchOutcome.SessionLost, DispatchOutcome.NoReply -> op.phase = ReceiptStatus.Uncertain
     }
   }
 
-  private fun awaitsUser(op: Op): Boolean = needsTap(op) && !isHeld(op)
+  private fun awaitsTap(op: Message): Boolean = op.phase == ReceiptStatus.Failed || op.phase == ReceiptStatus.NotSent || op.phase is ReceiptStatus.Rejected
 
-  private fun needsTap(op: Op): Boolean =
-    when (op.phase) {
-      Phase.Failed, Phase.Rejected, Phase.NotSent -> true
-      Phase.Uncertain -> !op.isMessage
-      else -> false
+  private fun isHeld(op: Op): Boolean =
+    when (op) {
+      is Message -> op.gen < gen && op.phase != ReceiptStatus.Accepted && op.phase != ReceiptStatus.Echoed
+      is ImportedControl -> !op.confirmed
+      is LiveControl -> false
     }
 
-  private fun isHeld(op: Op): Boolean = op.stored && op.gen < gen && op.phase != Phase.Accepted && op.phase != Phase.Echoed
-
-  private fun op(stored: StoredOperation, text: String? = CommandWire.text(stored.payload)) =
-    Op(
-      id = stored.id,
-      thread = stored.thread,
-      isMessage = stored.kind == OperationKind.Message,
-      stored = true,
-      messageId = stored.messageId,
-      draftRevision = stored.draftRevision,
-      text = text,
-      origin = stored.origin,
-      commandId = stored.commandId,
-      payload = stored.payload,
-      gen = stored.gen,
-      order = stored.order,
-      phase =
-        when (stored.status) {
-          StoredStatus.Pending -> if (stored.attempts > 0) Phase.Uncertain else Phase.Saved
-          StoredStatus.Failed -> Phase.Failed
-          StoredStatus.Rejected -> Phase.Rejected
-        },
-      attempts = stored.attempts,
-    )
+  private fun restore(row: StoredOperation): Op =
+    when (val kind = row.kind) {
+      is OperationKind.Message -> Message(row, kind)
+      OperationKind.Control -> ImportedControl(row)
+    }
 
   private fun publish() {
     val next = LinkedHashMap<OperationId, Receipt>(ops.size)
-    for (op in ops.values) next[op.id] = Receipt(op.id, op.thread, op.messageId, op.draftRevision, op.text, status(op))
+    for (op in ops.values) next[op.id] = Receipt(op.id, op.thread, op.kind, if (isHeld(op)) ReceiptStatus.Held(holdReason(op)) else op.phase)
     if (next != _receipts.value) _receipts.value = next
   }
 
-  private fun status(op: Op): ReceiptStatus =
-    if (isHeld(op)) ReceiptStatus.Held(if (op.origin == OperationOrigin.Legacy) HoldReason.Imported else HoldReason.OlderGrant)
-    else
-      when (op.phase) {
-        Phase.Saved -> ReceiptStatus.Saved
-        Phase.Sending -> ReceiptStatus.Sending
-        Phase.Uncertain -> ReceiptStatus.Uncertain
-        Phase.Accepted -> ReceiptStatus.Accepted
-        Phase.Echoed -> ReceiptStatus.Echoed
-        Phase.Failed -> ReceiptStatus.Failed
-        Phase.Rejected -> ReceiptStatus.Rejected(op.rejection)
-        Phase.NotSent -> ReceiptStatus.NotSent
-      }
+  private fun holdReason(op: Op): HoldReason = if (op is Message && op.gen != UserStore.IMPORTED_GEN) HoldReason.OlderGrant else HoldReason.Imported
 
   private fun post(task: suspend () -> Unit) {
     inbox.trySend(task)

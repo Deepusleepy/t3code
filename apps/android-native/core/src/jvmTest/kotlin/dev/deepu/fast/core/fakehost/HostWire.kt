@@ -30,14 +30,14 @@ object HostWire {
   fun shellSynchronized(throughSequence: Long? = null): JsonObject =
     if (throughSequence == null) obj("kind" to str("synchronized")) else obj("kind" to str("synchronized"), "throughSequence" to JsonPrimitive(throughSequence))
 
-  /** The typed refusal a dispatch answers with when the host committed nothing. */
-  fun dispatchRefusal(commandId: String, causeTag: String): JsonObject =
+  /** The dispatch failure upstream sends; its `cause` is a defect, which the wire carries as the error's name and message. */
+  fun dispatchFailure(commandId: String, commandType: String, causeName: String, message: String = "Command rejected"): JsonObject =
     obj(
       "_tag" to str("OrchestrationV2DispatchCommandError"),
       "commandId" to str(commandId),
-      "commandType" to str("message.dispatch"),
-      "message" to str("Command rejected"),
-      "cause" to obj("_tag" to str(causeTag)),
+      "commandType" to str(commandType),
+      "message" to str(message),
+      "cause" to obj("name" to str(causeName), "message" to str(message)),
     )
 
   /**
@@ -84,10 +84,10 @@ object HostWire {
 
   /**
    * Shapes scripted canonical thread-stream values for one subscription, as a host does for the
-   * opt-ins in its request: the id table on snapshots, and the completion marker only when asked.
+   * opt-ins in its request: the id table on bounded snapshots only, and the completion marker only when asked.
    */
   fun shapeThreadValues(request: JsonObject, values: List<JsonElement>): List<JsonElement> {
-    val compactIds = request.flag("acceptCompactIds")
+    val compactIds = request.flag("acceptCompactIds") && request.flag("acceptBoundedSnapshot")
     val marker = request.flag("requestCompletionMarker")
     return values.mapNotNull { value ->
       val kind = ((value as? JsonObject)?.get("kind") as? JsonPrimitive)?.content

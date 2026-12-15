@@ -107,14 +107,10 @@ object CommandWire {
       is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
     }
 
-  /** The same command under a new id, for a retry after the host proved it refused the old one. */
   internal fun rekey(payload: String, commandId: String): String {
     val parsed = Json.parseToJsonElement(payload) as JsonObject
     return JsonObject(LinkedHashMap(parsed).apply { put("commandId", JsonPrimitive(commandId)) }).toString()
   }
-
-  internal fun text(payload: String): String? =
-    ((Json.parseToJsonElement(payload) as? JsonObject)?.get("text") as? JsonPrimitive)?.takeIf { it.isString }?.content
 
   private inline fun base(type: String, commandId: String, thread: ThreadId, rest: JsonObjectBuilder.() -> Unit): String =
     buildJsonObject {

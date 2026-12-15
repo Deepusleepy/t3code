@@ -13,6 +13,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -49,7 +50,7 @@ class FakeHostTest {
     val session = session(host)
     val plain = session.values("orchestration.subscribeThread", json("""{"threadId":"t1"}"""), 1)
     assertEquals(listOf<JsonElement>(snapshot), plain)
-    val compact = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"requestCompletionMarker":true}"""), 2)
+    val compact = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true,"requestCompletionMarker":true}"""), 2)
     val projection = (compact[0] as JsonObject)["projection"] as JsonObject
     assertEquals(JsonArray(listOf("t1", "p1", "r1", "a1", "i1", "m1").map(::JsonPrimitive)), (compact[0] as JsonObject)["ids"])
     assertEquals(json("""{"id":0,"projectId":1,"title":"x"}"""), projection["thread"])
@@ -60,6 +61,7 @@ class FakeHostTest {
 
   @Test
   fun aKillAtAFrameBoundaryDeliversEveryEarlierFrameAndNoLaterOne() = runTest {
+    val deliveredBeforeFrame = listOf(emptyList(), listOf(0), listOf(0, 1, 2), listOf(0, 1, 2))
     for (boundary in 0..3) {
       val host = FakeHost(backgroundScope)
       host.faults.killAtServerFrame = boundary
@@ -74,7 +76,7 @@ class FakeHostTest {
         }
         if (received.size == 3) break
       }
-      assertEquals<List<JsonElement>>((0 until minOf(boundary, 3)).map { JsonPrimitive(it) }, received, "boundary $boundary")
+      assertEquals<List<JsonElement>>(deliveredBeforeFrame[boundary].map { JsonPrimitive(it) }, received, "boundary $boundary")
       if (boundary < 3) assertIs<ConnectionLost>(runCatching { session.call("server.probe", JsonObject(emptyMap())) }.exceptionOrNull())
     }
   }
@@ -106,6 +108,51 @@ class FakeHostTest {
     val session = session(host)
     val replayed = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","requestCompletionMarker":true}"""), recorded.size)
     assertEquals(recorded, replayed)
+    session.close()
+  }
+
+  @Test
+  fun compactIdsApplyOnlyToABoundedSnapshot() = runTest {
+    val host = FakeHost(backgroundScope)
+    host.onStream("orchestration.subscribeThread") { it.emit(snapshot) }
+    val session = session(host)
+    val unbounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true}"""), 1)
+    assertEquals(listOf<JsonElement>(snapshot), unbounded)
+    val bounded = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
+    assertEquals(JsonArray(listOf("t1", "p1", "r1", "a1", "i1", "m1").map(::JsonPrimitive)), (bounded[0] as JsonObject)["ids"])
+    session.close()
+  }
+
+  @Test
+  fun theHostSendsNoNewChunkUntilTheLastOneIsAcknowledged() = runTest {
+    val host = FakeHost(backgroundScope)
+    lateinit var open: HostStream
+    host.onStream("orchestration.subscribeShell") { open = it }
+    val session = session(host)
+    val stream = session.stream("orchestration.subscribeShell", JsonObject(emptyMap()))
+    testScheduler.advanceTimeBy(10)
+    runCurrent()
+    open.emit(JsonPrimitive(1))
+    open.emit(JsonPrimitive(2))
+    open.emit(JsonPrimitive(3))
+    open.end()
+    testScheduler.advanceTimeBy(100)
+    runCurrent()
+    assertEquals(listOf("Chunk"), host.sent.filter { it.connection == 0 && it.requestId == stream.requestId }.map { it.tag })
+    assertEquals(listOf<JsonElement>(JsonPrimitive(1)), (stream.next() as StreamEvent.Values).values)
+    assertEquals(listOf<JsonElement>(JsonPrimitive(2), JsonPrimitive(3)), (stream.next() as StreamEvent.Values).values)
+    assertIs<StreamEvent.Ended>(stream.next())
+    session.close()
+  }
+
+  @Test
+  fun aRecordedCompactSnapshotReplaysByteForByte() = runTest {
+    val compact = HostWire.withIdTable(snapshot, "projection")
+    val host = FakeHost(backgroundScope)
+    host.onStream("orchestration.subscribeThread") { it.replay(JsonArray(listOf(JsonObject(mapOf("values" to JsonArray(listOf(compact))))))) }
+    val session = session(host)
+    val replayed = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
+    assertEquals(listOf<JsonElement>(compact), replayed)
     session.close()
   }
 }
