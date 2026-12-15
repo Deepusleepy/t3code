@@ -1,0 +1,146 @@
+{
+  "kind": "snapshot",
+  "snapshot": {
+    "schemaVersion": 2,
+    "snapshotSequence": 50,
+    "threads": [
+      {
+        "creationSource": "mobile",
+        "id": 4,
+        "projectId": 0,
+        "title": "Running",
+        "modelSelection": {
+          "instanceId": 2,
+          "model": 3,
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "runtimeMode": "approval-required",
+        "branch": 5,
+        "worktreePath": "/work/app-scroll",
+        "latestRunId": 6,
+        "latestRunRequestedAt": "2026-12-15T08:04:00.000Z",
+        "latestRunStartedAt": "2026-12-15T08:04:01.000Z",
+        "activeRunId": 6,
+        "status": "running",
+        "itemCount": 14,
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:05:00.000Z",
+        "group": {
+          "id": "g1",
+          "name": "Android"
+        }
+      },
+      {
+        "creationSource": "mobile",
+        "id": "t2",
+        "projectId": 1,
+        "title": "Waiting",
+        "modelSelection": {
+          "instanceId": 2,
+          "model": 3,
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "runtimeMode": "approval-required",
+        "branch": 5,
+        "lineage": {
+          "parentThreadId": 4,
+          "relationshipToParent": "fork",
+          "rootThreadId": 4
+        },
+        "status": "waiting",
+        "pendingRuntimeRequest": {
+          "id": "rq1",
+          "kind": "command",
+          "createdAt": "2026-12-15T08:00:00.000Z",
+          "blocking": true
+        },
+        "providerInstanceHistory": [
+          2,
+          "claude"
+        ],
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "group": {
+          "id": "g1",
+          "name": "Android"
+        }
+      },
+      {
+        "id": "t3",
+        "projectId": 0,
+        "title": "Settled",
+        "modelSelection": {
+          "instanceId": 2,
+          "model": 3,
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "createdAt": "2026-12-14T08:00:00.000Z",
+        "settledOverride": "settled",
+        "settledAt": "2026-12-14T08:00:00.000Z",
+        "group": null
+      }
+    ],
+    "projects": [
+      {
+        "id": 0,
+        "title": "App",
+        "workspaceRoot": "/work/app",
+        "createdAt": "2026-12-15T08:00:00.000Z"
+      },
+      {
+        "id": 1,
+        "title": "Site",
+        "workspaceRoot": "/work/site",
+        "defaultModelSelection": {
+          "instanceId": 2,
+          "model": 3,
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "createdAt": "2026-12-15T08:00:00.000Z"
+      }
+    ],
+    "olderSettled": {
+      "before": "2026-12-01T00:00:00.000Z",
+      "asOfSequence": 50,
+      "counts": [
+        {
+          "projectId": 0,
+          "count": 3
+        },
+        {
+          "projectId": 1,
+          "count": 1
+        }
+      ]
+    }
+  },
+  "compactShell": true,
+  "ids": [
+    "p1",
+    "p2",
+    "codex",
+    "gpt-5.4",
+    "t1",
+    "feature/scroll",
+    "r1"
+  ]
+}

@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.sync
 
+import dev.deepu.fast.core.IoDispatcher
 import dev.deepu.fast.core.ConnectionStatus
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
@@ -43,7 +44,6 @@ import dev.deepu.fast.core.store.CachedThread
 import dev.deepu.fast.core.store.FeedRowLedger
 import dev.deepu.fast.core.store.ScreenCache
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -620,7 +620,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       env.scope.launch(env.db.writer) {
         val page =
           try {
-            withContext(Dispatchers.IO) { env.fetchHistory(ref.threadId.value, cursor) }
+            withContext(IoDispatcher) { env.fetchHistory(ref.threadId.value, cursor) }
           } catch (cancelled: CancellationException) {
             throw cancelled
           } catch (error: Exception) {

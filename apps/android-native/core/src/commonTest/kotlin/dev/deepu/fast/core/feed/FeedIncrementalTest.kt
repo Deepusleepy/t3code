@@ -164,7 +164,7 @@ class FeedIncrementalTest {
 
   @Test
   fun streamingFastPathMatchesFreshDeriveAcrossRandomTokenSequences() {
-    val rng = java.util.Random(42)
+    val rng = kotlin.random.Random(42)
     val chunks =
       arrayOf(
         " word",

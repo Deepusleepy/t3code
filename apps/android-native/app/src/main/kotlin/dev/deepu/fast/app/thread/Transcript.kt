@@ -221,7 +221,6 @@ class TranscriptModel private constructor(
 class TranscriptActions(
   val onToggle: (String) -> Unit,
   val onToggleFold: (String) -> Unit,
-  val onOpenWeb: () -> Unit,
   val onLoadOlder: () -> Unit,
   val onRetry: (MessageId) -> Unit,
   val onDiscard: (MessageId) -> Unit,
@@ -418,6 +417,6 @@ private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, fol
     is ErrorRow -> ErrorLine(row)
     is NoticeRow -> Notice(row)
     is DividerRow -> ContextDivider(row)
-    is UnsupportedRow -> Unsupported(row, actions.onOpenWeb)
+    is UnsupportedRow -> Unsupported(row)
   }
 }

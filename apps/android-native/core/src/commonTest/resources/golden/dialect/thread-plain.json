@@ -1,0 +1,1715 @@
+{
+  "kind": "snapshot",
+  "snapshotSequence": 90,
+  "projection": {
+    "thread": {
+      "createdBy": "user",
+      "creationSource": "web",
+      "id": "t1",
+      "projectId": "p1",
+      "title": "Fix scroll",
+      "providerInstanceId": "codex",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          }
+        ]
+      },
+      "runtimeMode": "approval-required",
+      "interactionMode": "default",
+      "branch": null,
+      "worktreePath": null,
+      "activeProviderThreadId": null,
+      "lineage": {
+        "parentThreadId": null,
+        "relationshipToParent": null,
+        "rootThreadId": "t1"
+      },
+      "forkedFrom": null,
+      "createdAt": "2026-12-15T08:00:00.000Z",
+      "updatedAt": "2026-12-15T08:00:00.000Z",
+      "archivedAt": null,
+      "settledOverride": null,
+      "settledAt": null,
+      "lastVisitedAt": null,
+      "deletedAt": null
+    },
+    "runs": [
+      {
+        "id": "r1",
+        "threadId": "t1",
+        "ordinal": 1,
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.4",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "providerThreadId": null,
+        "userMessageId": "m1",
+        "rootNodeId": null,
+        "activeAttemptId": null,
+        "status": "completed",
+        "requestedAt": "2026-12-15T08:00:00.000Z",
+        "startedAt": "2026-12-15T09:01:00.000Z",
+        "completedAt": "2026-12-15T09:09:00.000Z",
+        "checkpointId": null,
+        "contextHandoffId": null
+      },
+      {
+        "id": "r2",
+        "threadId": "t1",
+        "ordinal": 2,
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.4",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "providerThreadId": null,
+        "userMessageId": "m3",
+        "rootNodeId": null,
+        "activeAttemptId": null,
+        "status": "running",
+        "requestedAt": "2026-12-15T09:10:00.000Z",
+        "startedAt": "2026-12-15T09:10:00.000Z",
+        "completedAt": null,
+        "checkpointId": null,
+        "contextHandoffId": null
+      }
+    ],
+    "attempts": [
+      {
+        "id": "a1",
+        "runId": "r1",
+        "attemptOrdinal": 1,
+        "rootNodeId": "n1",
+        "providerInstanceId": "codex",
+        "providerThreadId": "sample",
+        "providerTurnId": null,
+        "reason": "initial",
+        "status": "completed",
+        "startedAt": null,
+        "completedAt": null
+      }
+    ],
+    "nodes": [],
+    "subagents": [
+      {
+        "id": "sa1",
+        "threadId": "t1",
+        "runId": "r1",
+        "parentNodeId": "sample",
+        "origin": "provider_native",
+        "createdBy": "user",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "providerThreadId": null,
+        "childThreadId": "t9",
+        "nativeTaskRef": null,
+        "prompt": "Read Feed.kt and list every scroll write.",
+        "title": "Audit scroll state",
+        "model": null,
+        "status": "completed",
+        "result": "Three writes, one racing the layout pass.",
+        "startedAt": null,
+        "completedAt": null,
+        "updatedAt": "2026-12-15T08:00:00.000Z"
+      }
+    ],
+    "providerSessions": [],
+    "providerThreads": [],
+    "providerTurns": [],
+    "runtimeRequests": [
+      {
+        "id": "rq1",
+        "nodeId": "n1",
+        "providerTurnId": null,
+        "nativeRequestRef": null,
+        "kind": "command",
+        "status": "pending",
+        "responseCapability": {
+          "type": "live",
+          "providerSessionId": "sample"
+        },
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "resolvedAt": null
+      }
+    ],
+    "messages": [
+      {
+        "createdBy": "user",
+        "creationSource": "mobile",
+        "id": "m1",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": null,
+        "role": "user",
+        "text": "Fix the scroll jank in the feed",
+        "attachments": [],
+        "streaming": false,
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z"
+      },
+      {
+        "createdBy": "agent",
+        "creationSource": "provider",
+        "id": "m2",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": null,
+        "role": "assistant",
+        "text": "The list now keeps its scroll position.\n\n```kotlin\nstate.scrollToItem(index)\n```",
+        "attachments": [],
+        "streaming": false,
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z"
+      },
+      {
+        "createdBy": "user",
+        "creationSource": "mobile",
+        "id": "m3",
+        "threadId": "t1",
+        "runId": "r2",
+        "nodeId": null,
+        "role": "user",
+        "text": "Now add a test",
+        "attachments": [],
+        "streaming": false,
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z"
+      }
+    ],
+    "plans": [
+      {
+        "id": "plan1",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "status": "draft",
+        "kind": "proposed_plan",
+        "markdown": "## Plan\n1. Measure"
+      }
+    ],
+    "turnItems": [
+      {
+        "id": "i-notification",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 3,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "notification",
+        "source": {
+          "kind": "delegated_task",
+          "taskIds": []
+        },
+        "outcome": "completed",
+        "summary": "sample"
+      },
+      {
+        "id": "i-user_message",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 4,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "createdBy": "user",
+        "creationSource": "mobile",
+        "type": "user_message",
+        "messageId": "m1",
+        "inputIntent": "turn_start",
+        "text": "Fix the scroll jank in the feed",
+        "attachments": []
+      },
+      {
+        "id": "i-assistant_message",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 5,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "assistant_message",
+        "messageId": "m2",
+        "text": "The list now keeps its scroll position.\n\n```kotlin\nstate.scrollToItem(index)\n```",
+        "streaming": false
+      },
+      {
+        "id": "i-reasoning",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 6,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "reasoning",
+        "text": "Check the layout.",
+        "streaming": false
+      },
+      {
+        "id": "i-proposed_plan",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 7,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "proposed_plan",
+        "planId": "plan1",
+        "markdown": "## Plan\n1. Measure",
+        "streaming": false
+      },
+      {
+        "id": "i-todo_list",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 8,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "todo_list",
+        "planId": "plan1",
+        "steps": [
+          {
+            "id": "s1",
+            "text": "Test",
+            "status": "completed"
+          }
+        ]
+      },
+      {
+        "id": "i-user_input_request",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 9,
+        "status": "waiting",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": null,
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "user_input_request",
+        "requestId": "rq2",
+        "questions": [
+          {
+            "id": "q1",
+            "header": "Target",
+            "question": "Which OS?",
+            "options": [
+              {
+                "label": "Android",
+                "description": "Native",
+                "value": "android"
+              }
+            ]
+          },
+          {
+            "id": "q2",
+            "header": "Tests",
+            "question": "Which checks?",
+            "options": [
+              {
+                "label": "Unit",
+                "description": "Fast"
+              },
+              {
+                "label": "UI",
+                "description": "Screen tests"
+              }
+            ],
+            "multiSelect": true
+          }
+        ]
+      },
+      {
+        "id": "i-file_change",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 10,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "file_change",
+        "fileName": "App.kt",
+        "additions": 3,
+        "deletions": 1,
+        "changes": [
+          {
+            "operation": "update",
+            "path": "App.kt"
+          }
+        ]
+      },
+      {
+        "id": "i-command_execution",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 11,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "command_execution",
+        "input": "pnpm test",
+        "outputOmitted": true,
+        "exitCode": 0
+      },
+      {
+        "id": "i-file_search",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 12,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "file_search",
+        "pattern": "*.kt"
+      },
+      {
+        "id": "i-web_search",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 13,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "web_search",
+        "patterns": [
+          "Kotlin"
+        ]
+      },
+      {
+        "id": "i-approval_request",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 14,
+        "status": "waiting",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": null,
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "approval_request",
+        "requestId": "rq1",
+        "requestKind": "command",
+        "prompt": "Run tests?",
+        "options": [
+          {
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "decision": "decline",
+            "label": "Decline"
+          }
+        ]
+      },
+      {
+        "id": "i-checkpoint",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 15,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "checkpoint",
+        "checkpointId": "cp1",
+        "scopeId": "sample",
+        "files": [
+          {
+            "path": "app/Feed.kt",
+            "kind": "modified",
+            "additions": 12,
+            "deletions": 3
+          },
+          {
+            "path": "app/Scroll.kt",
+            "kind": "added",
+            "additions": 40,
+            "deletions": 0
+          }
+        ]
+      },
+      {
+        "id": "i-run_interrupt_request",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 16,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "run_interrupt_request",
+        "message": "sample"
+      },
+      {
+        "id": "i-run_interrupt_result",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 17,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "run_interrupt_result",
+        "message": "sample"
+      },
+      {
+        "id": "i-system_notice",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 18,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "system_notice",
+        "message": "sample"
+      },
+      {
+        "id": "i-error",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 19,
+        "status": "failed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "error",
+        "failure": {
+          "class": "provider_error",
+          "message": "Connection lost",
+          "code": null,
+          "retryable": true
+        }
+      },
+      {
+        "id": "i-compaction",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 20,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "compaction",
+        "driver": null
+      },
+      {
+        "id": "i-handoff",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 21,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "handoff",
+        "contextHandoffId": "sample",
+        "fromProviderThreadIds": [],
+        "toProviderThreadId": "sample",
+        "fromProviderInstanceIds": [],
+        "toProviderInstanceId": "sample",
+        "strategy": "delta_since_target_last_seen"
+      },
+      {
+        "id": "i-fork",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 22,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "fork",
+        "source": {
+          "type": "run",
+          "threadId": "t1",
+          "runId": "r1"
+        },
+        "targetThreadId": "sample"
+      },
+      {
+        "id": "i-thread_created",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 23,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "thread_created",
+        "targetThreadId": "sample",
+        "targetRunId": null,
+        "targetProviderInstanceId": "sample",
+        "targetModel": "sample"
+      },
+      {
+        "id": "i-secret_request",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 24,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "secret_request",
+        "label": "Dev",
+        "reason": "sample",
+        "secretStatus": "pending"
+      },
+      {
+        "id": "i-link_request",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 25,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "link_request",
+        "reason": "sample",
+        "linkStatus": "pending"
+      },
+      {
+        "id": "i-feedback_request",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 26,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "feedback_request",
+        "preview": {
+          "kind": "bug",
+          "subject": "sample",
+          "expected": "sample",
+          "actual": "sample",
+          "workaround": "sample",
+          "trace": null
+        },
+        "feedbackStatus": "pending"
+      },
+      {
+        "id": "i-handoff_request",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 27,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "handoff_request",
+        "handoffStatus": "pending"
+      },
+      {
+        "id": "i-subagent",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 28,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "subagent",
+        "subagentId": "sa1",
+        "origin": "provider_native",
+        "driver": "codex",
+        "providerInstanceId": "codex",
+        "childThreadId": "t9",
+        "prompt": "Read Feed.kt and list every scroll write.",
+        "result": "Three writes, one racing the layout pass."
+      },
+      {
+        "id": "i-dynamic_tool",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 29,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "dynamic_tool",
+        "toolName": "read",
+        "input": {
+          "path": "App.kt"
+        },
+        "outputOmitted": true
+      },
+      {
+        "id": "i-retained",
+        "threadId": "t1",
+        "runId": "r1",
+        "nodeId": "n1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 2,
+        "status": "completed",
+        "title": null,
+        "startedAt": "2026-12-15T08:00:00.000Z",
+        "completedAt": null,
+        "updatedAt": "2026-12-15T08:00:00.000Z",
+        "type": "user_input_request",
+        "requestId": "rq2",
+        "questions": [
+          {
+            "id": "q1",
+            "header": "Target",
+            "question": "Which OS?",
+            "options": [
+              {
+                "label": "Android",
+                "description": "Native",
+                "value": "android"
+              }
+            ]
+          },
+          {
+            "id": "q2",
+            "header": "Tests",
+            "question": "Which checks?",
+            "options": [
+              {
+                "label": "Unit",
+                "description": "Fast"
+              },
+              {
+                "label": "UI",
+                "description": "Screen tests"
+              }
+            ],
+            "multiSelect": true
+          }
+        ]
+      }
+    ],
+    "checkpointScopes": [],
+    "checkpoints": [
+      {
+        "id": "cp1",
+        "threadId": "t1",
+        "scopeId": "sample",
+        "runId": "r1",
+        "nodeId": "n1",
+        "parentCheckpointId": null,
+        "ordinalWithinScope": 1,
+        "appRunOrdinal": null,
+        "ref": "sample",
+        "status": "ready",
+        "files": [
+          {
+            "path": "app/Feed.kt",
+            "kind": "modified",
+            "additions": 12,
+            "deletions": 3
+          },
+          {
+            "path": "app/Scroll.kt",
+            "kind": "added",
+            "additions": 40,
+            "deletions": 0
+          }
+        ],
+        "capturedAt": "2026-12-15T08:00:00.000Z"
+      }
+    ],
+    "contextHandoffs": [],
+    "contextTransfers": [],
+    "visibleTurnItems": [
+      {
+        "position": 0,
+        "visibility": "inherited",
+        "sourceThreadId": "t0",
+        "sourceItemId": "i-parent",
+        "item": {
+          "id": "i-parent",
+          "threadId": "t0",
+          "runId": "r0",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "assistant_message",
+          "messageId": "m0",
+          "text": "Earlier, in the parent thread.",
+          "streaming": false
+        }
+      },
+      {
+        "position": 1,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-notification",
+        "item": {
+          "id": "i-notification",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 3,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "notification",
+          "source": {
+            "kind": "delegated_task",
+            "taskIds": []
+          },
+          "outcome": "completed",
+          "summary": "sample"
+        }
+      },
+      {
+        "position": 2,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-user_message",
+        "item": {
+          "id": "i-user_message",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 4,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "createdBy": "user",
+          "creationSource": "mobile",
+          "type": "user_message",
+          "messageId": "m1",
+          "inputIntent": "turn_start",
+          "text": "Fix the scroll jank in the feed",
+          "attachments": []
+        }
+      },
+      {
+        "position": 3,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-assistant_message",
+        "item": {
+          "id": "i-assistant_message",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 5,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "assistant_message",
+          "messageId": "m2",
+          "text": "The list now keeps its scroll position.\n\n```kotlin\nstate.scrollToItem(index)\n```",
+          "streaming": false
+        }
+      },
+      {
+        "position": 4,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-reasoning",
+        "item": {
+          "id": "i-reasoning",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 6,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "reasoning",
+          "text": "Check the layout.",
+          "streaming": false
+        }
+      },
+      {
+        "position": 5,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-proposed_plan",
+        "item": {
+          "id": "i-proposed_plan",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 7,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "proposed_plan",
+          "planId": "plan1",
+          "markdown": "## Plan\n1. Measure",
+          "streaming": false
+        }
+      },
+      {
+        "position": 6,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-todo_list",
+        "item": {
+          "id": "i-todo_list",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 8,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "todo_list",
+          "planId": "plan1",
+          "steps": [
+            {
+              "id": "s1",
+              "text": "Test",
+              "status": "completed"
+            }
+          ]
+        }
+      },
+      {
+        "position": 7,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-user_input_request",
+        "item": {
+          "id": "i-user_input_request",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 9,
+          "status": "waiting",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": null,
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "user_input_request",
+          "requestId": "rq2",
+          "questions": [
+            {
+              "id": "q1",
+              "header": "Target",
+              "question": "Which OS?",
+              "options": [
+                {
+                  "label": "Android",
+                  "description": "Native",
+                  "value": "android"
+                }
+              ]
+            },
+            {
+              "id": "q2",
+              "header": "Tests",
+              "question": "Which checks?",
+              "options": [
+                {
+                  "label": "Unit",
+                  "description": "Fast"
+                },
+                {
+                  "label": "UI",
+                  "description": "Screen tests"
+                }
+              ],
+              "multiSelect": true
+            }
+          ]
+        }
+      },
+      {
+        "position": 8,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-file_change",
+        "item": {
+          "id": "i-file_change",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 10,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "file_change",
+          "fileName": "App.kt",
+          "additions": 3,
+          "deletions": 1,
+          "changes": [
+            {
+              "operation": "update",
+              "path": "App.kt"
+            }
+          ]
+        }
+      },
+      {
+        "position": 9,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-command_execution",
+        "item": {
+          "id": "i-command_execution",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 11,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "command_execution",
+          "input": "pnpm test",
+          "outputOmitted": true,
+          "exitCode": 0
+        }
+      },
+      {
+        "position": 10,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-file_search",
+        "item": {
+          "id": "i-file_search",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 12,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "file_search",
+          "pattern": "*.kt"
+        }
+      },
+      {
+        "position": 11,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-web_search",
+        "item": {
+          "id": "i-web_search",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 13,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "web_search",
+          "patterns": [
+            "Kotlin"
+          ]
+        }
+      },
+      {
+        "position": 12,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-approval_request",
+        "item": {
+          "id": "i-approval_request",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 14,
+          "status": "waiting",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": null,
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "approval_request",
+          "requestId": "rq1",
+          "requestKind": "command",
+          "prompt": "Run tests?",
+          "options": [
+            {
+              "decision": "accept",
+              "label": "Allow"
+            },
+            {
+              "decision": "decline",
+              "label": "Decline"
+            }
+          ]
+        }
+      },
+      {
+        "position": 13,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-checkpoint",
+        "item": {
+          "id": "i-checkpoint",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 15,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "checkpoint",
+          "checkpointId": "cp1",
+          "scopeId": "sample",
+          "files": [
+            {
+              "path": "app/Feed.kt",
+              "kind": "modified",
+              "additions": 12,
+              "deletions": 3
+            },
+            {
+              "path": "app/Scroll.kt",
+              "kind": "added",
+              "additions": 40,
+              "deletions": 0
+            }
+          ]
+        }
+      },
+      {
+        "position": 14,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-run_interrupt_request",
+        "item": {
+          "id": "i-run_interrupt_request",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 16,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "run_interrupt_request",
+          "message": "sample"
+        }
+      },
+      {
+        "position": 15,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-run_interrupt_result",
+        "item": {
+          "id": "i-run_interrupt_result",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 17,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "run_interrupt_result",
+          "message": "sample"
+        }
+      },
+      {
+        "position": 16,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-system_notice",
+        "item": {
+          "id": "i-system_notice",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 18,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "system_notice",
+          "message": "sample"
+        }
+      },
+      {
+        "position": 17,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-error",
+        "item": {
+          "id": "i-error",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 19,
+          "status": "failed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "error",
+          "failure": {
+            "class": "provider_error",
+            "message": "Connection lost",
+            "code": null,
+            "retryable": true
+          }
+        }
+      },
+      {
+        "position": 18,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-compaction",
+        "item": {
+          "id": "i-compaction",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 20,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "compaction",
+          "driver": null
+        }
+      },
+      {
+        "position": 19,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-handoff",
+        "item": {
+          "id": "i-handoff",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 21,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "handoff",
+          "contextHandoffId": "sample",
+          "fromProviderThreadIds": [],
+          "toProviderThreadId": "sample",
+          "fromProviderInstanceIds": [],
+          "toProviderInstanceId": "sample",
+          "strategy": "delta_since_target_last_seen"
+        }
+      },
+      {
+        "position": 20,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-fork",
+        "item": {
+          "id": "i-fork",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 22,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "fork",
+          "source": {
+            "type": "run",
+            "threadId": "t1",
+            "runId": "r1"
+          },
+          "targetThreadId": "sample"
+        }
+      },
+      {
+        "position": 21,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-thread_created",
+        "item": {
+          "id": "i-thread_created",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 23,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "thread_created",
+          "targetThreadId": "sample",
+          "targetRunId": null,
+          "targetProviderInstanceId": "sample",
+          "targetModel": "sample"
+        }
+      },
+      {
+        "position": 22,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-secret_request",
+        "item": {
+          "id": "i-secret_request",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 24,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "secret_request",
+          "label": "Dev",
+          "reason": "sample",
+          "secretStatus": "pending"
+        }
+      },
+      {
+        "position": 23,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-link_request",
+        "item": {
+          "id": "i-link_request",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 25,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "link_request",
+          "reason": "sample",
+          "linkStatus": "pending"
+        }
+      },
+      {
+        "position": 24,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-feedback_request",
+        "item": {
+          "id": "i-feedback_request",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 26,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "feedback_request",
+          "preview": {
+            "kind": "bug",
+            "subject": "sample",
+            "expected": "sample",
+            "actual": "sample",
+            "workaround": "sample",
+            "trace": null
+          },
+          "feedbackStatus": "pending"
+        }
+      },
+      {
+        "position": 25,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-handoff_request",
+        "item": {
+          "id": "i-handoff_request",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 27,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "handoff_request",
+          "handoffStatus": "pending"
+        }
+      },
+      {
+        "position": 26,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-subagent",
+        "item": {
+          "id": "i-subagent",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 28,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "subagent",
+          "subagentId": "sa1",
+          "origin": "provider_native",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "childThreadId": "t9",
+          "prompt": "Read Feed.kt and list every scroll write.",
+          "result": "Three writes, one racing the layout pass."
+        }
+      },
+      {
+        "position": 27,
+        "visibility": "local",
+        "sourceThreadId": "t1",
+        "sourceItemId": "i-dynamic_tool",
+        "item": {
+          "id": "i-dynamic_tool",
+          "threadId": "t1",
+          "runId": "r1",
+          "nodeId": "n1",
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 29,
+          "status": "completed",
+          "title": null,
+          "startedAt": "2026-12-15T08:00:00.000Z",
+          "completedAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z",
+          "type": "dynamic_tool",
+          "toolName": "read",
+          "input": {
+            "path": "App.kt"
+          },
+          "outputOmitted": true
+        }
+      }
+    ],
+    "updatedAt": "2026-12-15T09:12:00.000Z"
+  },
+  "historyCursor": "cursor-1",
+  "hasMoreHistory": true,
+  "latestLocalTurnOrdinal": 29
+}

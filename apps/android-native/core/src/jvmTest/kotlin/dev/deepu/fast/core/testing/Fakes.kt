@@ -34,17 +34,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-object Golden {
-  fun text(name: String): String =
-    requireNotNull(Golden::class.java.classLoader.getResource("golden/$name.json")) { "missing golden $name" }.readText(Charsets.UTF_8)
-
-  fun json(name: String): JsonObject = WireJson.parseToJsonElement(text(name)) as JsonObject
-
-  fun values(name: String): List<JsonObject> = (json(name)["values"] as JsonArray).map { it as JsonObject }
-
-  fun manifest(): List<JsonObject> = ((json("manifest")["fixtures"]) as JsonArray).map { it as JsonObject }
-}
-
 fun tempDatabase(writer: CoroutineDispatcher? = null, reader: CoroutineDispatcher? = null): Database {
   val dir = Files.createTempDirectory("fast-core").toFile()
   dir.deleteOnExit()

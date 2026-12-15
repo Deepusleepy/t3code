@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.sync
 
+import dev.deepu.fast.core.IoDispatcher
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.CredentialStore
@@ -16,7 +17,6 @@ import dev.deepu.fast.core.store.Database
 import dev.deepu.fast.core.store.ThreadStore
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -91,7 +91,7 @@ class EnvironmentRuntime(
   suspend fun authorized(credential: Credential, method: String, pathAndQuery: String, body: String?): String {
     val url = credential.origin + pathAndQuery
     val headers = authorizer.headers(credential, method, url) + ("x-t3-orchestration-protocol" to ORCHESTRATION_PROTOCOL.toString())
-    val response = withContext(Dispatchers.IO) { http.execute(HttpRequest(method, url, headers, body, if (body != null) "application/json" else null)) }
+    val response = withContext(IoDispatcher) { http.execute(HttpRequest(method, url, headers, body, if (body != null) "application/json" else null)) }
     if (response.code !in 200..299) throw HttpFailure(response.code, response.body)
     return response.body
   }

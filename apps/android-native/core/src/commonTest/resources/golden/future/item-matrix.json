@@ -1,0 +1,1821 @@
+{
+  "cursor": 90,
+  "cases": [
+    {
+      "name": "absent/absent/type-first/kind-first/plain",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            }
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/absent/type-first/event-first/plain",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            }
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/absent/payload-first/kind-first/plain",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated"
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/absent/payload-first/event-first/plain",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated"
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/type-first/kind-first/plain",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            }
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/type-first/event-first/plain",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            }
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/payload-first/kind-first/plain",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated"
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/payload-first/event-first/plain",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated"
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/type-first/kind-first/plain",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            }
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/type-first/event-first/plain",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            }
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/payload-first/kind-first/plain",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated"
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/payload-first/event-first/plain",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated"
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/type-first/kind-first/plain",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            }
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/type-first/event-first/plain",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            }
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/payload-first/kind-first/plain",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated"
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/payload-first/event-first/plain",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated"
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/type-first/kind-first/plain",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            }
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/type-first/event-first/plain",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            }
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/payload-first/kind-first/plain",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated"
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/payload-first/event-first/plain",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated"
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/type-first/kind-first/plain",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            }
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/type-first/event-first/plain",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            }
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/payload-first/kind-first/plain",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated"
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/payload-first/event-first/plain",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": false,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated"
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/absent/type-first/kind-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            },
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/absent/type-first/event-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            },
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/absent/payload-first/kind-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/absent/payload-first/event-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/type-first/kind-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            },
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/type-first/event-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            },
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/payload-first/kind-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/t1/payload-first/event-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/type-first/kind-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            },
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/type-first/event-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next"
+            },
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/payload-first/kind-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "absent/numeric/payload-first/event-first/sequence-in-event",
+      "identity": "absent",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next"
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/type-first/kind-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/type-first/event-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/payload-first/kind-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/absent/payload-first/event-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "absent",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/type-first/kind-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/type-first/event-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/payload-first/kind-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/t1/payload-first/event-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "t1",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": "t1",
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/type-first/kind-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/type-first/event-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "type-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/payload-first/kind-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "kind-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
+      "name": "present/numeric/payload-first/event-first/sequence-in-event",
+      "identity": "present",
+      "metadata": "numeric",
+      "inner": "payload-first",
+      "outer": "event-first",
+      "sequenceInEvent": true,
+      "values": [
+        {
+          "event": {
+            "threadId": 7,
+            "occurredAt": "2026-12-15T09:30:00.000Z",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            },
+            "type": "turn-item.updated",
+            "sequence": 999
+          },
+          "sequence": 91,
+          "kind": "event"
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    }
+  ]
+}
