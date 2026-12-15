@@ -1,0 +1,5 @@
+HSPLdev/deepu/fast/app/**->**(**)**
+SPLdev/deepu/fast/app/**->**(**)**
+Ldev/deepu/fast/app/**;
+HSPLdev/deepu/fast/core/**->**(**)**
+Ldev/deepu/fast/core/**;

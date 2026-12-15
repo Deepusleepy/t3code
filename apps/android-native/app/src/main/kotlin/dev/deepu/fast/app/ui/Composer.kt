@@ -1,0 +1,128 @@
+package dev.deepu.fast.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.core.model.ComposerState
+import dev.deepu.fast.core.model.RunControl
+
+enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
+
+fun sendSlot(composer: ComposerState, hasText: Boolean): SendSlot =
+  when {
+    hasText && composer.canSend -> if (composer.run is RunControl.Running) SendSlot.Queue else SendSlot.Send
+    composer.run is RunControl.Running -> SendSlot.Stop
+    composer.run is RunControl.Stopping -> SendSlot.Stopping
+    else -> SendSlot.Disabled
+  }
+
+@Composable
+fun Composer(
+  text: TextFieldState,
+  composer: ComposerState,
+  placeholder: String,
+  onSend: () -> Unit,
+  onStop: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  val size = theme.size
+  val pill = RoundedCornerShape(theme.radius.composer)
+  Box(
+    modifier
+      .fillMaxWidth()
+      .background(colors.composerPanel)
+      .padding(horizontal = theme.space.composerBandH)
+      .padding(top = theme.space.composerBandTop, bottom = theme.space.composerBandBottom),
+    contentAlignment = Alignment.Center,
+  ) {
+    Row(
+      Modifier
+        .widthIn(max = size.readableMaxWidth)
+        .fillMaxWidth()
+        .background(colors.composerSurface, pill)
+        .border(size.hairline, colors.composerBorder, pill)
+        .padding(vertical = theme.space.composerPillPadV),
+      verticalAlignment = Alignment.Bottom,
+    ) {
+      IconButton(
+        Glyphs.Plus,
+        onClick = {},
+        enabled = false,
+        tint = colors.icon,
+        iconSize = theme.size.iconComposer,
+        modifier = Modifier.size(size.composerRow),
+      )
+      BasicTextField(
+        state = text,
+        modifier = Modifier.weight(1f).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
+        textStyle = type.body.copy(color = colors.foreground),
+        cursorBrush = SolidColor(colors.primary),
+        lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+        decorator = { field ->
+          Box(contentAlignment = Alignment.CenterStart) {
+            if (text.text.isEmpty()) Txt(placeholder, type.body, colors.placeholder, maxLines = 1)
+            field()
+          }
+        },
+      )
+      val slot = sendSlot(composer, text.text.isNotBlank())
+      SendButton(slot, onSend, onStop)
+    }
+  }
+}
+
+@Composable
+private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val (fill, tint) =
+    when (slot) {
+      SendSlot.Send, SendSlot.Queue -> colors.primary to colors.primaryForeground
+      SendSlot.Stop, SendSlot.Stopping -> colors.danger to colors.dangerForeground
+      SendSlot.Disabled -> colors.foreground.copy(alpha = 0.12f) to colors.foreground.copy(alpha = 0.38f)
+    }
+  val glyph =
+    when (slot) {
+      SendSlot.Send, SendSlot.Disabled -> Glyphs.ArrowUp
+      SendSlot.Queue -> Glyphs.Queue
+      SendSlot.Stop, SendSlot.Stopping -> Glyphs.Stop
+    }
+  PressFade(
+    onClick = {
+      when (slot) {
+        SendSlot.Stop -> onStop()
+        SendSlot.Send, SendSlot.Queue -> onSend()
+        SendSlot.Stopping, SendSlot.Disabled -> {}
+      }
+    },
+    modifier = Modifier.size(theme.size.composerRow),
+  ) {
+    Box(Modifier.size(theme.size.sendCircle).background(fill, CircleShape), contentAlignment = Alignment.Center) {
+      Icon(glyph, tint, theme.size.iconSmall)
+    }
+  }
+}
