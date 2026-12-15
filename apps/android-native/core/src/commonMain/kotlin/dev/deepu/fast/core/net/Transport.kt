@@ -3,7 +3,11 @@ package dev.deepu.fast.core.net
 interface WireSocket {
   fun send(text: String): Boolean
 
+  /** A deliberate client close with the close handshake. */
   fun close()
+
+  /** Tears the connection down at once, for a socket that may be half-open. */
+  fun cancel()
 }
 
 interface WireListener {

@@ -20,7 +20,14 @@ import dev.deepu.fast.core.model.SyncState
 import dev.deepu.fast.core.model.ThreadHeader
 import dev.deepu.fast.core.model.ThreadScreenState
 import dev.deepu.fast.core.model.UserMessageRow
+import dev.deepu.fast.core.commands.CommandPayloads
+import dev.deepu.fast.core.commands.DISPATCH_COMMAND
+import dev.deepu.fast.core.commands.DISPATCH_KIND
+import dev.deepu.fast.core.commands.Ids
+import dev.deepu.fast.core.isoInstant
 import dev.deepu.fast.core.net.ConnectionLost
+import dev.deepu.fast.core.net.ExitResult
+import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.MalformedWire
 import dev.deepu.fast.core.net.RpcStream
 import dev.deepu.fast.core.net.StreamEvent
@@ -35,7 +42,10 @@ import dev.deepu.fast.core.store.CachedThread
 import dev.deepu.fast.core.store.FeedRowLedger
 import dev.deepu.fast.core.store.ScreenCache
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,7 +58,13 @@ import kotlinx.serialization.json.JsonPrimitive
 
 const val SUBSCRIBE_THREAD = "orchestration.subscribeThread"
 
-private enum class StreamEnd { Lost, Ended, Resync }
+private sealed interface StreamEnd {
+  data object Lost : StreamEnd
+
+  data object Resync : StreamEnd
+
+  data class Ended(val result: ExitResult) : StreamEnd
+}
 
 /**
  * Keeps one thread's projection live while it is open. Everything here runs on the environment's
@@ -60,6 +76,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   val state: StateFlow<ThreadScreenState> = _state.asStateFlow()
 
   private var projection: ThreadProjection? = null
+  private var generation = 0
   private var sequence: Long? = null
   private var resumable = false
   private var replaceOnFlush = false
@@ -75,10 +92,17 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   private var stopRequestedRun: String? = null
   private var job: Job? = null
   private var watchers: List<Job> = emptyList()
+  private var historyJob: Job? = null
+  private var confirmJob: Job? = null
   private var credentialUsable = true
   private var flushJob: Job? = null
   private var dirty = false
   private var outbox: List<OutboxEntry> = emptyList()
+  private var visited = false
+  private var lastActiveRun: String? = null
+
+  /** Sessions currently showing this thread. Owned by the client, on the writer. */
+  var viewers = 0
 
   /** Observed by tests and benchmarks: the number of stream values applied so far. */
   var appliedValues = 0L
@@ -86,6 +110,9 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   companion object {
     const val FLUSH_MS = 500L
+    const val PROJECTION_ERROR_LIMIT = 3
+    private val executingStatuses = setOf("preparing", "starting", "running", "waiting")
+    private val activeStatuses = executingStatuses + "queued"
   }
 
   fun start(cached: CachedThread?) {
@@ -94,13 +121,16 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       cached.screen?.let { history = it.history }
       _state.value = render(cached.screen)
     }
-    if (job != null) return
+    if (job?.isActive == true) return
     job = env.scope.launch(env.db.writer) { run() }
+    if (watchers.isNotEmpty()) return
     watchers =
       listOf(
         env.scope.launch(env.db.writer) {
           env.outbox.entries.collect { entries ->
             outbox = entries.filter { it.threadId == ref.threadId }
+            reconcileOutbox()
+            scheduleConfirmation()
             publish()
           }
         },
@@ -113,26 +143,33 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       )
   }
 
-  suspend fun stop() {
-    for (watcher in watchers) watcher.cancel()
-    watchers = emptyList()
-    job?.cancel()
-    job?.join()
-    job = null
-    withContext(env.db.writer + NonCancellable) { flush() }
-  }
+  /** Ends all work for this thread and persists what is pending. Runs to completion even if the caller is cancelled. */
+  suspend fun stop() =
+    withContext(env.db.writer + NonCancellable) {
+      for (watcher in watchers) watcher.cancel()
+      watchers = emptyList()
+      historyJob?.cancel()
+      historyJob = null
+      confirmJob?.cancel()
+      confirmJob = null
+      job?.cancelAndJoin()
+      job = null
+      flush()
+    }
 
   private suspend fun run() {
     loadFromStore()
     var attempt = 0
+    var resyncs = 0
+    var projectionErrors = 0
     while (true) {
       setSync(if (projection == null) SyncState.Connecting else if (sync == SyncState.Live) SyncState.CatchingUp else sync)
       val session = env.link.awaitSession()
-      val payload = subscribePayload()
       val stream =
         try {
-          session.stream(SUBSCRIBE_THREAD, payload)
+          session.stream(SUBSCRIBE_THREAD, subscribePayload())
         } catch (lost: ConnectionLost) {
+          delay(env.backoff.delayFor(attempt++))
           continue
         }
       setSync(SyncState.CatchingUp)
@@ -144,20 +181,52 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           throw cancelled
         }
       when (end) {
-        StreamEnd.Lost -> setSync(if (projection == null) SyncState.Offline else SyncState.Cached)
+        StreamEnd.Lost -> {
+          setSync(if (projection == null) SyncState.Offline else SyncState.Cached)
+          attempt = 0
+        }
         StreamEnd.Resync -> {
           stream.cancel()
           resumable = false
           flush()
+          if (resyncs++ > 0) delay(env.backoff.delayFor(resyncs - 2))
         }
-        StreamEnd.Ended -> {
+        is StreamEnd.Ended -> {
+          when (classify(end.result)) {
+            EndKind.Forbidden -> return fail()
+            EndKind.ProjectionError -> if (++projectionErrors >= PROJECTION_ERROR_LIMIT) return fail()
+            EndKind.Other -> Unit
+          }
+          if (isDeleted()) return
           delay(env.backoff.delayFor(attempt++))
-          continue
         }
       }
-      attempt = 0
+      if (sync == SyncState.Live) {
+        attempt = 0
+        resyncs = 0
+        projectionErrors = 0
+      }
     }
   }
+
+  private enum class EndKind { Forbidden, ProjectionError, Other }
+
+  private fun classify(result: ExitResult): EndKind {
+    val failure = result as? ExitResult.Failure ?: return EndKind.Other
+    val tags = failure.causes.mapNotNull { ((it as? FailureCause.Fail)?.error as? JsonObject)?.string("_tag") }
+    return when {
+      "EnvironmentAuthorizationError" in tags -> EndKind.Forbidden
+      "OrchestrationV2GetThreadProjectionError" in tags -> EndKind.ProjectionError
+      else -> EndKind.Other
+    }
+  }
+
+  private fun fail() {
+    setSync(SyncState.Failed)
+    flush()
+  }
+
+  private fun isDeleted(): Boolean = projection?.thread?.isNullOrAbsent("deletedAt") == false
 
   private fun subscribePayload(): JsonObject {
     val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
@@ -174,22 +243,33 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   private fun loadFromStore() {
     if (projection != null) return
-    val stored = env.db.readOnWriter { env.threadStore.loadProjection(this, ref) } ?: return
+    val stored =
+      try {
+        env.db.readOnWriter { env.threadStore.loadProjection(this, ref) }
+      } catch (malformed: Exception) {
+        if (!isMalformed(malformed)) throw malformed
+        null
+      } ?: return
     env.db.readOnWriter { ledger.load(this) }
     ledgerLoaded = true
-    projection = stored.projection
+    adopt(stored.projection)
     sequence = stored.sequence
     resumable = stored.sequence != null
-    history = if (stored.projection.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
     output = FeedOutput(cachedRows, _state.value.pending)
     derive()
+  }
+
+  private fun adopt(next: ThreadProjection) {
+    projection = next
+    generation++
+    history = if (next.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
   }
 
   private suspend fun consume(stream: RpcStream): StreamEnd {
     while (true) {
       when (val event = stream.next()) {
         is StreamEvent.Lost -> return StreamEnd.Lost
-        is StreamEvent.Ended -> return StreamEnd.Ended
+        is StreamEvent.Ended -> return StreamEnd.Ended(event.result)
         is StreamEvent.Values -> {
           var synchronizedNow = false
           var flushNow = false
@@ -197,11 +277,12 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
             val outcome =
               try {
                 applyValue(value as? JsonObject ?: throw MalformedWire("stream value is not an object"))
-              } catch (malformed: MalformedWire) {
-                ValueOutcome.Resync
               } catch (mismatch: DeltaMismatch) {
                 mismatches += 1
                 if (mismatches >= 2) textDeltas = false
+                ValueOutcome.Resync
+              } catch (error: Exception) {
+                if (!isMalformed(error)) throw error
                 ValueOutcome.Resync
               }
             when (outcome) {
@@ -222,6 +303,10 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
             mismatches = 0
           }
           derive()
+          if (synchronizedNow && !visited) {
+            visited = true
+            visit()
+          }
           if (synchronizedNow || flushNow || replaceOnFlush) flush() else scheduleFlush()
         }
       }
@@ -234,11 +319,11 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
     when (value.requireString("kind")) {
       "snapshot" -> {
         val next = ThreadReducer.snapshot(value)
-        projection = next
-        sequence = value.long("snapshotSequence") ?: throw MalformedWire("snapshot without sequence")
+        val snapshotSequence = value.long("snapshotSequence") ?: throw MalformedWire("snapshot without sequence")
+        adopt(next)
+        sequence = snapshotSequence
         resumable = true
         replaceOnFlush = true
-        history = if (next.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
         return ValueOutcome.Applied
       }
       "event" -> {
@@ -270,17 +355,60 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   private fun derive() {
     val current = projection ?: return
-    val previous = output
-    output = env.deriver.derive(inputs.build(current), previous)
+    output = env.deriver.derive(inputs.build(current), output)
     dirty = true
+    reconcileOutbox()
+    noticeRunEnd(current)
     publish()
-    if (outbox.any { it.kind == "message.dispatch" }) {
-      env.scope.launch(env.db.writer) { env.outbox.reconcile(ref.threadId) { id -> current.messages[id] != null || isUserItemPresent(current, id) } }
-    }
   }
+
+  private fun reconcileOutbox() {
+    val current = projection ?: return
+    if (outbox.none { it.kind == DISPATCH_KIND }) return
+    val rendered = HashSet<String>()
+    for (row in output?.rows.orEmpty()) if (row is UserMessageRow) rendered.add(row.messageId.value)
+    env.outbox.reconcile(ref.threadId, { id -> current.messages[id] != null || isUserItemPresent(current, id) }, { id -> id in rendered })
+  }
+
+  private fun scheduleConfirmation() {
+    val waiting = outbox.mapNotNull { if (it.kind == DISPATCH_KIND && it.state in awaitingConfirmation) it.firstSentAtMs else null }.minOrNull()
+    confirmJob?.cancel()
+    confirmJob = null
+    if (waiting == null) return
+    val dueIn = waiting + dev.deepu.fast.core.commands.Outbox.CONFIRMATION_MS - env.wallClockMs()
+    confirmJob =
+      env.scope.launch(env.db.writer) {
+        delay(dueIn.coerceAtLeast(0) + 1)
+        reconcileOutbox()
+      }
+  }
+
+  private val awaitingConfirmation = setOf(OutboxState.Sending, OutboxState.Uncertain, OutboxState.Accepted)
 
   private fun isUserItemPresent(current: ThreadProjection, messageId: String): Boolean =
     current.visible.any { it.item.string("messageId") == messageId && it.item.string("type") == "user_message" }
+
+  private fun noticeRunEnd(current: ThreadProjection) {
+    val active = activeRun(current)?.string("id")
+    val ended = lastActiveRun != null && active == null
+    lastActiveRun = active
+    if (ended && visited && viewers > 0) visit()
+  }
+
+  /** Marks the thread seen up to now. Not durable: a visit that misses the connection is simply skipped. */
+  private fun visit() {
+    val current = projection ?: return
+    val watermark = maxOf(env.wallClockMs(), Timestamps.parseMs(current.updatedAt) ?: 0L)
+    val payload = CommandPayloads.visit(Ids.uuid(), ref.threadId, isoInstant(watermark))
+    env.scope.launch {
+      try {
+        env.callLive(DISPATCH_COMMAND, payload)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (ignored: Exception) {
+      }
+    }
+  }
 
   private fun setSync(next: SyncState) {
     if (sync == next) return
@@ -288,7 +416,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
     publish()
   }
 
-  fun setHistory(next: HistoryState) {
+  private fun setHistory(next: HistoryState) {
     history = next
     publish()
   }
@@ -316,11 +444,11 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   }
 
   private fun optimisticRows(rows: List<FeedRow>): List<FeedRow> {
-    if (outbox.isEmpty()) return emptyList()
+    if (outbox.none { it.kind == DISPATCH_KIND }) return emptyList()
     val shown = HashSet<String>()
     for (row in rows) if (row is UserMessageRow) shown.add(row.messageId.value)
     return outbox
-      .filter { it.kind == "message.dispatch" && it.messageId != null && it.messageId !in shown && projection?.messages?.get(it.messageId) == null }
+      .filter { it.kind == DISPATCH_KIND && it.messageId != null && it.messageId !in shown }
       .map {
         UserMessageRow(
           key = "pending:${it.messageId}",
@@ -330,10 +458,18 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           text = it.text.orEmpty(),
           attachments = emptyList(),
           sentAtEpochMs = it.createdAtMs,
-          delivery = if (it.state == OutboxState.Failed) Delivery.Failed else Delivery.Pending,
+          delivery = delivery(it.state),
         )
       }
   }
+
+  private fun delivery(state: OutboxState): Delivery =
+    when (state) {
+      OutboxState.Queued -> if (sync == SyncState.Live) Delivery.Pending else Delivery.Queued
+      OutboxState.Sending, OutboxState.Uncertain -> Delivery.Pending
+      OutboxState.Accepted, OutboxState.Delivered -> Delivery.Sent
+      OutboxState.Failed -> Delivery.Failed
+    }
 
   private fun markInFlight(cards: List<PendingCard>): List<PendingCard> {
     val inFlight = outbox.filter { it.state != OutboxState.Failed }.mapNotNullTo(HashSet()) { it.requestId }
@@ -355,11 +491,13 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
     return ThreadHeader(title = thread.string("title").orEmpty(), subtitle = subtitle, status = status)
   }
 
-  private fun activeRun(current: ThreadProjection): JsonObject? =
-    current.runs.values.lastOrNull { it.string("status") in setOf("preparing", "queued", "starting", "running", "waiting") }
+  private fun activeRun(current: ThreadProjection): JsonObject? = current.runs.values.lastOrNull { it.string("status") in activeStatuses }
+
+  private fun executingRun(current: ThreadProjection): JsonObject? = current.runs.values.lastOrNull { it.string("status") in executingStatuses }
 
   private fun composer(current: ThreadProjection?, screen: ScreenCache?): ComposerState {
-    if (current == null) return ComposerState(RunControl.Idle, screen?.modelLabel, canSend = credentialUsable)
+    val usable = credentialUsable && sync != SyncState.Failed
+    if (current == null) return ComposerState(RunControl.Idle, screen?.modelLabel, canSend = usable)
     val run = activeRun(current)
     val control =
       when {
@@ -367,16 +505,41 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         stopRequestedRun == run.requireString("id") || run.bool("stopRequested") == true -> RunControl.Stopping(RunId(run.requireString("id")))
         else -> RunControl.Running(RunId(run.requireString("id")), Timestamps.parseMs(run.string("startedAt")))
       }
-    val deleted = !current.thread.isNullOrAbsent("deletedAt")
-    return ComposerState(control, current.thread.obj("modelSelection")?.string("model"), canSend = !deleted && credentialUsable)
+    return ComposerState(control, current.thread.obj("modelSelection")?.string("model"), canSend = usable && !isDeleted())
   }
 
-  fun markStopRequested(runId: String?) {
+  /**
+   * Stops the executing run on the live connection. Never queued or replayed: a stop that cannot
+   * reach the server now clears Stopping so the run shows as running again.
+   */
+  fun requestStop() {
+    val current = projection ?: return
+    val run = executingRun(current) ?: activeRun(current) ?: return
+    val runId = run.requireString("id")
+    val commandId = Ids.uuid()
+    val payload =
+      if (env.supports("threadStop")) CommandPayloads.stopThread(commandId, ref.threadId)
+      else CommandPayloads.interruptRun(commandId, ref.threadId, RunId(runId))
     stopRequestedRun = runId
     publish()
+    env.scope.launch(env.db.writer) {
+      val failed =
+        try {
+          env.callLive(DISPATCH_COMMAND, payload)
+          false
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (error: Exception) {
+          true
+        }
+      if (failed && stopRequestedRun == runId) {
+        stopRequestedRun = null
+        publish()
+      }
+    }
   }
 
-  fun activeRunId(): String? = projection?.let { activeRun(it)?.requireString("id") }
+  suspend fun flushNow() = withContext(env.db.writer) { flush() }
 
   private fun scheduleFlush() {
     if (flushJob?.isActive == true) return
@@ -394,38 +557,60 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
     val rows = output?.rows ?: return
     val screen = ScreenCache(header(current), output?.pending.orEmpty(), history, current.thread.obj("modelSelection")?.string("model"))
     val replace = replaceOnFlush
-    env.db.writeBlocking {
-      if (!ledgerLoaded) ledger.load(this)
-      env.threadStore.saveProjection(this, ref, current, if (resumable) sequence else null, replace, screen)
-      ledger.save(this, rows)
-    }
+    val saved =
+      try {
+        env.db.writeBlocking {
+          if (!ledgerLoaded) ledger.load(this)
+          env.threadStore.saveProjection(this, ref, current, if (resumable) sequence else null, replace, screen)
+          ledger.save(this, rows)
+        }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (error: Exception) {
+        return
+      }
+    ledger.commit(saved)
+    current.clearChanges()
     ledgerLoaded = true
     replaceOnFlush = false
     dirty = false
   }
 
-  /** Fetches and merges one older page. Live processing continues while the request is out. */
-  suspend fun loadOlder() {
-    val current = withContext(env.db.writer) { projection } ?: return
-    val cursor = withContext(env.db.writer) { current.historyCursor } ?: return
-    withContext(env.db.writer) { setHistory(HistoryState.LoadingOlder) }
-    val page =
-      try {
-        env.fetchHistory(ref.threadId.value, cursor)
-      } catch (error: CancellationException) {
-        throw error
-      } catch (error: Exception) {
-        withContext(env.db.writer) { setHistory(HistoryState.OlderFailed) }
-        return
+  /** Fetches and merges one older page, at most one at a time. Live processing continues meanwhile. */
+  fun loadOlder() {
+    if (historyJob?.isActive == true) return
+    val current = projection ?: return
+    val cursor = current.historyCursor ?: return
+    val startedIn = generation
+    setHistory(HistoryState.LoadingOlder)
+    historyJob =
+      env.scope.launch(env.db.writer) {
+        val page =
+          try {
+            withContext(Dispatchers.IO) { env.fetchHistory(ref.threadId.value, cursor) }
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            if (generation == startedIn) setHistory(HistoryState.OlderFailed)
+            return@launch
+          }
+        if (generation != startedIn || projection !== current || current.historyCursor != cursor) return@launch
+        try {
+          HistoryMerge.apply(current, page)
+        } catch (error: Exception) {
+          if (!isMalformed(error)) throw error
+          setHistory(HistoryState.OlderFailed)
+          return@launch
+        }
+        history = if (current.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
+        derive()
+        flush()
       }
-    withContext(env.db.writer) {
-      if (projection !== current || current.historyCursor != cursor) return@withContext
-      HistoryMerge.apply(current, page)
-      history = if (current.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
-      derive()
-      flush()
-    }
   }
 
   internal fun encodeForTest(): String = WireJson.encodeToString(ThreadScreenState.serializer(), _state.value)
 }
+
+/** Wire data the reducers could not read: always a resync or a skipped page, never a crash. */
+internal fun isMalformed(error: Throwable): Boolean =
+  error is MalformedWire || error is IllegalArgumentException || error is ClassCastException || error is IllegalStateException || error is IndexOutOfBoundsException

@@ -5,6 +5,8 @@ import dev.deepu.fast.core.model.RowStatus
 import dev.deepu.fast.core.model.SyncState
 import dev.deepu.fast.core.model.ThreadListRow
 import dev.deepu.fast.core.net.ConnectionLost
+import dev.deepu.fast.core.net.ExitResult
+import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.MalformedWire
 import dev.deepu.fast.core.net.RpcStream
 import dev.deepu.fast.core.net.StreamEvent
@@ -44,6 +46,7 @@ class ShellSync(
   private val rowCache = HashMap<String, ThreadListRow>()
   private val rowsDirty = HashSet<String>()
   private var allRowsDirty = false
+  private val rowsToWrite = HashSet<String>()
   private val persistedRowIds = HashSet<String>()
   private val _rows = MutableStateFlow<List<ThreadListRow>>(emptyList())
   val rows: StateFlow<List<ThreadListRow>> = _rows.asStateFlow()
@@ -95,7 +98,18 @@ class ShellSync(
         val target = if (it.getText(1) == "archive") state.archived else state.threads
         target[it.getText(0)] = WireJson.parseToJsonElement(it.getText(2)) as JsonObject
       }
-      query("SELECT thread FROM list_rows WHERE env = ?", environmentId.value) { persistedRowIds.add(it.getText(0)) }
+      val rowSerializer = ThreadListRow.serializer()
+      query("SELECT thread, row FROM list_rows WHERE env = ?", environmentId.value) {
+        val id = it.getText(0)
+        persistedRowIds.add(id)
+        val row =
+          try {
+            WireJson.decodeFromString(rowSerializer, it.getText(1))
+          } catch (unreadable: IllegalArgumentException) {
+            null
+          }
+        if (row != null) rowCache[id] = row else rowsToWrite.add(id)
+      }
     }
     allRowsDirty = true
     deriveRows()
@@ -104,6 +118,7 @@ class ShellSync(
   private suspend fun run() {
     load()
     var attempt = 0
+    var restarts = 0
     while (true) {
       val session = link.awaitSession()
       _sync.value = if (state.sequence == null) SyncState.Connecting else SyncState.CatchingUp
@@ -120,6 +135,7 @@ class ShellSync(
         try {
           session.stream(SUBSCRIBE_SHELL, payload)
         } catch (lost: ConnectionLost) {
+          delay(backoff.delayFor(attempt++))
           continue
         }
       val end =
@@ -130,36 +146,56 @@ class ShellSync(
           throw cancelled
         }
       when (end) {
-        ShellEnd.Lost -> _sync.value = SyncState.Cached
+        ShellEnd.Lost -> {
+          _sync.value = SyncState.Cached
+          attempt = 0
+        }
         ShellEnd.Restart -> {
           stream.cancel()
           state.sequence = null
           flush()
+          if (restarts++ > 0) delay(backoff.delayFor(restarts - 2))
         }
-        ShellEnd.Ended -> {
+        is ShellEnd.Ended -> {
+          if (isForbidden(end.result)) {
+            _sync.value = SyncState.Failed
+            return
+          }
           delay(backoff.delayFor(attempt++))
-          continue
         }
       }
-      attempt = 0
+      if (_sync.value == SyncState.Live) {
+        attempt = 0
+        restarts = 0
+      }
     }
   }
 
-  private enum class ShellEnd { Lost, Ended, Restart }
+  private fun isForbidden(result: ExitResult): Boolean =
+    (result as? ExitResult.Failure)?.causes.orEmpty().any { ((it as? FailureCause.Fail)?.error as? JsonObject)?.string("_tag") == "EnvironmentAuthorizationError" }
+
+  private sealed interface ShellEnd {
+    data object Lost : ShellEnd
+
+    data object Restart : ShellEnd
+
+    data class Ended(val result: ExitResult) : ShellEnd
+  }
 
   private suspend fun consume(stream: RpcStream, resumedFromRetained: Boolean): ShellEnd {
     var withoutSnapshot = resumedFromRetained
     while (true) {
       when (val event = stream.next()) {
         is StreamEvent.Lost -> return ShellEnd.Lost
-        is StreamEvent.Ended -> return ShellEnd.Ended
+        is StreamEvent.Ended -> return ShellEnd.Ended(event.result)
         is StreamEvent.Values -> {
           var synchronizedNow = false
           for (value in event.values) {
             val outcome =
               try {
                 ShellReducer.apply(state, value as? JsonObject ?: throw MalformedWire("shell value"))
-              } catch (malformed: MalformedWire) {
+              } catch (error: Exception) {
+                if (!isMalformed(error)) throw error
                 ShellOutcome.SnapshotRequired
               }
             when (outcome) {
@@ -211,22 +247,28 @@ class ShellSync(
     val now = nowMs()
     val label = environmentLabel()
     val ids = if (allRowsDirty) state.threads.keys.toList() + rowCache.keys.filter { it !in state.threads } else rowsDirty.toList()
-    if (allRowsDirty) rowsDirty.addAll(ids)
     allRowsDirty = false
+    rowsDirty.clear()
     var changed = false
     for (id in ids) {
       val thread = state.threads[id]
       if (thread == null || !ThreadListDeriver.isListed(thread)) {
         if (rowCache.remove(id) != null) changed = true
+        if (id in persistedRowIds) rowsToWrite.add(id)
         continue
       }
       val row = ThreadListDeriver.row(environmentId, label, thread, state.projects[thread.string("projectId")], now)
-      if (rowCache.put(id, row) != row) changed = true
+      if (rowCache.put(id, row) != row) {
+        changed = true
+        rowsToWrite.add(id)
+      }
     }
-    if (changed || _rows.value.size != rowCache.size) {
+    if (changed || _rows.value.size != rowCache.size || _rows.value.isEmpty() != rowCache.isEmpty()) {
       _rows.value = rowCache.values.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey }))
     }
   }
+
+  suspend fun flushNow() = withContext(db.writer) { if (loaded) flush() }
 
   private fun scheduleFlush() {
     if (flushJob?.isActive == true) return
@@ -241,46 +283,59 @@ class ShellSync(
     flushJob = null
     val env = environmentId.value
     val rowSerializer = ThreadListRow.serializer()
-    db.writeBlocking {
-      if (pendingReplace) {
-        execute("DELETE FROM shell_projects WHERE env = ?", env)
-        execute("DELETE FROM shell_threads WHERE env = ?", env)
-        for ((id, project) in state.projects) execute("INSERT INTO shell_projects(env, id, json) VALUES (?, ?, ?)", env, id, project.toString())
-        for ((id, thread) in state.threads) execute("INSERT INTO shell_threads(env, id, location, json) VALUES (?, ?, 'active', ?)", env, id, thread.toString())
-        for ((id, thread) in state.archived) execute("INSERT INTO shell_threads(env, id, location, json) VALUES (?, ?, 'archive', ?)", env, id, thread.toString())
-      } else {
-        for (id in pendingProjectWrites) {
-          val project = state.projects[id]
-          if (project == null) execute("DELETE FROM shell_projects WHERE env = ? AND id = ?", env, id)
-          else execute("INSERT OR REPLACE INTO shell_projects(env, id, json) VALUES (?, ?, ?)", env, id, project.toString())
-        }
-        for (id in pendingThreadWrites) {
-          val active = state.threads[id]
-          val archived = state.archived[id]
-          when {
-            active != null -> execute("INSERT OR REPLACE INTO shell_threads(env, id, location, json) VALUES (?, ?, 'active', ?)", env, id, active.toString())
-            archived != null -> execute("INSERT OR REPLACE INTO shell_threads(env, id, location, json) VALUES (?, ?, 'archive', ?)", env, id, archived.toString())
-            else -> execute("DELETE FROM shell_threads WHERE env = ? AND id = ?", env, id)
+    val written = HashSet<String>()
+    val deleted = HashSet<String>()
+    try {
+      db.writeBlocking {
+        if (pendingReplace) {
+          execute("DELETE FROM shell_projects WHERE env = ?", env)
+          execute("DELETE FROM shell_threads WHERE env = ?", env)
+          for ((id, project) in state.projects) execute("INSERT INTO shell_projects(env, id, json) VALUES (?, ?, ?)", env, id, project.toString())
+          for ((id, thread) in state.threads) execute("INSERT INTO shell_threads(env, id, location, json) VALUES (?, ?, 'active', ?)", env, id, thread.toString())
+          for ((id, thread) in state.archived) execute("INSERT INTO shell_threads(env, id, location, json) VALUES (?, ?, 'archive', ?)", env, id, thread.toString())
+        } else {
+          for (id in pendingProjectWrites) {
+            val project = state.projects[id]
+            if (project == null) execute("DELETE FROM shell_projects WHERE env = ? AND id = ?", env, id)
+            else execute("INSERT OR REPLACE INTO shell_projects(env, id, json) VALUES (?, ?, ?)", env, id, project.toString())
+          }
+          for (id in pendingThreadWrites) {
+            val active = state.threads[id]
+            val archived = state.archived[id]
+            when {
+              active != null -> execute("INSERT OR REPLACE INTO shell_threads(env, id, location, json) VALUES (?, ?, 'active', ?)", env, id, active.toString())
+              archived != null -> execute("INSERT OR REPLACE INTO shell_threads(env, id, location, json) VALUES (?, ?, 'archive', ?)", env, id, archived.toString())
+              else -> execute("DELETE FROM shell_threads WHERE env = ? AND id = ?", env, id)
+            }
           }
         }
-      }
-      for (id in rowsDirty) {
-        val row = rowCache[id]
-        if (row == null) {
-          if (persistedRowIds.remove(id)) execute("DELETE FROM list_rows WHERE env = ? AND thread = ?", env, id)
-        } else {
-          execute("INSERT OR REPLACE INTO list_rows(env, thread, row) VALUES (?, ?, ?)", env, id, WireJson.encodeToString(rowSerializer, row))
-          persistedRowIds.add(id)
+        for (id in rowsToWrite) {
+          val row = rowCache[id]
+          if (row == null) {
+            if (id in persistedRowIds) {
+              execute("DELETE FROM list_rows WHERE env = ? AND thread = ?", env, id)
+              deleted.add(id)
+            }
+          } else {
+            execute("INSERT OR REPLACE INTO list_rows(env, thread, row) VALUES (?, ?, ?)", env, id, WireJson.encodeToString(rowSerializer, row))
+            written.add(id)
+          }
         }
+        val sequence = state.sequence
+        if (sequence == null) execute("DELETE FROM shell_state WHERE env = ?", env)
+        else execute("INSERT OR REPLACE INTO shell_state(env, sequence) VALUES (?, ?)", env, sequence)
       }
-      val sequence = state.sequence
-      if (sequence == null) execute("DELETE FROM shell_state WHERE env = ?", env)
-      else execute("INSERT OR REPLACE INTO shell_state(env, sequence) VALUES (?, ?)", env, sequence)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      return
     }
+    persistedRowIds.removeAll(deleted)
+    persistedRowIds.addAll(written)
     pendingReplace = false
     pendingThreadWrites.clear()
     pendingProjectWrites.clear()
-    rowsDirty.clear()
+    rowsToWrite.clear()
   }
 
   internal fun threadJson(threadId: String): JsonObject? = state.threads[threadId] ?: state.archived[threadId]

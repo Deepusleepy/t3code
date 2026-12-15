@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonObject
 object ThreadListDeriver {
   private val approvalKinds = setOf("command", "file-read", "file-change", "mcp-elicitation", "permission")
   private val activeRunStatuses = setOf("queued", "starting", "running", "waiting")
+  private val terminalRunStatuses = setOf("completed", "interrupted", "failed", "cancelled", "rolled_back")
 
   fun isListed(thread: JsonObject): Boolean {
     if (!thread.isNullOrAbsent("archivedAt") || !thread.isNullOrAbsent("deletedAt")) return false
@@ -126,8 +127,13 @@ object ThreadListDeriver {
 
   /** Mirrors hasUnseenCompletion: a missing visit is not unseen, an unparseable one is. */
   fun unseenCompletion(thread: JsonObject): Boolean {
-    val completedAt = Timestamps.parseMs(thread.string("latestRunCompletedAt")) ?: return false
-    val runStatus = thread.string("latestRunStatus") ?: thread.string("activityRunStatus")
+    if (thread.isNullOrAbsent("latestRunId")) return false
+    val runStatus = thread.string("status")
+    val completedText =
+      if (thread.containsKey("latestRunCompletedAt")) thread.string("latestRunCompletedAt")
+      else if (runStatus == "idle" || runStatus in terminalRunStatuses) thread.string("updatedAt")
+      else null
+    val completedAt = Timestamps.parseMs(completedText) ?: return false
     if (runStatus == "interrupted" || runStatus == "cancelled") return false
     if (thread.bool("latestRunQuiet") == true) return false
     val visitText = thread.string("lastVisitedAt")

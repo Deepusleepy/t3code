@@ -27,6 +27,12 @@ interface FastClient {
 
   /** A signed-in URL for the host's own web UI at `path`, for screens the native app does not draw. */
   suspend fun webUrl(environmentId: EnvironmentId, path: String): String?
+
+  /** The app came to the foreground: reconnect now and replace any socket that went quiet while hidden. */
+  fun onForeground() {}
+
+  /** The app left the foreground: persist everything open, then drop sockets after a short grace. */
+  fun onBackground() {}
 }
 
 interface ThreadSession : AutoCloseable {
@@ -44,6 +50,12 @@ interface ThreadSession : AutoCloseable {
   fun answer(requestId: RuntimeRequestId, answers: Map<String, Answer>)
 
   fun dismissQuestion(requestId: RuntimeRequestId)
+
+  /** Sends a user message whose delivery failed again, with the same message id. */
+  fun retry(messageId: MessageId) {}
+
+  /** Drops a user message whose delivery failed. */
+  fun discard(messageId: MessageId) {}
 }
 
 @Serializable

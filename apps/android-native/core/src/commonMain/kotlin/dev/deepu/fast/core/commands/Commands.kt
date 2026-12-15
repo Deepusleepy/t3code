@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 const val DISPATCH_COMMAND = "orchestration.dispatchCommand"
+const val DISPATCH_KIND = "message.dispatch"
 
 object Ids {
   private const val HEX = "0123456789abcdef"

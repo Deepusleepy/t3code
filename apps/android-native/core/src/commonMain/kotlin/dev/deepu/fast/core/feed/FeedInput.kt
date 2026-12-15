@@ -22,6 +22,8 @@ data class FeedInput(
   val runtimeRequests: Map<RuntimeRequestId, RuntimeRequestInfo>,
   val subagents: Map<String, JsonObject>,
   val hasOlderHistory: Boolean,
+  /** Pending runtime-request and user-input items outside the visible window, oldest first. */
+  val retainedRequests: List<VisibleItem> = emptyList(),
 )
 
 data class VisibleItem(

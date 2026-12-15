@@ -12,7 +12,7 @@ import dev.deepu.fast.core.store.ScreenCache
 import dev.deepu.fast.core.store.ThreadStore
 import dev.deepu.fast.core.sync.FeedInputBuilder
 import dev.deepu.fast.core.sync.ThreadReducer
-import dev.deepu.fast.core.testing.TestFeedDeriver
+import dev.deepu.fast.core.feed.DefaultFeedDeriver
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -75,7 +75,7 @@ class PerfTest {
       File("$path-wal").delete()
       File("$path-shm").delete()
       val db = Database.open(BundledSQLiteDriver(), path)
-      val deriver = TestFeedDeriver()
+      val deriver = DefaultFeedDeriver()
       lateinit var rows: List<dev.deepu.fast.core.model.FeedRow>
       lateinit var projection: dev.deepu.fast.core.sync.ThreadProjection
       reduceRuns +=
@@ -100,7 +100,7 @@ class PerfTest {
 
     val projection = ThreadReducer.snapshot(values(frame).single())
     val builder = FeedInputBuilder()
-    val deriver = TestFeedDeriver()
+    val deriver = DefaultFeedDeriver()
     var output = deriver.derive(builder.build(projection), null)
     val published = MutableStateFlow(output.rows)
     var offset = 0

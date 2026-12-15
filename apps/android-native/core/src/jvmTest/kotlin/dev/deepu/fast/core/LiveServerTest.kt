@@ -162,7 +162,7 @@ class LiveServerTest {
   private fun ThreadScreenState.lastAssistant(): AssistantMessageRow? = rows.filterIsInstance<AssistantMessageRow>().lastOrNull()
 
   private fun client(sockets: WireSocketFactory, transport: OkHttpTransport) =
-    DefaultFastClient(tempDatabase(), InMemoryCredentialStore(), transport, sockets, TestFeedDeriver(), scope, System::currentTimeMillis)
+    DefaultFastClient({ tempDatabase() }, InMemoryCredentialStore(), transport, sockets, TestFeedDeriver(), scope, { System.nanoTime() / 1_000_000 }, System::currentTimeMillis)
 
   @Test
   fun pairOpenStreamKillResumeSendStop() = runBlocking {
