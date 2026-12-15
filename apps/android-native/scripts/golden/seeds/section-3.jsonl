@@ -1,0 +1,15 @@
+{"_tag":"Request","id":"1","tag":"orchestration.subscribeShell","payload":{"requestCompletionMarker":true},"headers":[]}
+{"_tag":"Chunk","requestId":"1","values":[{"kind":"snapshot","snapshot":{"schemaVersion":2,"snapshotSequence":40,"threads":[],"archivedThreads":[],"projects":[]}},{"kind":"synchronized"}]}
+{"_tag":"Ack","requestId":"1"}
+{"_tag":"Interrupt","requestId":"1"}
+{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure","cause":[{"_tag":"Interrupt","fiberId":null}]}}
+{"_tag":"Request","id":"2","tag":"server.probe","payload":{},"headers":[]}
+{"_tag":"Exit","requestId":"2","exit":{"_tag":"Success","value":{"serverTime":"2026-12-15T08:00:00.000Z"}}}
+{"_tag":"Exit","requestId":"3","exit":{"_tag":"Success","value":null}}
+{"_tag":"Exit","requestId":"4","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationV2DispatchCommandError","commandId":"c1","commandType":"message.dispatch","message":"Command rejected"}}]}}
+{"_tag":"Exit","requestId":"5","exit":{"_tag":"Failure","cause":[{"_tag":"Die","defect":"Invalid request payload"}]}}
+{"_tag":"Defect","defect":"Protocol error"}
+{"_tag":"Ping"}
+{"_tag":"Pong"}
+{"_tag":"Eof"}
+[{"_tag":"Pong"},{"_tag":"Chunk","requestId":"6","values":[{"kind":"synchronized"}]}]

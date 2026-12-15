@@ -1,0 +1,12 @@
+{
+  "_tag": "Request",
+  "id": "117",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "thread.interaction-mode.set",
+    "commandId": "c15",
+    "threadId": "t1",
+    "interactionMode": "plan"
+  },
+  "headers": []
+}

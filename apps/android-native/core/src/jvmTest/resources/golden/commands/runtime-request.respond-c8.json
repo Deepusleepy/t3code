@@ -1,0 +1,13 @@
+{
+  "_tag": "Request",
+  "id": "111",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "runtime-request.respond",
+    "commandId": "c8",
+    "threadId": "t1",
+    "requestId": "rq1",
+    "decision": "accept"
+  },
+  "headers": []
+}

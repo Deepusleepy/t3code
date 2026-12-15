@@ -22,3 +22,14 @@ kotlin {
     }
   }
 }
+
+tasks.withType<Test>().configureEach {
+  val liveServer = providers.gradleProperty("liveServer")
+  if (liveServer.isPresent) {
+    systemProperty("fast.liveServer", liveServer.get())
+    systemProperty("fast.liveTemplate", providers.gradleProperty("liveTemplate").getOrElse(""))
+    outputs.upToDateWhen { false }
+  } else {
+    filter.excludeTestsMatching("*LiveServerTest")
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "_tag": "Request",
+  "id": "104",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "thread.stop",
+    "commandId": "c1",
+    "threadId": "t1"
+  },
+  "headers": []
+}

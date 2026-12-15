@@ -1,0 +1,6 @@
+{
+  "_tag": "EnvironmentScopeRequiredError",
+  "code": "insufficient_scope",
+  "requiredScope": "orchestration:read",
+  "traceId": "trace3"
+}

@@ -1,0 +1,12 @@
+{
+  "_tag": "Request",
+  "id": "116",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "thread.runtime-mode.set",
+    "commandId": "c14",
+    "threadId": "t1",
+    "runtimeMode": "approval-required"
+  },
+  "headers": []
+}

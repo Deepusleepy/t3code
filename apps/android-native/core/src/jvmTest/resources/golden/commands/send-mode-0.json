@@ -1,0 +1,30 @@
+{
+  "_tag": "Request",
+  "id": "118",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "message.dispatch",
+    "createdBy": "user",
+    "creationSource": "mobile",
+    "commandId": "cm0",
+    "threadId": "t1",
+    "messageId": "mm0",
+    "text": "Hello",
+    "attachments": [],
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-5.4",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
+    },
+    "deliveryIntent": "auto",
+    "dispatchMode": {
+      "type": "start_immediately"
+    }
+  },
+  "headers": []
+}

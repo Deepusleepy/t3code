@@ -1,0 +1,37 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 35,
+      "event": {
+        "id": "e35",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "subagent.updated",
+        "payload": {
+          "id": "id1",
+          "threadId": "t1",
+          "runId": null,
+          "parentNodeId": "sample",
+          "origin": "provider_native",
+          "createdBy": "user",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerThreadId": null,
+          "childThreadId": null,
+          "nativeTaskRef": null,
+          "prompt": "sample",
+          "title": null,
+          "model": null,
+          "status": "idle",
+          "result": null,
+          "startedAt": null,
+          "completedAt": null,
+          "updatedAt": "2026-12-15T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

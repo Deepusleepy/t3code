@@ -1,0 +1,13 @@
+{
+  "_tag": "Request",
+  "id": "102",
+  "tag": "orchestration.subscribeThread",
+  "payload": {
+    "threadId": "t1",
+    "requestCompletionMarker": true,
+    "acceptBoundedSnapshot": true,
+    "acceptTextDeltas": true,
+    "acceptPrunedOffWindowMessages": true
+  },
+  "headers": []
+}

@@ -1,0 +1,33 @@
+{
+  "_tag": "Request",
+  "id": "115",
+  "tag": "orchestration.launchThread",
+  "payload": {
+    "commandId": "lc1",
+    "creationSource": "mobile",
+    "threadId": "t3",
+    "projectId": "p1",
+    "title": "New chat",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-5.4",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
+    },
+    "runtimeMode": "approval-required",
+    "interactionMode": "default",
+    "workspaceStrategy": {
+      "type": "root"
+    },
+    "initialMessage": {
+      "messageId": "m3",
+      "text": "Hello",
+      "attachments": []
+    }
+  },
+  "headers": []
+}

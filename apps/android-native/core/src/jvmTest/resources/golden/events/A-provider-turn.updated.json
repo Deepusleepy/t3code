@@ -1,0 +1,27 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 40,
+      "event": {
+        "id": "e40",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "provider-turn.updated",
+        "payload": {
+          "id": "id1",
+          "providerThreadId": "sample",
+          "nodeId": "n1",
+          "runAttemptId": null,
+          "nativeTurnRef": null,
+          "ordinal": 1,
+          "status": "pending",
+          "startedAt": null,
+          "completedAt": null
+        }
+      }
+    }
+  ]
+}

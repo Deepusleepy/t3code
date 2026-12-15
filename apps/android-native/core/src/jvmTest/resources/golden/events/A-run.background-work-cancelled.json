@@ -1,0 +1,20 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 30,
+      "event": {
+        "id": "e30",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "run.background-work-cancelled",
+        "payload": {
+          "runId": "r1",
+          "restartCancelledBackgroundWork": []
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "_tag": "Chunk",
+  "requestId": "10",
+  "values": [
+    {
+      "kind": "synchronized",
+      "throughSequence": 47
+    }
+  ]
+}

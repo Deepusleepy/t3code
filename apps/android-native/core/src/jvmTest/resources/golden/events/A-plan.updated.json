@@ -1,0 +1,25 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 44,
+      "event": {
+        "id": "e44",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "plan.updated",
+        "payload": {
+          "id": "id1",
+          "threadId": "t1",
+          "runId": null,
+          "nodeId": "n1",
+          "status": "draft",
+          "kind": "proposed_plan",
+          "markdown": "sample"
+        }
+      }
+    }
+  ]
+}

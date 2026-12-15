@@ -1,0 +1,11 @@
+{
+  "_tag": "Request",
+  "id": "107",
+  "tag": "orchestration.dispatchCommand",
+  "payload": {
+    "type": "thread.mark-unread",
+    "commandId": "c4",
+    "threadId": "t1"
+  },
+  "headers": []
+}

@@ -1,0 +1,21 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 47,
+      "event": {
+        "id": "e47",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "checkpoint.rollback-requested",
+        "payload": {
+          "scopeId": "sample",
+          "checkpointId": "sample",
+          "requestedAt": "2026-12-15T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

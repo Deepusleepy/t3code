@@ -1,0 +1,67 @@
+package dev.deepu.fast.core.auth
+
+import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.net.string
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+
+class PairingLinkTest {
+  private fun ok(input: String) = (PairingLinks.parse(input) as PairingParse.Ok).target
+
+  @Test
+  fun directLinks() {
+    assertEquals(PairingTarget(Origin("http", "192.168.1.20", 3773), "PAIR"), ok("http://192.168.1.20:3773/pair#token=PAIR"))
+    assertEquals(PairingTarget(Origin("https", "dev.example.test", null), "PAIR"), ok("  https://dev.example.test/#token=PAIR \n"))
+    assertEquals("A+B/C", ok("https://dev.example.test/#token=A%2BB%2FC").code)
+    assertEquals("LEGACY", ok("https://dev.example.test/pair?token=LEGACY").code)
+  }
+
+  @Test
+  fun qrDeepLinkUnwrapsInnerLink() {
+    val target = ok("t3code://pair?pairingUrl=https%3A%2F%2Fdev.example.test%2F%23token%3DPAIR")
+    assertEquals("https://dev.example.test", target.origin.value)
+    assertEquals("PAIR", target.code)
+  }
+
+  @Test
+  fun addressAndCodeInferScheme() {
+    assertEquals("http://192.168.1.20:3773", ok("192.168.1.20:3773 PAIR").origin.value)
+    assertEquals("https://box.tailnet.ts.net", ok("box.tailnet.ts.net PAIR").origin.value)
+    assertEquals("http://[fd7a::1]:3773", ok("[fd7a::1]:3773 PAIR").origin.value)
+    assertEquals("https://dev.example.test", ok("https://dev.example.test:443 PAIR").origin.value)
+  }
+
+  @Test
+  fun rejectsMissingCodeAndJunk() {
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://dev.example.test/"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse(""))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("mailto:someone"))
+  }
+
+  @Test
+  fun bearerFormMatchesTheContractEncoding() {
+    val expected = Golden.json("auth/token-exchange-form").string("form")
+    val ours =
+      listOf(
+          "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
+          "subject_token" to "PAIR",
+          "subject_token_type" to "urn:t3:params:oauth:token-type:environment-bootstrap",
+          "requested_token_type" to "urn:ietf:params:oauth:token-type:access_token",
+          "client_label" to "Android",
+          "client_device_type" to "mobile",
+          "client_os" to "android",
+        )
+        .joinToString("&") { (k, v) -> PairingLinks.formEncode(k) + "=" + PairingLinks.formEncode(v) }
+    assertEquals(expected, ours)
+  }
+
+  @Test
+  fun webSocketUrlCarriesProtocol() {
+    assertEquals(
+      "wss://dev.example.test/ws?orchestrationProtocol=2&clientSurface=mobile&clientDeviceType=phone&clientOs=android",
+      webSocketUrl(Origin("https", "dev.example.test", null)),
+    )
+    assertEquals("ws://192.168.1.20:3773/ws?orchestrationProtocol=2&clientSurface=mobile&clientDeviceType=phone&clientOs=android", webSocketUrl(Origin("http", "192.168.1.20", 3773)))
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 39,
+      "event": {
+        "id": "e39",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "provider-thread.updated",
+        "payload": {
+          "id": "id1",
+          "driver": "codex",
+          "providerInstanceId": "codex",
+          "providerSessionId": null,
+          "appThreadId": null,
+          "ownerNodeId": null,
+          "nativeThreadRef": null,
+          "nativeConversationHeadRef": null,
+          "status": "not_loaded",
+          "firstRunOrdinal": null,
+          "lastRunOrdinal": null,
+          "handoffIds": [],
+          "forkedFrom": null,
+          "pendingBackgroundTasks": [],
+          "contextUsage": null,
+          "nativeMetadata": null,
+          "goal": null,
+          "createdAt": "2026-12-15T08:00:00.000Z",
+          "updatedAt": "2026-12-15T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

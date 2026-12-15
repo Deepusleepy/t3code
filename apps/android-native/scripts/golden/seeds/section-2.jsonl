@@ -1,0 +1,13 @@
+{"environmentId":"env1","label":"Dev","platform":{"os":"darwin","arch":"arm64"},"serverVersion":"0.1.0","orchestrationProtocolVersion":2,"capabilities":{"repositoryIdentity":true,"accessTokenRenewal":true,"attachmentUploads":true,"threadStop":true,"wsAckWindow":4}}
+{"access_token":"ACCESS","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP","expires_in":3600,"scope":"orchestration:read orchestration:operate"}
+{"access_token":"ACCESS","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":2592000,"scope":"orchestration:read orchestration:operate"}
+{"typ":"dpop+jwt","alg":"ES256","jwk":{"kty":"EC","crv":"P-256","x":"X32_BASE64URL","y":"Y32_BASE64URL"}}
+{"htm":"POST","htu":"https://dev.example.test/oauth/token","jti":"d6056337-3957-4798-8421-65a0f5778b19","iat":1797321600}
+{"htm":"POST","htu":"https://dev.example.test/api/auth/websocket-ticket/rpc","jti":"4f761751-1050-4b9a-838f-802497397ebc","iat":1797321601,"ath":"HASH_OF_ACCESS"}
+{"htm":"GET","htu":"https://dev.example.test/ws","jti":"a5117714-72e6-4d92-84c1-21a29dc9d2ee","iat":1797321602,"ath":"HASH_OF_TICKET"}
+{"ticket":"TICKET","expiresAt":"2026-12-15T08:05:00.000Z"}
+{"authenticated":true,"auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],"sessionMethods":["bearer-access-token"],"sessionCookieName":"sample"},"scopes":["orchestration:read"],"sessionMethod":"bearer-access-token","sessionId":"s1","expiresAt":"2027-01-14T08:00:00.000Z"}
+{"_tag":"EnvironmentRequestInvalidError","code":"invalid_request","reason":"invalid_history_cursor","traceId":"trace1"}
+{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","traceId":"trace2"}
+{"_tag":"EnvironmentScopeRequiredError","code":"insufficient_scope","requiredScope":"orchestration:read","traceId":"trace3"}
+{"code":"orchestration_protocol_incompatible","message":"Update this client to one that supports orchestration protocol 2.","orchestrationProtocolVersion":2}

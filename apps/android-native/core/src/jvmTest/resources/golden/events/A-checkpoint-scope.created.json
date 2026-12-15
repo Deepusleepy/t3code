@@ -1,0 +1,29 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 45,
+      "event": {
+        "id": "e45",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "checkpoint-scope.created",
+        "payload": {
+          "id": "id1",
+          "threadId": "t1",
+          "runId": null,
+          "nodeId": "n1",
+          "parentScopeId": null,
+          "providerThreadId": null,
+          "kind": "root_run",
+          "ordinalWithinParent": 1,
+          "advancesAppRunCount": false,
+          "cwd": "/work/app",
+          "createdAt": "2026-12-15T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

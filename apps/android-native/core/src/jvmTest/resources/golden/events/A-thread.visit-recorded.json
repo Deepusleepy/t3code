@@ -1,0 +1,19 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "event",
+      "sequence": 27,
+      "event": {
+        "id": "e27",
+        "threadId": "t1",
+        "occurredAt": "2026-12-15T08:00:00.000Z",
+        "type": "thread.visit-recorded",
+        "payload": {
+          "lastVisitedAt": "2026-12-15T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

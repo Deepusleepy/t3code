@@ -1,0 +1,39 @@
+{
+  "_tag": "Chunk",
+  "requestId": "20",
+  "values": [
+    {
+      "kind": "text-delta",
+      "sequence": 50,
+      "target": "turn-item",
+      "id": "reason1",
+      "offset": 0,
+      "chunk": "Checking",
+      "occurredAt": "2026-12-15T08:00:01.000Z",
+      "updatedAt": "2026-12-15T08:00:01.000Z"
+    },
+    {
+      "kind": "text-delta",
+      "sequence": 51,
+      "target": "plan",
+      "id": "plan1",
+      "mirrorItemId": "i3",
+      "offset": 7,
+      "chunk": "\n1. Test",
+      "occurredAt": "2026-12-15T08:00:02.000Z",
+      "mirrorUpdatedAt": "2026-12-15T08:00:02.000Z"
+    },
+    {
+      "kind": "text-delta",
+      "sequence": 52,
+      "target": "message",
+      "id": "m4",
+      "offset": 0,
+      "chunk": "OK",
+      "occurredAt": "2026-12-15T08:00:03.000Z"
+    },
+    {
+      "kind": "synchronized"
+    }
+  ]
+}
