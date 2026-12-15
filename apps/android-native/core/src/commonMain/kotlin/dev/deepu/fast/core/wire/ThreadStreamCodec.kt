@@ -195,50 +195,7 @@ internal val visibilities =
 
 internal val deltaTargets = Tokens<DeltaTarget?>(null, "message" to DeltaTarget.Message, "turn-item" to DeltaTarget.TurnItem, "plan" to DeltaTarget.Plan)
 
-/** Finds where each known member of the object at the reader starts, without reading any of them. */
-internal fun JsonReader.indexMembers(keys: KeyTable, offsets: IntArray) {
-  offsets.fill(ABSENT)
-  beginObject()
-  indexRemainingMembers(keys, offsets)
-}
-
-/** Finds where each remaining known member of an already-open object starts, without reading any of them. */
-internal fun JsonReader.indexRemainingMembers(keys: KeyTable, offsets: IntArray) {
-  while (true) {
-    val key = nextKey(keys)
-    if (key == JsonReader.END) return
-    if (key >= 0) {
-      peek()
-      offsets[key] = pos
-    }
-    skipValue()
-  }
-}
-
-/** Finds start and end bounds of each known member of the object at the reader in a single pass. */
-internal fun JsonReader.indexMembers(keys: KeyTable, offsets: IntArray, ends: IntArray) {
-  offsets.fill(ABSENT)
-  beginObject()
-  while (true) {
-    val key = nextKey(keys)
-    if (key == JsonReader.END) return
-    if (key >= 0) {
-      peek()
-      offsets[key] = pos
-      skipValue()
-      ends[key] = pos
-    } else skipValue()
-  }
-}
-
 internal const val ABSENT = -1
-
-internal fun JsonReader.locateAndSkip(): Int {
-  peek()
-  val at = pos
-  skipValue()
-  return at
-}
 
 /**
  * Decodes one `subscribeThread` stream, one value at a time, straight into typed records. One codec
@@ -248,8 +205,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
   private val reader = JsonReader()
   private val pool = StringPool(1024)
   private val plain = Records(RecordReader(reader, pool, null))
-  private val members = IntArray(ThreadItemKeys.read.size)
-  private val pageMembers = IntArray(HistoryPageKeys.read.size)
 
   /** The readers of one envelope: the shared plain pair, or a pair bound to the envelope's id table. */
   private class Records(val records: RecordReader) {
@@ -287,76 +242,64 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
 
   private fun value(): ThreadStreamValue {
     val r = reader
-    r.peek()
-    val start = r.pos
-    r.beginObject()
-    val kind = if (r.nextKey(ThreadItemKeys) == ThreadItemKeys.kind) r.readToken(ThreadItemKinds) else kindFurtherIn(start)
+    var kind = ABSENT
+    r.prescan(ThreadItemKeys) { key ->
+      (key == ThreadItemKeys.kind).also { found -> if (found) kind = r.readToken(ThreadItemKinds) }
+    }
     return when (kind) {
       ThreadItemKinds.textDelta -> textDelta()
       ThreadItemKinds.event -> eventEnvelope()
       ThreadItemKinds.synchronized -> synchronized()
       ThreadItemKinds.snapshot -> snapshot()
+      ABSENT -> throw WireFault("stream value without kind")
       else -> throw WireFault("unknown thread stream kind")
-    }
-  }
-
-  private fun kindFurtherIn(start: Int): Int {
-    val r = reader
-    r.pos = start
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(ThreadItemKeys)) {
-        JsonReader.END -> throw WireFault("stream value without kind")
-        ThreadItemKeys.kind -> {
-          val kind = r.readToken(ThreadItemKinds)
-          r.pos = start
-          r.beginObject()
-          return kind
-        }
-        else -> r.skipValue()
-      }
     }
   }
 
   private fun synchronized(): ThreadStreamValue.Synchronized {
     val r = reader
+    r.beginObject()
     while (r.nextKey(ThreadItemKeys) != JsonReader.END) r.skipValue()
     return ThreadStreamValue.Synchronized
   }
 
-  private fun seek(key: Int): Boolean {
-    val offset = members[key]
-    if (offset == ABSENT) return false
-    reader.pos = offset
-    return true
-  }
-
-  private fun require(key: Int) {
-    if (!seek(key)) throw WireFault("stream value without ${ThreadItemKeys.nameOf(key)}")
-  }
-
-  /** The readers for this envelope: bound to its `ids` table when it carries one. */
-  private fun envelope(hasTable: Boolean): Records =
-    if (hasTable && reader.isArray()) Records(RecordReader(reader, pool, RecordReader.idTable(reader))) else plain
+  /** The readers for an envelope: bound to its `ids` table when it carries one. */
+  private fun envelope(ids: Array<String?>?): Records = if (ids != null) Records(RecordReader(reader, pool, ids)) else plain
 
   private fun snapshot(): ThreadStreamValue.Snapshot {
     val r = reader
-    members.fill(ABSENT)
-    r.indexRemainingMembers(ThreadItemKeys, members)
-    val end = r.pos
-    require(ThreadItemKeys.snapshotSequence)
-    val sequence = Seq(r.readCount())
-    val historyCursor = if (seek(ThreadItemKeys.historyCursor)) r.readStringOrNull() else null
-    val hasMoreHistory = seek(ThreadItemKeys.hasMoreHistory) && r.readBoolean()
-    val watermark = if (seek(ThreadItemKeys.latestLocalTurnOrdinal) && !r.readNull()) r.readCount() else ThreadState.NO_WATERMARK
-    val gapCursor = if (seek(ThreadItemKeys.historyGapCursor)) r.readStringOrNull() else null
-    val omitsLocalVisible = seek(ThreadItemKeys.turnItemsOmitLocalVisible) && r.readBoolean()
+    var sequence = Seq.None
+    var historyCursor: String? = null
+    var hasMoreHistory = false
+    var watermark = ThreadState.NO_WATERMARK
+    var gapCursor: String? = null
+    var omitsLocalVisible = false
+    var ids: Array<String?>? = null
+    r.prescan(ThreadItemKeys) { key ->
+      when (key) {
+        ThreadItemKeys.snapshotSequence -> sequence = Seq(r.readCount())
+        ThreadItemKeys.historyCursor -> historyCursor = r.readStringOrNull()
+        ThreadItemKeys.hasMoreHistory -> hasMoreHistory = r.readBoolean()
+        ThreadItemKeys.latestLocalTurnOrdinal -> watermark = if (r.readNull()) ThreadState.NO_WATERMARK else r.readCount()
+        ThreadItemKeys.historyGapCursor -> gapCursor = r.readStringOrNull()
+        ThreadItemKeys.turnItemsOmitLocalVisible -> omitsLocalVisible = r.readBoolean()
+        ThreadItemKeys.ids -> if (r.isArray()) ids = RecordReader.idTable(r)
+      }
+      false
+    }
+    if (!sequence.isKnown) throw WireFault("stream value without snapshotSequence")
     if (hasMoreHistory && historyCursor == null) throw WireFault("snapshot has more history but no cursor")
-    val records = envelope(seek(ThreadItemKeys.ids))
-    require(ThreadItemKeys.projection)
-    val snapshot = ThreadStreamValue.Snapshot(projection(records, sequence, historyCursor, watermark, omitsLocalVisible), gapCursor)
-    r.pos = end
-    return snapshot
+    val records = envelope(ids)
+    var state: ThreadState? = null
+    r.beginObject()
+    while (true) {
+      when (r.nextKey(ThreadItemKeys)) {
+        JsonReader.END -> break
+        ThreadItemKeys.projection -> state = projection(records, sequence, historyCursor, watermark, omitsLocalVisible)
+        else -> r.skipValue()
+      }
+    }
+    return ThreadStreamValue.Snapshot(state ?: throw WireFault("stream value without projection"), gapCursor)
   }
 
   /** An item that arrived without bodies, and the map that holds it until the records that carry them are read. */
@@ -484,6 +427,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     val r = reader
     var sequence = Seq.None
     var event: EventRead? = null
+    r.beginObject()
     while (true) {
       when (r.nextKey(ThreadItemKeys)) {
         JsonReader.END -> break
@@ -549,18 +493,45 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     return ProviderThreadPayload(id, appThreadId?.let(::ThreadId), notLoaded && !bound)
   }
 
+  /** How an event metadata member arrived. A known event needs [Usable]; a future item without it only consumes its sequence. */
+  private enum class Shape {
+    Absent,
+    Usable,
+    Numeric,
+    Invalid,
+  }
+
   private fun event(): EventRead {
     val r = reader
-    val records = plain.records
-    r.beginObject()
-    var seen = 0L
     var type = ABSENT
     var futureType: String? = null
-    var threadAt = ABSENT
-    var timeAt = ABSENT
-    var cleanupAt = ABSENT
-    var payloadAt = ABSENT
+    r.prescan(EventKeys) { key ->
+      (key == EventKeys.type).also { found ->
+        if (found) {
+          val start = r.pos
+          type = r.readToken(EventTypes)
+          if (type < 0) {
+            r.pos = start
+            futureType = r.readString()
+          }
+        }
+      }
+    }
+    futureType?.let { name ->
+      r.skipValue()
+      return EventRead.Future(name)
+    }
+    if (type == ABSENT) throw WireFault("missing event.type")
+    val rule = EventTypes.ruleOf(type)
+    var seen = 0L
+    var thread = ""
+    var threadShape = Shape.Absent
+    var occurredAt = Timestamp.None
+    var timeShape = Shape.Absent
+    var cleanup = false
+    var cleanupShape = Shape.Absent
     var payload: Any? = null
+    r.beginObject()
     while (true) {
       val key = r.nextKey(EventKeys)
       if (key == JsonReader.END) break
@@ -570,43 +541,47 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       }
       seen = seen or (1L shl key)
       when (key) {
-        EventKeys.type -> {
-          r.peek()
-          val typeStart = r.pos
-          type = r.readToken(EventTypes)
-          if (type < 0) {
-            r.pos = typeStart
-            futureType = r.readString()
-          }
-        }
-        EventKeys.payload -> if (type >= 0) payload = readEventPayload(EventTypes.ruleOf(type), records) else payloadAt = r.locateAndSkip()
-        EventKeys.threadId -> threadAt = r.locateAndSkip()
-        EventKeys.occurredAt -> timeAt = r.locateAndSkip()
-        EventKeys.cleanup -> cleanupAt = r.locateAndSkip()
+        EventKeys.threadId ->
+          threadShape =
+            when {
+              r.isString() -> {
+                thread = r.readPooled(pool)
+                if (thread.isBlank()) Shape.Invalid else Shape.Usable
+              }
+              r.isNumber() -> Shape.Numeric.also { r.skipValue() }
+              else -> Shape.Invalid.also { r.skipValue() }
+            }
+        EventKeys.occurredAt ->
+          timeShape =
+            when {
+              r.readNull() -> Shape.Usable
+              r.isString() -> Shape.Usable.also { occurredAt = r.readTimestamp() }
+              else -> Shape.Invalid.also { r.skipValue() }
+            }
+        EventKeys.cleanup ->
+          cleanupShape =
+            when {
+              r.readNull() -> Shape.Absent
+              r.isBoolean() -> Shape.Usable.also { cleanup = r.readBoolean() }
+              else -> Shape.Invalid.also { r.skipValue() }
+            }
+        EventKeys.payload -> payload = readEventPayload(rule, plain.records)
+        else -> r.skipValue()
       }
     }
-    futureType?.let { return EventRead.Future(it) }
-    if (type < 0) throw WireFault("missing event.type")
-    val rule = EventTypes.ruleOf(type)
-    val end = r.pos
-    if (payloadAt != ABSENT) {
-      r.pos = payloadAt
-      payload = readEventPayload(rule, records)
+    val futureItem = payload === HeadlessItem || (payload is ItemRead && payload.item is TurnItem.Unknown)
+    if (futureItem && (payload === HeadlessItem || threadShape != Shape.Usable || timeShape != Shape.Usable || cleanupShape == Shape.Invalid)) {
+      return EventRead.Future(EventTypes.nameOf(type))
     }
-    if (payload === HeadlessItem) return EventRead.Future(EventTypes.nameOf(type))
-    if (payload is ItemRead && payload.item is TurnItem.Unknown && !EventKeys.hasRequired(seen)) return EventRead.Future(EventTypes.nameOf(type))
     EventKeys.checkRequired(seen)
-    r.pos = threadAt
-    val eventThread = ThreadId(records.id())
-    r.pos = timeAt
-    val occurredAt = r.readTimestamp()
-    var cleanup = false
-    if (cleanupAt != ABSENT) {
-      r.pos = cleanupAt
-      cleanup = !r.readNull() && r.readBoolean()
+    when (threadShape) {
+      Shape.Numeric -> throw WireFault("id index without an id table", OptIn.ThreadCompactIds)
+      Shape.Invalid -> throw WireFault("event.threadId is not an id")
+      else -> Unit
     }
-    r.pos = end
-    val meta = EventMeta(eventThread, occurredAt, cleanup)
+    if (timeShape == Shape.Invalid) throw WireFault("event.occurredAt is not a timestamp")
+    if (cleanupShape == Shape.Invalid) throw WireFault("event.cleanup is not a boolean")
+    val meta = EventMeta(ThreadId(thread), occurredAt, cleanup)
     val event =
       when (rule) {
         EventRule.ThreadOccurred -> ThreadEvent.ThreadReplaced(meta, checkThreadOf(meta, payload as ThreadMeta), ThreadActivity.Occurred)
@@ -659,6 +634,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     var updatedAt = Timestamp.None
     var mirrorUpdatedAt = Timestamp.None
     var done = false
+    r.beginObject()
     while (true) {
       val key = r.nextKey(ThreadItemKeys)
       if (key == JsonReader.END) break
@@ -699,27 +675,31 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     val r = reader
     r.reset(text, start, end)
     try {
-      r.indexMembers(HistoryPageKeys, pageMembers)
-      val resume = r.pos
-      fun at(key: Int): Boolean {
-        val offset = pageMembers[key]
-        if (offset == ABSENT) return false
-        r.pos = offset
-        return true
+      var ids: Array<String?>? = null
+      r.prescan(HistoryPageKeys) { key ->
+        if (key == HistoryPageKeys.ids && r.isArray()) ids = RecordReader.idTable(r)
+        false
       }
-      HistoryPageKeys.checkIndexed(pageMembers)
-      val envelope = envelope(at(HistoryPageKeys.ids))
+      val envelope = envelope(ids)
       val records = envelope.records
       val messages = LinkedHashMap<String, Message>()
-      if (at(HistoryPageKeys.messages)) each { records.message().let { messages[it.id.value] = it } }
       val subagents = LinkedHashMap<String, Subagent>()
-      if (at(HistoryPageKeys.subagents)) each { records.subagent().let { subagents[it.id] = it } }
       val local = LinkedHashMap<String, TurnItem>()
       val inherited = LinkedHashMap<String, TurnItem>()
       val refs = ArrayList<ItemRef>()
       val restores = ArrayList<PendingRestore>()
-      at(HistoryPageKeys.items)
-      each { row(envelope, local, inherited, refs, restores, adoptOwnRows = false) }
+      var nextCursor: String? = null
+      var hasMore = false
+      r.readMembers(HistoryPageKeys) { key ->
+        when (key) {
+          HistoryPageKeys.items -> each { row(envelope, local, inherited, refs, restores, adoptOwnRows = false) }
+          HistoryPageKeys.messages -> each { records.message().let { messages[it.id.value] = it } }
+          HistoryPageKeys.subagents -> each { records.subagent().let { subagents[it.id] = it } }
+          HistoryPageKeys.nextCursor -> nextCursor = r.readStringOrNull()
+          HistoryPageKeys.hasMoreHistory -> hasMore = r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
       for (restore in restores) {
         val item = restore.read.item
         val restored =
@@ -728,11 +708,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         if (local[restore.id] === item) local[restore.id] = restored
         if (inherited[restore.id] === item) inherited[restore.id] = restored
       }
-      at(HistoryPageKeys.nextCursor)
-      val nextCursor = r.readStringOrNull()
-      at(HistoryPageKeys.hasMoreHistory)
-      val hasMore = r.readBoolean()
-      r.pos = resume
       r.expectEnd()
       return HistoryPage(refs, local, inherited, messages.values.toList(), subagents.values.toList(), if (hasMore) nextCursor else null)
     } finally {

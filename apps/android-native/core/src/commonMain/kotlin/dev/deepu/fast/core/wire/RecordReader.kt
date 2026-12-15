@@ -329,6 +329,11 @@ internal object ProviderThreadKeys : KeyTable("providerThread") {
   }
 }
 
+/** A lineage as read. A compact shell row leaves out a root equal to its own thread, which may come later in the row. */
+internal class LineageRead(private val parent: ThreadId?, private val relationship: String?, private val root: ThreadId?) {
+  fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, relationship, root ?: self ?: throw WireFault("missing lineage.rootThreadId"))
+}
+
 /**
  * Reads typed records off a [JsonReader] in one pass. [ids] is the envelope's id table when the
  * compact-id form is in use: at record level a number under an id key is an index into it.
@@ -404,7 +409,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         ThreadKeys.branch -> branch = r.readStringOrNull()
         ThreadKeys.worktreePath -> worktreePath = r.readStringOrNull()
         ThreadKeys.activeProviderThreadId -> activeProviderThreadId = idOrNull()
-        ThreadKeys.lineage -> lineage = lineage(null, LineageKeys) { idOrNull() }
+        ThreadKeys.lineage -> lineage = lineage(LineageKeys) { idOrNull() }.rootedAt(null)
         ThreadKeys.createdAt -> createdAt = r.readTimestamp()
         ThreadKeys.updatedAt -> updatedAt = r.readTimestamp()
         ThreadKeys.archivedAt -> archivedAt = r.readTimestamp()
@@ -450,9 +455,9 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
 
   /**
    * Reads a lineage under [keys]: [LineageKeys] for a full record, or [CompactLineageKeys] for a compact
-   * shell row, which leaves out null links and a root equal to [self].
+   * shell row, which leaves out null links and a root equal to the row's own thread.
    */
-  fun lineage(self: ThreadId?, keys: KeyTable, resolve: () -> String?): Lineage {
+  fun lineage(keys: KeyTable, resolve: () -> String?): LineageRead {
     var parent: String? = null
     var relationship: String? = null
     var root: String? = null
@@ -463,7 +468,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         LineageKeys.rootThreadId -> root = resolve()
       }
     }
-    return Lineage(parent?.let(::ThreadId), relationship, root?.let(::ThreadId) ?: self ?: missing("lineage.rootThreadId"))
+    return LineageRead(parent?.let(::ThreadId), relationship, root?.let(::ThreadId))
   }
 
   fun run(): Run {

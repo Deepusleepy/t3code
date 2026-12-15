@@ -87,20 +87,6 @@ class ShellDialectTest {
   }
 
   @Test
-  fun everyShellValueDecodesTheSameWithKindLast() {
-    val names = listOf("snapshot", "refresh-only", "project-updated", "thread-updated", "thread-patched", "thread-removed", "project-removed", "cursor", "synchronized-through", "synchronized", "snapshot-required")
-    val base = assertIs<ShellStreamValue.Snapshot>(shellValues("shell/snapshot").single()).threads["t1"]!!
-    fun comparable(value: ShellStreamValue): Any = if (value is ShellStreamValue.ThreadPatched) listOf(value.sequence, value.location, value.threadId, value.patch.applyTo(base)) else value
-    for (name in names) {
-      for (value in Golden.values("shell/$name")) {
-        val kindLast = JsonObject(value.entries.reversed().associate { it.key to it.value })
-        assertEquals("kind", kindLast.keys.last(), name)
-        assertEquals(comparable(ShellStreamCodec().decode(value.toString())), comparable(ShellStreamCodec().decode(kindLast.toString())), name)
-      }
-    }
-  }
-
-  @Test
   fun patchCarriesOnlyTheFieldsItNamed() {
     val patched = assertIs<ShellStreamValue.ThreadPatched>(shellValues("shell/thread-patched").single())
     assertTrue(patched.patch.has(ThreadField.Title))

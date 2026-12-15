@@ -52,15 +52,6 @@ abstract class KeyTable(private val label: String = "") {
     ignored.addAll(skipped)
   }
 
-  /** Faults when a required key has no offset in [offsets], as [indexMembers] filled them. */
-  internal fun checkIndexed(offsets: IntArray) {
-    var seen = 0L
-    for (key in 0 until minOf(offsets.size, Long.SIZE_BITS)) if (offsets[key] != ABSENT) seen = seen or (1L shl key)
-    checkRequired(seen)
-  }
-
-  internal fun hasRequired(seen: Long): Boolean = requiredKeys and seen.inv() == 0L
-
   internal fun checkRequired(seen: Long) {
     val missing = requiredKeys and seen.inv()
     if (missing != 0L) throw WireFault("missing $label.${names[missing.countTrailingZeroBits()]}")
@@ -223,6 +214,31 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     return if (escaped) UNKNOWN else keys.find(text, start, end, hash)
   }
 
+  /**
+   * Scans the members of the object at the reader and hands [context] each key [keys] names, with the
+   * reader at that key's value. [context] reads the value or leaves it to be skipped, and answers true
+   * once it holds every member it needs, which ends the scan. The reader then stands at the object again,
+   * so the caller decodes it in one forward pass that already knows what the scan found.
+   */
+  inline fun prescan(keys: KeyTable, crossinline context: (key: Int) -> Boolean) {
+    peek()
+    val open = pos
+    beginObject()
+    while (true) {
+      val key = nextKey(keys)
+      if (key == END) break
+      if (key < 0) {
+        skipValue()
+        continue
+      }
+      peek()
+      val value = pos
+      if (context(key)) break
+      if (pos == value) skipValue()
+    }
+    pos = open
+  }
+
   fun beginArray() {
     if (skipWhitespace() != '['.code) fail("expected array")
     pos++
@@ -270,6 +286,11 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   fun isNumber(): Boolean {
     val char = skipWhitespace()
     return char == '-'.code || (char >= '0'.code && char <= '9'.code)
+  }
+
+  fun isBoolean(): Boolean {
+    val char = skipWhitespace()
+    return char == 't'.code || char == 'f'.code
   }
 
   fun isObject(): Boolean = skipWhitespace() == '{'.code
