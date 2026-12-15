@@ -96,6 +96,8 @@ class LiveServerTest {
       if (!process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) process.destroy()
     }
     scope.cancel()
+    File(baseDir, "env.log").takeIf { it.exists() }?.copyTo(File("build/perf/live-env.log"), overwrite = true)
+    File(baseDir, "server/server.log").takeIf { it.exists() }?.copyTo(File("build/perf/live-server.log"), overwrite = true)
     val out = File("build/perf/live.txt")
     out.parentFile.mkdirs()
     out.writeText(report.toString())
@@ -119,7 +121,10 @@ class LiveServerTest {
 
   private suspend fun startServer(): JsonObject {
     val server = File(baseDir, "server")
-    if (template.isNotEmpty()) File(template).copyRecursively(File(baseDir, "server.template"))
+    if (template.isNotEmpty()) {
+      val copy = ProcessBuilder("cp", "-Rp", template, File(baseDir, "server.template").path).inheritIO().start()
+      check(copy.waitFor() == 0) { "template copy failed" }
+    }
     env =
       ProcessBuilder("node", File(checkout, "scripts/perf/env.ts").path, "--base-dir", server.path, "--port", "$port", "--control-port", "$controlPort")
         .directory(checkout)
@@ -139,8 +144,20 @@ class LiveServerTest {
     try {
       withTimeout(timeoutMs) { first(predicate) }
     } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-      throw AssertionError("timed out waiting for $what")
+      throw AssertionError("timed out waiting for $what; last: ${describe(value)}")
     }
+
+  private fun describe(value: Any?): String {
+    if (value !is ThreadScreenState) return value.toString().take(2_000)
+    val tail = value.rows.takeLast(4).joinToString(" | ") { row ->
+      when (row) {
+        is AssistantMessageRow -> "assistant(${row.key}, streaming=${row.streaming}, ${row.blocks.toString().length}ch)"
+        is UserMessageRow -> "user(${row.key}, ${row.delivery})"
+        else -> "${row::class.simpleName}(${row.key})"
+      }
+    }
+    return "sync=${value.sync} run=${value.composer.run} rows=${value.rows.size} tail=[$tail]"
+  }
 
   private fun ThreadScreenState.lastAssistant(): AssistantMessageRow? = rows.filterIsInstance<AssistantMessageRow>().lastOrNull()
 
