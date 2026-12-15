@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -7,10 +8,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -149,5 +152,73 @@ class MailboxTest {
     assertEquals(listOf("bad", "good"), owner.handled)
     assertEquals(listOf("broken"), owner.errors.map { it.message })
     assertEquals(listOf<Pair<String, String?>>("bad" to "broken"), owner.unanswered)
+  }
+
+  @Test
+  fun anErrorThrownByOneMessageIsReportedAndAnsweredAndTheOwnerGoesOn() = runTest {
+    val uncaught = ArrayList<Throwable>()
+    val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, failure -> uncaught += failure })
+    val owner = Recorded(scope) { message -> if (message != "good") throw StackOverflowError(message) }
+    owner.box.post("posted")
+    owner.box.post("good")
+    runCurrent()
+    val reader = runCatching { owner.box.deliverOffMain("delivered") }
+    owner.box.post("good")
+    runCurrent()
+    scope.cancel()
+    assertEquals(listOf("posted", "good", "delivered", "good"), owner.handled)
+    assertEquals(listOf("posted", "delivered"), owner.errors.map { it.message })
+    assertEquals(listOf<Pair<String, String?>>("posted" to "posted", "delivered" to "delivered"), owner.unanswered)
+    assertTrue(reader.isSuccess, "the error reached the thread that delivered the message")
+    assertEquals(emptyList(), uncaught)
+  }
+
+  @Test
+  fun aScopeCancelledInsideATurnHandlesNothingMoreOfThatTurn() = runTest {
+    val scope = CoroutineScope(Job() + StandardTestDispatcher(testScheduler))
+    val owner = Recorded(scope) { message -> if (message == "last") scope.cancel() }
+    owner.box.post("last")
+    owner.box.post("after")
+    owner.box.post("later")
+    runCurrent()
+    assertEquals(listOf("last"), owner.handled)
+    assertEquals(listOf<Pair<String, String?>>("after" to null, "later" to null), owner.unanswered)
+    assertFalse(owner.box.post("late"))
+  }
+
+  @Test
+  fun everyMessagePostedWhileTheScopeIsCancelledUnderADeliveryInPlaceIsHandledOrAnsweredExactlyOnce() {
+    repeat(150) {
+      val scope = CoroutineScope(Job() + Dispatchers.Default)
+      val insideTheFirst = CountDownLatch(1)
+      val mayGoOn = CountDownLatch(1)
+      val accounted = CountDownLatch(41)
+      val seen = ConcurrentLinkedQueue<Int>()
+      val box =
+        object : Mailbox<Int>(scope, { throw it }) {
+          override fun handle(message: Int) {
+            if (message == 0) {
+              insideTheFirst.countDown()
+              check(mayGoOn.await(5, TimeUnit.SECONDS))
+            }
+            seen += message
+            accounted.countDown()
+          }
+
+          override fun undelivered(message: Int, cause: Throwable?) {
+            seen += message
+            accounted.countDown()
+          }
+        }
+      val reader = thread { box.deliverOffMain(0) }
+      assertTrue(insideTheFirst.await(5, TimeUnit.SECONDS))
+      val poster = thread { for (message in 1..40) box.post(message) }
+      scope.cancel()
+      mayGoOn.countDown()
+      reader.join()
+      poster.join()
+      assertTrue(accounted.await(5, TimeUnit.SECONDS), "${accounted.count} messages were neither handled nor answered")
+      assertEquals((0..40).toList(), seen.sorted())
+    }
   }
 }

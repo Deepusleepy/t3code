@@ -2,6 +2,10 @@ package dev.deepu.fast.core.persist
 
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.Mutex
@@ -24,10 +28,39 @@ fun interface DatabaseFiles {
 class StorageDispatchers(val user: CoroutineDispatcher, val cacheReader: CoroutineDispatcher, val cacheWriter: CoroutineDispatcher)
 
 /**
- * Owns user.db and cache.db and every operation that spans them or the secret vault. Lifecycle
- * operations are serialized. Callers stop the engines that write here before a reset; a store used
- * after it closed throws.
+ * A hold on one grant by whatever sends through it. [isCurrent] turns false the moment the
+ * environment is paired again or forgotten, before the new registration exists, and what was given
+ * to [onRevoked] has finished by the time it does.
  */
+@OptIn(ExperimentalAtomicApi::class)
+class GrantLease internal constructor(val owner: Owner, current: Boolean, private val released: (GrantLease) -> Unit) {
+  private val current = AtomicBoolean(current)
+  private val stop = AtomicReference<(suspend () -> Unit)?>(null)
+
+  val isCurrent: Boolean
+    get() = current.load()
+
+  /** [stop] ends everything that sends through the grant. It runs once: when the grant is revoked, or at once when it already was. */
+  suspend fun onRevoked(stop: suspend () -> Unit) {
+    this.stop.store(stop)
+    if (!isCurrent) this.stop.exchange(null)?.invoke()
+  }
+
+  fun release() = released(this)
+
+  internal suspend fun revoke() {
+    current.store(false)
+    stop.exchange(null)?.invoke()
+  }
+}
+
+/**
+ * Owns user.db and cache.db and every operation that spans them or the secret vault. Lifecycle
+ * operations are serialized. Pairing a host again, or forgetting it, first stops whoever holds its
+ * old grant. Callers stop the engines that write here before a reset; a store used after it closed
+ * throws.
+ */
+@OptIn(ExperimentalAtomicApi::class)
 class Storage
 private constructor(
   private val driver: SQLiteDriver,
@@ -75,6 +108,7 @@ private constructor(
   }
 
   private val lifecycle = Mutex()
+  private val leases = AtomicReference<List<GrantLease>>(emptyList())
 
   /** Revisions for every cache change of this process. They outlive a cache that is thrown away and reopened. */
   val cacheRevisions = CacheRevisions()
@@ -85,12 +119,29 @@ private constructor(
   suspend fun importLegacy(exists: (String) -> Boolean): LegacyImportResult = lifecycle.withLock { LegacyImport(driver, paths.legacy, exists).run(user) }
 
   /**
-   * Pairs a host, or re-pairs it under a new generation. The new secret is staged under its own
-   * key before the registration points at it; the old secret, the old generation's cache and any
-   * staged key a crash abandoned are all cleaned up after the switch commits.
+   * Takes [owner]'s grant for an engine about to send through it. A grant the environment no longer
+   * has is handed out already revoked.
+   */
+  suspend fun hold(owner: Owner): GrantLease =
+    lifecycle.withLock {
+      val lease = GrantLease(owner, user.registration(owner.env)?.owner == owner, ::drop)
+      while (true) {
+        val held = leases.load()
+        if (leases.compareAndSet(held, held + lease)) break
+      }
+      lease
+    }
+
+  /**
+   * Pairs a host, or re-pairs it under a new generation. Whoever holds the old grant is stopped
+   * first, so two generations of one environment never send side by side; it must not be called
+   * from work that the stop waits for. The new secret is staged under its own key before the
+   * registration points at it; the old secret, the old generation's cache and any staged key a
+   * crash abandoned are all cleaned up after the switch commits.
    */
   suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, secret: String, nowMs: Long): Registration =
     lifecycle.withLock {
+      revoke(env)
       val ref = CredentialRef(newCredentialKey())
       user.stageCredential(ref)
       vault.write(ref, secret)
@@ -107,6 +158,7 @@ private constructor(
    */
   suspend fun forgetHost(env: EnvironmentId) =
     lifecycle.withLock {
+      revoke(env)
       val cleared = cache.retire(env, user.forget(env))
       releaseOrphans()
       cleared.await()
@@ -140,6 +192,21 @@ private constructor(
       cache.close()
       user.close()
     }
+
+  private suspend fun revoke(env: EnvironmentId) {
+    for (lease in leases.load()) {
+      if (lease.owner.env != env) continue
+      drop(lease)
+      lease.revoke()
+    }
+  }
+
+  private fun drop(lease: GrantLease) {
+    while (true) {
+      val held = leases.load()
+      if (lease !in held || leases.compareAndSet(held, held - lease)) return
+    }
+  }
 
   private suspend fun releaseOrphans() {
     for (ref in user.orphanedCredentials()) {

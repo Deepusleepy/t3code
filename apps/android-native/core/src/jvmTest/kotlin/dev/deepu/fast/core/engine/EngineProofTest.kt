@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.fakehost.HostWire
@@ -9,22 +10,26 @@ import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.testing.T1
+import dev.deepu.fast.core.testing.replacing
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineProofTest {
   private val lifecycle = Trace("lifecycle")
   private val window = Trace("window")
   private val t2 = ThreadId("t2")
+  private val rq1 = RuntimeRequestId("rq1")
 
   private fun delta(sequence: Long, offset: Int, chunk: String): JsonObject =
     json("""{"kind":"text-delta","sequence":$sequence,"target":"message","id":"m2","mirrorItemId":"i2","offset":$offset,"chunk":"$chunk","occurredAt":"2026-12-15T08:00:00.000Z"}""")
@@ -76,7 +81,7 @@ class EngineProofTest {
     assertEquals(Seq(60), lease.view.value.state?.cursor)
     rig.engine.background()
     rig.pass(1_000)
-    assertEquals(60, rig.storage.cache.manifest(rig.owner, T1)?.seq ?: 60)
+    assertEquals(60, rig.storage.cache.manifest(rig.owner, T1)?.seq)
   }
 
   @Test
@@ -94,9 +99,9 @@ class EngineProofTest {
     val lease = rig.engine.open(T1)
     rig.pass(5_000)
     assertNotEquals(Freshness.Current, lease.view.value.freshness)
-    val shown = lease.view.value.state?.let { RequestShown.of(it, dev.deepu.fast.core.RuntimeRequestId("rq1")) }
+    val shown = lease.view.value.state?.let { RequestShown.of(it, rq1) }
     if (shown != null) {
-      assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Respond(dev.deepu.fast.core.RuntimeRequestId("rq1"), shown, ApprovalDecision.Accept, null)))
+      assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Respond(rq1, shown, ApprovalDecision.Accept, null)))
     }
     assertTrue(rig.host.requestsFor("orchestration.dispatchCommand").isEmpty())
   }
@@ -286,6 +291,92 @@ class EngineProofTest {
       rig.pass(10)
     }
     assertEquals(0, retained.openStreams)
+    rig.assertQuiet()
+  }
+
+  private fun changedCard(): JsonObject = lifecycle.event(52).replacing("event", "payload", "prompt", value = "Delete the branch?").at(125)
+
+  private fun ThreadLease.approval(): ThreadIntent.Respond = ThreadIntent.Respond(rq1, assertNotNull(RequestShown.of(view.value.live(), rq1)), ApprovalDecision.Accept, null)
+
+  @Test
+  fun aResumeAHostWithoutMarkersAnsweredBeforeItSaidSoIsAbandonedAndNeverMakesTheThreadCurrent() = runTest {
+    val rig = EngineRig(this)
+    rig.markers = false
+    val thread = rig.thread(lifecycle, through = 113)
+    thread.sendsCompletionMarker = false
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    val seen = lease.approval()
+    assertEquals(113, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.host.killAll()
+    rig.host.faults.delay(500) { it.connection == 1 && it.tag == "Exit" && it.text.contains("serverVersion") }
+    rig.host.faults.delay(3_500) { it.connection == 1 && it.text.contains("Delete the branch?") }
+    thread.happened += lifecycle.event(114)
+    thread.happened += changedCard()
+    thread.answerSubscribe = { stream ->
+      val resumed = stream.request.payload.long("afterSequence") == 113L
+      if (resumed) {
+        stream.emit(lifecycle.event(114))
+        stream.emit(changedCard())
+      }
+      resumed
+    }
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, 113, null), thread.asks)
+    assertNotEquals(Freshness.Current, lease.view.value.freshness)
+    assertIs<IntentResult.Refused>(lease.submit(seen))
+    rig.pass(5_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertNotEquals(seen, lease.approval())
+    assertTrue(rig.ledger.committed.isEmpty(), "${rig.ledger.kinds()}")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aReplacementThisAppRefusedIsNotMadeCurrentByTheMarkerBehindIt() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 113)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    val seen = lease.approval()
+    val refused = JsonObject(lifecycle.snapshot + ("historyGapCursor" to JsonPrimitive("gap")) + ("snapshotSequence" to JsonPrimitive(125)))
+    rig.host.killAll()
+    thread.answerSubscribe = { stream ->
+      stream.emit(refused, HostWire.threadSynchronized)
+      true
+    }
+    rig.pass(2_000)
+    assertTrue(rig.faultsOf(T1).any { it is StreamFault.Rejected }, "${rig.faultsOf(T1)}")
+    assertNotEquals(Freshness.Current, lease.view.value.freshness)
+    assertIs<IntentResult.Refused>(lease.submit(seen))
+    rig.pass(120_000)
+    assertIs<Freshness.Failed>(lease.view.value.freshness)
+    assertTrue(thread.asks.size <= 2 + StreamLimits().maxFaults, "${thread.asks}")
+    assertTrue(rig.ledger.committed.isEmpty(), "${rig.ledger.kinds()}")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aThreadThatMissedSomethingThisAppCouldNotApplyBacksNoDecisionUntilTheTapThatFoundItSoFetchedItWholeAgain() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 113)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    val seen = lease.approval()
+    thread.inject(JsonObject(lifecycle.snapshot + ("historyGapCursor" to JsonPrimitive("gap")) + ("snapshotSequence" to JsonPrimitive(125))))
+    rig.pass(100)
+    assertEquals(Freshness.Stale(StaleReason.Diverged), lease.view.value.freshness)
+    val asked = thread.asks.size
+    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(seen)).reason)
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null), thread.asks.drop(asked), "the tap asked for the thread whole, once")
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertIs<IntentResult.Issued>(lease.submit(lease.approval()))
+    rig.pass(500)
+    assertEquals(listOf<String?>("runtime-request.respond"), rig.ledger.kinds())
     rig.assertQuiet()
   }
 }

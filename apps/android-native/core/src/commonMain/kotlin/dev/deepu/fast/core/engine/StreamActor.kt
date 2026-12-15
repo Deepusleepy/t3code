@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Seq
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -42,8 +43,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private val job = SupervisorJob(parts.scope.coroutineContext[Job])
   private val scope = CoroutineScope(parts.scope.coroutineContext + job + parts.dispatchers.owners)
 
-  /** For reads and fetches that mean nothing once the owner is gone. They end with it. */
-  protected val reads = CoroutineScope(scope.coroutineContext + parts.dispatchers.decode)
+  private val reads = CoroutineScope(scope.coroutineContext + parts.dispatchers.decode)
   protected val subscription = Subscription(spec, this, parts.owner, parts.forms, parts.ids, parts.limits)
   private val mailbox =
     object : Mailbox<Turn<V, M>>(scope, parts.onError) {
@@ -96,6 +96,25 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   /** Posts [message] after [afterMs], unless the owner stopped first or the returned job was cancelled. */
   protected fun postLater(afterMs: Long, message: M): Job = later(afterMs, Turn.Own(message))
+
+  /**
+   * Runs [work] beside the turn and posts what it returns, or what [failed] makes of what it threw.
+   * This is the only way an owner waits on a read or a fetch, so a turn never suspends and every
+   * such wait ends as a message. The work means nothing once the owner is gone and ends with it.
+   */
+  protected fun fetch(failed: (Exception) -> M, work: suspend () -> M) {
+    reads.launch {
+      val message =
+        try {
+          work()
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          failed(failure)
+        }
+      post(message)
+    }
+  }
 
   /** A message of the subclass. It runs inside the turn, alone, and never waits. */
   protected abstract fun receive(message: M)

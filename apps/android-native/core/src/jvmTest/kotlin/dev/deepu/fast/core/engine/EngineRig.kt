@@ -247,6 +247,8 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val pool = CountedDispatcher(dispatcher)
   val decode = HeldDispatcher(dispatcher)
 
+  val disk = HeldDispatcher(dispatcher)
+
   init {
     host.onCall(SubscribeWire.CONFIG) { Reply.Success(config()) }
     host.onStream(SubscribeWire.THREAD) { stream -> threads.getValue(stream.request.payload.string("threadId")!!).subscribed(stream) }
@@ -271,7 +273,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     )
 
   suspend fun start(): EngineRig {
-    storage = temp.open(test.backgroundScope, dispatcher, driver = driver)
+    storage = temp.open(test.backgroundScope, disk, driver = driver)
     owner = storage.user.registration(EnvironmentId("e1"))?.owner ?: storage.pair("e1").owner
     feed = CacheFeed(storage.cacheEvents, test.backgroundScope + dispatcher)
     return open()

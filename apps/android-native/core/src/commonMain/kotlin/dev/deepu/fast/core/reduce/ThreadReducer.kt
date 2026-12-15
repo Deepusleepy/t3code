@@ -137,8 +137,7 @@ object ThreadReducer {
       nextItem = updatedItemForDelta(mirror, delta.chunk, delta.mirrorUpdatedAt.orElse(updatedAt), delta.done, shared)
       if (nextItem != null) nextItems = nextItems.put(mirror.header.id.value, nextItem)
     }
-    val next =
-      ThreadState(state.meta, delta.occurredAt, state.runs, nextMessages, state.requests, nextItems, state.deps, state.timeline, state.watermark, delta.sequence)
+    val next = state.copy(activityAt = delta.occurredAt, messages = nextMessages, items = nextItems, cursor = delta.sequence)
     return ensureDeltaVisible(next, nextItem)
   }
 
@@ -149,8 +148,7 @@ object ThreadReducer {
     val item = state.items[delta.id] ?: return ThreadReduction.Rejected(Rejection.DeltaMismatch("no item ${delta.id}"))
     val nextItem = updatedItemForDelta(item, delta.chunk, delta.updatedAt.orElse(delta.occurredAt), delta.done, null)
     val nextItems = if (nextItem != null) state.items.put(item.header.id.value, nextItem) else state.items
-    val next =
-      ThreadState(state.meta, delta.occurredAt, state.runs, state.messages, state.requests, nextItems, state.deps, state.timeline, state.watermark, delta.sequence)
+    val next = state.copy(activityAt = delta.occurredAt, items = nextItems, cursor = delta.sequence)
     return ensureDeltaVisible(next, nextItem)
   }
 
@@ -175,8 +173,7 @@ object ThreadReducer {
       nextItem = updatedItemForDelta(mirror, delta.chunk, delta.mirrorUpdatedAt.orElse(delta.occurredAt), done = false, shared)
       if (nextItem != null) nextItems = nextItems.put(mirror.header.id.value, nextItem)
     }
-    val next =
-      ThreadState(state.meta, delta.occurredAt, state.runs, state.messages, state.requests, nextItems, nextDeps, state.timeline, state.watermark, delta.sequence)
+    val next = state.copy(activityAt = delta.occurredAt, items = nextItems, deps = nextDeps, cursor = delta.sequence)
     return ensureDeltaVisible(next, nextItem)
   }
 

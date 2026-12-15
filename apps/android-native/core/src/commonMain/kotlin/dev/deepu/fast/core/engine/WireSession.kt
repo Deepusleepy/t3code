@@ -22,6 +22,7 @@ import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.dispatchOutcome
 import dev.deepu.fast.core.wire.FrameSink
 import dev.deepu.fast.core.wire.FrameSlicer
@@ -38,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -66,6 +68,8 @@ private constructor(
 
   private class Call(val tag: String, val reply: CompletableDeferred<JsonElement>)
 
+  private class Sent(val id: String, val call: Call)
+
   private val streams = AtomicReference<Map<String, Stream>>(emptyMap())
   private val calls = AtomicReference<Map<String, Call>>(emptyMap())
   private val probe = AtomicReference<CompletableDeferred<Boolean>?>(null)
@@ -89,10 +93,14 @@ private constructor(
   override val info: Deferred<ServerInfo>
     get() = config
 
-  override val commands: CommandPort = CommandPort { payload -> dispatchOutcome { call(CommandWire.DISPATCH, payload) } }
+  override val commands: CommandPort = CommandPort { payload ->
+    val sent = write(CommandWire.DISPATCH, payload) ?: return@CommandPort NOT_SENT
+    scope.async(start = CoroutineStart.UNDISPATCHED) { dispatchOutcome { reply(sent) } }
+  }
 
   companion object {
     private const val NO_PING = -1L
+    private val NOT_SENT = CompletableDeferred<DispatchOutcome>(DispatchOutcome.NotSent)
     const val MAX_ACK_WINDOW = 4
 
     /**
@@ -194,17 +202,24 @@ private constructor(
   }
 
   /** One unary call. [payload] is the request's JSON object as text. */
-  suspend fun call(tag: String, payload: String): JsonElement {
+  suspend fun call(tag: String, payload: String): JsonElement =
+    reply(write(tag, payload) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+
+  private fun write(tag: String, payload: String): Sent? {
     val id = nextId()
     val call = Call(tag, CompletableDeferred())
     put(calls, id, call)
-    try {
-      if (loss.isCompleted || !socket.send(request(id, tag, payload))) throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null))
-      return withTimeoutOrNull(liveness.replyTimeoutMs) { call.reply.await() } ?: throw ReplyTimeout(tag)
-    } finally {
-      take(calls, id)
-    }
+    if (!loss.isCompleted && socket.send(request(id, tag, payload))) return Sent(id, call)
+    take(calls, id)
+    return null
   }
+
+  private suspend fun reply(sent: Sent): JsonElement =
+    try {
+      withTimeoutOrNull(liveness.replyTimeoutMs) { sent.call.reply.await() } ?: throw ReplyTimeout(sent.call.tag)
+    } finally {
+      take(calls, sent.id)
+    }
 
   override fun onOpen() {
     opened.complete(Unit)

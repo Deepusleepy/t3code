@@ -25,14 +25,12 @@ import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.fetchAndDecrement
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
 internal sealed interface ThreadMessage {
   data object Opened : ThreadMessage
@@ -70,7 +68,8 @@ internal sealed interface ThreadMessage {
  * One resident thread. It holds the thread's stream, its paint, its fills, the checks between a tap
  * and the outbox, and its size. Per token it reduces and publishes; it never walks the thread, never
  * touches SQL and never waits: a tap is checked and handed to the outbox in one turn, and the
- * outbox answers the caller when storage has.
+ * outbox answers the caller when storage has. That check only spares the caller a wait. What decides
+ * whether a tap reaches the host is the outbox's gate, which reads the view this owner publishes.
  */
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox) :
@@ -224,35 +223,22 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
   }
 
-  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) {
-    reads.launch {
-      var base: StoredBase<ThreadState>? = null
-      var failure: BaseMismatch? = null
-      var bytes = 0L
-      try {
-        val stored = parts.storage.cache.resumeBase(parts.owner, thread)
-        if (stored == null) {
-          failure = BaseMismatch.Absent
-        } else {
-          bytes = stored.resume.size.toLong()
-          val state = ModelBlobs.thread.decode(stored.resume)
-          if (state.meta.id == thread) base = StoredBase(ModelBlobs.basis.decode(stored.basis), state) else failure = BaseMismatch.Resource
-        }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (unreadable: BlobFormatException) {
-        failure = BaseMismatch.Unreadable
-      } catch (failed: Exception) {
-        parts.onError(failed)
-        failure = BaseMismatch.Absent
+  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) =
+    fetch({ failure ->
+      if (failure !is BlobFormatException) parts.onError(failure)
+      ThreadMessage.BaseLoaded(attempt, baseGen, null, if (failure is BlobFormatException) BaseMismatch.Unreadable else BaseMismatch.Absent, 0)
+    }) {
+      val stored = parts.storage.cache.resumeBase(parts.owner, thread)
+      val state = stored?.let { ModelBlobs.thread.decode(it.resume) }
+      when {
+        stored == null || state == null -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Absent, 0)
+        state.meta.id != thread -> ThreadMessage.BaseLoaded(attempt, baseGen, null, BaseMismatch.Resource, stored.resume.size.toLong())
+        else -> ThreadMessage.BaseLoaded(attempt, baseGen, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null, stored.resume.size.toLong())
       }
-      post(ThreadMessage.BaseLoaded(attempt, baseGen, base, failure, bytes))
     }
-  }
 
   private fun showPaint(stored: ThreadState?) {
-    val freshness = subscription.freshness
-    if (stored == null || stored.meta.id != thread || subscription.state != null || freshness == Freshness.Deleted || freshness == Freshness.Forbidden) return
+    if (stored == null || stored.meta.id != thread || subscription.state != null || subscription.isGone) return
     paint = stored
     changed = true
   }
@@ -260,17 +246,11 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun loadPaint() {
     if (paintAsked || subscription.state != null) return
     paintAsked = true
-    reads.launch {
-      val stored =
-        try {
-          parts.storage.cache.paint(parts.owner, thread, ModelBlobs.thread)
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failed: Exception) {
-          parts.onError(failed)
-          null
-        }
-      post(ThreadMessage.PaintLoaded(stored))
+    fetch({ failure ->
+      parts.onError(failure)
+      ThreadMessage.PaintLoaded(null)
+    }) {
+      ThreadMessage.PaintLoaded(parts.storage.cache.paint(parts.owner, thread, ModelBlobs.thread))
     }
   }
 
@@ -279,6 +259,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val freshness = subscription.freshness
     val refusal = ThreadIntents.refusal(intent, state, freshness)
     if (refusal != null) {
+      if (refusal == IntentRefusal.NotCurrent) subscription.recover()
       reply.complete(IntentResult.Refused(refusal))
       return
     }
@@ -339,19 +320,9 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     fillCursor = cursor
     fillGen = gen
     val forms = parts.forms.requested(OptInStream.Thread)
-    reads.launch {
-      val message =
-        try {
-          val body = parts.fills.history(thread, cursor, forms)
-          ThreadMessage.FillLoaded(gen, cursor, ThreadStreamCodec(thread).decodeHistoryPage(body), body.length)
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (fault: WireFault) {
-          ThreadMessage.FillFailed(gen, cursor, fault.message ?: "unreadable history page", fault.form)
-        } catch (failed: Exception) {
-          ThreadMessage.FillFailed(gen, cursor, failed.message ?: "history fill failed", null)
-        }
-      post(message)
+    fetch({ failure -> ThreadMessage.FillFailed(gen, cursor, failure.message ?: "history fill failed", (failure as? WireFault)?.form) }) {
+      val body = parts.fills.history(thread, cursor, forms)
+      ThreadMessage.FillLoaded(gen, cursor, ThreadStreamCodec(thread).decodeHistoryPage(body), body.length)
     }
   }
 

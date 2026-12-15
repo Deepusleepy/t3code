@@ -45,6 +45,9 @@ enum class IntentRefusal {
   RequestClosed,
   RequestChanged,
 
+  /** The thread holds the request and not the card that says what it asks, so there is nothing the user can have agreed to. */
+  PromptNotShown,
+
   UnknownOperation,
 }
 
@@ -77,20 +80,20 @@ internal object ThreadIntents {
           is SendMode.Restart -> target(mode.run, state)
         }
       is ThreadIntent.Stop -> stop(intent.run, state, freshness)
-      is ThreadIntent.Respond -> decision(intent.request, intent.shown, state, freshness)
-      is ThreadIntent.Answer -> decision(intent.request, intent.shown, state, freshness)
+      is ThreadIntent.Respond -> if (agrees(intent.decision)) agreement(intent.request, intent.shown, state, freshness) else decision(intent.request, intent.shown, state, freshness)
+      is ThreadIntent.Answer -> agreement(intent.request, intent.shown, state, freshness)
       is ThreadIntent.Dismiss -> decision(intent.request, intent.shown, state, freshness)
       is ThreadIntent.Retry -> null
     }
   }
 
-  /** Why a control issued earlier may not go again, or null. A decision with no record of what was shown never may. */
+  /** Why a stop or a decision may not go, or null. A decision with no record of what was shown never may. */
   fun refusal(command: ControlCommand, shown: RequestShown?, state: ThreadState?, freshness: Freshness): IntentRefusal? {
     terminal(state, freshness)?.let { return it }
     return when (command) {
       is ControlCommand.Stop -> stop(command.run, state, freshness)
-      is ControlCommand.Respond -> decision(command.request, shown, state, freshness)
-      is ControlCommand.Answer -> decision(command.request, shown, state, freshness)
+      is ControlCommand.Respond -> if (agrees(command.decision)) agreement(command.request, shown, state, freshness) else decision(command.request, shown, state, freshness)
+      is ControlCommand.Answer -> agreement(command.request, shown, state, freshness)
       is ControlCommand.Dismiss -> decision(command.request, shown, state, freshness)
     }
   }
@@ -136,6 +139,9 @@ internal object ThreadIntents {
     }
   }
 
+  private fun agreement(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness): IntentRefusal? =
+    decision(request, shown, state, freshness) ?: if (shown?.card == null) IntentRefusal.PromptNotShown else null
+
   private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness): IntentRefusal? {
     if (freshness != Freshness.Current || state == null) return IntentRefusal.NotCurrent
     val now = RequestShown.of(state, request) ?: return IntentRefusal.UnknownRequest
@@ -145,4 +151,10 @@ internal object ThreadIntents {
       else -> null
     }
   }
+
+  private fun agrees(decision: ApprovalDecision): Boolean =
+    when (decision) {
+      ApprovalDecision.Accept, ApprovalDecision.AcceptForSession, ApprovalDecision.AcceptAlways -> true
+      ApprovalDecision.Decline, ApprovalDecision.Cancel -> false
+    }
 }

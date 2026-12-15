@@ -7,6 +7,7 @@ import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ReceiptStatus
@@ -19,7 +20,6 @@ import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertIsNot
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -72,22 +72,92 @@ class EngineDispatchSafetyTest {
   }
 
   @Test
-  fun aSteerThatMayHaveLandedIsNeverCalledRefusedBecauseItsRunEndedSince() = runTest {
+  fun aSteerThatMayHaveLandedStaysUnconfirmedUnderItsOneCommandIdThroughARestartAndATap() = runTest {
     val (rig, _, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
-    assertIsNot<ReceiptStatus.Rejected>(rig.status(steer))
-    assertEquals(1, rig.commandIds().size)
+    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    rig.threads.getValue("t1").answers = false
+    rig.restart()
+    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    val again = rig.engine.open(T1)
+    rig.pass(1_000)
+    rig.threads.getValue("t1").answers = true
+    rig.host.killAll()
+    rig.pass(60_000)
+    assertEquals(Freshness.Current, again.view.value.freshness)
+    assertEquals(IntentResult.Retried(false), again.submit(ThreadIntent.Retry(steer)))
+    rig.pass(60_000)
+    assertEquals(ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertEquals(1, rig.dispatches().size)
+    assertEquals(1, rig.ledger.committed.size)
     rig.assertQuiet()
   }
 
   @Test
-  fun aSteerThatMayHaveLandedKeepsItsOneCommandIdThroughARestartAndARetry() = runTest {
-    val (rig, _, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
+  fun aSteerTheUserWasToldWillNotBeSentIsStillWithheldAfterARestartBeforeItsThreadCaughtUp() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    rig.host.killAll()
+    rig.pass(50)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    thread.happen(lifecycle.event(73))
+    rig.pass(5_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    thread.answers = false
     rig.restart()
-    val again = rig.engine.open(T1)
-    again.submit(ThreadIntent.Retry(steer))
+    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.status(steer))
     rig.pass(60_000)
-    assertEquals(1, rig.ledger.committed.size)
+    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.status(steer))
+    assertTrue(rig.dispatches().isEmpty(), "${rig.dispatches()}")
+  }
+
+  private suspend fun TestScope.steerIntoAThreadThisGrantIsThenDenied(mayHaveLeft: Boolean): Triple<EngineRig, HostThread, OperationId> {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    rig.host.faults.drop { it.connection == 0 && it.tag == "Exit" }
+    if (!mayHaveLeft) {
+      rig.host.killAll()
+      rig.pass(50)
+    }
+    val steer = lease.send("for r1", SendMode.Steer(r1), 1)
+    rig.pass(100)
+    if (mayHaveLeft) rig.host.killAll()
+    thread.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
+    rig.pass(2_000)
+    assertEquals(Freshness.Forbidden, lease.view.value.freshness)
+    return Triple(rig, thread, steer)
+  }
+
+  @Test
+  fun aSteerIntoAThreadThisGrantWasDeniedWaitsAndIsNeverCalledWithheld() = runTest {
+    val (rig, thread, steer) = steerIntoAThreadThisGrantIsThenDenied(mayHaveLeft = false)
+    assertEquals(ReceiptStatus.Saved, rig.status(steer))
+    assertTrue(rig.dispatches().isEmpty())
+    thread.refusal = null
+    rig.restart()
+    rig.pass(5_000)
+    assertEquals(ReceiptStatus.Accepted, rig.status(steer))
+    assertEquals(listOf<String?>("for r1"), rig.ledger.texts())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSteerThatMayHaveLandedInAThreadThisGrantWasDeniedIsNeverCalledUnconfirmed() = runTest {
+    val (rig, thread, steer) = steerIntoAThreadThisGrantIsThenDenied(mayHaveLeft = true)
+    assertEquals(ReceiptStatus.Uncertain, rig.status(steer))
+    assertEquals(1, rig.dispatches().size)
+    thread.refusal = null
+    rig.restart()
+    rig.pass(5_000)
+    assertEquals(ReceiptStatus.Accepted, rig.status(steer))
     assertEquals(1, rig.commandIds().size)
+    assertEquals(listOf<String?>("for r1"), rig.ledger.texts())
     rig.assertQuiet()
   }
 
@@ -325,21 +395,5 @@ class EngineDispatchSafetyTest {
     rig.pass(1_000)
     assertTrue(rig.dispatches().isEmpty())
     rig.assertQuiet()
-  }
-
-  @Test
-  fun aSendThroughAGrantThatWasPairedAgainMeanwhileIsNotStoredUnderTheNewGrant() = runTest {
-    val rig = EngineRig(this)
-    rig.thread(lifecycle, through = 60)
-    rig.start()
-    val lease = rig.engine.open(T1)
-    rig.pass(1_000)
-    rig.host.refuseUpgrades = 503
-    rig.host.killAll()
-    rig.pass(100)
-    val paired = rig.storage.register(rig.owner.env, "Host e1", "https://e1.example", "{}", "secret-again", 2_000)
-    assertTrue(paired.owner.gen > rig.owner.gen)
-    assertEquals(SubmitResult.NotRegistered, assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1))).result)
-    assertTrue(rig.storage.user.operations(rig.owner.env).isEmpty())
   }
 }

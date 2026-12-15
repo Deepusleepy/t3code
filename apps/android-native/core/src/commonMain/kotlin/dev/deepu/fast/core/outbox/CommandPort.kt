@@ -7,9 +7,8 @@ import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RequestNotSent
 import dev.deepu.fast.core.net.RpcFailed
-import dev.deepu.fast.core.net.RpcSession
-import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
+import kotlinx.coroutines.Deferred
 import kotlinx.serialization.json.JsonObject
 
 sealed interface DispatchOutcome {
@@ -31,34 +30,61 @@ sealed interface DispatchOutcome {
   data class Ambiguous(val reason: String) : DispatchOutcome
 }
 
-/** What this device can prove about the run a targeted message names, at the moment the message is about to leave. */
-sealed interface TargetEvidence {
-  /** The thread is current on the asked session and shows the run active. Nothing else lets the message go. */
-  data object Holds : TargetEvidence
+/** Something the user did that is about to leave this device, as the [DispatchGate] is asked about it. */
+sealed interface Departure {
+  val thread: ThreadId
 
-  /** The run can no longer take the message. A run only ever ends, so this stands even when the thread is behind. */
-  data class Gone(val reason: String) : TargetEvidence
+  /** A message. [run] is the run the user aimed it at, or null for one the host places itself. */
+  data class Message(override val thread: ThreadId, val run: RunId?) : Departure
 
-  /** Nothing current says either way. The message waits for [Outbox.recheck], and whoever answers arranges for the thread to catch up. */
-  data object Unsettled : TargetEvidence
+  /** A stop or a decision. [shown] is the request as the user saw it when deciding; a stop names its run and has none. */
+  data class Control(val command: ControlCommand, val shown: RequestShown?) : Departure {
+    override val thread: ThreadId
+      get() = command.thread
+  }
+}
+
+/** Why something that could have left is still on this device. It is shown with the receipt. */
+enum class WaitReason {
+  NoSession,
+
+  /** The session its thread was checked on ended before it could leave. Only a stop or a decision waits on this, and only a tap sends it. */
+  SessionChanged,
+
+  /** The environment was paired again or forgotten. Nothing more leaves through this grant. */
+  GrantReplaced,
+
+  /** Its thread is not known to be current on the live session. */
+  ThreadNotCurrent,
+
+  /** The host refuses this grant the thread. That says nothing about the run or the request, so it is never taken for their end. */
+  AccessDenied,
+}
+
+sealed interface GateAnswer {
+  data object Go : GateAnswer
+
+  /** Nothing current says it may go. It stays as it is, is asked about again on [Outbox.recheck] or the next tap, and shows [reason] meanwhile. */
+  data class Wait(val reason: WaitReason) : GateAnswer
+
+  /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It never goes, now or later. */
+  data class Over(val reason: String) : GateAnswer
 }
 
 /**
- * Asked every time a message into a run is about to leave: on its first send, after a restart, after
- * a confirmation and on every further attempt, and once more after any wait on storage. [session]
- * is the session the message would leave on; evidence from another one proves nothing.
+ * Asked in the same step as every write of a command to the socket: a first send, a resend, a send
+ * after a restart or a confirmation, a retry, a stop, a decision. [session] is the session the
+ * command would leave on; what another session showed proves nothing. The answer must come from
+ * what is known right now without waiting, because the write follows it with nothing in between.
  */
-fun interface DispatchGuard {
-  fun target(thread: ThreadId, run: RunId, session: Long): TargetEvidence
+fun interface DispatchGate {
+  fun ask(departure: Departure, session: Long): GateAnswer
 }
 
 /** One session's way to the host. A lost reply is never a failure. */
 fun interface CommandPort {
-  suspend fun dispatch(payload: String): DispatchOutcome
-}
-
-class RpcCommandPort(private val session: RpcSession) : CommandPort {
-  override suspend fun dispatch(payload: String): DispatchOutcome = dispatchOutcome { session.call(CommandWire.DISPATCH, WireJson.parseToJsonElement(payload) as JsonObject) }
+  /** Puts the command on the wire before it returns. What comes later is only how it ended. */
+  fun dispatch(payload: String): Deferred<DispatchOutcome>
 }
 
 /** Runs one dispatch call and reads its end the way every session must: only a proven refusal is a refusal, and a lost reply is never a failure. */

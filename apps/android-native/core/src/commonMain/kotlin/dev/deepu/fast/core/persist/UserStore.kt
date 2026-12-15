@@ -94,7 +94,17 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE TABLE outbox(seq INTEGER PRIMARY KEY, op TEXT NOT NULL UNIQUE, env TEXT NOT NULL, thread TEXT NOT NULL, gen INTEGER NOT NULL, message_id TEXT, text TEXT, draft_revision INTEGER, command_id TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('Pending', 'Failed', 'Rejected')), rejection TEXT, attempts INTEGER NOT NULL, first_sent_at INTEGER, created_at INTEGER NOT NULL, CHECK ((message_id IS NULL) = (text IS NULL)), CHECK (message_id IS NOT NULL OR draft_revision IS NULL), CHECK (status = 'Rejected' OR rejection IS NULL))",
             "CREATE INDEX outbox_env ON outbox(env, seq)",
           ),
-        )
+        ),
+        Migration(
+          2,
+          listOf(
+            "CREATE TABLE outbox_next(seq INTEGER PRIMARY KEY, op TEXT NOT NULL UNIQUE, env TEXT NOT NULL, thread TEXT NOT NULL, gen INTEGER NOT NULL, message_id TEXT, text TEXT, draft_revision INTEGER, command_id TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('Pending', 'Failed', 'Rejected', 'Withheld', 'Unconfirmed')), reason TEXT, attempts INTEGER NOT NULL, first_sent_at INTEGER, created_at INTEGER NOT NULL, CHECK ((message_id IS NULL) = (text IS NULL)), CHECK (message_id IS NOT NULL OR draft_revision IS NULL), CHECK (status IN ('Rejected', 'Withheld', 'Unconfirmed') OR reason IS NULL), CHECK (status NOT IN ('Withheld', 'Unconfirmed') OR reason IS NOT NULL))",
+            "INSERT INTO outbox_next(seq, op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at) SELECT seq, op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, rejection, attempts, first_sent_at, created_at FROM outbox",
+            "DROP TABLE outbox",
+            "ALTER TABLE outbox_next RENAME TO outbox",
+            "CREATE INDEX outbox_env ON outbox(env, seq)",
+          ),
+        ),
       )
 
     internal const val LEGACY_IMPORT = "legacy_import"
@@ -102,7 +112,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private const val NEXT_GEN = "next_gen"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
-      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, rejection, attempts, first_sent_at, created_at, seq"
+      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq"
 
     suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): UserStore {
       val serial = dispatcher.limitedParallelism(1)
@@ -242,17 +252,21 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  internal suspend fun markFailed(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$FAILED', rejection = NULL WHERE op = ?", id.value) }
+  internal suspend fun markFailed(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$FAILED', reason = NULL WHERE op = ?", id.value) }
 
-  internal suspend fun markRejected(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$REJECTED', rejection = ? WHERE op = ?", reason, id.value) }
+  internal suspend fun markRejected(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$REJECTED', reason = ? WHERE op = ?", reason, id.value) }
 
-  internal suspend fun reopen(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$PENDING', rejection = NULL, attempts = 0 WHERE op = ?", id.value) }
+  internal suspend fun markWithheld(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason, id.value) }
+
+  internal suspend fun markUnconfirmed(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason, id.value) }
+
+  internal suspend fun reopen(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0 WHERE op = ?", id.value) }
 
   internal suspend fun requeue(id: OperationId, commandId: String, payload: String): Long =
     onStore {
       transaction {
         val order = nextOrder()
-        exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', rejection = NULL, attempts = 0, first_sent_at = NULL WHERE op = ?", order, commandId, payload, id.value)
+        exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', reason = NULL, attempts = 0, first_sent_at = NULL WHERE op = ?", order, commandId, payload, id.value)
         order
       }
     }
@@ -283,7 +297,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         for (command in commands) {
           val message = command.kind as? OperationKind.Message
           exec(
-            "INSERT OR IGNORE INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, rejection, attempts, first_sent_at, created_at) VALUES (?, ?, ?, $IMPORTED_GEN, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at) VALUES (?, ?, ?, $IMPORTED_GEN, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
             command.commandId, command.env.value, command.thread.value, message?.messageId, message?.text, command.commandId, command.payload,
             statusColumn(command.status), (command.status as? ReceiptStatus.Rejected)?.reason, command.attempts, command.firstSentAtMs, command.createdAtMs,
           )
@@ -329,6 +343,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         when (row.getText(9)) {
           FAILED -> ReceiptStatus.Failed
           REJECTED -> row.text(10)?.let(ReceiptStatus::Rejected) ?: ReceiptStatus.Failed
+          WITHHELD -> ReceiptStatus.Withheld(row.getText(10))
+          UNCONFIRMED -> ReceiptStatus.Unconfirmed(row.getText(10))
           else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else ReceiptStatus.Saved
         },
       attempts = attempts,
@@ -342,6 +358,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 private const val PENDING = "Pending"
 private const val FAILED = "Failed"
 private const val REJECTED = "Rejected"
+private const val WITHHELD = "Withheld"
+private const val UNCONFIRMED = "Unconfirmed"
 
 private fun statusColumn(status: ReceiptStatus.Progress): String =
   when (status) {

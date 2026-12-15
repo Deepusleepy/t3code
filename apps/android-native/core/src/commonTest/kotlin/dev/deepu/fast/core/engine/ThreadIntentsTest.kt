@@ -5,8 +5,12 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.Departure
+import dev.deepu.fast.core.outbox.GateAnswer
+import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.decodeSnapshot
@@ -32,9 +36,12 @@ class ThreadIntentsTest {
 
   private fun JsonObject.at(sequence: Long): JsonObject = JsonObject(this + ("sequence" to JsonPrimitive(sequence)))
 
-  private fun through(sequence: Long): ThreadState {
+  private fun through(sequence: Long, without: Long? = null): ThreadState {
     var state = decodeSnapshot(trace.getValue("snapshot").toString())
-    for (event in events) if ((event.getValue("sequence") as JsonPrimitive).content.toLong() <= sequence) state = state.reduced(decodeThread(event.toString()))
+    for (event in events) {
+      val at = (event.getValue("sequence") as JsonPrimitive).content.toLong()
+      if (at <= sequence && at != without) state = state.reduced(decodeThread(event.toString()))
+    }
     return state
   }
 
@@ -76,6 +83,65 @@ class ThreadIntentsTest {
     for (command in listOf(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), ControlCommand.Answer(T1, rq1, emptyMap()), ControlCommand.Dismiss(T1, rq1))) {
       assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(command, null, pending, Freshness.Current), "$command")
     }
+  }
+
+  @Test
+  fun sayingYesNeedsThePromptTheUserSawAndSayingNoDoesNot() {
+    val unshown = through(113, without = 52)
+    val shown = assertNotNull(RequestShown.of(unshown, rq1))
+    assertNull(shown.card)
+    for (decision in listOf(ApprovalDecision.Accept, ApprovalDecision.AcceptForSession, ApprovalDecision.AcceptAlways)) {
+      assertEquals(IntentRefusal.PromptNotShown, ThreadIntents.refusal(ThreadIntent.Respond(rq1, shown, decision, null), unshown, Freshness.Current), "$decision")
+      assertEquals(IntentRefusal.PromptNotShown, ThreadIntents.refusal(ControlCommand.Respond(T1, rq1, decision, null), shown, unshown, Freshness.Current), "$decision")
+    }
+    assertEquals(IntentRefusal.PromptNotShown, ThreadIntents.refusal(ControlCommand.Answer(T1, rq1, emptyMap()), shown, unshown, Freshness.Current))
+    for (decision in listOf(ApprovalDecision.Decline, ApprovalDecision.Cancel)) {
+      assertNull(ThreadIntents.refusal(ThreadIntent.Respond(rq1, shown, decision, null), unshown, Freshness.Current), "$decision")
+    }
+    assertNull(ThreadIntents.refusal(ThreadIntent.Dismiss(rq1, shown), unshown, Freshness.Current))
+  }
+
+  @Test
+  fun theGateLetsACommandLeaveOnlyOnTheSessionItsThreadIsCurrentOnAndCallsOverOnlyWhatAViewProves() {
+    fun view(state: ThreadState?, freshness: Freshness = Freshness.Current, currentOn: Long = 7, source: ViewSource = ViewSource.Live) =
+      ThreadView(1, state, source, freshness, emptyMap(), if (freshness == Freshness.Current) currentOn else Subscription.NO_SESSION)
+    val running = through(72)
+    val ended = through(73)
+    val steer = Departure.Message(T1, r1)
+    val notCurrent = GateAnswer.Wait(WaitReason.ThreadNotCurrent)
+    val denied = GateAnswer.Wait(WaitReason.AccessDenied)
+    val runEnded = GateAnswer.Over(Outbox.TARGET_RUN_ENDED)
+    assertEquals(GateAnswer.Go, ThreadGate.answer(null, Departure.Message(T1, null), 7), "a plain message depends on nothing the thread shows")
+    assertEquals(GateAnswer.Go, ThreadGate.answer(view(running), steer, 7))
+    assertEquals(notCurrent, ThreadGate.answer(null, steer, 7))
+    assertEquals(notCurrent, ThreadGate.answer(view(running), steer, 8), "current on another session proves nothing about this one")
+    assertEquals(notCurrent, ThreadGate.answer(view(running, Freshness.Syncing), steer, 7))
+    assertEquals(notCurrent, ThreadGate.answer(view(running, Freshness.Stale(StaleReason.Diverged)), steer, 7))
+    assertEquals(notCurrent, ThreadGate.answer(view(ended, Freshness.Syncing, source = ViewSource.Paint), steer, 7), "a stored tail proves nothing")
+    assertEquals(runEnded, ThreadGate.answer(view(ended), steer, 7))
+    assertEquals(runEnded, ThreadGate.answer(view(ended, Freshness.Stale(StaleReason.Offline)), steer, 7), "a run the host said ended stays ended")
+    assertEquals(runEnded, ThreadGate.answer(view(through(60)), steer, 7), "a current thread that does not hold the run")
+    assertEquals(denied, ThreadGate.answer(view(null, Freshness.Forbidden), steer, 7), "a denial ends nothing")
+    assertEquals(GateAnswer.Over(Outbox.TARGET_THREAD_GONE), ThreadGate.answer(view(running, Freshness.Deleted), steer, 7))
+    assertEquals(GateAnswer.Over(Outbox.TARGET_THREAD_GONE), ThreadGate.answer(view(through(123)), steer, 7))
+
+    val stop = Departure.Control(ControlCommand.Stop(T1, r1), null)
+    assertEquals(GateAnswer.Go, ThreadGate.answer(view(running), stop, 7))
+    assertEquals(notCurrent, ThreadGate.answer(view(running), stop, 8))
+    assertEquals(notCurrent, ThreadGate.answer(view(ended, Freshness.Syncing), stop, 7))
+    assertEquals(denied, ThreadGate.answer(view(null, Freshness.Forbidden), stop, 7))
+    assertEquals(GateAnswer.Over(IntentRefusal.RunEnded.name), ThreadGate.answer(view(ended), stop, 7))
+
+    val pending = through(113)
+    val shown = assertNotNull(RequestShown.of(pending, rq1))
+    val approve = Departure.Control(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), shown)
+    val reworded = pending.then(event(52).replacing("event", "payload", "prompt", value = "Delete the branch?").at(125))
+    assertEquals(GateAnswer.Go, ThreadGate.answer(view(pending), approve, 7))
+    assertEquals(notCurrent, ThreadGate.answer(view(pending, Freshness.Stale(StaleReason.Diverged)), approve, 7))
+    assertEquals(GateAnswer.Over(IntentRefusal.RequestChanged.name), ThreadGate.answer(view(reworded), approve, 7))
+    val unshown = through(113, without = 52)
+    val blind = Departure.Control(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), assertNotNull(RequestShown.of(unshown, rq1)))
+    assertEquals(GateAnswer.Over(IntentRefusal.PromptNotShown.name), ThreadGate.answer(view(unshown), blind, 7), "a request with no card can never be approved")
   }
 
   @Test

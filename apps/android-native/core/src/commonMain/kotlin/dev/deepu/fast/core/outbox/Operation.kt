@@ -26,7 +26,7 @@ sealed interface ReceiptStatus {
   /** Every status except [Held]: how far the operation got on its way to the host. */
   sealed interface Progress : ReceiptStatus
 
-  /** Committed on this device and never sent; waiting for a session, for an earlier message in the thread, or for its thread to catch up. */
+  /** Committed on this device and never sent; waiting for an earlier message in the thread, or for what [Receipt.waitingOn] names. */
   data object Saved : Progress
 
   data object Sending : Progress
@@ -44,24 +44,30 @@ sealed interface ReceiptStatus {
   /** The host proved it refused the command and committed nothing, which is the only thing that lets a retry send a new command. [reason] is the host's error tag. */
   data class Rejected(val reason: String) : Progress
 
-  /** A message into a run that never left this device, because by the time it could go this device knew the run was gone. Nothing will send it. */
+  /**
+   * Nothing of it landed and nothing will send it: by the time it could go, what the user acted on
+   * was proven over. A message into a run that ended, a stop of a run that is no longer executing, a
+   * decision on a request that closed or changed. A message keeps this through a restart.
+   */
   data class Withheld(val reason: String) : Progress
 
   /**
    * A message into a run that may have reached the host, whose run is gone now. Whether it landed is
-   * not known, so it is never sent again, under this command or another. It ends when the thread
-   * shows the message or the user discards it.
+   * not known, so it is never sent again, under this command or another, in this process or a later
+   * one. It ends when the thread shows the message, when a late reply proves the host took or
+   * refused it, or when the user discards it.
    */
   data class Unconfirmed(val reason: String) : Progress
 
-  /** Nothing went out: a control issued with no live session, or a message this device could not record. Retry sends it. */
+  /** Nothing went out: a stop or a decision the gate kept back for what [Receipt.waitingOn] names, or a message this device could not record. Retry sends it. */
   data object NotSent : Progress
 
   /** Submitted under another grant or imported from the old app. A message goes only after the user confirms. */
   data class Held(val reason: HoldReason) : ReceiptStatus
 }
 
-data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus)
+/** [waitingOn] is why the operation was kept on this device the last time it could have left, or null when nothing held it. */
+data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus, val waitingOn: WaitReason? = null)
 
 sealed interface SubmitResult {
   data class Submitted(val operation: StoredOperation) : SubmitResult

@@ -60,6 +60,9 @@ enum class StaleReason {
 
   /** A fault ended the last attempt and another is on its way. */
   Retrying,
+
+  /** The host sent something that could not be applied, so what is shown may miss it. A tap that needs the thread current asks for it whole again. */
+  Diverged,
 }
 
 /** How far a view can be trusted. Only [Current] may back an action on live state. */

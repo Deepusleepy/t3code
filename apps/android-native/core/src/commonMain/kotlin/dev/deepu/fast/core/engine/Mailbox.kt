@@ -13,7 +13,9 @@ import kotlinx.coroutines.launch
 /**
  * The one way anything reaches an owner. Any thread may send; exactly one thread at a time runs the
  * owner's turn, so everything the owner holds needs no lock. Handling never suspends: work that
- * waits (a timer, a read, the network) runs elsewhere and comes back as a message.
+ * waits (a timer, a read, the network) runs elsewhere and comes back as a message. Whatever handling
+ * one message throws, an [Error] included, is reported and answers that message; the turn goes on.
+ * Once the scope is cancelled no further message is handled, not even the rest of the turn.
  *
  * [post] leaves the turn to the pool of [scope], which is what a caller on the main thread needs.
  * [deliverOffMain] is for a worker thread that already holds the message's data, as the socket reader does
@@ -28,11 +30,12 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
 
   private val inbox = AtomicReference<Node<M>?>(null)
   private val unseen = AtomicInt(0)
+  private val job = scope.coroutineContext[Job]
   private var taken: Node<M>? = null
   private var stopping = false
 
   init {
-    scope.coroutineContext[Job]?.invokeOnCompletion {
+    job?.invokeOnCompletion {
       unseen.store(CLOSED)
       strand(inbox.exchange(null))
     }
@@ -75,7 +78,7 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
 
   private fun enqueue(message: M): Queued {
     if (unseen.load() < 0) {
-      undelivered(message, null)
+      answer(message, null)
       return Queued.Closed
     }
     val node = Node(message)
@@ -101,12 +104,12 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
         return
       }
       var handled = 0
-      while (handled < most && !stopping) {
+      while (handled < most && !stopping && isScopeActive()) {
         val message = next() ?: break
         handled++
         try {
           handle(message)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
           onError(failure)
           answer(message, failure)
         }
@@ -114,11 +117,11 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
       if (handled > 0) {
         try {
           turnEnded()
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
           onError(failure)
         }
       }
-      if (stopping) {
+      if (stopping || !isScopeActive()) {
         unseen.store(CLOSED)
         close()
         return
@@ -178,10 +181,12 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
   private fun answer(message: M, cause: Throwable?) {
     try {
       undelivered(message, cause)
-    } catch (failure: Exception) {
+    } catch (failure: Throwable) {
       onError(failure)
     }
   }
+
+  private fun isScopeActive(): Boolean = job?.isActive != false
 
   private companion object {
     const val MAX_TURN = 64

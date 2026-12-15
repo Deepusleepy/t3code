@@ -96,22 +96,13 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) = error("the shell has no stored base")
 
-  private fun readPaint() {
-    reads.launch {
-      val stored =
-        try {
-          parts.storage.cache.shellPaint(parts.owner)?.let(ModelBlobs.shell::decode)
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (unreadable: BlobFormatException) {
-          null
-        } catch (failed: Exception) {
-          parts.onError(failed)
-          null
-        }
-      post(ShellMessage.PaintLoaded(stored))
+  private fun readPaint() =
+    fetch({ failure ->
+      if (failure !is BlobFormatException) parts.onError(failure)
+      ShellMessage.PaintLoaded(null)
+    }) {
+      ShellMessage.PaintLoaded(parts.storage.cache.shellPaint(parts.owner)?.let(ModelBlobs.shell::decode))
     }
-  }
 
   private fun write(stored: CompletableDeferred<Unit>?) {
     val state = subscription.state

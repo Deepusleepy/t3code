@@ -1,16 +1,17 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.Owner
-import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Seq
-import dev.deepu.fast.core.outbox.DispatchGuard
+import dev.deepu.fast.core.outbox.DispatchGate
+import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.Receipt
-import dev.deepu.fast.core.outbox.TargetEvidence
+import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.CacheEvent
 import dev.deepu.fast.core.persist.CacheResource
+import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.ThreadManifest
@@ -75,42 +76,44 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
  * Everything that changes the engine arrives in its mailbox and runs in its turn: a lease, the
  * link's news, what the host said, a timer, the cache's events, the outbox's receipts. Nothing else
  * touches its state, and its turn never waits. A grant that is paired again gets a new engine; this
- * one is closed.
+ * one is closed by the pairing itself, before the new grant exists.
  */
 @OptIn(ExperimentalAtomicApi::class)
-class EnvironmentEngine private constructor(private val config: EngineConfig, private val threads: AtomicReference<Map<ThreadId, ThreadOwner>>, private val outbox: Outbox, private val job: Job) {
+class EnvironmentEngine
+private constructor(
+  private val config: EngineConfig,
+  private val threads: AtomicReference<Map<ThreadId, ThreadOwner>>,
+  private val outbox: Outbox,
+  private val job: Job,
+  private val grant: GrantLease,
+) {
   companion object {
-    /** Loads the grant's stored operations, starts the link and reads the cache manifests once. */
+    /**
+     * Takes the grant, loads its stored operations, starts the link and reads the cache manifests
+     * once. An engine opened for a grant the environment no longer has comes back closed.
+     */
     suspend fun open(config: EngineConfig): EnvironmentEngine {
+      val grant = config.storage.hold(config.owner)
       val job = SupervisorJob(config.scope.coroutineContext[Job])
       val threads = AtomicReference<Map<ThreadId, ThreadOwner>>(emptyMap())
-      val guard = DispatchGuard { thread, run, session -> evidence(threads.load()[thread]?.view?.value, run, session) }
+      val gate = DispatchGate { departure, session ->
+        if (grant.isCurrent) ThreadGate.answer(threads.load()[departure.thread]?.view?.value, departure, session) else GRANT_REPLACED
+      }
       val outbox =
         try {
-          Outbox.open(config.owner.env, config.owner.gen, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, guard)
+          Outbox.open(config.owner.env, config.owner.gen, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate)
         } catch (failure: Throwable) {
           job.cancel()
+          grant.release()
           throw failure
         }
-      return EnvironmentEngine(config, threads, outbox, job).also { it.start() }
+      val engine = EnvironmentEngine(config, threads, outbox, job, grant)
+      engine.start()
+      grant.onRevoked(engine::close)
+      return engine
     }
 
-    /**
-     * What one published view proves about [run] for a message that would leave on [session]. Only a
-     * view current on that very session lets it go. A run shown ended stays ended however old the
-     * view is. Anything else, a thread not in memory included, settles nothing yet.
-     */
-    internal fun evidence(view: ThreadView?, run: RunId, session: Long): TargetEvidence {
-      if (view == null) return TargetEvidence.Unsettled
-      if (view.freshness == Freshness.Deleted || view.freshness == Freshness.Forbidden) return TargetEvidence.Gone(Outbox.TARGET_THREAD_GONE)
-      val status = if (view.source == ViewSource.Live) view.state?.runs?.get(run.value)?.status else null
-      return when {
-        view.currentOn == session && session != Subscription.NO_SESSION -> if (status?.isActive == true) TargetEvidence.Holds else TargetEvidence.Gone(Outbox.TARGET_RUN_ENDED)
-        status != null && !status.isActive -> TargetEvidence.Gone(Outbox.TARGET_RUN_ENDED)
-        else -> TargetEvidence.Unsettled
-      }
-    }
-
+    private val GRANT_REPLACED = GateAnswer.Wait(WaitReason.GrantReplaced)
     private const val NO_EPOCH = 0L
     private const val NO_EXPIRY = -1L
   }
@@ -262,13 +265,14 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
 
   suspend fun discard(operation: OperationId): Boolean = outbox.discard(operation).await()
 
-  /** Stores what is unwritten, closes the socket and stops every owner. */
+  /** Stores what is unwritten, closes the socket and stops every owner. Closing twice is the same as closing once. */
   suspend fun close() {
     val done = CompletableDeferred<Unit>()
     mailbox.post(Call.Close(done))
     done.await()
     outbox.close()
     job.cancelAndJoin()
+    grant.release()
   }
 
   private fun start() {
@@ -280,6 +284,19 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     scope.launch { outbox.awaited.collect { threads -> mailbox.post(Call.Awaited(threads)) } }
     wire.start()
   }
+
+  private fun offTurn(work: suspend () -> Call?): Job = scope.launch { work()?.let(mailbox::post) }
+
+  private fun offTurn(failed: (Exception) -> Call?, work: suspend () -> Call): Job =
+    offTurn {
+      try {
+        work()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        failed(failure)
+      }
+    }
 
   private fun handle(call: Call) {
     when (call) {
@@ -415,9 +432,9 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     expiryAtMs = next
     if (atMs == null) return
     expiry =
-      scope.launch {
+      offTurn {
         delay(atMs - config.nowMs())
-        mailbox.post(Call.Expired(atMs))
+        Call.Expired(atMs)
       }
   }
 
@@ -454,17 +471,11 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
 
   private fun readMirror() {
     mirror.reading()
-    scope.launch {
-      val read =
-        try {
-          Call.MirrorRead(config.storage.cache.manifests(config.owner))
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          config.onError(failure)
-          Call.MirrorUnreadable
-        }
-      mailbox.post(read)
+    offTurn({ failure ->
+      config.onError(failure)
+      Call.MirrorUnreadable
+    }) {
+      Call.MirrorRead(config.storage.cache.manifests(config.owner))
     }
   }
 
@@ -475,17 +486,11 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     outbox.connect(opened.commands, epoch)
     shellOwner.attach(opened, epoch, null)
     reconcile(trim = false)
-    scope.launch {
-      val known =
-        try {
-          opened.info.await()
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          opened.close()
-          return@launch
-        }
-      mailbox.post(Call.HostSaid(opened, known))
+    offTurn({
+      opened.close()
+      null
+    }) {
+      Call.HostSaid(opened, opened.info.await())
     }
   }
 
@@ -517,9 +522,9 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     for (entry in residents.values) entry.owner.flush()
     reconcile(trim = false)
     val left = ++leftFrontCount
-    scope.launch {
+    offTurn {
       delay(bounds.backgroundGraceMs)
-      mailbox.post(Call.GraceOver(left))
+      Call.GraceOver(left)
     }
   }
 
@@ -532,7 +537,7 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
       held == null -> wire.hurry()
       probing !== held -> {
         probing = held
-        scope.launch { mailbox.post(Call.Probed(held, held.probe(bounds.probeMs))) }
+        offTurn { Call.Probed(held, held.probe(bounds.probeMs)) }
       }
     }
     reconcile(trim = false)
@@ -558,9 +563,9 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     stored += CompletableDeferred<Unit>().also(shellOwner::close)
     residents.clear()
     threads.store(emptyMap())
-    scope.launch {
+    offTurn {
       stored.awaitAll()
-      mailbox.post(Call.Closed(done))
+      Call.Closed(done)
     }
   }
 }

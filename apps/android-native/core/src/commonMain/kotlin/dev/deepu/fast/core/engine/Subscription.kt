@@ -222,16 +222,28 @@ internal class Subscription<S : Any, V>(
   val isStorable: Boolean
     get() = whole && identity is Identity.Known && stop == null
 
-  /** The session [state] is current on, or [NO_SESSION] while it is not known to be current. */
+  /** True once the resource is gone for this grant, deleted or refused. Nothing stored about it may be shown. */
+  val isGone: Boolean
+    get() = stop === Stop.Deleted || stop === Stop.Forbidden
+
+  /**
+   * The session [state] is current on, or [NO_SESSION] while it is not known to be current. Current
+   * means the catch-up of this session ended with proof and nothing the host sent since was refused.
+   */
   val currentOn: Long
-    get() = if (attempt?.phase === Phase.Live) epoch else NO_SESSION
+    get() = if (attempt?.phase === Phase.Live && whole) epoch else NO_SESSION
 
   val freshness: Freshness
     get() {
       stop?.let { return it.shown }
       val current = attempt
       return when {
-        current != null -> if (current.phase === Phase.Live) Freshness.Current else Freshness.Syncing
+        current != null ->
+          when {
+            current.phase !== Phase.Live -> Freshness.Syncing
+            whole -> Freshness.Current
+            else -> DIVERGED
+          }
         !wanted -> PAUSED
         epoch == NO_SESSION -> OFFLINE
         else -> RETRYING
@@ -309,7 +321,7 @@ internal class Subscription<S : Any, V>(
     if (epoch != this.epoch) return
     certify(info)
     val current = attempt ?: return
-    if (current.phase is Phase.Resuming && !spec.markerExpected(info) && current.batches == 0) {
+    if (current.phase is Phase.Resuming && !spec.markerExpected(info)) {
       current.handle.cancel()
       attempt = null
       start()
@@ -418,6 +430,13 @@ internal class Subscription<S : Any, V>(
     if (stop != null || gen != baseGen || state == null) return false
     state = next
     changes += kind
+    return true
+  }
+
+  /** Asks for the state whole again when what is held missed something the host sent. True when it did. */
+  fun recover(): Boolean {
+    if (freshness != DIVERGED) return false
+    rewindow()
     return true
   }
 
@@ -532,7 +551,10 @@ internal class Subscription<S : Any, V>(
         changes += Changes.Replaced + Changes.Content
         endIfTerminal(current, reduced.state)
       }
-      is Reduced.Rejected -> reject(current, reduced)
+      is Reduced.Rejected -> {
+        if (current.phase !== Phase.Live) current.phase = Phase.AwaitingReplacement
+        reject(current, reduced)
+      }
       Reduced.Unchanged -> Unit
       Reduced.FreshRequired -> freshRequired(current)
     }
@@ -615,8 +637,7 @@ internal class Subscription<S : Any, V>(
   }
 
   private fun tryComplete(current: Attempt<S, V>) {
-    val known = info
-    if (!current.marked && (known == null || spec.markerExpected(known) || current.batches == 0)) return
+    if (!current.marked && !isWholeWithoutMarker(current)) return
     when (val phase = current.phase) {
       Phase.Live -> return
       Phase.Replaced -> Unit
@@ -646,6 +667,11 @@ internal class Subscription<S : Any, V>(
     changes += Changes.Completed
     host.disarmDeadline()
     ledger.completed(host.nowMs())
+  }
+
+  private fun isWholeWithoutMarker(current: Attempt<S, V>): Boolean {
+    val known = info ?: return false
+    return !spec.markerExpected(known) && current.batches > 0 && current.phase !is Phase.Resuming
   }
 
   private fun reject(current: Attempt<S, V>, rejected: Reduced.Rejected) {
@@ -728,5 +754,6 @@ internal class Subscription<S : Any, V>(
     private val PAUSED = Freshness.Stale(StaleReason.Paused)
     private val OFFLINE = Freshness.Stale(StaleReason.Offline)
     private val RETRYING = Freshness.Stale(StaleReason.Retrying)
+    private val DIVERGED = Freshness.Stale(StaleReason.Diverged)
   }
 }
