@@ -241,6 +241,10 @@ private fun HomeEmpty(environments: List<EnvironmentSummary>, sync: SyncState, o
       EmptyState("No environments connected", "Add an environment to load projects and start coding sessions.", modifier) {
         FastButton("Add environment", ButtonTone.Primary, onClick = onPair)
       }
+    environments.all { it.connection == ConnectionStatus.AuthExpired } ->
+      EmptyState("Sign-in expired", "Pair this environment again to load its threads.", modifier) {
+        FastButton("Pair again", ButtonTone.Primary, onClick = onPair)
+      }
     sync == SyncState.Offline || sync == SyncState.Failed || environments.all { it.connection.unreachable } ->
       EmptyState("Environment unavailable", "The saved environment is offline. Check that it is running and reachable.", modifier)
     sync == SyncState.Live ->
@@ -250,7 +254,7 @@ private fun HomeEmpty(environments: List<EnvironmentSummary>, sync: SyncState, o
 }
 
 private val ConnectionStatus.unreachable
-  get() = this == ConnectionStatus.Offline || this == ConnectionStatus.AuthExpired
+  get() = this == ConnectionStatus.Offline || this == ConnectionStatus.AuthExpired || this == ConnectionStatus.Reconnecting
 
 @Composable
 private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {

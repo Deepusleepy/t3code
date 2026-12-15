@@ -5,6 +5,9 @@ plugins {
 }
 
 val defaultClient = providers.gradleProperty("fastClient").orElse("fake").get()
+if (defaultClient != "real" && defaultClient != "fake") {
+  throw GradleException("-PfastClient must be real or fake, not \"$defaultClient\".")
+}
 val launchAutomation = providers.gradleProperty("launchAutomation").orNull == "true"
 val benchBuild = providers.gradleProperty("benchBuild").orNull == "true"
 val releaseBlocked = (defaultClient == "fake" || launchAutomation) && !benchBuild
@@ -70,4 +73,6 @@ dependencies {
   implementation("androidx.profileinstaller:profileinstaller:1.4.1")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
   implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
+  testImplementation(kotlin("test"))
+  testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }

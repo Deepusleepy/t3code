@@ -55,7 +55,12 @@ class MainActivity : ComponentActivity() {
     client = (application as FastApp).client(requested)
     launches.value =
       if (savedInstanceState == null) LaunchRequest.from(intent, 1) else LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
-    setContent { FastThemeProvider { FastAppRoot(client, launches) } }
+    setContent { FastThemeProvider { FastAppRoot(client, launches, onResetLocalData = ::resetLocalData) } }
+  }
+
+  private fun resetLocalData() {
+    (application as FastApp).resetLocalData()
+    recreate()
   }
 
   override fun onSaveInstanceState(outState: Bundle) {

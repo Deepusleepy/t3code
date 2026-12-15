@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 
 enum class ClientKind {
@@ -32,6 +33,7 @@ private val clientFailures = CoroutineExceptionHandler { _, failure -> Log.e("Fa
 
 class FastApp : Application() {
   private var created: FastClient? = null
+  private var clientScope: CoroutineScope? = null
 
   fun client(requested: ClientKind?): FastClient =
     created ?: create(requested ?: ClientKind.parse(BuildConfig.DEFAULT_CLIENT) ?: ClientKind.Fake).also { created = it }
@@ -45,15 +47,26 @@ class FastApp : Application() {
   private fun realClient(): DefaultFastClient {
     val transport by lazy { OkHttpTransport() }
     return DefaultFastClient(
-      openDatabase = { Database.open(AndroidSQLiteDriver(), getDatabasePath("fast.db").also { it.parentFile?.mkdirs() }.path) },
+      openDatabase = { Database.open(AndroidSQLiteDriver(), getDatabasePath(DATABASE_FILE).also { it.parentFile?.mkdirs() }.path) },
       credentials = KeystoreCredentialStore(File(noBackupFilesDir, "credentials.bin")),
       http = HttpTransport { request -> withContext(Dispatchers.IO) { transport.execute(request) } },
       sockets = WireSocketFactory { url, headers, listener -> transport.open(url, headers, listener) },
       deriver = DefaultFeedDeriver(),
-      scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures),
+      scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures).also { clientScope = it },
       monotonicMs = SystemClock::elapsedRealtime,
       wallClockMs = System::currentTimeMillis,
       reportError = { message, failure -> Log.e("FastClient", message, failure) },
     ).also { it.start() }
+  }
+
+  fun resetLocalData() {
+    clientScope?.cancel()
+    clientScope = null
+    created = null
+    deleteDatabase(DATABASE_FILE)
+  }
+
+  private companion object {
+    const val DATABASE_FILE = "fast.db"
   }
 }
