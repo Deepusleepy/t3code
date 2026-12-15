@@ -26,6 +26,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.model.ComposerState
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.model.RunControl
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
@@ -43,7 +44,7 @@ fun Composer(
   text: TextFieldState,
   composer: ComposerState,
   onSend: () -> Unit,
-  onStop: () -> Unit,
+  onStop: (RunId) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val theme = Fast.theme
@@ -66,7 +67,7 @@ fun Composer(
           type.labelMedium,
           colors.dangerForeground,
           Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f),
-          maxLines = 1,
+          maxLines = 2,
         )
       }
       Row(
@@ -101,7 +102,8 @@ fun Composer(
           },
         )
         val slot = sendSlot(composer, text.text.isNotBlank())
-        SendButton(slot, onSend, onStop)
+        val shownRun = (composer.run as? RunControl.Running)?.runId
+        SendButton(slot, onSend) { shownRun?.let(onStop) }
       }
     }
   }

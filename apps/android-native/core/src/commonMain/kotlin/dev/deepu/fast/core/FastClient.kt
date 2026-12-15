@@ -51,7 +51,8 @@ interface ThreadSession : AutoCloseable {
 
   fun send(text: String)
 
-  fun stop()
+  /** Stops [runId], the run the composer showed when the user tapped Stop; does nothing once that run has ended. */
+  fun stop(runId: RunId)
 
   fun respond(requestId: RuntimeRequestId, decision: ApprovalDecision, feedback: String? = null)
 

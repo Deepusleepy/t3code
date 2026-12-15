@@ -26,13 +26,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class Backoff(val initialMs: Long = 500, val maxMs: Long = 15_000) {
+data class Backoff(val initialMs: Long = 500, val maxMs: Long = 15_000, val healthyMs: Long = 60_000) {
   fun delayFor(attempt: Int, random: Random = Random.Default): Long {
     val base = (initialMs shl attempt.coerceAtMost(10)).coerceAtMost(maxMs)
     return base / 2 + random.nextLong(base / 2 + 1)
   }
+
+  /**
+   * Whether a stream that synchronized at [syncedAtMs] earned a fresh backoff. One that ended in a
+   * resync earns it only after staying live for [healthyMs], so a resync loop still slows down.
+   */
+  fun isHealthy(syncedAtMs: Long?, nowMs: Long, resynced: Boolean): Boolean =
+    syncedAtMs != null && (!resynced || nowMs - syncedAtMs >= healthyMs)
 }
 
 /**
@@ -56,6 +65,7 @@ class EnvironmentLink(
   private val wakeups = Channel<Unit>(Channel.CONFLATED)
   private val active = MutableStateFlow(true)
   @Volatile private var job: Job? = null
+  private val publication = Mutex()
   var lastEnd: SessionEnd? = null
     private set
 
@@ -70,10 +80,9 @@ class EnvironmentLink(
    */
   fun restart() {
     val old = job
-    val oldSession = _session.value
     _status.value = ConnectionStatus.Connecting
     launchOwner { owner ->
-      retire(old, oldSession)
+      retire(old)
       run(owner)
     }
   }
@@ -84,13 +93,13 @@ class EnvironmentLink(
     owner.start()
   }
 
-  private suspend fun retire(old: Job?, session: RpcSession?) {
+  private suspend fun retire(old: Job?) {
+    val session = publication.withLock { _session.value }
     if (session != null) {
       session.cancel()
       withTimeoutOrNull(RETIRE_TIMEOUT_MS) { session.ended.await() }
     }
     old?.cancelAndJoin()
-    _session.value = null
   }
 
   /** Skips the current backoff, for app foreground or network change. */
@@ -102,6 +111,7 @@ class EnvironmentLink(
   fun pause() {
     active.value = false
     _session.value?.close()
+    wakeups.trySend(Unit)
   }
 
   /** Reconnects now; a live socket quiet for longer than [maxQuietMs] is replaced, since it may be dead. */
@@ -119,13 +129,12 @@ class EnvironmentLink(
 
   suspend fun awaitSession(): RpcSession = session.filterNotNull().first { it.isOpen }
 
-  fun stop() {
-    val old = job
-    val session = _session.value
-    job = null
-    _status.value = ConnectionStatus.Offline
-    scope.launch { retire(old, session) }
-  }
+  private suspend fun publish(owner: Job, session: RpcSession): Boolean =
+    publication.withLock {
+      if (job !== owner || !active.value) return@withLock false
+      _session.value = session
+      true
+    }
 
   private suspend fun loadCredential(): Credential? =
     try {
@@ -168,21 +177,21 @@ class EnvironmentLink(
           }
           null
         }
-      if (session != null && job !== owner) {
+      if (session != null && !publish(owner, session)) {
         session.close()
-        return@coroutineScope
-      }
-      if (session != null && !active.value) {
-        session.close()
+        if (job !== owner) return@coroutineScope
         attempt = 0
         continue
       }
       if (session != null) {
         attempt = 0
-        _session.value = session
         _status.value = ConnectionStatus.Connected
-        lastEnd = session.ended.await()
-        _session.value = null
+        try {
+          lastEnd = session.ended.await()
+        } finally {
+          _session.compareAndSet(session, null)
+          session.cancel()
+        }
         if (job !== owner) return@coroutineScope
         if (!active.value) {
           attempt = 0

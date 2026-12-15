@@ -374,6 +374,7 @@ class DefaultFastClient(
     scope.launch {
       val db = opened.await()
       withContext(db.writer) {
+        if (!foreground) return@withContext
         backgroundDrop?.cancel()
         backgroundDrop = null
         for (runtime in runtimes.value.values) {
@@ -393,6 +394,7 @@ class DefaultFastClient(
           runtime.shell.flushNow()
           for (sync in runtime.threads.values) sync.flushNow()
         }
+        if (foreground) return@withContext
         backgroundDrop?.cancel()
         backgroundDrop =
           scope.launch(db.writer) {
@@ -437,7 +439,7 @@ class DefaultFastClient(
     }
 
     private fun onWriter(block: suspend (EnvironmentRuntime, ThreadSync) -> Unit) {
-      scope.launch {
+      scope.launch(start = CoroutineStart.UNDISPATCHED) {
         val (runtime, sync) = attached.await()
         withContext(runtime.db.writer) { block(runtime, sync) }
       }
@@ -462,8 +464,8 @@ class DefaultFastClient(
       submitDurable(ref, DISPATCH_KIND, messageId) { CommandPayloads.send(it, ref.threadId, messageId, trimmed) }
     }
 
-    override fun stop() {
-      if (!closed) onWriter { _, sync -> sync.requestStop() }
+    override fun stop(runId: RunId) {
+      if (!closed) onWriter { _, sync -> sync.requestStop(runId) }
     }
 
     override fun respond(requestId: RuntimeRequestId, decision: ApprovalDecision, feedback: String?) {

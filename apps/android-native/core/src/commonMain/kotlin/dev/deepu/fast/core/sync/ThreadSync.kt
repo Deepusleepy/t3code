@@ -94,7 +94,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   private var stopFailedRun: String? = null
   private var streamSession: RpcSession? = null
   private var liveSession: RpcSession? = null
-  private var syncedThisStream = false
+  private var syncedAtMs: Long? = null
   private var flushFailureReported = false
   private var job: Job? = null
   private var watchers: List<Job> = emptyList()
@@ -180,7 +180,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         }
       setSync(SyncState.CatchingUp)
       streamSession = session
-      syncedThisStream = false
+      syncedAtMs = null
       val end =
         try {
           consume(stream)
@@ -212,7 +212,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           delay(env.backoff.delayFor(attempt++))
         }
       }
-      if (syncedThisStream && end != StreamEnd.Resync) {
+      if (env.backoff.isHealthy(syncedAtMs, env.monotonicMs(), resynced = end == StreamEnd.Resync)) {
         attempt = 0
         resyncs = 0
         projectionErrors = 0
@@ -313,7 +313,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           }
           if (synchronizedNow) {
             sync = SyncState.Live
-            syncedThisStream = true
+            if (syncedAtMs == null) syncedAtMs = env.monotonicMs()
             liveSession = streamSession
             mismatches = 0
           }
@@ -510,12 +510,10 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   private fun executingRun(current: ThreadProjection): JsonObject? = current.runs.values.lastOrNull { it.string("status") in executingStatuses }
 
-  private fun displayedRun(current: ThreadProjection): JsonObject? = executingRun(current) ?: activeRun(current)
-
   private fun composer(current: ThreadProjection?, screen: ScreenCache?): ComposerState {
     val usable = credentialUsable && sync != SyncState.Failed
     if (current == null) return ComposerState(RunControl.Idle, screen?.modelLabel, canSend = usable)
-    val run = displayedRun(current)
+    val run = executingRun(current)
     val runId = run?.requireString("id")
     val control =
       when {
@@ -532,21 +530,22 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   }
 
   /**
-   * Interrupts the run the composer shows, on the session that synchronized this thread. Never
-   * queued or replayed. A stop that cannot go through right now leaves the run showing as running
-   * and sets [ComposerState.stopFailed] so the screen can say so.
+   * Interrupts [target], the run the composer showed when the user tapped Stop, on the session
+   * that synchronized this thread. A tap for a run that is no longer executing is stale and sends
+   * nothing. Never queued or replayed. A stop that cannot go through right now leaves the run
+   * showing as running and sets [ComposerState.stopFailed] so the screen can say so.
    */
-  fun requestStop() {
+  fun requestStop(target: RunId) {
     val current = projection ?: return
-    val run = displayedRun(current) ?: return
-    val runId = run.requireString("id")
+    val runId = executingRun(current)?.string("id")
+    if (runId != target.value) return
     val session = liveSession?.takeIf { it.isOpen }
-    if (session == null || sync != SyncState.Live || run.string("status") !in executingStatuses) {
+    if (session == null || sync != SyncState.Live) {
       stopFailedRun = runId
       publish()
       return
     }
-    val payload = CommandPayloads.interruptRun(Ids.uuid(), ref.threadId, RunId(runId))
+    val payload = CommandPayloads.interruptRun(Ids.uuid(), ref.threadId, target)
     stopRequestedRun = runId
     stopFailedRun = null
     publish()

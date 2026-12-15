@@ -41,6 +41,7 @@ class ShellSync(
   private val link: EnvironmentLink,
   private val backoff: Backoff,
   private val nowMs: () -> Long,
+  private val monotonicMs: () -> Long,
   private val reportError: (String, Throwable) -> Unit = { _, _ -> },
 ) {
   private val state = ShellState()
@@ -56,7 +57,7 @@ class ShellSync(
   private var job: Job? = null
   private var flushJob: Job? = null
   private var loaded = false
-  private var syncedThisStream = false
+  private var syncedAtMs: Long? = null
   private var flushFailureReported = false
 
   val sequence: Long?
@@ -141,7 +142,7 @@ class ShellSync(
           delay(backoff.delayFor(attempt++))
           continue
         }
-      syncedThisStream = false
+      syncedAtMs = null
       val end =
         try {
           consume(stream, resumedFromRetained = resumeFrom != null)
@@ -168,7 +169,7 @@ class ShellSync(
           delay(backoff.delayFor(attempt++))
         }
       }
-      if (syncedThisStream && end != ShellEnd.Restart) {
+      if (backoff.isHealthy(syncedAtMs, monotonicMs(), resynced = end == ShellEnd.Restart)) {
         attempt = 0
         restarts = 0
       }
@@ -221,7 +222,7 @@ class ShellSync(
           collectDirty()
           deriveRows()
           if (synchronizedNow) {
-            syncedThisStream = true
+            if (syncedAtMs == null) syncedAtMs = monotonicMs()
             _sync.value = SyncState.Live
             flush()
           } else scheduleFlush()

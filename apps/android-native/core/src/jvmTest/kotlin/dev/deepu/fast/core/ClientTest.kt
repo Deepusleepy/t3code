@@ -74,7 +74,12 @@ class ClientTest {
       }
     }
 
-  private fun client(db: Database, sockets: FakeSockets, credentials: InMemoryCredentialStore = InMemoryCredentialStore()) =
+  private fun client(
+    db: Database,
+    sockets: FakeSockets,
+    credentials: InMemoryCredentialStore = InMemoryCredentialStore(),
+    reportError: (String, Throwable) -> Unit = { _, _ -> },
+  ) =
     DefaultFastClient(
       openDatabase = { db },
       credentials = credentials,
@@ -87,6 +92,7 @@ class ClientTest {
       liveness = Liveness(idleBeforePingMs = 60_000, pingEveryMs = 60_000, inboundTimeoutMs = 120_000),
       backoff = Backoff(initialMs = 20, maxMs = 100),
       closeGraceMs = 200,
+      reportError = reportError,
     )
 
   /** The server end of one socket: answers commands, hands subscriptions to the test. */
@@ -99,12 +105,12 @@ class ClientTest {
     val seen = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
     @Volatile var holdReplies = false
 
-    @Volatile var rejectDispatches = false
+    @Volatile var failDispatchesWith: String? = null
 
     fun reply(requestId: String) = connection.exitSuccess(requestId, JsonObject(mapOf("sequence" to JsonPrimitive(1))))
 
-    fun reject(requestId: String) =
-      connection.push("""{"_tag":"Exit","requestId":"$requestId","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestratorCommandRejectedError","message":"not ready"}}]}}""")
+    fun fail(requestId: String, error: String) =
+      connection.push("""{"_tag":"Exit","requestId":"$requestId","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":$error}]}}""")
 
     init {
       scope.launch {
@@ -117,11 +123,12 @@ class ClientTest {
                 "orchestration.subscribeThread" -> threadRequests.send(frame)
                 "orchestration.dispatchCommand" -> {
                   val hold = holdReplies
+                  val failure = failDispatchesWith
                   seen.add(frame.obj("payload")!!)
                   commands.send(frame.obj("payload")!!)
                   when {
                     hold -> held.send(frame.string("id")!!)
-                    rejectDispatches && frame.obj("payload")!!.string("type") == "message.dispatch" -> reject(frame.string("id")!!)
+                    failure != null && frame.obj("payload")!!.string("type") == "message.dispatch" -> fail(frame.string("id")!!, failure)
                     else -> reply(frame.string("id")!!)
                   }
                 }
@@ -203,7 +210,7 @@ class ClientTest {
     assertTrue(session.state.value.assistantText()!!.contains("Hi😀!") && !session.state.value.assistantText()!!.contains("Hi😀!!"))
 
     session.state.await("live") { it.sync == SyncState.Live }
-    session.stop()
+    session.stop(RunId("r1"))
     val interrupt = second.command("run.interrupt")
     assertEquals("r1", interrupt.string("runId"))
     assertEquals(true, interrupt["holdQueue"]?.toString()?.toBoolean())
@@ -312,7 +319,7 @@ class ClientTest {
     first.connection.chunk(streamId, *trace[0].toTypedArray())
     first.connection.chunk(streamId, *trace[1].toTypedArray())
     session.state.await("running while catching up") { it.sync == SyncState.CatchingUp && it.composer.run is RunControl.Running }
-    session.stop()
+    session.stop(RunId("r1"))
     session.state.await("stop refused during catch-up") { it.composer.stopFailed && it.composer.run is RunControl.Running }
 
     first.connection.chunk(streamId, synchronizedMarker)
@@ -320,7 +327,7 @@ class ClientTest {
     first.command("thread.visit")
     first.connection.kill()
     val pendingSocket = sockets.nextConnection()
-    session.stop()
+    session.stop(RunId("r1"))
     session.state.await("stop refused while offline") { it.composer.stopFailed && it.composer.run is RunControl.Running }
 
     pendingSocket.accept()
@@ -332,7 +339,7 @@ class ClientTest {
   }
 
   @Test
-  fun storedStopsFromAnEarlierLaunchAreDroppedNotReplayed() = runBlocking {
+  fun storedStopsAndConfirmedSendsFromAnEarlierLaunchAreDeletedNotReplayed() = runBlocking {
     val db = database()
     val credentials = InMemoryCredentialStore()
     val sockets = FakeSockets()
@@ -343,6 +350,10 @@ class ClientTest {
         "INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts, first_sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         "old-stop", "env1", "t1", "run.interrupt", null, CommandPayloads.interruptRun("old-stop", ThreadId("t1"), RunId("r1")).toString(), "Queued", 1L, 0, null,
       )
+      execute(
+        "INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts, first_sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "old-send", "env1", "t1", "message.dispatch", "old-message", CommandPayloads.send("old-send", ThreadId("t1"), "old-message", "earlier").toString(), "Accepted", 2L, 1, 2L,
+      )
     }
     val laterSockets = FakeSockets()
     val later = client(db, laterSockets, credentials)
@@ -351,8 +362,8 @@ class ClientTest {
     server.serveShell()
     later.openThread(ref).send("after restart")
     server.command("message.dispatch")
-    assertTrue(server.seen.none { it.string("type") == "run.interrupt" }, server.seen.toString())
-    assertEquals(0L, db.read { queryOne("SELECT COUNT(*) FROM outbox WHERE kind = 'run.interrupt'") { it.getLong(0) } })
+    assertTrue(server.seen.none { it.string("type") == "run.interrupt" || it.string("commandId") == "old-send" }, server.seen.toString())
+    assertEquals(0L, db.read { queryOne("SELECT COUNT(*) FROM outbox WHERE command_id IN ('old-stop', 'old-send')") { it.getLong(0) } })
   }
 
   @Test
@@ -360,12 +371,12 @@ class ClientTest {
     val sockets = FakeSockets()
     val client = client(database(), sockets)
     val (server, session, _) = pairedAndSynced(client, sockets)
-    server.rejectDispatches = true
+    server.failDispatchesWith = dispatchFailure(cause = "OrchestratorCommandRejectedError")
     session.send("hello")
     val rejected = server.command("message.dispatch")
     val messageId = rejected.string("messageId")!!
     session.state.await("not sent") { state -> state.rows.any { it is UserMessageRow && it.messageId.value == messageId && it.delivery == Delivery.Failed } }
-    server.rejectDispatches = false
+    server.failDispatchesWith = null
     session.retry(MessageId(messageId))
     val retried = server.command("message.dispatch")
     assertEquals(messageId, retried.string("messageId"))
@@ -373,6 +384,84 @@ class ClientTest {
     session.state.await("sent") { state -> state.rows.any { it is UserMessageRow && it.messageId.value == messageId && it.delivery == Delivery.Sent } }
     Unit
   }
+
+  @Test
+  fun aFailedReplyThatMayHaveCommittedRetriesTheSameCommand() = runBlocking {
+    val sockets = FakeSockets()
+    val client = client(database(), sockets)
+    val (server, session, streamId) = pairedAndSynced(client, sockets)
+    server.failDispatchesWith = dispatchFailure(cause = "OrchestratorDispatchError")
+    session.send("hello")
+    val first = server.command("message.dispatch")
+    val messageId = first.string("messageId")!!
+    session.state.await("not sent") { state -> state.rows.any { it is UserMessageRow && it.messageId.value == messageId && it.delivery == Delivery.Failed } }
+    server.failDispatchesWith = null
+    session.retry(MessageId(messageId))
+    val retried = server.command("message.dispatch")
+    assertEquals(first.string("commandId"), retried.string("commandId"))
+    server.connection.chunk(streamId, userMessage(messageId, 49), userItem(messageId, 50))
+    val delivered = session.state.await("one bubble") { state -> state.rows.none { it.key == "pending:$messageId" } && state.rows.any { it is UserMessageRow && it.messageId.value == messageId } }
+    assertEquals(1, delivered.rows.count { it is UserMessageRow && it.messageId.value == messageId })
+  }
+
+  @Test
+  fun aRetryWhoseWriteFailsKeepsTheRejectedCommand() = runBlocking {
+    val db = database()
+    val sockets = FakeSockets()
+    val errors = Channel<String>(Channel.UNLIMITED)
+    val client = client(db, sockets, reportError = { message, _ -> errors.trySend(message) })
+    val (server, session, _) = pairedAndSynced(client, sockets)
+    server.failDispatchesWith = dispatchFailure(cause = "OrchestratorCommandRejectedError")
+    session.send("hello")
+    val rejected = server.command("message.dispatch")
+    val messageId = rejected.string("messageId")!!
+    session.state.await("not sent") { state -> state.rows.any { it is UserMessageRow && it.messageId.value == messageId && it.delivery == Delivery.Failed } }
+    db.write { execute("CREATE TRIGGER refuse_outbox_insert BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'disk full'); END") }
+
+    session.retry(MessageId(messageId))
+    assertEquals("Could not queue the retry", withTimeout(5_000) { errors.receive() })
+    val rows = db.read { query("SELECT command_id, state FROM outbox WHERE message_id = ?", messageId) { it.getText(0) to it.getText(1) } }
+    assertEquals(listOf(rejected.string("commandId")!! to "Rejected"), rows)
+
+    db.write { execute("DROP TRIGGER refuse_outbox_insert") }
+    server.failDispatchesWith = null
+    session.retry(MessageId(messageId))
+    val retried = server.command("message.dispatch")
+    assertEquals(messageId, retried.string("messageId"))
+    assertTrue(retried.string("commandId") != rejected.string("commandId"), retried.toString())
+  }
+
+  @Test
+  fun stopActsOnlyOnTheRunTheComposerShowedAndQueuedRunsAreIdle() = runBlocking {
+    val sockets = FakeSockets()
+    val client = client(database(), sockets)
+    val (server, session, streamId) = pairedAndSynced(client, sockets)
+    server.connection.chunk(streamId, runEvent("r2", "running", 49), runEvent("r3", "queued", 50))
+    val shown = assertIs<RunControl.Running>(session.state.await("r2 running") { it.composer.run is RunControl.Running }.composer.run).runId
+    assertEquals(RunId("r2"), shown)
+
+    server.connection.chunk(streamId, runEvent("r2", "completed", 51))
+    session.state.await("only a queued run is idle") { it.composer.run == RunControl.Idle }
+    server.connection.chunk(streamId, runEvent("r3", "running", 52))
+    session.state.await("r3 running") { (it.composer.run as? RunControl.Running)?.runId == RunId("r3") }
+
+    session.stop(shown)
+    session.stop(RunId("r3"))
+    val interrupt = server.command("run.interrupt")
+    assertEquals("r3", interrupt.string("runId"))
+    assertEquals(1, server.seen.count { it.string("type") == "run.interrupt" })
+    assertTrue(!session.state.value.composer.stopFailed)
+  }
+
+  private fun runEvent(runId: String, status: String, sequence: Long): JsonObject {
+    val event = trace[3][0]
+    val body = event.obj("event")!!
+    val payload = JsonObject(body.obj("payload")!! + mapOf("id" to JsonPrimitive(runId), "status" to JsonPrimitive(status)))
+    return JsonObject(event + mapOf("sequence" to JsonPrimitive(sequence), "event" to JsonObject(body + mapOf("id" to JsonPrimitive("e$sequence"), "payload" to payload))))
+  }
+
+  private fun dispatchFailure(cause: String): String =
+    """{"_tag":"OrchestrationV2DispatchCommandError","commandId":"c","commandType":"message.dispatch","message":"Failed to dispatch orchestration V2 command","cause":{"name":"$cause","message":""}}"""
 
   @Test
   fun rePairingAConnectedHostMovesShellAndThreadToTheNewAddress() = runBlocking {
