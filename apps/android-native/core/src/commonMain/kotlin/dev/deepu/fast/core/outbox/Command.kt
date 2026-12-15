@@ -1,0 +1,144 @@
+package dev.deepu.fast.core.outbox
+
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadId
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** How a message joins a thread. Each maps to exactly one wire form; none is rewritten into another. */
+sealed interface SendMode {
+  /** The server decides: start now, or steer or queue behind active work. */
+  data object Auto : SendMode
+
+  /** A separate turn after the active one, never a steer. */
+  data object Queue : SendMode
+
+  /** Into the run the user saw. */
+  data class Steer(val run: RunId) : SendMode
+
+  /** Restarts the run the user saw with this message. */
+  data class Restart(val run: RunId) : SendMode
+}
+
+/** An attachment the host already stores, in the wire's `ChatAttachment` shape. */
+data class AttachmentRef(val type: String, val id: String, val name: String, val mimeType: String, val sizeBytes: Long)
+
+enum class ApprovalDecision(val wire: String) {
+  Accept("accept"),
+  AcceptForSession("acceptForSession"),
+  AcceptAlways("acceptAlways"),
+  Decline("decline"),
+  Cancel("cancel"),
+}
+
+sealed interface AnswerValue {
+  data class Single(val value: String) : AnswerValue
+
+  data class Multi(val values: List<String>) : AnswerValue
+}
+
+/** A durable message send. The outbox assigns its message and command ids. */
+data class MessageCommand(val thread: ThreadId, val text: String, val attachments: List<AttachmentRef>, val mode: SendMode)
+
+/** Commands about the live state the user saw. They are sent at most on the session they were issued on and never replayed on their own. */
+sealed interface ControlCommand {
+  val thread: ThreadId
+
+  data class Stop(override val thread: ThreadId, val run: RunId) : ControlCommand
+
+  data class Respond(override val thread: ThreadId, val request: RuntimeRequestId, val decision: ApprovalDecision, val feedback: String?) : ControlCommand
+
+  data class Answer(override val thread: ThreadId, val request: RuntimeRequestId, val answers: Map<String, AnswerValue>) : ControlCommand
+
+  data class Dismiss(override val thread: ThreadId, val request: RuntimeRequestId) : ControlCommand
+}
+
+/** `orchestration.dispatchCommand` payloads, byte-stable for a given command and ids. */
+object CommandWire {
+  const val DISPATCH = "orchestration.dispatchCommand"
+
+  fun message(command: MessageCommand, commandId: String, messageId: String): String =
+    buildJsonObject {
+        put("type", "message.dispatch")
+        put("createdBy", "user")
+        put("creationSource", "mobile")
+        put("commandId", commandId)
+        put("threadId", command.thread.value)
+        put("messageId", messageId)
+        put("text", command.text)
+        put("attachments", buildJsonArray { command.attachments.forEach { add(attachment(it)) } })
+        when (val mode = command.mode) {
+          SendMode.Auto -> {
+            put("dispatchMode", dispatchMode("start_immediately"))
+            put("deliveryIntent", "auto")
+          }
+          SendMode.Queue -> {
+            put("dispatchMode", dispatchMode("queue_after_active"))
+            put("explicitQueue", true)
+          }
+          is SendMode.Steer -> put("dispatchMode", dispatchMode("steer_active", mode.run))
+          is SendMode.Restart -> put("dispatchMode", dispatchMode("restart_active", mode.run))
+        }
+      }
+      .toString()
+
+  fun control(command: ControlCommand, commandId: String): String =
+    when (command) {
+      is ControlCommand.Stop -> base("run.interrupt", commandId, command.thread) { put("runId", command.run.value); put("holdQueue", true) }
+      is ControlCommand.Respond ->
+        base("runtime-request.respond", commandId, command.thread) {
+          put("requestId", command.request.value)
+          put("decision", command.decision.wire)
+          if (!command.feedback.isNullOrBlank()) put("feedback", command.feedback)
+        }
+      is ControlCommand.Answer ->
+        base("runtime-request.respond", commandId, command.thread) {
+          put("requestId", command.request.value)
+          put("answers", JsonObject(command.answers.mapValuesTo(LinkedHashMap()) { (_, answer) -> answer.wire() }))
+        }
+      is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
+    }
+
+  internal fun rekey(payload: String, commandId: String): String {
+    val parsed = Json.parseToJsonElement(payload) as JsonObject
+    return JsonObject(LinkedHashMap(parsed).apply { put("commandId", JsonPrimitive(commandId)) }).toString()
+  }
+
+  private inline fun base(type: String, commandId: String, thread: ThreadId, rest: JsonObjectBuilder.() -> Unit): String =
+    buildJsonObject {
+        put("type", type)
+        put("commandId", commandId)
+        put("threadId", thread.value)
+        rest()
+      }
+      .toString()
+
+  private fun dispatchMode(type: String, target: RunId? = null): JsonObject =
+    buildJsonObject {
+      put("type", type)
+      if (target != null) put("targetRunId", target.value)
+    }
+
+  private fun attachment(ref: AttachmentRef): JsonObject =
+    buildJsonObject {
+      put("type", ref.type)
+      put("id", ref.id)
+      put("name", ref.name)
+      put("mimeType", ref.mimeType)
+      put("sizeBytes", ref.sizeBytes)
+    }
+
+  private fun AnswerValue.wire(): JsonElement =
+    when (this) {
+      is AnswerValue.Single -> JsonPrimitive(value)
+      is AnswerValue.Multi -> JsonArray(values.distinct().map(::JsonPrimitive))
+    }
+}

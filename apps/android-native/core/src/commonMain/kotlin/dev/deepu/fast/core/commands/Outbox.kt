@@ -3,12 +3,12 @@ package dev.deepu.fast.core.commands
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.net.ConnectionLost
-import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RpcFailed
 import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.outbox.isProvenRefusal
 import dev.deepu.fast.core.store.Database
 import dev.deepu.fast.core.store.WriteScope
 import dev.deepu.fast.core.store.longOrNull
@@ -259,38 +259,3 @@ class Outbox(
     )
   }
 }
-
-/**
- * True only when the host proved it refused the command before committing anything: one of the
- * errors its message intake treats as "not accepted", sent bare or wrapped in the dispatch failure
- * whose cause carries the original error's name. Anything else may have committed.
- */
-internal fun isProvenRefusal(failed: RpcFailed): Boolean {
-  if (failed.failure.causes.any { it !is FailureCause.Fail }) return false
-  val error = failed.typedError ?: return false
-  val tag = error.string("_tag")
-  if (tag in REFUSAL_TAGS) return true
-  if (tag != DISPATCH_FAILURE_TAG) return false
-  val cause = error["cause"] as? JsonObject ?: return false
-  return (cause.string("_tag") ?: cause.string("name")) in REFUSAL_TAGS
-}
-
-private const val DISPATCH_FAILURE_TAG = "OrchestrationV2DispatchCommandError"
-
-private val REFUSAL_TAGS =
-  setOf(
-    "OrchestratorCommandRejectedError",
-    "OrchestratorThreadAlreadyExistsError",
-    "OrchestratorProjectionError",
-    "OrchestratorProviderAdapterError",
-    "OrchestratorCommandPreviouslyRejectedError",
-    "OrchestratorCommandIdConflictError",
-    "OrchestratorSubagentThreadReadOnlyError",
-    "OrchestratorThreadMovedError",
-    "OrchestratorThreadAboveModeLimitError",
-    "OrchestratorProviderSelectionBusyError",
-    "OrchestratorRuntimeModeAboveCeilingError",
-    "OrchestratorSteerBlockedByQuestionError",
-    "ThreadManagementProviderInstanceDisabledError",
-    "ThreadManagementWorktreeRestoreError",
-  )

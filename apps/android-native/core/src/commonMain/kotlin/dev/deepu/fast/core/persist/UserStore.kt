@@ -1,0 +1,333 @@
+package dev.deepu.fast.core.persist
+
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SubmitResult
+import kotlin.jvm.JvmInline
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
+/** Where a host's secret lives in the platform vault. The store never sees the secret itself. */
+@JvmInline
+value class CredentialRef(val key: String) {
+  companion object {
+    /** The entry the pre-import app kept under the environment id. */
+    fun legacy(env: EnvironmentId) = CredentialRef("legacy:${env.value}")
+  }
+}
+
+@JvmInline value class OperationId(val value: String)
+
+data class Registration(
+  val owner: Owner,
+  val label: String,
+  val origin: String,
+  val descriptor: String,
+  val credential: CredentialRef,
+  val addedAtMs: Long,
+)
+
+/** [text] is null once a send at [revision] cleared it. [sent] is the newest revision that became a submission. */
+data class Draft(val revision: Long, val text: String?, val sent: SentRevision?)
+
+data class SentRevision(val revision: Long, val operation: OperationId)
+
+/** Per environment, the generation below which no cached row belongs to a live grant: its registration's, or for a forgotten host one no grant has had yet. */
+class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
+  fun floor(env: EnvironmentId): Long = live[env] ?: unallocated
+}
+
+/** An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new command id. */
+data class StoredOperation(
+  val id: OperationId,
+  val env: EnvironmentId,
+  val thread: ThreadId,
+  val gen: Long,
+  val kind: OperationKind,
+  val commandId: String,
+  val payload: String,
+  val status: ReceiptStatus.Progress,
+  val attempts: Int,
+  val firstSentAtMs: Long?,
+  val createdAtMs: Long,
+  val order: Long,
+)
+
+class NewSubmission(
+  val id: OperationId,
+  val env: EnvironmentId,
+  val thread: ThreadId,
+  val messageId: String,
+  val text: String,
+  val draftRevision: Long,
+  val commandId: String,
+  val payload: String,
+  val createdAtMs: Long,
+  val firstAttemptAtMs: Long? = null,
+)
+
+/**
+ * user.db: registrations, drafts and the outbox. One connection, used only on its own serial view of
+ * the given dispatcher. Commits are fully synchronous, so a submission is on disk before its first send.
+ */
+class UserStore private constructor(private val sql: Sql, private val dispatcher: CoroutineDispatcher) {
+  companion object {
+    internal val migrations =
+      listOf(
+        Migration(
+          1,
+          listOf(
+            "CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID",
+            "CREATE TABLE registrations(env TEXT PRIMARY KEY, gen INTEGER NOT NULL, label TEXT NOT NULL, origin TEXT NOT NULL, descriptor TEXT NOT NULL, credential TEXT NOT NULL, added_at INTEGER NOT NULL) WITHOUT ROWID",
+            "CREATE TABLE orphan_credentials(credential TEXT PRIMARY KEY) WITHOUT ROWID",
+            "CREATE TABLE drafts(env TEXT NOT NULL, thread TEXT NOT NULL, revision INTEGER NOT NULL, text TEXT, sent_revision INTEGER, sent_op TEXT, PRIMARY KEY(env, thread), CHECK ((sent_revision IS NULL) = (sent_op IS NULL))) WITHOUT ROWID",
+            "CREATE TABLE outbox(seq INTEGER PRIMARY KEY, op TEXT NOT NULL UNIQUE, env TEXT NOT NULL, thread TEXT NOT NULL, gen INTEGER NOT NULL, message_id TEXT, text TEXT, draft_revision INTEGER, command_id TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('Pending', 'Failed', 'Rejected')), rejection TEXT, attempts INTEGER NOT NULL, first_sent_at INTEGER, created_at INTEGER NOT NULL, CHECK ((message_id IS NULL) = (text IS NULL)), CHECK (message_id IS NOT NULL OR draft_revision IS NULL), CHECK (status = 'Rejected' OR rejection IS NULL))",
+            "CREATE INDEX outbox_env ON outbox(env, seq)",
+          ),
+        )
+      )
+
+    internal const val LEGACY_IMPORT = "legacy_import"
+    const val IMPORTED_GEN = 0L
+    private const val NEXT_GEN = "next_gen"
+    private const val OPERATION_COLUMNS =
+      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, rejection, attempts, first_sent_at, created_at, seq"
+
+    suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): UserStore {
+      val serial = dispatcher.limitedParallelism(1)
+      return withContext(serial) { UserStore(openUser(driver, path, migrations), serial) }
+    }
+
+    internal fun openUser(driver: SQLiteDriver, path: String, migrations: List<Migration>): Sql {
+      val sql = Sql(driver.open(path))
+      try {
+        sql.queryOne("PRAGMA busy_timeout=5000") {}
+        sql.queryOne("PRAGMA journal_mode=WAL") {}
+        sql.script("PRAGMA synchronous=FULL")
+        sql.migrate(migrations)
+        return sql
+      } catch (failure: Throwable) {
+        runCatching { sql.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+        throw failure
+      }
+    }
+  }
+
+  private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
+
+  suspend fun registrations(): List<Registration> = onStore { query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration) }
+
+  suspend fun registration(env: EnvironmentId): Registration? = onStore { registrationOf(env) }
+
+  internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
+
+  internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long): Registration =
+    onStore {
+      transaction {
+        val previous = registrationOf(env)
+        val gen = allocateGen()
+        exec(
+          "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential",
+          env.value, gen, label, origin, descriptor, credential.key, nowMs,
+        )
+        exec("DELETE FROM orphan_credentials WHERE credential = ?", credential.key)
+        if (previous != null && previous.credential != credential) exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", previous.credential.key)
+        Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs)
+      }
+    }
+
+  internal suspend fun orphanedCredentials(): List<CredentialRef> = onStore { query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) } }
+
+  internal suspend fun releaseCredential(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
+
+  /** Returns a generation newer than any grant [env] has had. */
+  internal suspend fun forget(env: EnvironmentId): Long =
+    onStore {
+      transaction {
+        val registration = registrationOf(env)
+        exec("DELETE FROM registrations WHERE env = ?", env.value)
+        exec("DELETE FROM drafts WHERE env = ?", env.value)
+        exec("DELETE FROM outbox WHERE env = ?", env.value)
+        registration?.credential?.also { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", it.key) }
+        unallocatedGen()
+      }
+    }
+
+  internal suspend fun grantFloors(): GrantFloors =
+    onStore { GrantFloors(query("SELECT env, gen FROM registrations") { EnvironmentId(it.getText(0)) to it.getLong(1) }.toMap(), unallocatedGen()) }
+
+  suspend fun draft(env: EnvironmentId, thread: ThreadId): Draft? =
+    onStore {
+      queryOne("SELECT revision, text, sent_revision, sent_op FROM drafts WHERE env = ? AND thread = ?", env.value, thread.value) { row ->
+        Draft(row.getLong(0), row.text(1), row.long(2)?.let { SentRevision(it, OperationId(row.getText(3))) })
+      }
+    }
+
+  /** Saves [text] only when [revision] is newer than everything stored, so a delayed autosave never resurrects sent or newer text. */
+  suspend fun saveDraft(env: EnvironmentId, thread: ThreadId, revision: Long, text: String): Boolean =
+    onStore {
+      update(
+        "INSERT INTO drafts(env, thread, revision, text) VALUES (?, ?, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET revision = excluded.revision, text = excluded.text WHERE excluded.revision > drafts.revision",
+        env.value, thread.value, revision, text,
+      ) > 0
+    }
+
+  /**
+   * Stores the submission and clears that draft revision in one transaction, with its first attempt
+   * when [NewSubmission.firstAttemptAtMs] is set. Text typed after the tap has a newer revision and
+   * stays. A second submission of the same revision returns the first.
+   */
+  suspend fun submit(submission: NewSubmission): SubmitResult =
+    onStore {
+      transaction {
+        val env = submission.env.value
+        val thread = submission.thread.value
+        val revision = submission.draftRevision
+        val sent = queryOne("SELECT sent_revision, sent_op FROM drafts WHERE env = ? AND thread = ? AND sent_revision IS NOT NULL", env, thread) { SentRevision(it.getLong(0), OperationId(it.getText(1))) }
+        when {
+          sent != null && revision == sent.revision -> return@transaction SubmitResult.Duplicate(sent.operation)
+          sent != null && revision < sent.revision -> return@transaction SubmitResult.Stale
+        }
+        val gen = queryOne("SELECT gen FROM registrations WHERE env = ?", env) { it.getLong(0) } ?: return@transaction SubmitResult.NotRegistered
+        exec(
+          "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
+          submission.id.value, env, thread, gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
+        )
+        exec(
+          "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
+          env, thread, revision, revision, submission.id.value,
+        )
+        SubmitResult.Submitted(checkNotNull(operationOf(submission.id)))
+      }
+    }
+
+  suspend fun operations(env: EnvironmentId): List<StoredOperation> =
+    onStore { query("SELECT $OPERATION_COLUMNS FROM outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
+
+  internal suspend fun recordAttempts(attempts: List<Pair<OperationId, Int>>, firstSentAtMs: Long) =
+    onStore {
+      transaction {
+        for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = COALESCE(first_sent_at, ?) WHERE op = ?", count, firstSentAtMs, id.value)
+      }
+    }
+
+  internal suspend fun refundAttempts(attempts: List<Pair<OperationId, Int>>) =
+    onStore {
+      transaction {
+        for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? = 0 THEN NULL ELSE first_sent_at END WHERE op = ?", count, count, id.value)
+      }
+    }
+
+  internal suspend fun markFailed(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$FAILED', rejection = NULL WHERE op = ?", id.value) }
+
+  internal suspend fun markRejected(id: OperationId, reason: String?) = onStore { exec("UPDATE outbox SET status = '$REJECTED', rejection = ? WHERE op = ?", reason, id.value) }
+
+  internal suspend fun reopen(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$PENDING', rejection = NULL, attempts = 0 WHERE op = ?", id.value) }
+
+  internal suspend fun requeue(id: OperationId, commandId: String, payload: String): Long =
+    onStore {
+      transaction {
+        val order = nextOrder()
+        exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', rejection = NULL, attempts = 0, first_sent_at = NULL WHERE op = ?", order, commandId, payload, id.value)
+        order
+      }
+    }
+
+  internal suspend fun confirmMessage(id: OperationId, gen: Long): Long? =
+    onStore {
+      transaction {
+        val order = nextOrder()
+        if (update("UPDATE outbox SET gen = ?, seq = ? WHERE op = ? AND message_id IS NOT NULL", gen, order, id.value) == 0) null else order
+      }
+    }
+
+  internal suspend fun delete(id: OperationId) = onStore { exec("DELETE FROM outbox WHERE op = ?", id.value) }
+
+  internal suspend fun legacyImportDone(): Boolean = onStore { importDone() }
+
+  internal suspend fun commitLegacyImport(hosts: List<LegacyHost>, commands: List<LegacyCommand>): Boolean =
+    onStore {
+      transaction {
+        if (importDone()) return@transaction false
+        for (host in hosts) {
+          if (registrationOf(host.env) != null) continue
+          exec(
+            "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            host.env.value, allocateGen(), host.label, host.origin, host.descriptor, CredentialRef.legacy(host.env).key, host.addedAtMs,
+          )
+        }
+        for (command in commands) {
+          val message = command.kind as? OperationKind.Message
+          exec(
+            "INSERT OR IGNORE INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, rejection, attempts, first_sent_at, created_at) VALUES (?, ?, ?, $IMPORTED_GEN, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
+            command.commandId, command.env.value, command.thread.value, message?.messageId, message?.text, command.commandId, command.payload,
+            statusColumn(command.status), (command.status as? ReceiptStatus.Rejected)?.reason, command.attempts, command.firstSentAtMs, command.createdAtMs,
+          )
+        }
+        exec("INSERT INTO meta(key, value) VALUES (?, 1)", LEGACY_IMPORT)
+        true
+      }
+    }
+
+  suspend fun close() = withContext(dispatcher + NonCancellable) { sql.close() }
+
+  private fun Sql.importDone(): Boolean = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { true } ?: false
+
+  private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
+
+  private fun Sql.unallocatedGen(): Long = queryOne("SELECT value FROM meta WHERE key = ?", NEXT_GEN) { it.getLong(0) } ?: 1L
+
+  private fun Sql.allocateGen(): Long {
+    val gen = unallocatedGen()
+    exec("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", NEXT_GEN, gen + 1)
+    return gen
+  }
+
+  private fun Sql.registrationOf(env: EnvironmentId): Registration? =
+    queryOne("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations WHERE env = ?", env.value, row = ::registration)
+
+  private fun Sql.operationOf(id: OperationId): StoredOperation? = queryOne("SELECT $OPERATION_COLUMNS FROM outbox WHERE op = ?", id.value, row = ::operation)
+
+  private fun registration(row: SQLiteStatement) =
+    Registration(Owner(EnvironmentId(row.getText(0)), row.getLong(1)), row.getText(2), row.getText(3), row.getText(4), CredentialRef(row.getText(5)), row.getLong(6))
+
+  private fun operation(row: SQLiteStatement): StoredOperation {
+    val attempts = row.getLong(11).toInt()
+    return StoredOperation(
+      id = OperationId(row.getText(0)),
+      env = EnvironmentId(row.getText(1)),
+      thread = ThreadId(row.getText(2)),
+      gen = row.getLong(3),
+      kind = row.text(4)?.let { OperationKind.Message(it, row.getText(5), row.long(6)) } ?: OperationKind.Control,
+      commandId = row.getText(7),
+      payload = row.getText(8),
+      status =
+        when (row.getText(9)) {
+          FAILED -> ReceiptStatus.Failed
+          REJECTED -> ReceiptStatus.Rejected(row.text(10))
+          else -> if (attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+        },
+      attempts = attempts,
+      firstSentAtMs = row.long(12),
+      createdAtMs = row.getLong(13),
+      order = row.getLong(14),
+    )
+  }
+}
+
+private const val PENDING = "Pending"
+private const val FAILED = "Failed"
+private const val REJECTED = "Rejected"
+
+private fun statusColumn(status: ReceiptStatus.Progress): String =
+  when (status) {
+    ReceiptStatus.Failed -> FAILED
+    is ReceiptStatus.Rejected -> REJECTED
+    else -> PENDING
+  }
