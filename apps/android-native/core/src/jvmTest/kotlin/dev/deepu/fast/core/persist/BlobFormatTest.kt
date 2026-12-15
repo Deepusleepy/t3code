@@ -62,4 +62,17 @@ class BlobFormatTest {
     val text = "x".repeat(1_000)
     assertTrue(BlobWriter(1).apply { string(text) }.toBlob().size <= 1_000 + 4)
   }
+
+  @Test
+  fun overlongAndOverflowingFormsAreRefused() {
+    fun blob(vararg body: Int) = Blob.adopt(byteArrayOf(0xB7.toByte(), 2) + ByteArray(body.size) { body[it].toByte() })
+    val overflow = blob(0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02)
+    assertFailsWith<BlobFormatException> { BlobReader(overflow, 1).long() }
+    assertFailsWith<BlobFormatException> { BlobReader(blob(0x80, 0x00), 1).long() }
+    for (overlong in listOf(intArrayOf(0x04, 0xC0, 0x80), intArrayOf(0x06, 0xE0, 0x80, 0x80), intArrayOf(0x08, 0xF0, 0x80, 0x80, 0x80))) {
+      assertFailsWith<BlobFormatException>(overlong.joinToString()) { BlobReader(blob(*overlong), 1).string() }
+    }
+    val splitPair = blob(0x0C, 0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80)
+    assertFailsWith<BlobFormatException> { BlobReader(splitPair, 1).string() }
+  }
 }
