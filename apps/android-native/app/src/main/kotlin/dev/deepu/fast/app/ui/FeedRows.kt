@@ -205,6 +205,7 @@ fun WorkKind.glyph(): Glyph =
     WorkKind.Warning -> Glyphs.Close
     WorkKind.Alert -> Glyphs.AlertCircle
     WorkKind.Message -> Glyphs.Message
+    WorkKind.Reasoning -> Glyphs.Sparkle
   }
 
 @Composable
