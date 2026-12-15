@@ -137,4 +137,21 @@ class RecordMapTest {
     assertEquals(1000 + RecordMap.RECENT_CAP - 1, folded["k${RecordMap.RECENT_CAP - 1}"])
     assertEquals(RecordMap.RECENT_CAP, map["k${RecordMap.RECENT_CAP}"])
   }
+
+  @Test
+  fun removeAllPreservesOrderAndPersistenceAcrossBaseAndRecentLayer() {
+    val base = RecordMap.owning(linkedMapOf("a" to 1, "b" to 2, "c" to 3, "d" to 4))
+    val withRecent = base.put("b", 20).put("e", 5).put("f", 6)
+    assertSame(withRecent, withRecent.removeAll(emptySet()))
+    assertSame(withRecent, withRecent.removeAll(setOf("missing-1", "missing-2")))
+    assertSame(RecordMap.empty(), withRecent.removeAll(setOf("a", "b", "c", "d", "e", "f", "extra")))
+
+    val trimmed = withRecent.removeAll(setOf("a", "d", "e", "missing"))
+    assertEquals(listOf("b", "c", "f"), trimmed.toMap().keys.toList())
+    assertEquals(listOf(20, 3, 6), trimmed.toMap().values.toList())
+    assertEquals(3, trimmed.size)
+    assertEquals(6, withRecent.size)
+    assertEquals(1, withRecent["a"])
+    assertEquals(5, withRecent["e"])
+  }
 }

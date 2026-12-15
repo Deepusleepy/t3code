@@ -16,6 +16,7 @@ import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.MessageRole
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Page
+import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.TextChunks
@@ -103,9 +104,149 @@ object ThreadReducer {
           state == null -> ThreadReduction.Rejected(Rejection.NoBase)
           value.sequence <= state.cursor -> ThreadReduction.Unchanged
           state.isDeleted -> consumed(state, value.sequence)
-          else -> Draft(state).textDelta(value)
+          else -> reduceTextDelta(state, value)
         }
     }
+
+  private fun reduceTextDelta(state: ThreadState, delta: ThreadStreamValue.TextDelta): ThreadReduction =
+    when (delta.target) {
+      DeltaTarget.Message -> messageDelta(state, delta)
+      DeltaTarget.TurnItem -> itemDelta(state, delta)
+      DeltaTarget.Plan -> planDelta(state, delta)
+    }
+
+  private fun messageDelta(state: ThreadState, delta: ThreadStreamValue.TextDelta): ThreadReduction {
+    val message = state.messages[delta.id] ?: return ThreadReduction.Rejected(Rejection.DeltaMismatch("no message ${delta.id}"))
+    if (message.complete || message.text.length != delta.offset) {
+      return ThreadReduction.Rejected(Rejection.DeltaMismatch("message ${delta.id} at ${message.text.length} not ${delta.offset}"))
+    }
+    val mirrorId = delta.mirrorItemId
+    val mirror = mirrorId?.let { state.items[it.value] }
+    if (mirrorId != null) {
+      itemDeltaMismatch(state.items, mirrorId.value, delta.target, delta.id, delta.offset)?.let {
+        return ThreadReduction.Rejected(Rejection.DeltaMismatch(it))
+      }
+    }
+    val updatedAt = delta.updatedAt.orElse(delta.occurredAt)
+    val appended = message.text.append(delta.chunk).let { if (delta.done) it.joined() else it }
+    val nextMessages = state.messages.put(delta.id, message.copy(text = appended, updatedAt = updatedAt, complete = delta.done))
+    var nextItems = state.items
+    var nextItem: TurnItem? = null
+    if (mirror != null) {
+      val shared = if (streamingText(mirror)?.sameText(message.text) == true) appended else null
+      nextItem = updatedItemForDelta(mirror, delta.chunk, delta.mirrorUpdatedAt.orElse(updatedAt), delta.done, shared)
+      if (nextItem != null) nextItems = nextItems.put(mirror.header.id.value, nextItem)
+    }
+    val next = state.copy(activityAt = delta.occurredAt, messages = nextMessages, items = nextItems, cursor = delta.sequence)
+    return ensureDeltaVisible(next, nextItem)
+  }
+
+  private fun itemDelta(state: ThreadState, delta: ThreadStreamValue.TextDelta): ThreadReduction {
+    itemDeltaMismatch(state.items, delta.id, delta.target, null, delta.offset)?.let {
+      return ThreadReduction.Rejected(Rejection.DeltaMismatch(it))
+    }
+    val item = state.items[delta.id] ?: return ThreadReduction.Rejected(Rejection.DeltaMismatch("no item ${delta.id}"))
+    val nextItem = updatedItemForDelta(item, delta.chunk, delta.updatedAt.orElse(delta.occurredAt), delta.done, null)
+    val nextItems = if (nextItem != null) state.items.put(item.header.id.value, nextItem) else state.items
+    val next = state.copy(activityAt = delta.occurredAt, items = nextItems, cursor = delta.sequence)
+    return ensureDeltaVisible(next, nextItem)
+  }
+
+  private fun planDelta(state: ThreadState, delta: ThreadStreamValue.TextDelta): ThreadReduction {
+    val plan = state.deps.plans[delta.id] ?: return ThreadReduction.Rejected(Rejection.DeltaMismatch("no plan ${delta.id}"))
+    if (!plan.acceptsDeltas || plan.markdown.length != delta.offset) {
+      return ThreadReduction.Rejected(Rejection.DeltaMismatch("plan ${delta.id} at ${plan.markdown.length} not ${delta.offset}"))
+    }
+    val mirrorId = delta.mirrorItemId
+    val mirror = mirrorId?.let { state.items[it.value] }
+    if (mirrorId != null) {
+      itemDeltaMismatch(state.items, mirrorId.value, delta.target, delta.id, delta.offset)?.let {
+        return ThreadReduction.Rejected(Rejection.DeltaMismatch(it))
+      }
+    }
+    val appended = plan.markdown.append(delta.chunk)
+    val nextDeps = state.deps.copy(plans = state.deps.plans.put(delta.id, plan.copy(markdown = appended)))
+    var nextItems = state.items
+    var nextItem: TurnItem? = null
+    if (mirror != null) {
+      val shared = if (streamingText(mirror)?.sameText(plan.markdown) == true) appended else null
+      nextItem = updatedItemForDelta(mirror, delta.chunk, delta.mirrorUpdatedAt.orElse(delta.occurredAt), done = false, shared)
+      if (nextItem != null) nextItems = nextItems.put(mirror.header.id.value, nextItem)
+    }
+    val next = state.copy(activityAt = delta.occurredAt, items = nextItems, deps = nextDeps, cursor = delta.sequence)
+    return ensureDeltaVisible(next, nextItem)
+  }
+
+  private fun ensureDeltaVisible(state: ThreadState, item: TurnItem?): ThreadReduction.Applied {
+    if (item == null || isListedFromTail(state, item)) return ThreadReduction.Applied(state)
+    return Draft(state).ensureVisible(item, state.cursor)
+  }
+
+  private fun streamingText(item: TurnItem): TextChunks? =
+    when (item) {
+      is TurnItem.AssistantMessage -> item.text
+      is TurnItem.Reasoning -> item.text
+      is TurnItem.ProposedPlan -> item.markdown
+      else -> null
+    }
+
+  private fun itemDeltaMismatch(items: RecordMap<TurnItem>, itemId: String, target: DeltaTarget, recordId: String?, offset: Int): String? {
+    val item = items[itemId] ?: return "no item $itemId"
+    val streaming =
+      when (item) {
+        is TurnItem.AssistantMessage -> {
+          if (target == DeltaTarget.Plan) return "item $itemId is not a proposed plan"
+          if (target == DeltaTarget.Message && item.messageId.value != recordId) return "item $itemId mirrors another message"
+          item.streaming
+        }
+        is TurnItem.ProposedPlan -> {
+          if (target == DeltaTarget.Message) return "item $itemId is not an assistant message"
+          if (target == DeltaTarget.Plan && item.planId != recordId) return "item $itemId mirrors another plan"
+          item.streaming
+        }
+        is TurnItem.Reasoning -> {
+          if (target != DeltaTarget.TurnItem) return "item $itemId is reasoning"
+          item.streaming
+        }
+        else -> return "item $itemId carries no streaming text"
+      }
+    if (!streaming || item.header.status != ItemStatus.Running) return "item $itemId is not streaming"
+    val length = streamingText(item)?.length ?: 0
+    return if (length != offset) "item $itemId at $length not $offset" else null
+  }
+
+  private fun updatedItemForDelta(item: TurnItem, chunk: String, updatedAt: Timestamp, done: Boolean, shared: TextChunks?): TurnItem? {
+    val text = shared ?: streamingText(item)?.append(chunk)?.let { if (done) it.joined() else it } ?: return null
+    val header =
+      when {
+        done -> item.header.copy(updatedAt = updatedAt, status = ItemStatus.Completed, completedAt = updatedAt)
+        item.header.updatedAt == updatedAt -> item.header
+        else -> item.header.copy(updatedAt = updatedAt)
+      }
+    return when (item) {
+      is TurnItem.AssistantMessage -> item.copy(header = header, text = text, streaming = item.streaming && !done)
+      is TurnItem.Reasoning -> item.copy(header = header, text = text, streaming = item.streaming && !done)
+      is TurnItem.ProposedPlan -> item.copy(header = header, markdown = text, streaming = item.streaming && !done)
+      else -> null
+    }
+  }
+
+  private fun isListedFromTail(state: ThreadState, item: TurnItem): Boolean {
+    val id = item.header.id
+    val ordinal = item.header.ordinal
+    val own = state.meta.id
+    val pages = state.timeline.pages
+    for (pageIndex in pages.size - 1 downTo 0) {
+      val refs = pages[pageIndex].refs
+      for (index in refs.size - 1 downTo 0) {
+        val ref = refs[index]
+        if (!ref.isLocal) continue
+        if (ref.ordinal < ordinal) return false
+        if (ref.item == id && ref.source == own) return true
+      }
+    }
+    return false
+  }
 
   private fun consumed(state: ThreadState, sequence: Seq) = ThreadReduction.Applied(state.copy(cursor = sequence))
 
@@ -377,121 +518,9 @@ object ThreadReducer {
       }
     }
 
-    fun textDelta(delta: ThreadStreamValue.TextDelta): ThreadReduction {
-      val mismatch =
-        when (delta.target) {
-          DeltaTarget.Message -> messageDelta(delta)
-          DeltaTarget.TurnItem -> itemDelta(delta)
-          DeltaTarget.Plan -> planDelta(delta)
-        }
-      return if (mismatch != null) ThreadReduction.Rejected(Rejection.DeltaMismatch(mismatch)) else applied(delta.sequence)
-    }
-
-    /** Each delta applies whole or not at all: the checks run before anything is written, and a failed one names its reason. */
-    private fun messageDelta(delta: ThreadStreamValue.TextDelta): String? {
-      val message = messages[delta.id] ?: return "no message ${delta.id}"
-      if (message.complete || message.text.length != delta.offset) return "message ${delta.id} at ${message.text.length} not ${delta.offset}"
-      val mirror = delta.mirrorItemId?.let { items[it.value] }
-      if (delta.mirrorItemId != null) itemDeltaMismatch(delta.mirrorItemId.value, delta.target, delta.id, delta.offset)?.let { return it }
-      val updatedAt = delta.updatedAt.orElse(delta.occurredAt)
-      val appended = message.text.append(delta.chunk).let { if (delta.done) it.joined() else it }
-      messages = messages.put(delta.id, message.copy(text = appended, updatedAt = updatedAt, complete = delta.done))
-      activityAt = delta.occurredAt
-      if (mirror != null) {
-        val shared = if (streamingText(mirror)?.sameText(message.text) == true) appended else null
-        commitItemDelta(mirror, delta.chunk, delta.mirrorUpdatedAt.orElse(updatedAt), delta.done, shared)
-      }
-      return null
-    }
-
-    private fun itemDelta(delta: ThreadStreamValue.TextDelta): String? {
-      itemDeltaMismatch(delta.id, delta.target, null, delta.offset)?.let { return it }
-      val item = items[delta.id] ?: return "no item ${delta.id}"
-      activityAt = delta.occurredAt
-      commitItemDelta(item, delta.chunk, delta.updatedAt.orElse(delta.occurredAt), delta.done, null)
-      return null
-    }
-
-    private fun planDelta(delta: ThreadStreamValue.TextDelta): String? {
-      val plan = plans[delta.id] ?: return "no plan ${delta.id}"
-      if (!plan.acceptsDeltas || plan.markdown.length != delta.offset) return "plan ${delta.id} at ${plan.markdown.length} not ${delta.offset}"
-      val mirror = delta.mirrorItemId?.let { items[it.value] }
-      if (delta.mirrorItemId != null) itemDeltaMismatch(delta.mirrorItemId.value, delta.target, delta.id, delta.offset)?.let { return it }
-      val appended = plan.markdown.append(delta.chunk)
-      plans = plans.put(delta.id, plan.copy(markdown = appended))
-      activityAt = delta.occurredAt
-      if (mirror != null) {
-        val shared = if (streamingText(mirror)?.sameText(plan.markdown) == true) appended else null
-        commitItemDelta(mirror, delta.chunk, delta.mirrorUpdatedAt.orElse(delta.occurredAt), done = false, shared)
-      }
-      return null
-    }
-
-    private fun streamingText(item: TurnItem): TextChunks? =
-      when (item) {
-        is TurnItem.AssistantMessage -> item.text
-        is TurnItem.Reasoning -> item.text
-        is TurnItem.ProposedPlan -> item.markdown
-        else -> null
-      }
-
-    /** Why [itemId] cannot take a delta of [target] at [offset], or null when it can. */
-    private fun itemDeltaMismatch(itemId: String, target: DeltaTarget, recordId: String?, offset: Int): String? {
-      val item = items[itemId] ?: return "no item $itemId"
-      val streaming =
-        when (item) {
-          is TurnItem.AssistantMessage -> {
-            if (target == DeltaTarget.Plan) return "item $itemId is not a proposed plan"
-            if (target == DeltaTarget.Message && item.messageId.value != recordId) return "item $itemId mirrors another message"
-            item.streaming
-          }
-          is TurnItem.ProposedPlan -> {
-            if (target == DeltaTarget.Message) return "item $itemId is not an assistant message"
-            if (target == DeltaTarget.Plan && item.planId != recordId) return "item $itemId mirrors another plan"
-            item.streaming
-          }
-          is TurnItem.Reasoning -> {
-            if (target != DeltaTarget.TurnItem) return "item $itemId is reasoning"
-            item.streaming
-          }
-          else -> return "item $itemId carries no streaming text"
-        }
-      if (!streaming || item.header.status != ItemStatus.Running) return "item $itemId is not streaming"
-      val length = streamingText(item)?.length ?: 0
-      return if (length != offset) "item $itemId at $length not $offset" else null
-    }
-
-    private fun commitItemDelta(item: TurnItem, chunk: String, updatedAt: Timestamp, done: Boolean, shared: TextChunks?) {
-      val text = shared ?: streamingText(item)?.append(chunk)?.let { if (done) it.joined() else it } ?: return
-      val header =
-        if (done) item.header.copy(updatedAt = updatedAt, status = ItemStatus.Completed, completedAt = updatedAt)
-        else item.header.copy(updatedAt = updatedAt)
-      val next: TurnItem =
-        when (item) {
-          is TurnItem.AssistantMessage -> item.copy(header = header, text = text, streaming = item.streaming && !done)
-          is TurnItem.Reasoning -> item.copy(header = header, text = text, streaming = item.streaming && !done)
-          is TurnItem.ProposedPlan -> item.copy(header = header, markdown = text, streaming = item.streaming && !done)
-          else -> return
-        }
-      val id = item.header.id.value
-      items = items.put(id, next)
-      if (!isListedFromTail(next) && isVisible(next)) upsertVisible(next, timeline.isPartial)
-    }
-
-    private fun isListedFromTail(item: TurnItem): Boolean {
-      val id = item.header.id
-      val ordinal = item.header.ordinal
-      val pages = timeline.pages
-      for (pageIndex in pages.size - 1 downTo 0) {
-        val refs = pages[pageIndex].refs
-        for (index in refs.size - 1 downTo 0) {
-          val ref = refs[index]
-          if (!ref.isLocal) continue
-          if (ref.ordinal < ordinal) return false
-          if (ref.item == id && ref.source == meta.id) return true
-        }
-      }
-      return false
+    fun ensureVisible(item: TurnItem, cursor: Seq): ThreadReduction.Applied {
+      if (isVisible(item)) upsertVisible(item, timeline.isPartial)
+      return applied(cursor)
     }
 
     fun history(page: HistoryPage, cursor: String): ThreadReduction {

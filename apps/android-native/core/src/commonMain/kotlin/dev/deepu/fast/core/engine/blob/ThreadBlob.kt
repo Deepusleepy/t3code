@@ -1,0 +1,752 @@
+package dev.deepu.fast.core.engine.blob
+
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ApprovalOption
+import dev.deepu.fast.core.domain.AssistantPhase
+import dev.deepu.fast.core.domain.Attachment
+import dev.deepu.fast.core.domain.Attempt
+import dev.deepu.fast.core.domain.AttemptStatus
+import dev.deepu.fast.core.domain.Checkpoint
+import dev.deepu.fast.core.domain.CheckpointFile
+import dev.deepu.fast.core.domain.DeferredWork
+import dev.deepu.fast.core.domain.FileTotals
+import dev.deepu.fast.core.domain.Gap
+import dev.deepu.fast.core.domain.InputIntent
+import dev.deepu.fast.core.domain.InteractionMode
+import dev.deepu.fast.core.domain.ItemHeader
+import dev.deepu.fast.core.domain.ItemRef
+import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageRole
+import dev.deepu.fast.core.domain.NoticeLevel
+import dev.deepu.fast.core.domain.Page
+import dev.deepu.fast.core.domain.Plan
+import dev.deepu.fast.core.domain.PlanKind
+import dev.deepu.fast.core.domain.PlanStatus
+import dev.deepu.fast.core.domain.Question
+import dev.deepu.fast.core.domain.QuestionOption
+import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.RequestKind
+import dev.deepu.fast.core.domain.RequestStatus
+import dev.deepu.fast.core.domain.ResponseCapability
+import dev.deepu.fast.core.domain.Run
+import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.RuntimeRequest
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.SettledOverride
+import dev.deepu.fast.core.domain.Subagent
+import dev.deepu.fast.core.domain.ThreadDeps
+import dev.deepu.fast.core.domain.ThreadMeta
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.Timeline
+import dev.deepu.fast.core.domain.TodoStep
+import dev.deepu.fast.core.domain.TodoStepStatus
+import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.domain.Visibility
+import dev.deepu.fast.core.persist.BlobFormatException
+
+internal object StoredCodes {
+  val runStatus =
+    codes(
+      RunStatus.Idle, RunStatus.Preparing, RunStatus.Queued, RunStatus.Starting, RunStatus.Running, RunStatus.Waiting, RunStatus.Completed,
+      RunStatus.Interrupted, RunStatus.Failed, RunStatus.Cancelled, RunStatus.RolledBack, RunStatus.Unknown,
+    )
+  val attemptStatus =
+    codes(
+      AttemptStatus.Pending, AttemptStatus.Running, AttemptStatus.Completed, AttemptStatus.Failed, AttemptStatus.Interrupted, AttemptStatus.Cancelled,
+      AttemptStatus.Superseded, AttemptStatus.Unknown,
+    )
+  val messageRole = codes(MessageRole.User, MessageRole.Assistant, MessageRole.System, MessageRole.Unknown)
+  val requestStatus = codes(RequestStatus.Pending, RequestStatus.Resolved, RequestStatus.Expired, RequestStatus.Cancelled, RequestStatus.Unknown)
+  val requestKind =
+    codes(
+      RequestKind.Command, RequestKind.FileChange, RequestKind.FileRead, RequestKind.Permission, RequestKind.McpElicitation, RequestKind.UserInput,
+      RequestKind.DynamicToolCall, RequestKind.AuthRefresh, RequestKind.Unknown,
+    )
+  val planKind = codes(PlanKind.ProposedPlan, PlanKind.TodoList, PlanKind.Unknown)
+  val planStatus = codes(PlanStatus.Draft, PlanStatus.Active, PlanStatus.Completed, PlanStatus.Superseded, PlanStatus.Unknown)
+  val runtimeMode = codes(RuntimeMode.ApprovalRequired, RuntimeMode.AutoAcceptEdits, RuntimeMode.Auto, RuntimeMode.FullAccess, RuntimeMode.Unknown)
+  val interactionMode = codes(InteractionMode.Default, InteractionMode.Plan, InteractionMode.Unknown)
+  val settledOverride = codes(SettledOverride.Active, SettledOverride.Settled, SettledOverride.Unknown)
+  val itemStatus =
+    codes(
+      ItemStatus.Idle, ItemStatus.Pending, ItemStatus.Running, ItemStatus.Waiting, ItemStatus.Completed, ItemStatus.Failed, ItemStatus.Cancelled,
+      ItemStatus.Interrupted, ItemStatus.Unknown,
+    )
+  val todoStepStatus = codes(TodoStepStatus.Pending, TodoStepStatus.Running, TodoStepStatus.Completed, TodoStepStatus.Unknown)
+  val inputIntent = codes(InputIntent.TurnStart, InputIntent.Steer, InputIntent.QueuedTurn, InputIntent.PromotedQueuedToSteer, InputIntent.Unknown)
+  val assistantPhase = codes(AssistantPhase.Commentary, AssistantPhase.PartialAnswer, AssistantPhase.FinalAnswer, AssistantPhase.Unknown)
+  val noticeLevel = codes(NoticeLevel.Info, NoticeLevel.Warning, NoticeLevel.Error, NoticeLevel.Unknown)
+  val visibility = codes(Visibility.Local, Visibility.Inherited, Visibility.Synthetic, Visibility.Unknown)
+}
+
+/**
+ * The stored form of a thread. Load states are not stored: whatever was loading when the state was
+ * written is idle when it is read, so a stored state never claims work that is no longer running.
+ */
+internal object ThreadBlob {
+  fun write(out: Out, state: ThreadState) {
+    val own = state.meta.id.value
+    meta(out, state.meta)
+    out.time(state.activityAt)
+    out.records(state.runs) { run(out, it) }
+    out.records(state.messages) { message(out, it) }
+    out.records(state.requests) { request(out, it) }
+    out.records(state.items) { item(out, it) }
+    out.records(state.deps.attempts) { attempt(out, it) }
+    out.records(state.deps.subagents) { subagent(out, it) }
+    out.records(state.deps.plans) { plan(out, it) }
+    out.records(state.deps.checkpoints) { checkpoint(out, it) }
+    val inherited = state.deps.inherited.toMap()
+    out.w.count(inherited.size)
+    for ((key, value) in inherited) {
+      out.id(key)
+      item(out, value)
+    }
+    val timeline = state.timeline
+    out.opt(timeline.olderCursor)
+    out.list(timeline.pages) { page ->
+      out.opt(page.cursor)
+      out.list(page.refs) { ref(out, it, own) }
+    }
+    val gap = timeline.gap
+    out.bool(gap != null)
+    if (gap != null) {
+      out.str(gap.cursor)
+      ref(out, gap.after, own)
+      ref(out, gap.seam, own)
+    }
+    out.long(state.watermark)
+    out.long(state.cursor.value)
+  }
+
+  fun read(input: In): ThreadState {
+    val meta = meta(input)
+    val own = meta.id
+    val activityAt = input.time()
+    val runs = input.records({ run(input) }) { it.id.value }
+    val messages = input.records({ message(input) }) { it.id.value }
+    val requests = input.records({ request(input) }) { it.id.value }
+    val items = input.records({ item(input) }) { it.header.id.value }
+    val attempts = input.records({ attempt(input) }) { it.id }
+    val subagents = input.records({ subagent(input) }) { it.id }
+    val plans = input.records({ plan(input) }) { it.id }
+    val checkpoints = input.records({ checkpoint(input) }) { it.id }
+    val inheritedSize = input.r.count()
+    val inherited = LinkedHashMap<String, TurnItem>(inheritedSize * 4 / 3 + 1)
+    repeat(inheritedSize) {
+      val key = input.id()
+      inherited[key] = item(input)
+    }
+    val olderCursor = input.opt()
+    val pages = input.list { Page(input.opt(), input.list { ref(input, own) }) }
+    val gap = if (input.bool()) Gap(input.str(), ref(input, own), ref(input, own), LoadState.Idle) else null
+    val watermark = input.long()
+    val cursor = Seq(input.long())
+    return ThreadState(
+      meta = meta,
+      activityAt = activityAt,
+      runs = runs,
+      messages = messages,
+      requests = requests,
+      items = items,
+      deps = ThreadDeps(attempts, subagents, plans, checkpoints, dev.deepu.fast.core.domain.RecordMap.owning(inherited)),
+      timeline = Timeline(olderCursor, LoadState.Idle, pages, gap),
+      watermark = watermark,
+      cursor = cursor,
+    )
+  }
+
+  private fun ref(out: Out, ref: ItemRef, own: String) {
+    out.bool(ref.source.value == own)
+    if (ref.source.value != own) out.id(ref.source.value)
+    out.id(ref.item.value)
+    out.code(StoredCodes.visibility, ref.visibility)
+    out.long(ref.ordinal)
+  }
+
+  private fun ref(input: In, own: ThreadId): ItemRef {
+    val source = if (input.bool()) own else ThreadId(input.id())
+    return ItemRef(source, ItemId(input.id()), input.code(StoredCodes.visibility), input.long())
+  }
+
+  private fun meta(out: Out, meta: ThreadMeta) {
+    out.id(meta.id.value)
+    out.id(meta.projectId.value)
+    out.str(meta.title)
+    out.id(meta.providerInstanceId)
+    out.id(meta.model)
+    out.code(StoredCodes.runtimeMode, meta.runtimeMode)
+    out.code(StoredCodes.interactionMode, meta.interactionMode)
+    out.opt(meta.branch)
+    out.opt(meta.worktreePath)
+    out.optId(meta.activeProviderThreadId)
+    lineage(out, meta.lineage)
+    out.time(meta.createdAt)
+    out.time(meta.updatedAt)
+    out.time(meta.archivedAt)
+    out.time(meta.settledAt)
+    settledOverride(out, meta.settledOverride)
+    out.time(meta.lastVisitedAt)
+    out.time(meta.deletedAt)
+  }
+
+  private fun meta(input: In): ThreadMeta =
+    ThreadMeta(
+      id = ThreadId(input.id()),
+      projectId = ProjectId(input.id()),
+      title = input.str(),
+      providerInstanceId = input.id(),
+      model = input.id(),
+      runtimeMode = input.code(StoredCodes.runtimeMode),
+      interactionMode = input.code(StoredCodes.interactionMode),
+      branch = input.opt(),
+      worktreePath = input.opt(),
+      activeProviderThreadId = input.optId(),
+      lineage = lineage(input),
+      createdAt = input.time(),
+      updatedAt = input.time(),
+      archivedAt = input.time(),
+      settledAt = input.time(),
+      settledOverride = settledOverride(input),
+      lastVisitedAt = input.time(),
+      deletedAt = input.time(),
+    )
+
+  fun lineage(out: Out, lineage: Lineage) {
+    out.optId(lineage.parent?.value)
+    out.opt(lineage.relationship)
+    out.id(lineage.root.value)
+  }
+
+  fun lineage(input: In): Lineage = Lineage(input.optId()?.let(::ThreadId), input.opt(), ThreadId(input.id()))
+
+  fun settledOverride(out: Out, value: SettledOverride?) {
+    out.bool(value != null)
+    if (value != null) out.code(StoredCodes.settledOverride, value)
+  }
+
+  fun settledOverride(input: In): SettledOverride? = if (input.bool()) input.code(StoredCodes.settledOverride) else null
+
+  private fun run(out: Out, run: Run) {
+    out.id(run.id.value)
+    out.long(run.ordinal)
+    out.code(StoredCodes.runStatus, run.status)
+    out.id(run.userMessageId.value)
+    out.id(run.providerInstanceId)
+    out.time(run.requestedAt)
+    out.time(run.startedAt)
+    out.time(run.completedAt)
+  }
+
+  private fun run(input: In): Run =
+    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time())
+
+  private fun attachment(out: Out, attachment: Attachment) {
+    out.str(attachment.id)
+    out.str(attachment.name)
+    out.str(attachment.mimeType)
+    out.bool(attachment.isImage)
+  }
+
+  private fun attachment(input: In): Attachment = Attachment(input.str(), input.str(), input.str(), input.bool())
+
+  private fun message(out: Out, message: Message) {
+    out.id(message.id.value)
+    out.optId(message.runId?.value)
+    out.code(StoredCodes.messageRole, message.role)
+    out.text(message.text)
+    out.bool(message.complete)
+    out.list(message.attachments) { attachment(out, it) }
+    out.time(message.createdAt)
+    out.time(message.updatedAt)
+  }
+
+  private fun message(input: In): Message =
+    Message(
+      MessageId(input.id()),
+      input.optId()?.let(::RunId),
+      input.code(StoredCodes.messageRole),
+      input.text(),
+      input.bool(),
+      input.list { attachment(input) },
+      input.time(),
+      input.time(),
+    )
+
+  private fun request(out: Out, request: RuntimeRequest) {
+    out.id(request.id.value)
+    out.code(StoredCodes.requestKind, request.kind)
+    out.code(StoredCodes.requestStatus, request.status)
+    out.int(
+      when (val capability = request.capability) {
+        is ResponseCapability.Live -> if (capability.supportsFeedback) LIVE_WITH_FEEDBACK else LIVE
+        ResponseCapability.Message -> BY_MESSAGE
+        ResponseCapability.NotResumable -> NOT_RESUMABLE
+        ResponseCapability.Unknown -> UNKNOWN_CAPABILITY
+      }
+    )
+    out.optId(request.providerTurnId)
+    out.time(request.createdAt)
+  }
+
+  private fun request(input: In): RuntimeRequest =
+    RuntimeRequest(
+      RuntimeRequestId(input.id()),
+      input.code(StoredCodes.requestKind),
+      input.code(StoredCodes.requestStatus),
+      when (val code = input.int()) {
+        LIVE -> ResponseCapability.Live(false)
+        LIVE_WITH_FEEDBACK -> ResponseCapability.Live(true)
+        BY_MESSAGE -> ResponseCapability.Message
+        NOT_RESUMABLE -> ResponseCapability.NotResumable
+        UNKNOWN_CAPABILITY -> ResponseCapability.Unknown
+        else -> throw BlobFormatException("unknown capability $code")
+      },
+      input.optId(),
+      input.time(),
+    )
+
+  private fun attempt(out: Out, attempt: Attempt) {
+    out.id(attempt.id)
+    out.id(attempt.runId.value)
+    out.optId(attempt.rootNodeId)
+    out.code(StoredCodes.attemptStatus, attempt.status)
+  }
+
+  private fun attempt(input: In): Attempt = Attempt(input.id(), RunId(input.id()), input.optId(), input.code(StoredCodes.attemptStatus))
+
+  private fun subagent(out: Out, subagent: Subagent) {
+    out.id(subagent.id)
+    out.opt(subagent.title)
+    out.code(StoredCodes.itemStatus, subagent.status)
+    out.optId(subagent.childThreadId?.value)
+    out.str(subagent.prompt)
+    out.detail(subagent.promptDetail)
+    out.opt(subagent.result)
+    out.detail(subagent.resultDetail)
+  }
+
+  private fun subagent(input: In): Subagent =
+    Subagent(input.id(), input.opt(), input.code(StoredCodes.itemStatus), input.optId()?.let(::ThreadId), input.str(), input.detail(), input.opt(), input.detail())
+
+  private fun plan(out: Out, plan: Plan) {
+    out.id(plan.id)
+    out.code(StoredCodes.planKind, plan.kind)
+    out.code(StoredCodes.planStatus, plan.status)
+    out.text(plan.markdown)
+  }
+
+  private fun plan(input: In): Plan = Plan(input.id(), input.code(StoredCodes.planKind), input.code(StoredCodes.planStatus), input.text())
+
+  private fun files(out: Out, files: List<CheckpointFile>) =
+    out.list(files) {
+      out.str(it.path)
+      out.str(it.kind)
+      out.int(it.additions)
+      out.int(it.deletions)
+    }
+
+  private fun files(input: In): List<CheckpointFile> = input.list { CheckpointFile(input.str(), input.str(), input.int(), input.int()) }
+
+  private fun totals(out: Out, total: FileTotals?) {
+    out.bool(total != null)
+    if (total != null) {
+      out.int(total.count)
+      out.int(total.additions)
+      out.int(total.deletions)
+    }
+  }
+
+  private fun totals(input: In): FileTotals? = if (input.bool()) FileTotals(input.int(), input.int(), input.int()) else null
+
+  private fun checkpoint(out: Out, checkpoint: Checkpoint) {
+    out.id(checkpoint.id)
+    files(out, checkpoint.files)
+    totals(out, checkpoint.total)
+  }
+
+  private fun checkpoint(input: In): Checkpoint = Checkpoint(input.id(), files(input), totals(input))
+
+  private fun header(out: Out, header: ItemHeader) {
+    out.id(header.id.value)
+    out.optId(header.runId?.value)
+    out.optId(header.nodeId)
+    out.optId(header.providerTurnId)
+    out.optId(header.parentItemId?.value)
+    out.long(header.ordinal)
+    out.code(StoredCodes.itemStatus, header.status)
+    out.opt(header.title)
+    out.time(header.startedAt)
+    out.time(header.updatedAt)
+    out.time(header.completedAt)
+    out.bool(header.declined)
+    val deferred = header.deferred
+    out.bool(deferred != null)
+    if (deferred != null) {
+      out.str(deferred.cursor)
+      out.int(deferred.itemCount)
+      out.long(deferred.lastOrdinal)
+      out.bool(deferred.deferredTurn)
+    }
+  }
+
+  private fun header(input: In): ItemHeader =
+    ItemHeader(
+      id = ItemId(input.id()),
+      runId = input.optId()?.let(::RunId),
+      nodeId = input.optId(),
+      providerTurnId = input.optId(),
+      parentItemId = input.optId()?.let(::ItemId),
+      ordinal = input.long(),
+      status = input.code(StoredCodes.itemStatus),
+      title = input.opt(),
+      startedAt = input.time(),
+      updatedAt = input.time(),
+      completedAt = input.time(),
+      declined = input.bool(),
+      deferred = if (input.bool()) DeferredWork(input.str(), input.int(), input.long(), input.bool(), LoadState.Idle) else null,
+    )
+
+  private fun item(out: Out, item: TurnItem) {
+    when (item) {
+      is TurnItem.Notification -> {
+        begin(out, NOTIFICATION, item)
+        out.opt(item.sourceKind)
+        out.str(item.outcome)
+        out.str(item.summary)
+        out.opt(item.detail)
+        out.bool(item.detailTruncated)
+      }
+      is TurnItem.UserMessage -> {
+        begin(out, USER_MESSAGE, item)
+        out.id(item.messageId.value)
+        out.str(item.text)
+        out.list(item.attachments) { attachment(out, it) }
+        out.code(StoredCodes.inputIntent, item.inputIntent)
+        out.id(item.createdBy)
+        out.id(item.creationSource)
+        out.bool(item.freshContext)
+        out.opt(item.modelSwitchTo)
+      }
+      is TurnItem.AssistantMessage -> {
+        begin(out, ASSISTANT_MESSAGE, item)
+        out.id(item.messageId.value)
+        out.text(item.text)
+        out.bool(item.streaming)
+        val phase = item.phase
+        out.bool(phase != null)
+        if (phase != null) out.code(StoredCodes.assistantPhase, phase)
+        out.bool(item.asyncDelivery)
+        out.int(item.attachmentCount)
+      }
+      is TurnItem.Reasoning -> {
+        begin(out, REASONING, item)
+        out.text(item.text)
+        out.bool(item.streaming)
+        out.detail(item.detail)
+      }
+      is TurnItem.ProposedPlan -> {
+        begin(out, PROPOSED_PLAN, item)
+        out.id(item.planId)
+        out.text(item.markdown)
+        out.bool(item.streaming)
+      }
+      is TurnItem.TodoList -> {
+        begin(out, TODO_LIST, item)
+        out.id(item.planId)
+        out.list(item.steps) {
+          out.str(it.text)
+          out.code(StoredCodes.todoStepStatus, it.status)
+        }
+      }
+      is TurnItem.UserInputRequest -> {
+        begin(out, USER_INPUT_REQUEST, item)
+        out.id(item.requestId.value)
+        out.list(item.questions) { question(out, it) }
+        out.bool(item.messageResponseMode)
+        out.opt(item.answer?.text)
+      }
+      is TurnItem.FileChange -> {
+        begin(out, FILE_CHANGE, item)
+        out.str(item.fileName)
+        out.optInt(item.additions)
+        out.optInt(item.deletions)
+        out.list(item.paths) { out.str(it) }
+        out.detail(item.detail)
+      }
+      is TurnItem.CommandExecution -> {
+        begin(out, COMMAND_EXECUTION, item)
+        out.str(item.input)
+        out.optInt(item.exitCode)
+        out.bool(item.outputIndicatesFailure)
+        out.detail(item.detail)
+      }
+      is TurnItem.FileSearch -> {
+        begin(out, FILE_SEARCH, item)
+        out.opt(item.pattern)
+      }
+      is TurnItem.WebSearch -> {
+        begin(out, WEB_SEARCH, item)
+        out.list(item.patterns) { out.str(it) }
+      }
+      is TurnItem.ApprovalRequest -> {
+        begin(out, APPROVAL_REQUEST, item)
+        out.id(item.requestId.value)
+        out.code(StoredCodes.requestKind, item.requestKind)
+        out.opt(item.prompt)
+        out.opt(item.reason)
+        out.opt(item.appName)
+        val options = item.options
+        out.bool(options != null)
+        if (options != null) {
+          out.list(options) {
+            out.str(it.decision)
+            out.opt(it.label)
+            out.opt(it.warning)
+          }
+        }
+      }
+      is TurnItem.Checkpoint -> {
+        begin(out, CHECKPOINT, item)
+        out.id(item.checkpointId)
+        files(out, item.files)
+        totals(out, item.total)
+        out.detail(item.detail)
+      }
+      is TurnItem.RunInterruptRequest -> {
+        begin(out, RUN_INTERRUPT_REQUEST, item)
+        out.str(item.message)
+      }
+      is TurnItem.RunInterruptResult -> {
+        begin(out, RUN_INTERRUPT_RESULT, item)
+        out.str(item.message)
+      }
+      is TurnItem.SystemNotice -> {
+        begin(out, SYSTEM_NOTICE, item)
+        out.str(item.message)
+        val level = item.level
+        out.bool(level != null)
+        if (level != null) out.code(StoredCodes.noticeLevel, level)
+      }
+      is TurnItem.Error -> {
+        begin(out, ERROR, item)
+        out.str(item.failureClass)
+        out.str(item.message)
+        out.opt(item.code)
+      }
+      is TurnItem.Compaction -> {
+        begin(out, COMPACTION, item)
+        out.optLong(item.beforeTokens)
+        out.optLong(item.afterTokens)
+      }
+      is TurnItem.Handoff -> {
+        begin(out, HANDOFF, item)
+        out.opt(item.summary)
+      }
+      is TurnItem.Fork -> {
+        begin(out, FORK, item)
+        out.id(item.targetThreadId.value)
+      }
+      is TurnItem.ThreadCreated -> {
+        begin(out, THREAD_CREATED, item)
+        out.id(item.targetThreadId.value)
+      }
+      is TurnItem.SecretRequest -> {
+        begin(out, SECRET_REQUEST, item)
+        out.str(item.label)
+        out.str(item.reason)
+      }
+      is TurnItem.LinkRequest -> {
+        begin(out, LINK_REQUEST, item)
+        out.str(item.reason)
+      }
+      is TurnItem.FeedbackRequest -> {
+        begin(out, FEEDBACK_REQUEST, item)
+        out.str(item.subject)
+      }
+      is TurnItem.HandoffRequest -> {
+        begin(out, HANDOFF_REQUEST, item)
+        out.opt(item.label)
+      }
+      is TurnItem.Subagent -> {
+        begin(out, SUBAGENT, item)
+        out.id(item.subagentId)
+        out.id(item.origin)
+        out.id(item.providerInstanceId)
+        out.optId(item.childThreadId?.value)
+        out.str(item.prompt)
+        out.detail(item.promptDetail)
+        out.opt(item.progress)
+        out.opt(item.result)
+        out.detail(item.resultDetail)
+      }
+      is TurnItem.DynamicTool -> {
+        begin(out, DYNAMIC_TOOL, item)
+        out.optId(item.toolName)
+        out.opt(item.input?.text)
+        out.detail(item.detail)
+      }
+      is TurnItem.Unknown -> {
+        begin(out, UNKNOWN, item)
+        out.id(item.type)
+      }
+    }
+  }
+
+  private fun begin(out: Out, kind: Int, item: TurnItem) {
+    out.int(kind)
+    header(out, item.header)
+  }
+
+  private fun item(input: In): TurnItem {
+    val kind = input.int()
+    val header = header(input)
+    return when (kind) {
+      NOTIFICATION -> TurnItem.Notification(header, input.opt(), input.str(), input.str(), input.opt(), input.bool())
+      USER_MESSAGE ->
+        TurnItem.UserMessage(
+          header,
+          MessageId(input.id()),
+          input.str(),
+          input.list { attachment(input) },
+          input.code(StoredCodes.inputIntent),
+          input.id(),
+          input.id(),
+          input.bool(),
+          input.opt(),
+        )
+      ASSISTANT_MESSAGE ->
+        TurnItem.AssistantMessage(
+          header,
+          MessageId(input.id()),
+          input.text(),
+          input.bool(),
+          if (input.bool()) input.code(StoredCodes.assistantPhase) else null,
+          input.bool(),
+          input.int(),
+        )
+      REASONING -> TurnItem.Reasoning(header, input.text(), input.bool(), input.detail())
+      PROPOSED_PLAN -> TurnItem.ProposedPlan(header, input.id(), input.text(), input.bool())
+      TODO_LIST -> TurnItem.TodoList(header, input.id(), input.list { TodoStep(input.str(), input.code(StoredCodes.todoStepStatus)) })
+      USER_INPUT_REQUEST -> TurnItem.UserInputRequest(header, RuntimeRequestId(input.id()), input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson))
+      FILE_CHANGE -> TurnItem.FileChange(header, input.str(), input.optInt(), input.optInt(), input.list { input.str() }, input.detail())
+      COMMAND_EXECUTION -> TurnItem.CommandExecution(header, input.str(), input.optInt(), input.bool(), input.detail())
+      FILE_SEARCH -> TurnItem.FileSearch(header, input.opt())
+      WEB_SEARCH -> TurnItem.WebSearch(header, input.list { input.str() })
+      APPROVAL_REQUEST ->
+        TurnItem.ApprovalRequest(
+          header,
+          RuntimeRequestId(input.id()),
+          input.code(StoredCodes.requestKind),
+          input.opt(),
+          input.opt(),
+          input.opt(),
+          if (input.bool()) input.list { ApprovalOption(input.str(), input.opt(), input.opt()) } else null,
+        )
+      CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
+      RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str())
+      RUN_INTERRUPT_RESULT -> TurnItem.RunInterruptResult(header, input.str())
+      SYSTEM_NOTICE -> TurnItem.SystemNotice(header, input.str(), if (input.bool()) input.code(StoredCodes.noticeLevel) else null)
+      ERROR -> TurnItem.Error(header, input.str(), input.str(), input.opt())
+      COMPACTION -> TurnItem.Compaction(header, input.optLong(), input.optLong())
+      HANDOFF -> TurnItem.Handoff(header, input.opt())
+      FORK -> TurnItem.Fork(header, ThreadId(input.id()))
+      THREAD_CREATED -> TurnItem.ThreadCreated(header, ThreadId(input.id()))
+      SECRET_REQUEST -> TurnItem.SecretRequest(header, input.str(), input.str())
+      LINK_REQUEST -> TurnItem.LinkRequest(header, input.str())
+      FEEDBACK_REQUEST -> TurnItem.FeedbackRequest(header, input.str())
+      HANDOFF_REQUEST -> TurnItem.HandoffRequest(header, input.opt())
+      SUBAGENT ->
+        TurnItem.Subagent(
+          header,
+          input.id(),
+          input.id(),
+          input.id(),
+          input.optId()?.let(::ThreadId),
+          input.str(),
+          input.detail(),
+          input.opt(),
+          input.opt(),
+          input.detail(),
+        )
+      DYNAMIC_TOOL -> TurnItem.DynamicTool(header, input.optId(), input.opt()?.let(::RawJson), input.detail())
+      UNKNOWN -> TurnItem.Unknown(header, input.id())
+      else -> throw BlobFormatException("unknown item kind $kind")
+    }
+  }
+
+  private fun question(out: Out, question: Question) {
+    out.str(question.id)
+    out.opt(question.header)
+    out.str(question.question)
+    out.list(question.options) {
+      out.str(it.label)
+      out.opt(it.description)
+      out.opt(it.value)
+    }
+    out.bool(question.multiSelect)
+    out.int(question.minSelections)
+    val required = question.required
+    out.bool(required != null)
+    if (required != null) out.bool(required)
+    out.bool(question.allowCustomAnswer)
+    out.opt(question.initialAnswer)
+  }
+
+  private fun question(input: In): Question =
+    Question(
+      input.str(),
+      input.opt(),
+      input.str(),
+      input.list { QuestionOption(input.str(), input.opt(), input.opt()) },
+      input.bool(),
+      input.int(),
+      if (input.bool()) input.bool() else null,
+      input.bool(),
+      input.opt(),
+    )
+
+  private const val LIVE = 0
+  private const val LIVE_WITH_FEEDBACK = 1
+  private const val BY_MESSAGE = 2
+  private const val NOT_RESUMABLE = 3
+  private const val UNKNOWN_CAPABILITY = 4
+
+  private const val NOTIFICATION = 0
+  private const val USER_MESSAGE = 1
+  private const val ASSISTANT_MESSAGE = 2
+  private const val REASONING = 3
+  private const val PROPOSED_PLAN = 4
+  private const val TODO_LIST = 5
+  private const val USER_INPUT_REQUEST = 6
+  private const val FILE_CHANGE = 7
+  private const val COMMAND_EXECUTION = 8
+  private const val FILE_SEARCH = 9
+  private const val WEB_SEARCH = 10
+  private const val APPROVAL_REQUEST = 11
+  private const val CHECKPOINT = 12
+  private const val RUN_INTERRUPT_REQUEST = 13
+  private const val RUN_INTERRUPT_RESULT = 14
+  private const val SYSTEM_NOTICE = 15
+  private const val ERROR = 16
+  private const val COMPACTION = 17
+  private const val HANDOFF = 18
+  private const val FORK = 19
+  private const val THREAD_CREATED = 20
+  private const val SECRET_REQUEST = 21
+  private const val LINK_REQUEST = 22
+  private const val FEEDBACK_REQUEST = 23
+  private const val HANDOFF_REQUEST = 24
+  private const val SUBAGENT = 25
+  private const val DYNAMIC_TOOL = 26
+  private const val UNKNOWN = 27
+}

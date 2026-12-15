@@ -1,0 +1,121 @@
+package dev.deepu.fast.core.engine
+
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.domain.OptIn
+import dev.deepu.fast.core.domain.OptInStream
+import dev.deepu.fast.core.domain.OptInSupport
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.jvm.JvmInline
+
+/** The wire forms one subscribe asked for. Two states are the same representation only when these are equal. */
+@JvmInline
+value class OptInSet(val bits: Int) {
+  operator fun contains(flag: OptIn): Boolean = bits and flag.bit != 0
+
+  operator fun minus(flag: OptIn): OptInSet = OptInSet(bits and flag.bit.inv())
+
+  operator fun plus(flag: OptIn): OptInSet = OptInSet(bits or flag.bit)
+
+  inline fun forEach(action: (OptIn) -> Unit) {
+    for (flag in OptIn.entries) if (bits and flag.bit != 0) action(flag)
+  }
+
+  companion object {
+    val None = OptInSet(0)
+
+    /** Every form of [stream] whose native path has shipped. Partial forms wait for their fill. */
+    fun shipped(stream: OptInStream): OptInSet {
+      var bits = 0
+      for (flag in OptIn.entries) if (flag.stream == stream && flag.support != OptInSupport.Partial) bits = bits or flag.bit
+      return OptInSet(bits)
+    }
+  }
+}
+
+/**
+ * Which forms the engine still asks for, and how often each has faulted. Counts and switches belong
+ * to one server build: reconnecting to the same build keeps them, so a form that keeps faulting
+ * stays off, and a host that comes back as another build gets every form again. It is shared by
+ * every stream of the engine, so one bad form cannot fault thread after thread.
+ */
+@kotlin.OptIn(ExperimentalAtomicApi::class)
+class FormLedger(private val faultsBeforeDisable: Int = 2) {
+  private class Forms(val build: String?, val faults: IntArray, val disabled: Int)
+
+  private val forms = AtomicReference(Forms(null, IntArray(OptIn.entries.size), 0))
+
+  fun requested(stream: OptInStream): OptInSet = OptInSet(OptInSet.shipped(stream).bits and forms.load().disabled.inv())
+
+  fun isDisabled(form: OptIn): Boolean = forms.load().disabled and form.bit != 0
+
+  /** The build the current session reported. A different one than before forgets every count and switch. */
+  fun host(build: String) {
+    while (true) {
+      val current = forms.load()
+      if (current.build == build) return
+      val next = if (current.build == null) Forms(build, current.faults, current.disabled) else Forms(build, IntArray(OptIn.entries.size), 0)
+      if (forms.compareAndSet(current, next)) return
+    }
+  }
+
+  /** Counts one fault of [form]. True when this one switched the form off. */
+  fun fault(form: OptIn): Boolean {
+    while (true) {
+      val current = forms.load()
+      if (current.disabled and form.bit != 0) return false
+      val faults = current.faults.copyOf()
+      val disable = ++faults[form.ordinal] >= faultsBeforeDisable
+      if (forms.compareAndSet(current, Forms(current.build, faults, if (disable) current.disabled or form.bit else current.disabled))) return disable
+    }
+  }
+}
+
+/** What a host says about itself, asked once per socket. */
+data class ServerInfo(val build: String, val migration: Int?, val threadMarker: Boolean, val shellMarker: Boolean, val ackWindow: Int?)
+
+/**
+ * Everything a stored or resident state depends on besides its cursor. [receivedAtMs] is the local
+ * clock at the last authoritative replacement; snapshots carry no server time.
+ */
+data class CacheBasis(
+  val owner: Owner,
+  val serverBuild: String,
+  val migration: Int?,
+  val representation: OptInSet,
+  val schema: Int,
+  val receivedAtMs: Long,
+) {
+  /** Null when a state on this basis may take replay asked for with [requested] at [nowMs]. Server identity is checked apart, once it is known. */
+  fun mismatch(owner: Owner, requested: OptInSet, schema: Int, nowMs: Long): BaseMismatch? {
+    val age = nowMs - receivedAtMs
+    return when {
+      this.owner != owner -> BaseMismatch.Owner
+      this.schema != schema -> BaseMismatch.Schema
+      representation != requested -> BaseMismatch.Representation
+      age < 0 || age >= RESUME_MAX_AGE_MS -> BaseMismatch.Age
+      else -> null
+    }
+  }
+
+  fun mismatch(info: ServerInfo): BaseMismatch? = if (serverBuild != info.build || migration != info.migration) BaseMismatch.ServerIdentity else null
+
+  companion object {
+    /** The reference client's resume cap (state/shell.ts). */
+    const val RESUME_MAX_AGE_MS = 12L * 60 * 60 * 1000
+  }
+}
+
+/** Why replay could not be applied to a base. Each one aborts the attempt and asks fresh. */
+enum class BaseMismatch {
+  Absent,
+  Unreadable,
+
+  Resource,
+  Owner,
+  Schema,
+  Representation,
+  Sequence,
+  Age,
+  ServerIdentity,
+}

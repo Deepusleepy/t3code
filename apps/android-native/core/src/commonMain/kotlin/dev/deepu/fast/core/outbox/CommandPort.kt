@@ -1,13 +1,14 @@
 package dev.deepu.fast.core.outbox
 
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RequestNotSent
 import dev.deepu.fast.core.net.RpcFailed
-import dev.deepu.fast.core.net.RpcSession
-import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
+import kotlinx.coroutines.Deferred
 import kotlinx.serialization.json.JsonObject
 
 sealed interface DispatchOutcome {
@@ -29,26 +30,97 @@ sealed interface DispatchOutcome {
   data class Ambiguous(val reason: String) : DispatchOutcome
 }
 
-/** One session's way to the host. A lost reply is never a failure. */
-fun interface CommandPort {
-  suspend fun dispatch(payload: String): DispatchOutcome
+/** Something the user did that is about to leave this device, as the [DispatchGate] is asked about it. */
+sealed interface Departure {
+  val thread: ThreadId
+
+  /** A message. [run] is the run the user aimed it at, or null for one the host places itself. */
+  data class Message(override val thread: ThreadId, val run: RunId?) : Departure
+
+  /** A stop or a decision. [shown] is the request as the user saw it when deciding; a stop names its run and has none. */
+  data class Control(val command: ControlCommand, val shown: RequestShown?) : Departure {
+    override val thread: ThreadId
+      get() = command.thread
+  }
 }
 
-class RpcCommandPort(private val session: RpcSession) : CommandPort {
-  override suspend fun dispatch(payload: String): DispatchOutcome =
-    try {
-      session.call(CommandWire.DISPATCH, WireJson.parseToJsonElement(payload) as JsonObject)
-      DispatchOutcome.Accepted
-    } catch (notSent: RequestNotSent) {
-      DispatchOutcome.NotSent
-    } catch (lost: ConnectionLost) {
-      DispatchOutcome.SessionLost
-    } catch (timeout: ReplyTimeout) {
-      DispatchOutcome.NoReply
-    } catch (failed: RpcFailed) {
-      if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
-    }
+/** Why something that could have left is still on this device. It is shown with the receipt. */
+enum class WaitReason {
+  NoSession,
+
+  /** The session its thread was checked on ended before it could leave. Only a stop or a decision waits on this, and only a tap sends it. */
+  SessionChanged,
+
+  /** The environment was paired again or forgotten. Nothing more leaves through this grant. */
+  GrantReplaced,
+
+  /** Its thread is not known to be current on the live session. */
+  ThreadNotCurrent,
+
+  /** The host refuses this grant the thread. That says nothing about the run or the request, so it is never taken for their end. */
+  AccessDenied,
 }
+
+/** What proved an operation over. It is shown with a withheld or unconfirmed receipt, and a message stores it. */
+enum class OverReason {
+  /** A message into a run: the run ended. */
+  TargetRunEnded,
+
+  /** A message into a run: its thread is gone. */
+  TargetThreadGone,
+  ThreadDeleted,
+  RunEnded,
+
+  /** A stop: the run is waiting its turn, so there is nothing to stop. */
+  RunNotExecuting,
+  UnknownRequest,
+  RequestClosed,
+  RequestChanged,
+
+  /** A decision: the thread holds the request but not the card that says what it asks. */
+  PromptNotShown,
+}
+
+sealed interface GateAnswer {
+  data object Go : GateAnswer
+
+  /** Nothing current says it may go. It stays as it is, is asked about again on [Outbox.recheck] or the next tap, and shows [reason] meanwhile. */
+  data class Wait(val reason: WaitReason) : GateAnswer
+
+  /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It never goes, now or later. */
+  data class Over(val reason: OverReason) : GateAnswer
+}
+
+/**
+ * Asked in the same step as every write of a command to the socket: a first send, a resend, a send
+ * after a restart or a confirmation, a retry, a stop, a decision. [session] is the session the
+ * command would leave on; what another session showed proves nothing. The answer must come from
+ * what is known right now without waiting, because the write follows it with nothing in between.
+ */
+fun interface DispatchGate {
+  fun ask(departure: Departure, session: Long): GateAnswer
+}
+
+/** One session's way to the host. A lost reply is never a failure. */
+fun interface CommandPort {
+  /** Puts the command on the wire before it returns. What comes later is only how it ended. */
+  fun dispatch(payload: String): Deferred<DispatchOutcome>
+}
+
+/** Runs one dispatch call and reads its end the way every session must: only a proven refusal is a refusal, and a lost reply is never a failure. */
+internal inline fun dispatchOutcome(call: () -> Unit): DispatchOutcome =
+  try {
+    call()
+    DispatchOutcome.Accepted
+  } catch (notSent: RequestNotSent) {
+    DispatchOutcome.NotSent
+  } catch (lost: ConnectionLost) {
+    DispatchOutcome.SessionLost
+  } catch (timeout: ReplyTimeout) {
+    DispatchOutcome.NoReply
+  } catch (failed: RpcFailed) {
+    if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
+  }
 
 /**
  * True only when the host proved it refused the command before committing anything: one of the
@@ -60,7 +132,7 @@ internal fun isProvenRefusal(failed: RpcFailed): Boolean {
   return refusalTag(failed) in REFUSAL_TAGS
 }
 
-private fun refusalTag(failed: RpcFailed): String {
+internal fun refusalTag(failed: RpcFailed): String {
   val error = failed.typedError ?: return ""
   val tag = error.string("_tag").orEmpty()
   if (tag != DISPATCH_FAILURE_TAG) return tag

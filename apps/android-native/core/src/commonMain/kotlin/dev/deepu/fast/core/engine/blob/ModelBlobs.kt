@@ -1,0 +1,248 @@
+package dev.deepu.fast.core.engine.blob
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.OlderSettled
+import dev.deepu.fast.core.domain.OptIn
+import dev.deepu.fast.core.domain.PendingRequest
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.SettledCursor
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadGroup
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.engine.CacheBasis
+import dev.deepu.fast.core.engine.OptInSet
+import dev.deepu.fast.core.persist.Blob
+import dev.deepu.fast.core.persist.BlobCodec
+import dev.deepu.fast.core.persist.BlobReader
+
+/** The cache's blob codecs. Any change to a layout here bumps [FORMAT], and every older blob then reads as a miss. */
+object ModelBlobs {
+  const val FORMAT = 1
+
+  val thread: BlobCodec<ThreadState> =
+    object : BlobCodec<ThreadState> {
+      override fun encode(value: ThreadState): Blob {
+        val out = Out(THREAD_BYTES_PER_ITEM * (value.items.size + 1))
+        ThreadBlob.write(out, value)
+        return out.w.toBlob()
+      }
+
+      override fun decode(blob: Blob): ThreadState {
+        val input = In(BlobReader(blob, FORMAT))
+        return ThreadBlob.read(input).also { input.r.end() }
+      }
+    }
+
+  val shell: BlobCodec<ShellState> =
+    object : BlobCodec<ShellState> {
+      override fun encode(value: ShellState): Blob {
+        val out = Out(SHELL_BYTES_PER_THREAD * (value.threads.size + 1))
+        ShellBlob.write(out, value)
+        return out.w.toBlob()
+      }
+
+      override fun decode(blob: Blob): ShellState {
+        val input = In(BlobReader(blob, FORMAT))
+        return ShellBlob.read(input).also { input.r.end() }
+      }
+    }
+
+  val basis: BlobCodec<CacheBasis> =
+    object : BlobCodec<CacheBasis> {
+      override fun encode(value: CacheBasis): Blob {
+        val out = Out(96)
+        out.str(value.owner.env.value)
+        out.long(value.owner.gen)
+        out.str(value.serverBuild)
+        out.optInt(value.migration)
+        val forms = ArrayList<OptIn>()
+        value.representation.forEach { forms += it }
+        out.list(forms) { out.code(optIn, it) }
+        out.int(value.schema)
+        out.long(value.receivedAtMs)
+        return out.w.toBlob()
+      }
+
+      override fun decode(blob: Blob): CacheBasis {
+        val input = In(BlobReader(blob, FORMAT))
+        val owner = Owner(EnvironmentId(input.str()), input.long())
+        val build = input.str()
+        val migration = input.optInt()
+        var representation = OptInSet.None
+        for (form in input.list { input.code(optIn) }) representation += form
+        return CacheBasis(owner, build, migration, representation, input.int(), input.long()).also { input.r.end() }
+      }
+    }
+
+  private val optIn =
+    codes(
+      OptIn.ThreadCompletionMarker, OptIn.BoundedSnapshot, OptIn.PrunedOffWindowMessages, OptIn.TextDeltas, OptIn.CompactTurnItems, OptIn.DedupedBodies,
+      OptIn.ThreadCompactIds, OptIn.CompactItemBodies, OptIn.DeferredWork, OptIn.DeferredTurns, OptIn.HistoryGap, OptIn.ShellCompletionMarker,
+      OptIn.ShellDeltas, OptIn.CompactShell, OptIn.ShellCompactIds, OptIn.OmitOlderSettled, OptIn.OmitIdleSubagents,
+    )
+
+  private const val THREAD_BYTES_PER_ITEM = 112
+  private const val SHELL_BYTES_PER_THREAD = 256
+}
+
+/** The stored thread list. It is paint only: the shell never resumes from it. */
+internal object ShellBlob {
+  fun write(out: Out, state: ShellState) {
+    out.records(state.projects) { project(out, it) }
+    out.records(state.threads) { summary(out, it) }
+    val older = state.olderSettled
+    out.bool(older != null)
+    if (older != null) {
+      out.time(older.before)
+      out.long(older.asOfSeq.value)
+      out.list(older.countsByProject.entries.toList()) {
+        out.id(it.key)
+        out.int(it.value)
+      }
+      val next = older.next
+      out.bool(next != null)
+      if (next != null) {
+        out.time(next.settledAt)
+        out.optId(next.threadId?.value)
+      }
+    }
+    out.long(state.cursor.value)
+  }
+
+  fun read(input: In): ShellState {
+    val projects = input.records({ project(input) }) { it.id.value }
+    val threads = input.records({ summary(input) }) { it.id.value }
+    val older =
+      if (input.bool()) {
+        val before = input.time()
+        val asOf = Seq(input.long())
+        val counts = LinkedHashMap<String, Int>()
+        for (entry in input.list { input.id() to input.int() }) counts[entry.first] = entry.second
+        val next = if (input.bool()) SettledCursor(input.time(), input.optId()?.let(::ThreadId)) else null
+        OlderSettled(before, asOf, counts, next, LoadState.Idle)
+      } else null
+    return ShellState(projects, threads, older, emptyMap(), Seq(input.long()))
+  }
+
+  private fun project(out: Out, project: Project) {
+    out.id(project.id.value)
+    out.str(project.title)
+    out.str(project.workspaceRoot)
+    out.opt(project.repositoryIdentity?.text)
+    out.time(project.createdAt)
+    out.time(project.updatedAt)
+  }
+
+  private fun project(input: In): Project = Project(ProjectId(input.id()), input.str(), input.str(), input.opt()?.let(::RawJson), input.time(), input.time())
+
+  private fun summary(out: Out, thread: ThreadSummary) {
+    out.id(thread.id.value)
+    out.id(thread.projectId.value)
+    out.str(thread.title)
+    out.optId(thread.providerInstanceId)
+    out.optId(thread.model)
+    out.code(StoredCodes.runtimeMode, thread.runtimeMode)
+    out.code(StoredCodes.interactionMode, thread.interactionMode)
+    out.opt(thread.branch)
+    out.opt(thread.worktreePath)
+    ThreadBlob.lineage(out, thread.lineage)
+    out.optId(thread.latestRunId?.value)
+    out.optId(thread.activeRunId?.value)
+    out.code(StoredCodes.runStatus, thread.status)
+    out.bool(thread.blockedOnThreadWait)
+    out.time(thread.latestRunRequestedAt)
+    out.time(thread.latestRunStartedAt)
+    out.time(thread.latestRunCompletedAt)
+    out.bool(thread.latestRunCompletedAtKnown)
+    out.bool(thread.latestRunQuiet)
+    out.time(thread.activityRunStartedAt)
+    out.opt(thread.lastError)
+    out.opt(thread.lastErrorClass)
+    val pending = thread.pendingRequest
+    out.bool(pending != null)
+    if (pending != null) {
+      out.id(pending.id.value)
+      out.code(StoredCodes.requestKind, pending.kind)
+      out.time(pending.createdAt)
+    }
+    out.int(thread.pendingGuestMessageCount)
+    out.opt(thread.preview)
+    out.time(thread.latestUserMessageAt)
+    out.int(thread.backgroundTaskCount)
+    out.bool(thread.backgroundTaskNeedsUser)
+    out.int(thread.itemCount)
+    out.time(thread.createdAt)
+    out.time(thread.updatedAt)
+    out.time(thread.archivedAt)
+    out.time(thread.settledAt)
+    ThreadBlob.settledOverride(out, thread.settledOverride)
+    out.time(thread.unsettledAt)
+    out.time(thread.snoozedUntil)
+    out.time(thread.pinnedAt)
+    out.opt(thread.pinOrderKey)
+    out.opt(thread.activeOrderKey)
+    val group = thread.group
+    out.bool(group != null)
+    if (group != null) {
+      out.optId(group.id)
+      out.opt(group.name)
+    }
+    out.time(thread.lastVisitedAt)
+    out.time(thread.deletedAt)
+  }
+
+  private fun summary(input: In): ThreadSummary =
+    ThreadSummary(
+      id = ThreadId(input.id()),
+      projectId = ProjectId(input.id()),
+      title = input.str(),
+      providerInstanceId = input.optId(),
+      model = input.optId(),
+      runtimeMode = input.code(StoredCodes.runtimeMode),
+      interactionMode = input.code(StoredCodes.interactionMode),
+      branch = input.opt(),
+      worktreePath = input.opt(),
+      lineage = ThreadBlob.lineage(input),
+      latestRunId = input.optId()?.let(::RunId),
+      activeRunId = input.optId()?.let(::RunId),
+      status = input.code(StoredCodes.runStatus),
+      blockedOnThreadWait = input.bool(),
+      latestRunRequestedAt = input.time(),
+      latestRunStartedAt = input.time(),
+      latestRunCompletedAt = input.time(),
+      latestRunCompletedAtKnown = input.bool(),
+      latestRunQuiet = input.bool(),
+      activityRunStartedAt = input.time(),
+      lastError = input.opt(),
+      lastErrorClass = input.opt(),
+      pendingRequest = if (input.bool()) PendingRequest(RuntimeRequestId(input.id()), input.code(StoredCodes.requestKind), input.time()) else null,
+      pendingGuestMessageCount = input.int(),
+      preview = input.opt(),
+      latestUserMessageAt = input.time(),
+      backgroundTaskCount = input.int(),
+      backgroundTaskNeedsUser = input.bool(),
+      itemCount = input.int(),
+      createdAt = input.time(),
+      updatedAt = input.time(),
+      archivedAt = input.time(),
+      settledAt = input.time(),
+      settledOverride = ThreadBlob.settledOverride(input),
+      unsettledAt = input.time(),
+      snoozedUntil = input.time(),
+      pinnedAt = input.time(),
+      pinOrderKey = input.opt(),
+      activeOrderKey = input.opt(),
+      group = if (input.bool()) ThreadGroup(input.optId(), input.opt()) else null,
+      lastVisitedAt = input.time(),
+      deletedAt = input.time(),
+    )
+}

@@ -3,6 +3,13 @@ package dev.deepu.fast.core.outbox
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ApprovalOption
+import dev.deepu.fast.core.domain.Question
+import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.RequestKind
+import dev.deepu.fast.core.domain.RuntimeRequest
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.TurnItem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -15,6 +22,9 @@ import kotlinx.serialization.json.put
 
 /** How a message joins a thread. Each maps to exactly one wire form; none is rewritten into another. */
 sealed interface SendMode {
+  val targetRun: RunId?
+    get() = null
+
   /** The server decides: start now, or steer or queue behind active work. */
   data object Auto : SendMode
 
@@ -22,10 +32,16 @@ sealed interface SendMode {
   data object Queue : SendMode
 
   /** Into the run the user saw. */
-  data class Steer(val run: RunId) : SendMode
+  data class Steer(val run: RunId) : SendMode {
+    override val targetRun: RunId
+      get() = run
+  }
 
   /** Restarts the run the user saw with this message. */
-  data class Restart(val run: RunId) : SendMode
+  data class Restart(val run: RunId) : SendMode {
+    override val targetRun: RunId
+      get() = run
+  }
 }
 
 /** An attachment the host already stores, in the wire's `ChatAttachment` shape. */
@@ -48,7 +64,7 @@ sealed interface AnswerValue {
 /** A durable message send. The outbox assigns its message and command ids. */
 data class MessageCommand(val thread: ThreadId, val text: String, val attachments: List<AttachmentRef>, val mode: SendMode)
 
-/** Commands about the live state the user saw. They are sent at most on the session they were issued on and never replayed on their own. */
+/** Commands about the live state the user saw. They are sent only on a session their thread is current on and never replayed on their own. */
 sealed interface ControlCommand {
   val thread: ThreadId
 
@@ -59,6 +75,37 @@ sealed interface ControlCommand {
   data class Answer(override val thread: ThreadId, val request: RuntimeRequestId, val answers: Map<String, AnswerValue>) : ControlCommand
 
   data class Dismiss(override val thread: ThreadId, val request: RuntimeRequestId) : ControlCommand
+}
+
+/** The part of a request's card the user reads and answers. Its header moves with every status tick and is left out. */
+sealed interface ShownCard {
+  data class Approval(val kind: RequestKind, val prompt: String?, val reason: String?, val appName: String?, val options: List<ApprovalOption>?) : ShownCard
+
+  data class Input(val questions: List<Question>, val messageResponseMode: Boolean, val answer: RawJson?) : ShownCard
+}
+
+/**
+ * A request as it was shown when the user decided on it: every field a decision depends on, compared
+ * field by field. A decision goes, or goes again, only while the thread still shows exactly this.
+ */
+data class RequestShown(val request: RuntimeRequest, val card: ShownCard?) {
+  companion object {
+    /** [request] as [state] shows it now, or null when the thread does not hold it. */
+    fun of(state: ThreadState, request: RuntimeRequestId): RequestShown? {
+      val record = state.requests[request.value] ?: return null
+      var card: ShownCard? = null
+      state.items.any { item ->
+        card =
+          when (item) {
+            is TurnItem.ApprovalRequest -> if (item.requestId == request) ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options) else null
+            is TurnItem.UserInputRequest -> if (item.requestId == request) ShownCard.Input(item.questions, item.messageResponseMode, item.answer) else null
+            else -> null
+          }
+        card != null
+      }
+      return RequestShown(record, card)
+    }
+  }
 }
 
 /** `orchestration.dispatchCommand` payloads, byte-stable for a given command and ids. */
@@ -106,6 +153,10 @@ object CommandWire {
         }
       is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
     }
+
+  /** The run a stored message was aimed at, or null for one the host may place itself. */
+  internal fun targetRun(payload: String): RunId? =
+    (((Json.parseToJsonElement(payload) as? JsonObject)?.get("dispatchMode") as? JsonObject)?.get("targetRunId") as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::RunId)
 
   internal fun rekey(payload: String, commandId: String): String {
     val parsed = Json.parseToJsonElement(payload) as JsonObject

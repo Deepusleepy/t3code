@@ -63,7 +63,7 @@ class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: Str
         val status = legacyStatus(it.getText(6)) ?: return@query null
         val payload = it.getText(5)
         val kind =
-          if (it.getText(3) != "message.dispatch") OperationKind.Control
+          if (it.getText(3) != "message.dispatch") OperationKind.ImportedControl
           else OperationKind.Message(it.text(4) ?: return@query null, messageText(payload), null)
         LegacyCommand(it.getText(0), EnvironmentId(it.getText(1)), ThreadId(it.getText(2)), kind, payload, status, it.getLong(7).toInt(), it.long(8), it.getLong(9))
       }
@@ -76,8 +76,7 @@ class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: Str
   private fun legacyStatus(state: String): ReceiptStatus.Progress? =
     when (state) {
       "Accepted", "Delivered" -> null
-      "Rejected" -> ReceiptStatus.Rejected(null)
-      "Failed" -> ReceiptStatus.Failed
+      "Rejected", "Failed" -> ReceiptStatus.Failed
       else -> ReceiptStatus.Saved
     }
 }

@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CoroutineDispatcher
@@ -13,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
   val opens = HashMap<String, Int>()
   var writes = 0
+
+  var statements = 0
   val commits = HashMap<String, Int>()
   var failNextWrite: Throwable? = null
   private val writeVerbs = listOf("INSERT", "UPDATE", "DELETE", "REPLACE")
@@ -27,7 +30,6 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
         val statement = connection.prepare(sql)
         val verb = sql.trimStart().substringBefore(' ').uppercase()
         val isWrite = writeVerbs.any { verb == it }
-        if (!isWrite && verb != "BEGIN" && verb != "COMMIT" && verb != "ROLLBACK") return statement
         return object : SQLiteStatement by statement {
           private var counted = false
 
@@ -35,13 +37,14 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
             if (!counted) {
               counted = true
               synchronized(this@CountingDriver) {
-                when (verb) {
-                  "BEGIN" -> inTransaction = true
-                  "COMMIT", "ROLLBACK" -> {
+                statements++
+                when {
+                  verb == "BEGIN" -> inTransaction = true
+                  verb == "COMMIT" || verb == "ROLLBACK" -> {
                     if (verb == "COMMIT") commits[name] = (commits[name] ?: 0) + 1
                     inTransaction = false
                   }
-                  else -> {
+                  isWrite -> {
                     failNextWrite?.let { failNextWrite = null; throw it }
                     writes++
                     if (!inTransaction) commits[name] = (commits[name] ?: 0) + 1
@@ -117,3 +120,6 @@ class CacheEvents(private val storage: Storage) {
 
 suspend fun Storage.pair(env: String, secret: String = "secret-$env", nowMs: Long = 1_000): Registration =
   register(EnvironmentId(env), "Host $env", "https://$env.example", "{}", secret, nowMs)
+
+/** A live hold on [owner]; the store still checks [owner] against the registration on disk. */
+fun held(owner: Owner) = GrantLease(owner, true) {}

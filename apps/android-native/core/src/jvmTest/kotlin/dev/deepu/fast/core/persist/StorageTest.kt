@@ -3,6 +3,7 @@ package dev.deepu.fast.core.persist
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import java.io.File
 import kotlin.test.Test
@@ -53,8 +54,8 @@ class StorageTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
     val owner = storage.pair("e1").owner
     storage.pair("e2")
-    storage.user.saveDraft(env, thread, 1, "draft")
-    storage.user.submit(NewSubmission(OperationId("op"), env, thread, "m", "text", 2, "c", "{}", 1))
+    storage.user.saveDraft(held(owner), thread, 1, "draft")
+    storage.user.submit(NewSubmission(OperationId("op"), held(owner), thread, "m", "text", 2, "c", "{}", 1))
     storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
     storage.cache.flush()
     storage.forgetHost(env)
@@ -73,7 +74,7 @@ class StorageTest {
   fun repairingTheCacheEmptiesItAndKeepsUserData() = runTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     val owner = storage.pair("e1").owner
-    storage.user.saveDraft(env, thread, 1, "draft")
+    storage.user.saveDraft(held(owner), thread, 1, "draft")
     storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
     storage.cache.flush()
     storage.repairCache()
@@ -138,5 +139,42 @@ class StorageTest {
     withConnection(temp.paths.cache) { connection -> connection.prepare("SELECT (SELECT COUNT(*) FROM thread_paint) + (SELECT COUNT(*) FROM thread_resume) + (SELECT COUNT(*) FROM thread_meta)").use { it.step(); left = it.getLong(0) } }
     assertEquals(0L, left, "the next open finishes the forget")
     reopened.close()
+  }
+
+  @Test
+  fun pairingAgainOrForgettingStopsWhoeverHoldsTheOldGrantBeforeTheSwitch() = runTest {
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val first = storage.pair("e1").owner
+    val other = storage.pair("e2").owner
+    val held = storage.hold(first)
+    val elsewhere = storage.hold(other)
+    val registeredAtStop = ArrayList<Owner?>()
+    held.onRevoked { registeredAtStop += storage.user.registration(env)?.owner }
+    elsewhere.onRevoked { error("another environment's grant was stopped") }
+    assertTrue(held.isCurrent)
+    val second = storage.pair("e1").owner
+    assertFalse(held.isCurrent)
+    assertEquals(listOf<Owner?>(first), registeredAtStop, "the old grant's holder finished stopping before the new registration existed")
+    assertTrue(elsewhere.isCurrent)
+
+    val stale = storage.hold(first)
+    var stoppedAtOnce = 0
+    stale.onRevoked { stoppedAtOnce++ }
+    assertFalse(stale.isCurrent, "a grant the environment no longer has is handed out revoked")
+    assertEquals(1, stoppedAtOnce)
+
+    val current = storage.hold(second)
+    var stops = 0
+    current.onRevoked { stops++ }
+    storage.forgetHost(env)
+    assertFalse(current.isCurrent)
+    assertEquals(1, stops)
+
+    val released = storage.hold(storage.pair("e1").owner)
+    released.onRevoked { error("a released hold was stopped") }
+    released.release()
+    storage.pair("e1")
+    assertEquals(1, stops, "a stop runs once")
+    storage.close()
   }
 }

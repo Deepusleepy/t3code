@@ -44,49 +44,66 @@ class BlobWriter(private val format: Int, capacity: Int = 256) {
   fun code(value: StableCode) = int(value.code)
 
   fun string(value: String) {
-    var bytes = 0
-    var index = 0
-    while (index < value.length) {
+    val len = value.length
+    var ascii = 0
+    while (ascii < len && value[ascii].code < 0x80) ascii++
+    if (ascii == len) {
+      count(len)
+      ensure(len)
+      val dst = buffer
+      var pos = position
+      for (i in 0 until len) dst[pos++] = value[i].code.toByte()
+      position = pos
+      return
+    }
+    writeUtf8(value, ascii)
+  }
+
+  private fun writeUtf8(value: String, firstNonAscii: Int) {
+    val len = value.length
+    var bytes = firstNonAscii
+    var index = firstNonAscii
+    while (index < len) {
       val unit = value[index]
       bytes +=
         when {
           unit.code < 0x80 -> 1
           unit.code < 0x800 -> 2
-          unit.isHighSurrogate() && index + 1 < value.length && value[index + 1].isLowSurrogate() -> 4.also { index++ }
+          unit.isHighSurrogate() && index + 1 < len && value[index + 1].isLowSurrogate() -> 4.also { index++ }
           else -> 3
         }
       index++
     }
     count(bytes)
     ensure(bytes)
-    if (bytes == value.length) {
-      for (unit in value) buffer[position++] = unit.code.toByte()
-      return
-    }
-    index = 0
-    while (index < value.length) {
+    val dst = buffer
+    var pos = position
+    for (i in 0 until firstNonAscii) dst[pos++] = value[i].code.toByte()
+    index = firstNonAscii
+    while (index < len) {
       val unit = value[index].code
       when {
-        unit < 0x80 -> buffer[position++] = unit.toByte()
+        unit < 0x80 -> dst[pos++] = unit.toByte()
         unit < 0x800 -> {
-          buffer[position++] = (0xC0 or (unit shr 6)).toByte()
-          buffer[position++] = (0x80 or (unit and 0x3F)).toByte()
+          dst[pos++] = (0xC0 or (unit shr 6)).toByte()
+          dst[pos++] = (0x80 or (unit and 0x3F)).toByte()
         }
-        value[index].isHighSurrogate() && index + 1 < value.length && value[index + 1].isLowSurrogate() -> {
+        value[index].isHighSurrogate() && index + 1 < len && value[index + 1].isLowSurrogate() -> {
           val point = 0x10000 + ((unit - 0xD800) shl 10) + (value[++index].code - 0xDC00)
-          buffer[position++] = (0xF0 or (point shr 18)).toByte()
-          buffer[position++] = (0x80 or ((point shr 12) and 0x3F)).toByte()
-          buffer[position++] = (0x80 or ((point shr 6) and 0x3F)).toByte()
-          buffer[position++] = (0x80 or (point and 0x3F)).toByte()
+          dst[pos++] = (0xF0 or (point shr 18)).toByte()
+          dst[pos++] = (0x80 or ((point shr 12) and 0x3F)).toByte()
+          dst[pos++] = (0x80 or ((point shr 6) and 0x3F)).toByte()
+          dst[pos++] = (0x80 or (point and 0x3F)).toByte()
         }
         else -> {
-          buffer[position++] = (0xE0 or (unit shr 12)).toByte()
-          buffer[position++] = (0x80 or ((unit shr 6) and 0x3F)).toByte()
-          buffer[position++] = (0x80 or (unit and 0x3F)).toByte()
+          dst[pos++] = (0xE0 or (unit shr 12)).toByte()
+          dst[pos++] = (0x80 or ((unit shr 6) and 0x3F)).toByte()
+          dst[pos++] = (0x80 or (unit and 0x3F)).toByte()
         }
       }
       index++
     }
+    position = pos
   }
 
   fun <T : Any> nullable(value: T?, write: BlobWriter.(T) -> Unit) {
@@ -131,12 +148,12 @@ class BlobReader(blob: Blob, format: Int) {
     when (byte()) {
       0 -> false
       1 -> true
-      else -> throw BlobFormatException("bad boolean")
+      else -> fail("bad boolean")
     }
 
   fun int(): Int {
     val value = long()
-    if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) throw BlobFormatException("int out of range")
+    if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) fail("int out of range")
     return value.toInt()
   }
 
@@ -145,10 +162,10 @@ class BlobReader(blob: Blob, format: Int) {
     var shift = 0
     while (true) {
       val next = byte()
-      if (shift == 63 && next > 1) throw BlobFormatException("varint overflows 64 bits")
+      if (shift == 63 && next > 1) fail("varint overflows 64 bits")
       bits = bits or ((next and 0x7F).toLong() shl shift)
       if (next and 0x80 == 0) {
-        if (next == 0 && shift > 0) throw BlobFormatException("overlong varint")
+        if (next == 0 && shift > 0) fail("overlong varint")
         break
       }
       shift += 7
@@ -159,7 +176,7 @@ class BlobReader(blob: Blob, format: Int) {
   /** A length no larger than [max] and no larger than the bytes left, checked before anything is allocated for it. */
   fun count(max: Int = Int.MAX_VALUE): Int {
     val value = long()
-    if (value < 0 || value > max || value > buffer.size - position) throw BlobFormatException("count $value out of bounds")
+    if (value < 0 || value > max || value > buffer.size - position) failCount(value)
     return value.toInt()
   }
 
@@ -169,40 +186,68 @@ class BlobReader(blob: Blob, format: Int) {
       val entry = entries[index]
       if (entry.code == code) return entry
     }
-    throw BlobFormatException("unknown code $code")
+    failCode(code)
   }
 
   fun string(): String {
     val length = count()
     val start = position
     val end = start + length
+    val buf = buffer
     var ascii = start
-    while (ascii < end && buffer[ascii] >= 0) ascii++
+    while (ascii < end && buf[ascii] >= 0) ascii++
     if (ascii == end) {
       position = end
-      return buffer.decodeToString(start, end)
+      return buf.decodeToString(start, end)
     }
-    val out = CharArray(length)
+    return decodeUtf8(start, ascii, end)
+  }
+
+  private fun decodeUtf8(start: Int, ascii: Int, end: Int): String {
+    val buf = buffer
+    val out = CharArray(end - start)
     var size = 0
-    while (position < ascii) out[size++] = buffer[position++].toInt().toChar()
-    while (position < end) {
-      val lead = byte()
+    var pos = start
+    while (pos < ascii) out[size++] = buf[pos++].toInt().toChar()
+    while (pos < end) {
+      val lead = buf[pos++].toInt() and 0xFF
       val unit =
         when {
           lead < 0x80 -> lead
-          lead and 0xE0 == 0xC0 -> (((lead and 0x1F) shl 6) or continuation(end)).also { if (it < 0x80) throw BlobFormatException("overlong string byte") }
-          lead and 0xF0 == 0xE0 -> (((lead and 0x0F) shl 12) or (continuation(end) shl 6) or continuation(end)).also { if (it < 0x800) throw BlobFormatException("overlong string byte") }
+          lead and 0xE0 == 0xC0 -> {
+            if (pos >= end) fail("truncated string")
+            val c1 = buf[pos++].toInt() and 0xFF
+            if (c1 and 0xC0 != 0x80) fail("bad continuation byte")
+            val decoded = ((lead and 0x1F) shl 6) or (c1 and 0x3F)
+            if (decoded < 0x80) fail("overlong string byte")
+            decoded
+          }
+          lead and 0xF0 == 0xE0 -> {
+            if (pos + 1 >= end) fail("truncated string")
+            val c1 = buf[pos++].toInt() and 0xFF
+            val c2 = buf[pos++].toInt() and 0xFF
+            if ((c1 and 0xC0 != 0x80) || (c2 and 0xC0 != 0x80)) fail("bad continuation byte")
+            val decoded = ((lead and 0x0F) shl 12) or ((c1 and 0x3F) shl 6) or (c2 and 0x3F)
+            if (decoded < 0x800) fail("overlong string byte")
+            if (decoded in 0xDC00..0xDFFF && size > 0 && out[size - 1].isHighSurrogate()) fail("surrogate pair split in two")
+            decoded
+          }
           lead and 0xF8 == 0xF0 -> {
-            val point = ((lead and 0x07) shl 18) or (continuation(end) shl 12) or (continuation(end) shl 6) or continuation(end)
-            if (point < 0x10000 || point > 0x10FFFF) throw BlobFormatException("bad code point")
+            if (pos + 2 >= end) fail("truncated string")
+            val c1 = buf[pos++].toInt() and 0xFF
+            val c2 = buf[pos++].toInt() and 0xFF
+            val c3 = buf[pos++].toInt() and 0xFF
+            if ((c1 and 0xC0 != 0x80) || (c2 and 0xC0 != 0x80) || (c3 and 0xC0 != 0x80)) fail("bad continuation byte")
+            val point = ((lead and 0x07) shl 18) or ((c1 and 0x3F) shl 12) or ((c2 and 0x3F) shl 6) or (c3 and 0x3F)
+            if (point < 0x10000 || point > 0x10FFFF) fail("bad code point")
             out[size++] = (0xD800 + ((point - 0x10000) shr 10)).toChar()
             0xDC00 + ((point - 0x10000) and 0x3FF)
           }
-          else -> throw BlobFormatException("bad string byte")
+          else -> fail("bad string byte")
         }
-      if (lead and 0xF0 == 0xE0 && unit in 0xDC00..0xDFFF && size > 0 && out[size - 1].isHighSurrogate()) throw BlobFormatException("surrogate pair split in two")
       out[size++] = unit.toChar()
     }
+    position = pos
     return out.concatToString(0, size)
   }
 
@@ -217,18 +262,19 @@ class BlobReader(blob: Blob, format: Int) {
 
   /** Call after the last field: trailing bytes mean the layout changed without a format bump. */
   fun end() {
-    if (position != buffer.size) throw BlobFormatException("${buffer.size - position} trailing bytes")
+    if (position != buffer.size) failTrailing()
   }
 
   private fun byte(): Int {
-    if (position >= buffer.size) throw BlobFormatException("truncated")
+    if (position >= buffer.size) fail("truncated")
     return buffer[position++].toInt() and 0xFF
   }
 
-  private fun continuation(end: Int): Int {
-    if (position >= end) throw BlobFormatException("truncated string")
-    val next = byte()
-    if (next and 0xC0 != 0x80) throw BlobFormatException("bad continuation byte")
-    return next and 0x3F
-  }
+  private fun fail(message: String): Nothing = throw BlobFormatException(message)
+
+  private fun failCount(value: Long): Nothing = throw BlobFormatException("count $value out of bounds")
+
+  private fun failCode(code: Int): Nothing = throw BlobFormatException("unknown code $code")
+
+  private fun failTrailing(): Nothing = throw BlobFormatException("${buffer.size - position} trailing bytes")
 }

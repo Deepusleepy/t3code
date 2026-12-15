@@ -3,7 +3,10 @@ package dev.deepu.fast.core.persist
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.OverReason
+import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,9 +20,10 @@ import kotlinx.coroutines.test.runTest
 class UserStoreTest {
   private val env = EnvironmentId("e1")
   private val thread = ThreadId("t1")
+  private val owner = Owner(env, 1)
 
-  private fun submission(id: String, revision: Long, text: String = "hello") =
-    NewSubmission(OperationId(id), env, thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
+  private fun submission(id: String, revision: Long, text: String = "hello", gen: Long = 1) =
+    NewSubmission(OperationId(id), held(Owner(env, gen)), thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
 
   @Test
   fun generationsAreNeverReusedAcrossRepairAndForget() = runTest {
@@ -39,8 +43,8 @@ class UserStoreTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     storage.pair("e1")
     val user = storage.user
-    assertTrue(user.saveDraft(env, thread, 1, "hello"))
-    assertTrue(user.saveDraft(env, thread, 2, "hello wor"))
+    assertTrue(user.saveDraft(held(owner), thread, 1, "hello"))
+    assertTrue(user.saveDraft(held(owner), thread, 2, "hello wor"))
     assertIs<SubmitResult.Submitted>(user.submit(submission("a", 1)))
     assertEquals("hello wor", user.draft(env, thread)?.text)
     assertIs<SubmitResult.Submitted>(user.submit(submission("b", 2)))
@@ -54,11 +58,46 @@ class UserStoreTest {
     storage.pair("e1")
     val user = storage.user
     assertIs<SubmitResult.Submitted>(user.submit(submission("a", 3)))
-    assertEquals(false, user.saveDraft(env, thread, 3, "hello"))
-    assertEquals(false, user.saveDraft(env, thread, 2, "hel"))
+    assertEquals(false, user.saveDraft(held(owner), thread, 3, "hello"))
+    assertEquals(false, user.saveDraft(held(owner), thread, 2, "hel"))
     assertNull(user.draft(env, thread)?.text)
-    assertTrue(user.saveDraft(env, thread, 4, "next"))
+    assertTrue(user.saveDraft(held(owner), thread, 4, "next"))
     assertEquals("next", user.draft(env, thread)?.text)
+    storage.close()
+  }
+
+  @Test
+  fun nothingIsWrittenThroughAGrantThatWasPairedAgainOrForgotten() = runTest {
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val old = storage.pair("e1").owner
+    val user = storage.user
+    val id = OperationId("a")
+    assertTrue(user.saveDraft(held(old), thread, 1, "draft"))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("a", 2, gen = old.gen)))
+    val newer = storage.pair("e1").owner
+    val stored = user.operations(env)
+    val writes: List<suspend () -> Any?> =
+      listOf(
+        { user.recordAttempts(held(old), listOf(id to 3), 9) },
+        { user.refundAttempts(held(old), listOf(AttemptRefund(id, 0, neverLeft = true))) },
+        { user.markFailed(held(old), id) },
+        { user.markRejected(held(old), id, "OrchestratorCommandRejectedError") },
+        { user.markWithheld(held(old), id, OverReason.TargetRunEnded) },
+        { user.markUnconfirmed(held(old), id, OverReason.TargetRunEnded) },
+        { user.reopen(held(old), id) },
+        { user.requeue(held(old), id, "c-again", "{}") },
+        { user.confirmMessage(held(old), id) },
+        { user.discard(held(old), id) },
+        { user.settle(held(old), id) },
+      )
+    for (write in writes) assertFailsWith<GrantRevoked> { write() }
+    assertEquals(false, user.saveDraft(held(old), thread, 3, "late"))
+    assertEquals(SubmitResult.NotRegistered, user.submit(submission("b", 3, gen = old.gen)))
+    assertEquals(stored, user.operations(env))
+    assertEquals(Draft(2, null, SentRevision(2, id)), user.draft(env, thread))
+    storage.forgetHost(env)
+    assertEquals(false, user.saveDraft(held(newer), thread, 4, "forgotten"))
+    assertNull(user.draft(env, thread))
     storage.close()
   }
 
@@ -69,7 +108,7 @@ class UserStoreTest {
     val user = storage.user
     assertIs<SubmitResult.Submitted>(user.submit(submission("a", 1)))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("b", 1)))
-    user.delete(OperationId("a"))
+    user.discard(held(owner), OperationId("a"))
     assertEquals(SubmitResult.Duplicate(OperationId("a")), user.submit(submission("c", 1)))
     assertEquals(SubmitResult.Stale, user.submit(submission("d", 0)))
     assertEquals(emptyList(), user.operations(env))
@@ -78,13 +117,17 @@ class UserStoreTest {
   }
 
   @Test
-  fun submissionsNeedARegisteredHostAndCarryItsGeneration() = runTest {
+  fun submissionsAreStoredOnlyThroughTheGrantTheHostHasNow() = runTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     assertEquals(SubmitResult.NotRegistered, storage.user.submit(submission("a", 1)))
     val gen = storage.pair("e1").owner.gen
-    val created = storage.user.submit(submission("a", 1)) as SubmitResult.Submitted
+    val created = storage.user.submit(submission("a", 1, gen = gen)) as SubmitResult.Submitted
     assertEquals(gen, created.operation.gen)
     assertEquals("c-a", created.operation.commandId)
+    val pairedAgain = storage.pair("e1").owner.gen
+    assertEquals(SubmitResult.NotRegistered, storage.user.submit(submission("b", 2, gen = gen)))
+    assertEquals(listOf(OperationId("a")), storage.user.operations(env).map { it.id })
+    assertIs<SubmitResult.Submitted>(storage.user.submit(submission("b", 2, gen = pairedAgain)))
     storage.close()
   }
 
@@ -114,5 +157,44 @@ class UserStoreTest {
     assertEquals("kept" to 0L, sql.queryOne("SELECT text, pinned FROM notes") { it.getText(0) to it.getLong(1) })
     assertEquals(2L, sql.queryOne("PRAGMA user_version") { it.getLong(0) })
     sql.close()
+  }
+
+  @Test
+  fun aFileOfTheFirstSchemaKeepsItsOutboxAndThenStoresWhatTheUserWasTold() = runTest {
+    val temp = TempStorage()
+    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.take(1)).close()
+    withConnection(temp.paths.user) { connection ->
+      connection.execSQL("INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES ('e1', 1, 'Host', 'https://e1.example', '{}', 'cred', 1)")
+      for ((seq, op, status, rejection, attempts) in listOf(listOf(1, "a", "Pending", null, 0), listOf(2, "b", "Pending", null, 2), listOf(3, "c", "Failed", null, 3), listOf(4, "d", "Rejected", "OrchestratorCommandRejectedError", 1))) {
+        connection.execSQL(
+          "INSERT INTO outbox(seq, op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, rejection, attempts, first_sent_at, created_at) " +
+            "VALUES ($seq, '$op', 'e1', 't1', 1, 'm-$op', 'text $op', $seq, 'c-$op', '{}', '$status', ${rejection?.let { "'$it'" }}, $attempts, ${if (attempts == 0) null else 9}, 5)"
+        )
+      }
+    }
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher)
+    val kept = user.operations(env)
+    assertEquals(listOf("a", "b", "c", "d"), kept.map { it.id.value })
+    assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")), kept.map { it.status })
+    assertEquals(listOf("c-a" to 0, "c-b" to 2, "c-c" to 3, "c-d" to 1), kept.map { it.commandId to it.attempts })
+    assertEquals(listOf(1L, 2L, 3L, 4L), kept.map { it.order })
+    user.markWithheld(held(owner), OperationId("a"), OverReason.TargetRunEnded)
+    user.markUnconfirmed(held(owner), OperationId("b"), OverReason.TargetRunEnded)
+    user.close()
+    val again = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher)
+    assertEquals(
+      listOf(ReceiptStatus.Withheld(OverReason.TargetRunEnded), ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")),
+      again.operations(env).map { it.status },
+    )
+    assertEquals(listOf("c-a", "c-b"), again.operations(env).take(2).map { it.commandId })
+    again.close()
+    withConnection(temp.paths.user) { connection ->
+      assertEquals(UserStore.migrations.last().version.toLong(), connection.prepare("PRAGMA user_version").use { it.step(); it.getLong(0) })
+      assertTrue(runCatching { connection.execSQL("UPDATE outbox SET reason = NULL WHERE op = 'a'") }.isFailure, "a withheld row always says why")
+      assertTrue(runCatching { connection.execSQL("UPDATE outbox SET status = 'Sent' WHERE op = 'c'") }.isFailure)
+    }
+    val refused = assertFailsWith<UnsupportedDowngrade> { UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.take(1)) }
+    assertEquals(2, refused.found)
   }
 }

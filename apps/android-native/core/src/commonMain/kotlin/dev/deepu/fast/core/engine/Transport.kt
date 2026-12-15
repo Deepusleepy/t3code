@@ -1,0 +1,92 @@
+package dev.deepu.fast.core.engine
+
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.CommandPort
+import kotlinx.coroutines.Deferred
+
+/** Why a host ended a stream with a failure. */
+enum class RefusalKind {
+  /** The grant may not read this resource. Asking again on the same grant cannot help. */
+  Forbidden,
+
+  /** The host could not build the projection. Worth a bounded number of retries. */
+  Projection,
+  Other,
+}
+
+sealed interface StreamEnd {
+  /** The host closed a stream that should stay open. */
+  data object Completed : StreamEnd
+
+  data class Refused(val kind: RefusalKind, val detail: String) : StreamEnd
+
+  /** The session went away under the stream. */
+  data object Lost : StreamEnd
+}
+
+/**
+ * Receives one stream. Calls arrive in wire order on the session's router, so an implementation
+ * hands the work elsewhere and returns at once.
+ */
+interface StreamSink {
+  /** `text[start, end)` is one chunk's `values` array, unparsed. */
+  fun chunk(text: String, start: Int, end: Int)
+
+  /** Called once, after the last chunk. */
+  fun ended(end: StreamEnd)
+}
+
+interface StreamHandle {
+  /** Grants the host credit for one more chunk. The engine withholds it while decoded work is waiting. */
+  fun ack()
+
+  fun cancel()
+}
+
+data class SessionLoss(val reason: String)
+
+/**
+ * One winning socket, as much of it as the engine needs. The session behind it owns framing,
+ * request ids, acknowledgement windows and pings.
+ */
+interface SessionPort {
+  /** Asked once per socket. No subscribe waits for the answer. */
+  val info: Deferred<ServerInfo>
+
+  val ended: Deferred<SessionLoss>
+
+  val commands: CommandPort
+
+  /** Puts the subscribe on the wire before it returns. [payload] is the request's JSON object as text. */
+  fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle
+
+  /** True when the host answered anything within [timeoutMs] of an app-level ping. */
+  suspend fun probe(timeoutMs: Long): Boolean
+
+  fun close()
+}
+
+enum class ConnectFailureKind {
+  Unreachable,
+
+  /** The host refused the grant. Only pairing again can help. */
+  Unauthorized,
+}
+
+class ConnectFailure(val kind: ConnectFailureKind, cause: Throwable? = null) : Exception("connect failed: $kind", cause)
+
+fun interface SessionConnector {
+  /**
+   * Opens a socket for the engine's grant. [ackWindow] is how many chunks per acknowledgement the
+   * host last said it supports, or 1 when it never said. Throws [ConnectFailure].
+   */
+  suspend fun connect(ackWindow: Int): SessionPort
+}
+
+/** One HTTP reply the engine cannot use. */
+class FillFailed(val reason: String, cause: Throwable? = null) : Exception(reason, cause)
+
+fun interface FillPort {
+  /** The body of the history page before [cursor], asked for in the forms of [optIns], over a pooled connection. Throws [FillFailed]. */
+  suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String
+}
