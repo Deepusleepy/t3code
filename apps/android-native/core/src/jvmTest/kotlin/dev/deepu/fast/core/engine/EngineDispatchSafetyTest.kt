@@ -13,6 +13,7 @@ import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
+import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
@@ -131,6 +132,7 @@ class EngineDispatchSafetyTest {
     thread.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
     rig.pass(2_000)
     assertEquals(Freshness.Forbidden, lease.view.value.freshness)
+    assertEquals(WaitReason.AccessDenied, rig.engine.receipts.value[steer]?.waitingOn, "the receipt says what the message waits on")
     return Triple(rig, thread, steer)
   }
 
