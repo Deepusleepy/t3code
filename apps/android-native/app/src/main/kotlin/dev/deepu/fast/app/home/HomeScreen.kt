@@ -157,7 +157,7 @@ fun HomeScreen(
           subtitleAccent = list.sync == SyncState.CatchingUp,
           onBack = null,
         ) {
-          IconButton(Glyphs.Link, onClick = onPair)
+          IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
           if (items.isEmpty()) {

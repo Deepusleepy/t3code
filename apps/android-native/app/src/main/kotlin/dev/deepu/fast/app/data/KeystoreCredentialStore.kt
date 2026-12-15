@@ -5,7 +5,11 @@ import android.security.keystore.KeyProperties
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.CredentialStore
+import android.util.Log
 import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.ProviderException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -36,7 +40,20 @@ class KeystoreCredentialStore(private val file: File) : CredentialStore {
   private suspend fun all(): MutableMap<EnvironmentId, Credential> =
     cache ?: withContext(Dispatchers.IO) { readFile() }.associateBy { it.environmentId }.toMutableMap().also { cache = it }
 
-  private fun readFile(): List<Credential> {
+  private fun readFile(): List<Credential> =
+    try {
+      decryptFile()
+    } catch (unreadable: GeneralSecurityException) {
+      discardUnreadable(unreadable)
+    } catch (unreadable: ProviderException) {
+      discardUnreadable(unreadable)
+    } catch (unreadable: IOException) {
+      discardUnreadable(unreadable)
+    } catch (unreadable: IllegalArgumentException) {
+      discardUnreadable(unreadable)
+    }
+
+  private fun decryptFile(): List<Credential> {
     if (!file.exists()) return emptyList()
     val bytes = file.readBytes()
     if (bytes.size <= IV_BYTES) return emptyList()
@@ -44,6 +61,13 @@ class KeystoreCredentialStore(private val file: File) : CredentialStore {
     cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
     val plain = cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)
     return Json.decodeFromString(serializer, plain.decodeToString())
+  }
+
+  private fun discardUnreadable(failure: Exception): List<Credential> {
+    Log.w(TAG, "Saved credentials are unreadable; discarding them so hosts can be paired again", failure)
+    file.delete()
+    KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(ALIAS)
+    return emptyList()
   }
 
   private suspend fun persist() = withContext(Dispatchers.IO) {
@@ -70,6 +94,7 @@ class KeystoreCredentialStore(private val file: File) : CredentialStore {
   }
 
   private companion object {
+    const val TAG = "KeystoreCredentialStore"
     const val KEYSTORE = "AndroidKeyStore"
     const val ALIAS = "fast.credentials"
     const val TRANSFORMATION = "AES/GCM/NoPadding"

@@ -235,6 +235,7 @@ fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) 
       )
       IconButton(
         Glyphs.Copy,
+        "Copy code",
         onClick = { copyToClipboard(context, block.code) },
         tint = palette.codeLabel,
         iconSize = theme.size.iconCode,

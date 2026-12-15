@@ -6,6 +6,8 @@ plugins {
 
 val defaultClient = providers.gradleProperty("fastClient").orElse("fake").get()
 val launchAutomation = providers.gradleProperty("launchAutomation").orNull == "true"
+val benchBuild = providers.gradleProperty("benchBuild").orNull == "true"
+val releaseBlocked = (defaultClient == "fake" || launchAutomation) && !benchBuild
 
 android {
   namespace = "dev.deepu.fast.app"
@@ -39,6 +41,20 @@ android {
   kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
   packaging { resources { excludes += setOf("META-INF/*.kotlin_module", "META-INF/versions/**", "META-INF/*.version") } }
 }
+
+val checkReleaseClient =
+  tasks.register("checkReleaseClient") {
+    val blocked = releaseBlocked
+    doLast {
+      if (blocked) {
+        throw GradleException(
+          "Release builds must use -PfastClient=real without -PlaunchAutomation. Pass -PbenchBuild=true for a benchmark build."
+        )
+      }
+    }
+  }
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseClient) }
 
 composeCompiler {
   stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))

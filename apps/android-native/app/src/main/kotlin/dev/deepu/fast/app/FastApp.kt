@@ -7,7 +7,9 @@ import dev.deepu.fast.app.data.KeystoreCredentialStore
 import dev.deepu.fast.core.DefaultFastClient
 import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.feed.DefaultFeedDeriver
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.OkHttpTransport
+import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.store.Database
 import java.io.File
 import android.util.Log
@@ -15,6 +17,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 
 enum class ClientKind {
   Fake,
@@ -40,12 +43,12 @@ class FastApp : Application() {
     }
 
   private fun realClient(): DefaultFastClient {
-    val transport = OkHttpTransport()
+    val transport by lazy { OkHttpTransport() }
     return DefaultFastClient(
       openDatabase = { Database.open(AndroidSQLiteDriver(), getDatabasePath("fast.db").also { it.parentFile?.mkdirs() }.path) },
       credentials = KeystoreCredentialStore(File(noBackupFilesDir, "credentials.bin")),
-      http = transport,
-      sockets = transport,
+      http = HttpTransport { request -> withContext(Dispatchers.IO) { transport.execute(request) } },
+      sockets = WireSocketFactory { url, headers, listener -> transport.open(url, headers, listener) },
       deriver = DefaultFeedDeriver(),
       scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures),
       monotonicMs = SystemClock::elapsedRealtime,
