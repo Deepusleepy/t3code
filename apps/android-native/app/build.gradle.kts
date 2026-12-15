@@ -61,6 +61,11 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkR
 
 composeCompiler {
   stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+  if (providers.gradleProperty("composeMetrics").isPresent) {
+    val outDir = layout.buildDirectory.dir("compose_compiler")
+    metricsDestination.set(outDir)
+    reportsDestination.set(outDir)
+  }
 }
 
 dependencies {
