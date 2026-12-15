@@ -13,7 +13,11 @@ import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.persist.LegacyCommand
+import dev.deepu.fast.core.persist.LegacyHost
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.OperationKind
+import dev.deepu.fast.core.persist.StoredStatus
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
@@ -319,6 +323,29 @@ class OutboxTest {
     val (lost, retried) = decisions()
     assertEquals(lost, retried)
     assertEquals(json("""{"size":"Small"}"""), receipts.committed.values.single { it.string("type") == "runtime-request.respond" }["answers"])
+  }
+
+  @Test
+  fun aDecisionImportedFromTheOldAppIsHeldThenSentOnceAsTheSameCommand() = runTest {
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val payload = """{"type":"runtime-request.respond","commandId":"c-old","threadId":"t1","requestId":"q1","decision":"accept"}"""
+    storage.user.commitLegacyImport(
+      listOf(LegacyHost(env, "Desk", "https://desk", "{}", 1)),
+      listOf(LegacyCommand("c-old", env, t1, OperationKind.Control, null, payload, StoredStatus.Pending, 1, 2, 3)),
+    )
+    val host = FakeHost(backgroundScope)
+    val receipts = Receipts(host)
+    val rig = rig(storage)
+    link(host, rig)
+    val id = OperationId("c-old")
+    rig.outbox.awaitStatus(id, ReceiptStatus.Held(HoldReason.Imported))
+    testScheduler.advanceTimeBy(10_000)
+    runCurrent()
+    assertEquals(emptyList(), host.requestsFor(CommandWire.DISPATCH))
+    assertTrue(rig.outbox.confirm(id))
+    rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
+    assertEquals(listOf(json(payload)), receipts.committed.values.toList())
+    assertEquals(emptyList(), storage.user.operations(env))
   }
 
   private fun json(text: String) = WireJson.parseToJsonElement(text) as JsonObject

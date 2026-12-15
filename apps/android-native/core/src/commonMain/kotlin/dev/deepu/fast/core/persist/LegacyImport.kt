@@ -10,7 +10,8 @@ internal class LegacyCommand(
   val commandId: String,
   val env: EnvironmentId,
   val thread: ThreadId,
-  val messageId: String,
+  val kind: OperationKind,
+  val messageId: String?,
   val payload: String,
   val status: StoredStatus,
   val attempts: Int,
@@ -22,9 +23,10 @@ enum class LegacyImportResult { Imported, AlreadyImported, NothingToImport }
 
 /**
  * Carries the old fast.db (schema 2 and the schema 1 it migrated from) into user.db once: hosts,
- * their credential entries, and unsent messages with their original command ids, exact payloads,
- * attempt counts and first-send times. Every imported message is quarantined: shown, never sent
- * until the user confirms it. Confirmed and moment commands are not carried.
+ * their credential entries, unsent messages and queued decisions, with their original command ids,
+ * exact payloads, attempt counts and first-send times. Everything imported is quarantined: shown,
+ * never sent until the user confirms it. Confirmed commands and moment commands (stop, interrupt,
+ * visit) are not carried.
  */
 class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: String, private val exists: (String) -> Boolean) {
   suspend fun run(user: UserStore): LegacyImportResult {
@@ -53,9 +55,12 @@ class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: Str
     val columns = sql.query("PRAGMA table_info(outbox)") { it.getText(1) }.toSet()
     val firstSent = if ("first_sent_at" in columns) "first_sent_at" else "NULL"
     return sql
-      .query("SELECT command_id, env, thread, message_id, payload, state, attempts, $firstSent, created_at FROM outbox WHERE kind = 'message.dispatch' AND message_id IS NOT NULL ORDER BY created_at") {
-        val status = legacyStatus(it.getText(5)) ?: return@query null
-        LegacyCommand(it.getText(0), EnvironmentId(it.getText(1)), ThreadId(it.getText(2)), it.getText(3), it.getText(4), status, it.getLong(6).toInt(), it.long(7), it.getLong(8))
+      .query("SELECT command_id, env, thread, kind, message_id, payload, state, attempts, $firstSent, created_at FROM outbox WHERE kind NOT IN ('thread.stop', 'run.interrupt', 'thread.visit') ORDER BY created_at") {
+        val status = legacyStatus(it.getText(6)) ?: return@query null
+        val messageId = it.text(4)
+        val kind = if (it.getText(3) == "message.dispatch") OperationKind.Message else OperationKind.Control
+        if (kind == OperationKind.Message && messageId == null) return@query null
+        LegacyCommand(it.getText(0), EnvironmentId(it.getText(1)), ThreadId(it.getText(2)), kind, messageId, it.getText(5), status, it.getLong(7).toInt(), it.long(8), it.getLong(9))
       }
       .filterNotNull()
   }

@@ -35,6 +35,9 @@ data class Draft(val revision: Long, val text: String?, val sentRevision: Long?,
 
 enum class OperationOrigin { Native, Legacy }
 
+/** A message keeps its thread's order and is resent while its outcome is unknown. A control is a stop or a decision. */
+enum class OperationKind { Message, Control }
+
 enum class StoredStatus { Pending, Failed, Rejected }
 
 /** An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new command id. */
@@ -44,7 +47,8 @@ data class StoredOperation(
   val thread: ThreadId,
   val gen: Long,
   val origin: OperationOrigin,
-  val messageId: String,
+  val kind: OperationKind,
+  val messageId: String?,
   val draftRevision: Long?,
   val commandId: String,
   val payload: String,
@@ -93,7 +97,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE TABLE registrations(env TEXT PRIMARY KEY, gen INTEGER NOT NULL, label TEXT NOT NULL, origin TEXT NOT NULL, descriptor TEXT NOT NULL, credential TEXT NOT NULL, added_at INTEGER NOT NULL) WITHOUT ROWID",
             "CREATE TABLE orphan_credentials(credential TEXT PRIMARY KEY) WITHOUT ROWID",
             "CREATE TABLE drafts(env TEXT NOT NULL, thread TEXT NOT NULL, revision INTEGER NOT NULL, text TEXT, sent_revision INTEGER, sent_op TEXT, PRIMARY KEY(env, thread)) WITHOUT ROWID",
-            "CREATE TABLE outbox(seq INTEGER PRIMARY KEY, op TEXT NOT NULL UNIQUE, env TEXT NOT NULL, thread TEXT NOT NULL, gen INTEGER NOT NULL, origin TEXT NOT NULL, message_id TEXT NOT NULL, draft_revision INTEGER, command_id TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL, first_sent_at INTEGER, created_at INTEGER NOT NULL)",
+            "CREATE TABLE outbox(seq INTEGER PRIMARY KEY, op TEXT NOT NULL UNIQUE, env TEXT NOT NULL, thread TEXT NOT NULL, gen INTEGER NOT NULL, origin TEXT NOT NULL, kind TEXT NOT NULL, message_id TEXT, draft_revision INTEGER, command_id TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL, first_sent_at INTEGER, created_at INTEGER NOT NULL)",
             "CREATE INDEX outbox_env ON outbox(env, seq)",
           ),
         )
@@ -102,7 +106,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     internal const val LEGACY_IMPORT = "legacy_import"
     private const val NEXT_GEN = "next_gen"
     private const val OPERATION_COLUMNS =
-      "op, env, thread, gen, origin, message_id, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at, seq"
+      "op, env, thread, gen, origin, kind, message_id, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at, seq"
 
     suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): UserStore =
       withContext(dispatcher) { UserStore(openUser(driver, path, migrations), dispatcher) }
@@ -200,8 +204,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         }
         val gen = queryOne("SELECT gen FROM registrations WHERE env = ?", env) { it.getLong(0) } ?: return@transaction SubmitResult.NotRegistered
         update(
-          "INSERT INTO outbox(op, env, thread, gen, origin, message_id, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)",
-          submission.id.value, env, thread, gen, OperationOrigin.Native.name, submission.messageId, revision, submission.commandId, submission.payload, StoredStatus.Pending.name, submission.createdAtMs,
+          "INSERT INTO outbox(op, env, thread, gen, origin, kind, message_id, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)",
+          submission.id.value, env, thread, gen, OperationOrigin.Native.name, OperationKind.Message.name, submission.messageId, revision, submission.commandId, submission.payload, StoredStatus.Pending.name, submission.createdAtMs,
         )
         update(
           "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
@@ -251,8 +255,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         }
         for (command in commands) {
           update(
-            "INSERT OR IGNORE INTO outbox(op, env, thread, gen, origin, message_id, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, 0, ?, ?, NULL, ?, ?, ?, ?, ?, ?)",
-            command.commandId, command.env.value, command.thread.value, OperationOrigin.Legacy.name, command.messageId, command.commandId, command.payload,
+            "INSERT OR IGNORE INTO outbox(op, env, thread, gen, origin, kind, message_id, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)",
+            command.commandId, command.env.value, command.thread.value, OperationOrigin.Legacy.name, command.kind.name, command.messageId, command.commandId, command.payload,
             command.status.name, command.attempts, command.firstSentAtMs, command.createdAtMs,
           )
         }
@@ -286,14 +290,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       thread = ThreadId(row.getText(2)),
       gen = row.getLong(3),
       origin = OperationOrigin.valueOf(row.getText(4)),
-      messageId = row.getText(5),
-      draftRevision = row.long(6),
-      commandId = row.getText(7),
-      payload = row.getText(8),
-      status = StoredStatus.valueOf(row.getText(9)),
-      attempts = row.getLong(10).toInt(),
-      firstSentAtMs = row.long(11),
-      createdAtMs = row.getLong(12),
-      order = row.getLong(13),
+      kind = OperationKind.valueOf(row.getText(5)),
+      messageId = row.text(6),
+      draftRevision = row.long(7),
+      commandId = row.getText(8),
+      payload = row.getText(9),
+      status = StoredStatus.valueOf(row.getText(10)),
+      attempts = row.getLong(11).toInt(),
+      firstSentAtMs = row.long(12),
+      createdAtMs = row.getLong(13),
+      order = row.getLong(14),
     )
 }

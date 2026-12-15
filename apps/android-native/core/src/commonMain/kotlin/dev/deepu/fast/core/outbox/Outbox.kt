@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.persist.NewSubmission
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.OperationKind
 import dev.deepu.fast.core.persist.OperationOrigin
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.StoredStatus
@@ -67,7 +68,8 @@ sealed interface SendResult {
  * One environment's outbox. Messages are durable: each is stored with its exact payload before its
  * first send, sent in order per thread, and resent with the same command id while the outcome is
  * unknown. Controls (stop and decisions) skip that order, live in memory, and are sent only on the
- * session they were issued on. All state is confined to one coroutine; network calls run beside it
+ * session they were issued on; the only stored controls are decisions imported from the old app,
+ * held until confirmed. All state is confined to one coroutine; network calls run beside it
  * and report back, so nothing waits on the network while holding state.
  */
 @OptIn(ExperimentalUuidApi::class)
@@ -85,7 +87,8 @@ class Outbox(
   private class Op(
     val id: OperationId,
     val thread: ThreadId,
-    val durable: Boolean,
+    val isMessage: Boolean,
+    val stored: Boolean,
     val messageId: String?,
     val draftRevision: Long?,
     val text: String?,
@@ -150,7 +153,7 @@ class Outbox(
     onActor {
       val id = OperationId(newId())
       val commandId = newId()
-      ops[id] = Op(id, command.thread, false, null, null, null, OperationOrigin.Native, commandId, CommandWire.control(command, commandId), gen, ++controlOrder, if (port == null) Phase.NotSent else Phase.Saved, 0)
+      ops[id] = Op(id, command.thread, false, false, null, null, null, OperationOrigin.Native, commandId, CommandWire.control(command, commandId), gen, ++controlOrder, if (port == null) Phase.NotSent else Phase.Saved, 0)
       id
     }
 
@@ -188,7 +191,7 @@ class Outbox(
       val confirmed = store.confirm(id, gen) ?: return@onActor false
       op.gen = confirmed.gen
       op.order = confirmed.order
-      if (op.phase == Phase.Failed || op.phase == Phase.Rejected) requeue(op)
+      if (needsTap(op)) requeue(op)
       true
     }
 
@@ -197,7 +200,7 @@ class Outbox(
     onActor {
       val op = ops[id] ?: return@onActor false
       if (op.phase == Phase.Sending) return@onActor false
-      if (op.durable) store.delete(id)
+      if (op.stored) store.delete(id)
       ops.remove(id)
       true
     }
@@ -205,7 +208,7 @@ class Outbox(
   /** The thread shows [messageId]. Terminal: later replies about it are ignored. */
   fun echoed(thread: ThreadId, messageId: String) =
     post {
-      val op = ops.values.firstOrNull { it.durable && it.thread == thread && it.messageId == messageId } ?: return@post
+      val op = ops.values.firstOrNull { it.isMessage && it.thread == thread && it.messageId == messageId } ?: return@post
       if (op.phase == Phase.Echoed) return@post
       if (op.phase != Phase.Accepted) store.delete(op.id)
       op.phase = Phase.Echoed
@@ -213,7 +216,7 @@ class Outbox(
 
   /** Drops settled receipts of a thread that left residency. */
   fun forget(thread: ThreadId) =
-    post { ops.values.removeAll { it.thread == thread && (it.phase == Phase.Echoed || (!it.durable && it.phase == Phase.Accepted)) } }
+    post { ops.values.removeAll { it.thread == thread && (it.phase == Phase.Echoed || (!it.isMessage && it.phase == Phase.Accepted)) } }
 
   suspend fun close() {
     inbox.close()
@@ -224,23 +227,24 @@ class Outbox(
     if (op.phase == Phase.Rejected) {
       val commandId = newId()
       val payload = CommandWire.rekey(op.payload, commandId)
-      if (op.durable) store.rekey(op.id, commandId, payload)
+      if (op.stored) store.rekey(op.id, commandId, payload)
       op.commandId = commandId
       op.payload = payload
-    } else if (op.durable) store.setStatus(op.id, StoredStatus.Pending, attempts = 0)
+    } else if (op.stored) store.setStatus(op.id, StoredStatus.Pending, attempts = 0)
     op.attempts = 0
-    op.phase = if (!op.durable && port == null) Phase.NotSent else Phase.Saved
+    op.phase = if (!op.isMessage && port == null) Phase.NotSent else Phase.Saved
   }
 
   private suspend fun pump() {
     val port = port ?: return
     val blocked = HashSet<ThreadId>()
     for (op in ops.values.sortedBy { it.order }) {
-      if (!op.durable) {
+      if (isHeld(op)) continue
+      if (!op.isMessage) {
         if (op.phase == Phase.Saved) start(op, port)
         continue
       }
-      if (op.thread in blocked || isHeld(op)) continue
+      if (op.thread in blocked) continue
       when (op.phase) {
         Phase.Saved, Phase.Uncertain -> {
           start(op, port)
@@ -254,7 +258,7 @@ class Outbox(
 
   private suspend fun start(op: Op, port: CommandPort) {
     val attempt = op.attempts + 1
-    if (op.durable) store.recordAttempt(op.id, attempt, nowMs())
+    if (op.stored) store.recordAttempt(op.id, attempt, nowMs())
     op.attempts = attempt
     op.phase = Phase.Sending
     val payload = op.payload
@@ -270,11 +274,11 @@ class Outbox(
     op.phase =
       when (outcome) {
         DispatchOutcome.Accepted -> Phase.Accepted
-        DispatchOutcome.Unknown -> if (op.durable && attempt < maxAttempts) Phase.Uncertain else if (op.durable) Phase.Failed else Phase.Uncertain
+        DispatchOutcome.Unknown -> if (op.isMessage && attempt >= maxAttempts) Phase.Failed else Phase.Uncertain
         is DispatchOutcome.Ambiguous -> Phase.Failed
         is DispatchOutcome.Refused -> Phase.Rejected.also { op.rejection = outcome.reason }
       }
-    if (!op.durable) return
+    if (!op.stored) return
     when (op.phase) {
       Phase.Accepted -> store.delete(id)
       Phase.Failed -> store.setStatus(id, StoredStatus.Failed)
@@ -283,20 +287,23 @@ class Outbox(
     }
   }
 
-  private fun awaitsUser(op: Op): Boolean =
+  private fun awaitsUser(op: Op): Boolean = needsTap(op) && !isHeld(op)
+
+  private fun needsTap(op: Op): Boolean =
     when (op.phase) {
       Phase.Failed, Phase.Rejected, Phase.NotSent -> true
-      Phase.Uncertain -> !op.durable
+      Phase.Uncertain -> !op.isMessage
       else -> false
-    } && !isHeld(op)
+    }
 
-  private fun isHeld(op: Op): Boolean = op.durable && op.gen < gen && op.phase != Phase.Accepted && op.phase != Phase.Echoed
+  private fun isHeld(op: Op): Boolean = op.stored && op.gen < gen && op.phase != Phase.Accepted && op.phase != Phase.Echoed
 
   private fun op(stored: StoredOperation, text: String? = CommandWire.text(stored.payload)) =
     Op(
       id = stored.id,
       thread = stored.thread,
-      durable = true,
+      isMessage = stored.kind == OperationKind.Message,
+      stored = true,
       messageId = stored.messageId,
       draftRevision = stored.draftRevision,
       text = text,

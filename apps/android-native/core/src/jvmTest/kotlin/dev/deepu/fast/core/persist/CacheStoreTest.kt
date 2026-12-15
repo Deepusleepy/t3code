@@ -157,6 +157,29 @@ class CacheStoreTest {
   }
 
   @Test
+  fun aBlobFromAnotherFormatReadsAsAMissAndSaysSo() = runTest {
+    val s = opened()
+    val v1 =
+      object : BlobCodec<String> {
+        override fun encode(value: String) = BlobWriter(1).apply { string(value) }.toBlob()
+
+        override fun decode(blob: Blob) = BlobReader(blob, 1).run { string().also { end() } }
+      }
+    val v2 =
+      object : BlobCodec<String> {
+        override fun encode(value: String) = BlobWriter(2).apply { string(value) }.toBlob()
+
+        override fun decode(blob: Blob) = BlobReader(blob, 2).run { string().also { end() } }
+      }
+    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 1, v1.encode("old layout")))
+    s.cache.flush()
+    assertEquals("old layout", s.cache.paint(s.owner, t1, v1))
+    assertNull(s.cache.paint(s.owner, t1, v2))
+    assertTrue(s.events.any { it is CacheEvent.Unreadable && it.key == CacheKey(s.owner, CacheResource.Thread(t1)) })
+    s.storage.close()
+  }
+
+  @Test
   fun decodingRunsThroughTheCodecTheModelSupplies() = runTest {
     val s = opened()
     val codec =

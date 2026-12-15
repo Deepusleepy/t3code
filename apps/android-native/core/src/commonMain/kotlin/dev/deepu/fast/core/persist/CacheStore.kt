@@ -57,6 +57,9 @@ sealed interface CacheEvent {
   data class Evicted(val key: CacheKey) : CacheEvent
 
   data class WriteFailed(val keys: Set<CacheKey>, val failure: Throwable) : CacheEvent
+
+  /** A stored blob from another format version or damaged. It reads as a miss; the next write replaces it. */
+  data class Unreadable(val key: CacheKey, val failure: BlobFormatException) : CacheEvent
 }
 
 data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: Int = 256)
@@ -185,7 +188,18 @@ class CacheStore private constructor(
   suspend fun paint(owner: Owner, thread: ThreadId): Blob? =
     read { queryOne("SELECT paint FROM thread_cache WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { it.blob(0) } }
 
-  suspend fun <T> paint(owner: Owner, thread: ThreadId, codec: BlobCodec<T>): T? = paint(owner, thread)?.let { withContext(readerDispatcher) { codec.decode(it) } }
+  /** Decodes on the reader. A blob [codec] cannot read is a miss, reported as [CacheEvent.Unreadable]. */
+  suspend fun <T> paint(owner: Owner, thread: ThreadId, codec: BlobCodec<T>): T? {
+    val blob = paint(owner, thread) ?: return null
+    return withContext(readerDispatcher) {
+      try {
+        codec.decode(blob)
+      } catch (unreadable: BlobFormatException) {
+        onEvent(CacheEvent.Unreadable(CacheKey(owner, CacheResource.Thread(thread)), unreadable))
+        null
+      }
+    }
+  }
 
   suspend fun resumeBase(owner: Owner, thread: ThreadId): ResumeBase? =
     read {

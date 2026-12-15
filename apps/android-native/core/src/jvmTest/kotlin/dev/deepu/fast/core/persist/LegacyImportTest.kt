@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 
 class LegacyImportTest {
+  private val decision = """{"type":"runtime-request.respond","commandId":"c-decision","threadId":"t1","requestId":"q1","decision":"accept"}"""
   private val payload = """{"type":"message.dispatch","commandId":"c-pending","threadId":"t1","messageId":"m-pending","text":"hi"}"""
 
   private suspend fun writeLegacy(path: String) {
@@ -22,12 +23,13 @@ class LegacyImportTest {
       execute(insert, "c-rejected", "message.dispatch", "m-rejected", "{}", "Rejected", 30L, 1L, 31L)
       execute(insert, "c-done", "message.dispatch", "m-done", "{}", "Accepted", 40L, 1L, 41L)
       execute(insert, "c-stop", "run.interrupt", null, "{}", "Queued", 50L, 0L, null)
+      execute(insert, "c-decision", "runtime-request.respond", null, decision, "Uncertain", 60L, 1L, 61L)
     }
     legacy.close()
   }
 
   @Test
-  fun hostsAndUnsentMessagesArriveQuarantinedWithTheirExactIdentity() = runTest {
+  fun hostsMessagesAndQueuedDecisionsArriveQuarantinedWithTheirExactIdentity() = runTest {
     val temp = TempStorage()
     writeLegacy(temp.paths.legacy)
     val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
@@ -36,13 +38,16 @@ class LegacyImportTest {
     assertEquals(CredentialRef.legacy(EnvironmentId("e1")), host.credential)
     assertEquals("Desk" to 11L, host.label to host.addedAtMs)
     val imported = storage.user.operations(EnvironmentId("e1"))
-    assertEquals(listOf("c-pending", "c-rejected"), imported.map { it.commandId })
+    assertEquals(listOf("c-pending", "c-rejected", "c-decision"), imported.map { it.commandId })
+    val queuedDecision = imported.last()
+    assertEquals(OperationKind.Control to null, queuedDecision.kind to queuedDecision.messageId)
+    assertEquals(Triple(decision, 1, 61L), Triple(queuedDecision.payload, queuedDecision.attempts, queuedDecision.firstSentAtMs))
     val pending = imported.first()
     assertEquals(payload, pending.payload)
     assertEquals(Triple(2, 21L, 20L), Triple(pending.attempts, pending.firstSentAtMs, pending.createdAtMs))
     assertEquals(ThreadId("t1") to "m-pending", pending.thread to pending.messageId)
     assertEquals(listOf(OperationOrigin.Legacy), imported.map { it.origin }.distinct())
-    assertEquals(listOf(StoredStatus.Pending, StoredStatus.Rejected), imported.map { it.status })
+    assertEquals(listOf(StoredStatus.Pending, StoredStatus.Rejected, StoredStatus.Pending), imported.map { it.status })
     assertEquals(true, imported.all { it.gen < host.owner.gen }, "older than any grant, so held until confirmed")
     storage.close()
   }
@@ -58,7 +63,7 @@ class LegacyImportTest {
     first.close()
     val second = temp.open(backgroundScope, dispatcher)
     assertEquals(LegacyImportResult.AlreadyImported, second.importLegacy { File(it).exists() })
-    assertEquals(listOf("c-rejected"), second.user.operations(EnvironmentId("e1")).map { it.commandId })
+    assertEquals(listOf("c-rejected", "c-decision"), second.user.operations(EnvironmentId("e1")).map { it.commandId })
     second.close()
   }
 
