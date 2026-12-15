@@ -85,7 +85,7 @@ fun PairScreen(client: FastClient, initialLink: String?, pairImmediately: Boolea
       ) {
         Txt("Paste a pairing link", type.headlineBold, colors.foreground)
         Txt(
-          "On the computer running your environment, open Settings › Connections and create a pairing link. Paste it here.",
+          "On your computer, open T3 Code Settings › Sharing & access. Turn on Network access, then tap Create link under This machine. Paste the link here.",
           type.footnote,
           colors.foregroundMuted,
         )
