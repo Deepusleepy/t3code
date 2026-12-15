@@ -46,7 +46,7 @@ class EnvironmentHttp(private val http: HttpTransport) {
       try {
         WireJson.decodeFromString(EnvironmentDescriptor.serializer(), response.body)
       } catch (error: Exception) {
-        throw PairingFailed(PairFailure.Unreachable, "Not a T3 Code host")
+        throw PairingFailed(PairFailure.Unreachable, "Not a compatible host")
       }
     if (descriptor.orchestrationProtocolVersion != ORCHESTRATION_PROTOCOL) {
       throw PairingFailed(PairFailure.ProtocolMismatch, "Host speaks protocol ${descriptor.orchestrationProtocolVersion}, this app needs $ORCHESTRATION_PROTOCOL")

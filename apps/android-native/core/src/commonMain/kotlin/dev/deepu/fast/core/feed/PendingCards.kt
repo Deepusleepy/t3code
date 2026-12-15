@@ -41,16 +41,18 @@ internal object PendingCards {
       if (request.kind == "auth_refresh" || request.kind == "dynamic_tool_call") continue
       val item = find(visible, retained) { it is TurnItem.ApprovalRequest && it.requestId == requestId } as? TurnItem.ApprovalRequest
       val live = capabilityType == "live"
+      val hasContext = item != null && (!item.prompt.isNullOrBlank() || !item.reason.isNullOrBlank())
       val options =
         when {
           item == null -> emptyList()
-          item.options == null -> if (live) APPROVAL_DEFAULTS else emptyList()
+          item.options == null -> if (live && hasContext) APPROVAL_DEFAULTS else emptyList()
           else ->
             item.options.mapNotNull { option ->
               val decision = ApprovalDecision.entries.firstOrNull { it.wire == option.decision } ?: return@mapNotNull null
               ApprovalOption(decision, option.label, option.warning)
             }
         }
+      val answerable = live && hasContext && options.isNotEmpty()
       cards.add(
         ApprovalCard(
           requestId = request.id,
@@ -59,9 +61,9 @@ internal object PendingCards {
           detail = item?.prompt.orEmpty(),
           reason = item?.reason,
           options = options,
-          supportsFeedback = live && capability?.bool("supportsFeedback") == true,
+          supportsFeedback = answerable && capability?.bool("supportsFeedback") == true,
           inFlight = false,
-          answerable = live && options.isNotEmpty(),
+          answerable = answerable,
         ),
       )
     }
