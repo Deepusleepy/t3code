@@ -23,7 +23,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** Malformed known values fault without emitting, values before them still arrive, and chunk bounds never change a value. */
 class StreamFaultTest {
   private fun event(name: String): JsonObject = Golden.values(name).single()
 

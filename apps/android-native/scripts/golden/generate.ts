@@ -428,7 +428,7 @@ const windowScript = [
 trace("window-live", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript.filter((entry: any) => !entry.history), "bounded window with live updates, still partial");
 trace("window", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript, "bounded window through every compact form, live updates, then an older page");
 
-// Future events and items in exact key orders, each followed by the completion marker, with what upstream decodes each value to.
+// Future variants
 const upstreamOutcome = (value: unknown) => {
   try {
     const decoded = decodeThreadItem(clone(value)) as any;

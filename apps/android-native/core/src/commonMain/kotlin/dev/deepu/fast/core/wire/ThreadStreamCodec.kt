@@ -104,7 +104,6 @@ internal object EventKeys : KeyTable("event") {
   }
 }
 
-/** A touch payload is read only for its owner: the thread its own record names, when it names one. */
 internal object TouchKeys : KeyTable("touch") {
   val threadId = key("threadId")
 }
@@ -268,7 +267,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     return ThreadStreamValue.Synchronized
   }
 
-  /** The readers for an envelope: bound to its `ids` table when it carries one. */
   private fun envelope(ids: Array<String?>?): Records = if (ids != null) Records(RecordReader(reader, pool, ids)) else plain
 
   private fun snapshot(): ThreadStreamValue.Snapshot {
@@ -474,7 +472,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       EventRule.Plan -> records.plan()
       EventRule.Checkpoint -> records.checkpoint()
       EventRule.Item -> plain.items.read() ?: HeadlessItem
-      EventRule.Touch -> IgnoredPayload.also { reader.readMembers(TouchKeys) { key -> if (key == TouchKeys.threadId) records.owner = records.id() } }
+      EventRule.Touch -> IgnoredPayload.also { reader.readMembers(TouchKeys) { key -> if (key == TouchKeys.threadId) records.ownerOfLastRecord = records.id() } }
       EventRule.Ignore -> IgnoredPayload.also { reader.skipValue() }
     }
 
@@ -496,11 +494,10 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
           }
       }
     }
-    records.owner = appThreadId
+    records.ownerOfLastRecord = appThreadId
     return ProviderThreadPayload(id, appThreadId?.let(::ThreadId), notLoaded && !bound)
   }
 
-  /** How an event metadata member arrived. A known event needs [Usable]; a future item without it only consumes its sequence. */
   private enum class Shape {
     Absent,
     Usable,
@@ -538,7 +535,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     var cleanup = false
     var cleanupShape = Shape.Absent
     var payload: Any? = null
-    plain.records.owner = null
+    plain.records.ownerOfLastRecord = null
     r.beginObject()
     while (true) {
       val key = r.nextKey(EventKeys)
@@ -589,7 +586,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     }
     if (timeShape == Shape.Invalid) throw WireFault("event.occurredAt is not a timestamp")
     if (cleanupShape == Shape.Invalid) throw WireFault("event.cleanup is not a boolean")
-    val owner = plain.records.owner
+    val owner = plain.records.ownerOfLastRecord
     if (owner != null && owner != thread) return EventRead.SequenceOnly(EventTypes.nameOf(type))
     val meta = EventMeta(ThreadId(thread), occurredAt, cleanup)
     val event =

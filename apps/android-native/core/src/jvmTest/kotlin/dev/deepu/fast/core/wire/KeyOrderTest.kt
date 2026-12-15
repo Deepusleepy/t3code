@@ -17,10 +17,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * JSON member order carries no meaning, so every committed fixture must decode to the same values in
- * any order of its members at every depth, and members the decoders do not read must change nothing.
- */
 class KeyOrderTest {
   private enum class Stream { Thread, Shell, History }
 
@@ -77,13 +73,12 @@ class KeyOrderTest {
     val failures = ArrayList<String>()
     for (sample in samples) {
       val canonical = decode(sample, sample.value)
-      val variants = FIXED_ORDERS + maxOf(SEEDED_ORDERS, smallOrders(sample.value))
-      for (variant in 0 until variants) {
-        val order = Order(variant)
-        val shuffled = order.apply(sample.value) as JsonObject
+      val orders = listOf(Order.Reversed, Order.TagsFirst, Order.TagsLast) + (0 until maxOf(SEEDED_ORDERS, smallOrders(sample.value))).map(Order::Shuffled)
+      for (order in orders) {
+        val shuffled = reorder(sample.value, order) as JsonObject
         decodes++
         val failure = mismatch(sample, canonical, decode(sample, shuffled)) ?: continue
-        failures.add("$failure\n  seed $SEED variant $variant (${order.describe()}): ${shuffled.toString().take(2_000)}")
+        failures.add("$failure\n  seed $SEED order $order: ${shuffled.toString().take(2_000)}")
         break
       }
     }
@@ -139,7 +134,6 @@ class KeyOrderTest {
     if (failures.isNotEmpty()) fail("${failures.size} values decoded differently:\n" + failures.take(12).joinToString("\n"))
   }
 
-  /** Why [actual] differs from [expected], or null when it does not. */
   private fun mismatch(sample: Sample, expected: Outcome, actual: Outcome): String? {
     val marker = if (sample.stream == Stream.Thread) ThreadStreamValue.Synchronized else ShellStreamValue.Synchronized(Seq.None)
     return when {
@@ -211,61 +205,50 @@ class KeyOrderTest {
       else -> 1
     }
 
-  /**
-   * One member order for every object of a value. Orders 0 to 2 put each object's members reversed, tags
-   * first and tags last. Later orders walk through every permutation of objects with at most
-   * [EXHAUSTIVE_KEYS] members and take seeded shuffles of larger ones.
-   */
-  private class Order(private val variant: Int) {
-    fun describe(): String =
-      when (variant) {
-        0 -> "reversed"
-        1 -> "tags first"
-        2 -> "tags last"
-        else -> "permutation ${variant - FIXED_ORDERS} of small objects, seeded shuffle of large ones"
-      }
+  private sealed interface Order {
+    data object Reversed : Order
 
-    fun apply(element: JsonElement, path: String = "$"): JsonElement =
-      when (element) {
-        is JsonObject -> JsonObject(ordered(element.keys.toList(), path).associateWith { key -> if (key in OPAQUE) element.getValue(key) else apply(element.getValue(key), "$path.$key") })
-        is JsonArray -> JsonArray(element.mapIndexed { index, child -> apply(child, "$path[$index]") })
-        else -> element
-      }
+    data object TagsFirst : Order
 
-    private fun ordered(keys: List<String>, path: String): List<String> {
-      val random = Random(SEED xor path.hashCode().toLong() xor (variant.toLong() shl 32))
-      val tagged = TAGS.filter { it in keys }
-      val rest = (keys - tagged.toSet()).shuffled(random)
-      return when (variant) {
-        0 -> keys.reversed()
-        1 -> tagged + rest
-        2 -> rest + tagged
-        else ->
-          if (keys.size <= EXHAUSTIVE_KEYS) permutation(keys, (variant - FIXED_ORDERS + (path.hashCode() and 0xFFFF)) % factorial(keys.size))
-          else keys.shuffled(random)
-      }
+    data object TagsLast : Order
+
+    data class Shuffled(val index: Int) : Order
+  }
+
+  private fun reorder(element: JsonElement, order: Order, path: String = "$"): JsonElement =
+    when (element) {
+      is JsonObject -> JsonObject(ordered(element.keys.toList(), order, path).associateWith { key -> if (key in OPAQUE) element.getValue(key) else reorder(element.getValue(key), order, "$path.$key") })
+      is JsonArray -> JsonArray(element.mapIndexed { index, child -> reorder(child, order, "$path[$index]") })
+      else -> element
     }
 
-    private fun permutation(keys: List<String>, index: Int): List<String> {
-      val pool = keys.toMutableList()
-      val out = ArrayList<String>(keys.size)
-      var rest = index
-      for (size in keys.size downTo 1) {
-        val block = factorial(size - 1)
-        out.add(pool.removeAt(rest / block))
-        rest %= block
-      }
-      return out
+  private fun ordered(keys: List<String>, order: Order, path: String): List<String> {
+    val tagged = TAGS.filter { it in keys }
+    val rest = (keys - tagged.toSet()).shuffled(Random(SEED xor path.hashCode().toLong()))
+    return when (order) {
+      Order.Reversed -> keys.reversed()
+      Order.TagsFirst -> tagged + rest
+      Order.TagsLast -> rest + tagged
+      is Order.Shuffled ->
+        if (keys.size <= EXHAUSTIVE_KEYS) permutation(keys, (order.index + (path.hashCode() and 0xFFFF)) % factorial(keys.size))
+        else keys.shuffled(Random(SEED xor path.hashCode().toLong() xor (order.index.toLong() shl 32)))
     }
+  }
+
+  private fun permutation(keys: List<String>, index: Int): List<String> {
+    val pool = keys.toMutableList()
+    val out = ArrayList<String>(keys.size)
+    var rest = index
+    for (size in keys.size downTo 1) {
+      val block = factorial(size - 1)
+      out.add(pool.removeAt(rest / block))
+      rest %= block
+    }
+    return out
   }
 
   private enum class Placement { First, Middle, Last }
 
-  /**
-   * Adds members no decoder reads: nested objects, arrays and strings full of real names, and real
-   * names at depths where they mean nothing (a sequence below the envelope, a kind inside an event,
-   * a type on the envelope, a type and ids on rows).
-   */
   private class Decoys(private val placement: Placement) {
     fun apply(element: JsonElement, depth: Int, parent: String?): JsonElement =
       when (element) {
@@ -299,7 +282,6 @@ class KeyOrderTest {
     const val SHELL_METHOD = "orchestration.subscribeShell"
     const val MARKER = """{"kind":"synchronized"}"""
     const val SEED = 0x5EEDL
-    const val FIXED_ORDERS = 3
     const val SEEDED_ORDERS = 24
     const val EXHAUSTIVE_KEYS = 5
     val TAGS = listOf("kind", "type", "ids", "compactShell", "turnItemsOmitLocalVisible")

@@ -101,7 +101,6 @@ class FrameSlicer {
   }
 }
 
-/** Finds start and end bounds of each known member of the object at the reader in a single pass. */
 internal fun JsonReader.indexMembers(keys: KeyTable, offsets: IntArray, ends: IntArray) {
   offsets.fill(ABSENT)
   beginObject()

@@ -455,15 +455,10 @@ internal object ItemTokens {
 /** One decoded item and the bodies it arrived without, which its caller restores from the records it holds. */
 internal class ItemRead(val item: TurnItem, val omission: Omission)
 
-/**
- * Reads turn items. A scan finds the `type` member first, then the whole object is read once against
- * that variant's table, so a field name means what its own variant says it means.
- */
 internal class TurnItemReader(private val records: RecordReader) {
   private val reader = records.reader
   private var header = Header()
 
-  /** The item at the reader, or null for a future item without a usable header or with a tag that is not a string. */
   fun read(): ItemRead? {
     val r = reader
     var tagged = false
@@ -578,7 +573,7 @@ internal class TurnItemReader(private val records: RecordReader) {
         ItemFields.COMPLETED_AT -> completedAt = r.readTimestamp()
         ItemFields.TOOL_NON_EXECUTION_KIND -> declined = ItemTokens.declined.readOrNull(r) == true
         ItemFields.DEFERRED_WORK -> deferred = deferredWork()
-        ItemFields.THREAD_ID -> records.owner = records.id()
+        ItemFields.THREAD_ID -> records.ownerOfLastRecord = records.id()
         else -> r.skipValue()
       }
     }
@@ -618,7 +613,7 @@ internal class TurnItemReader(private val records: RecordReader) {
         JsonReader.END -> break
         ItemFields.ID -> id = records.idIfUsable()
         ItemFields.RUN_ID -> runId = records.idIfUsable()
-        ItemFields.THREAD_ID -> records.owner = records.idIfUsable()
+        ItemFields.THREAD_ID -> records.ownerOfLastRecord = records.idIfUsable()
         ItemFields.ORDINAL -> ordinal = r.readWholeOrNull() ?: -1L
         ItemFields.STATUS -> status = if (r.isString()) WireTokens.itemStatus.readFrom(r) else ItemStatus.Unknown.also { r.skipValue() }
         ItemFields.TITLE -> title = if (r.isString()) r.readString().trim().ifEmpty { null } else null.also { r.skipValue() }

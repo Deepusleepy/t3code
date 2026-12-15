@@ -26,10 +26,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-/**
- * Future events and items, each in the exact member order the fixture holds, checked against what the
- * upstream schema decoded the same value to when the fixture was generated.
- */
 class FutureVariantTest {
   private val window: ThreadState = decodeSnapshot(Golden.wire("dialect/thread-plain"))
 
@@ -41,8 +37,7 @@ class FutureVariantTest {
 
   private val cases = listOf(MATRIX, EDGES).flatMap { fixture -> (Golden.json(fixture).getValue("cases") as JsonArray).map { Case(fixture, it as JsonObject) } }
 
-  /** A future item this client shows as an unsupported row: usable id, ordinal, event thread and time. Upstream never shows one. */
-  private fun rendersARow(case: Case): Boolean =
+  private fun showsAnUnsupportedRow(case: Case): Boolean =
     if (case.fixture == MATRIX) case.json.string("identity") == "present" && case.json.string("metadata") == "t1"
     else case.json.string("name") in setOf("item/usable", "item/zero-ordinal", "item/bad-optional-header")
 
@@ -85,7 +80,7 @@ class FutureVariantTest {
     val value = emitted.first()
     val next = window.reduced(value)
     assertEquals(Seq(91), next.cursor)
-    if (rendersARow(case)) {
+    if (showsAnUnsupportedRow(case)) {
       val item = assertIs<ThreadEvent.ItemUpdated>(assertIs<ThreadStreamValue.Event>(value).event).item
       assertEquals("next", assertIs<TurnItem.Unknown>(item).type)
       val belowLoadedWindow = item.header.ordinal == 0L

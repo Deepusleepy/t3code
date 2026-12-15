@@ -23,10 +23,6 @@ import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * A record another thread owns, delivered under this thread's event, only moves the cursor. Links to
- * other threads (children, targets, senders, sources) are not ownership and apply as usual.
- */
 class ForeignOwnershipTest {
   private val window: ThreadState = decodeSnapshot(Golden.wire("dialect/thread-plain"))
 

@@ -334,7 +334,6 @@ internal object ProviderThreadKeys : KeyTable("providerThread") {
   }
 }
 
-/** A lineage as read. A compact shell row leaves out a root equal to its own thread, which may come later in the row. */
 internal class LineageRead(private val parent: ThreadId?, private val relationship: String?, private val root: ThreadId?) {
   fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, relationship, root ?: self ?: throw WireFault("missing lineage.rootThreadId"))
 }
@@ -344,11 +343,7 @@ internal class LineageRead(private val parent: ThreadId?, private val relationsh
  * compact-id form is in use: at record level a number under an id key is an index into it.
  */
 internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
-  /**
-   * The thread that owns the record read last, as the record's own `threadId` names it. A codec clears it
-   * before an event payload and compares it with the event's thread afterwards.
-   */
-  var owner: String? = null
+  var ownerOfLastRecord: String? = null
 
   fun missing(what: String): Nothing = throw WireFault("missing $what")
 
@@ -464,10 +459,6 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     return model
   }
 
-  /**
-   * Reads a lineage under [keys]: [LineageKeys] for a full record, or [CompactLineageKeys] for a compact
-   * shell row, which leaves out null links and a root equal to the row's own thread.
-   */
   fun lineage(keys: KeyTable, resolve: () -> String?): LineageRead {
     var parent: String? = null
     var relationship: String? = null
@@ -499,7 +490,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.status -> status = WireTokens.runStatus.readFrom(r)
         RunKeys.userMessageId -> userMessageId = id()
         RunKeys.providerInstanceId -> providerInstanceId = id()
-        RunKeys.threadId -> owner = id()
+        RunKeys.threadId -> ownerOfLastRecord = id()
         RunKeys.requestedAt -> requestedAt = r.readTimestamp()
         RunKeys.startedAt -> startedAt = r.readTimestamp()
         RunKeys.completedAt -> completedAt = r.readTimestamp()
@@ -543,7 +534,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         MessageKeys.text -> text = r.readString()
         MessageKeys.streaming -> streaming = r.readBoolean()
         MessageKeys.attachments -> attachments = attachments()
-        MessageKeys.threadId -> owner = id()
+        MessageKeys.threadId -> ownerOfLastRecord = id()
         MessageKeys.createdAt -> createdAt = r.readTimestamp()
         MessageKeys.updatedAt -> updatedAt = r.readTimestamp()
       }
@@ -632,7 +623,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         SubagentKeys.promptOmitted -> promptOmitted = r.readBoolean()
         SubagentKeys.result -> result = r.readStringOrNull()
         SubagentKeys.resultOmitted -> resultOmitted = r.readBoolean()
-        SubagentKeys.threadId -> owner = id()
+        SubagentKeys.threadId -> ownerOfLastRecord = id()
       }
     }
     return Subagent(id, title, status, childThreadId?.let(::ThreadId), prompt, clipped(promptOmitted), result, clipped(resultOmitted))
@@ -650,7 +641,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         PlanKeys.kind -> kind = WireTokens.planKind.readFrom(r)
         PlanKeys.status -> status = WireTokens.planStatus.readFrom(r)
         PlanKeys.markdown -> markdown = r.readString()
-        PlanKeys.threadId -> owner = id()
+        PlanKeys.threadId -> ownerOfLastRecord = id()
       }
     }
     return Plan(id, kind, status, TextChunks.of(markdown))
@@ -665,7 +656,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         CheckpointKeys.id -> id = id()
         CheckpointKeys.files -> files = checkpointFiles()
         CheckpointKeys.filesTotal -> total = fileTotals()
-        CheckpointKeys.threadId -> owner = id()
+        CheckpointKeys.threadId -> ownerOfLastRecord = id()
       }
     }
     return Checkpoint(id, files, total)
