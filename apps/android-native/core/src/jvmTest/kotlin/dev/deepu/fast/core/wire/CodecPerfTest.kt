@@ -136,6 +136,7 @@ class CodecPerfTest {
       )
     val steppers = streams.map { ThreadStepper(LiveThreadFixture.threadId).also { it.state = base } }
     for ((index, stream) in streams.withIndex()) for (i in 0 until LIVE_WARM_UPS) blackhole = steppers[index].step(stream.second[i])
+    steppers[streams.indexOfFirst { it.first == "live 3000-row new item append" }].state = base
     val timings =
       streams.mapIndexed { index, (name, frames) ->
         val times = DoubleArray(LIVE_FRAMES - LIVE_WARM_UPS)
