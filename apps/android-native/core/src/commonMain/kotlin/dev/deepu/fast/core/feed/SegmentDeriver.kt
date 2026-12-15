@@ -156,34 +156,46 @@ internal class SegmentDeriver(
   }
 
   private fun buildEntries(): List<Entry> {
-    val answeredQuestionMessageIds = HashMap<String, RunId?>()
-    val compactPromptRuns = HashSet<RunId>()
-    val compactedRuns = HashSet<RunId>()
-    for (slot in slots) {
-      val item = slot.item
+    var answeredQuestionMessageIds: HashMap<String, RunId?>? = null
+    var compactPromptRuns: HashSet<RunId>? = null
+    var compactedRuns: HashSet<RunId>? = null
+    for (index in slots.indices) {
+      val item = slots[index].item
       if (item is TurnItem.UserInputRequest && item.questionAnswer != null) {
         val requestId = item.questionAnswer.str("requestId") ?: item.requestId
-        answeredQuestionMessageIds["async-answer:$requestId"] = item.header.runId
+        (answeredQuestionMessageIds ?: HashMap<String, RunId?>().also { answeredQuestionMessageIds = it })["async-answer:$requestId"] =
+          item.header.runId
       }
       val runId = item.header.runId ?: continue
-      if (item is TurnItem.UserMessage && item.text.trim().lowercase() == "/compact" && item.attachments.isEmpty()) compactPromptRuns.add(runId)
-      if (item is TurnItem.Compaction) compactedRuns.add(runId)
+      if (item is TurnItem.UserMessage && item.attachments.isEmpty() && isCompactCommandText(item.text)) {
+        (compactPromptRuns ?: HashSet<RunId>().also { compactPromptRuns = it }).add(runId)
+      }
+      if (item is TurnItem.Compaction) {
+        (compactedRuns ?: HashSet<RunId>().also { compactedRuns = it }).add(runId)
+      }
     }
     val entries = ArrayList<Entry>(slots.size)
-    for (slot in slots) {
+    for (index in slots.indices) {
+      val slot = slots[index]
       val item = slot.item
       val header = item.header
       if (isWorkspacePreparation(item)) continue
       if (item is TurnItem.TodoList || item is TurnItem.Checkpoint) continue
       if (item is TurnItem.AssistantMessage && header.status == ItemStatus.Cancelled && item.text.isEmpty() && item.attachmentCount == 0) continue
       if (item is TurnItem.UserMessage && item.inputIntent == "queued_turn" && header.status == ItemStatus.Pending) continue
-      if (item is TurnItem.UserMessage && answeredQuestionMessageIds.containsKey(item.messageId) &&
-        answeredQuestionMessageIds[item.messageId] == header.runId
+      if (item is TurnItem.UserMessage && answeredQuestionMessageIds != null &&
+        answeredQuestionMessageIds!!.containsKey(item.messageId) &&
+        answeredQuestionMessageIds!![item.messageId] == header.runId
       ) {
         continue
       }
       if (item is TurnItem.RunInterruptRequest) continue
-      if (item is TurnItem.RunInterruptResult && header.runId != null && header.runId in compactPromptRuns && header.runId in compactedRuns) continue
+      if (item is TurnItem.RunInterruptResult && header.runId != null &&
+        compactPromptRuns != null && compactedRuns != null &&
+        header.runId in compactPromptRuns!! && header.runId in compactedRuns!!
+      ) {
+        continue
+      }
       when (item) {
         is TurnItem.UserMessage -> entries.add(MessageEntry(slot, item, null))
         is TurnItem.AssistantMessage -> entries.add(MessageEntry(slot, null, item))
@@ -194,6 +206,15 @@ internal class SegmentDeriver(
       }
     }
     return entries
+  }
+
+  private fun isCompactCommandText(text: String): Boolean {
+    val len = text.length
+    var start = 0
+    while (start < len && text[start].isWhitespace()) start++
+    var end = len
+    while (end > start && text[end - 1].isWhitespace()) end--
+    return end - start == 8 && text.regionMatches(start, "/compact", 0, 8, ignoreCase = true)
   }
 
   private fun isWorkspacePreparation(item: TurnItem): Boolean =
@@ -293,60 +314,120 @@ internal class SegmentDeriver(
 
   private fun present(feedEntries: List<Entry>) {
     val groupsBefore = groupByRun(feedEntries)
-    val retained = HashSet<String>()
-    for (group in groupsBefore.values) if (!group.streaming) retained.addAll(FoldReplies.retained(group.entries, group.steerSegments.map { it.first }.toSet()))
-    for (entry in feedEntries) if (entry is MessageEntry && entry.assistant?.phase == "final_answer") retained.add(entry.id)
+    var retainedSet: HashSet<String>? = null
+    for (group in groupsBefore.values) {
+      if (!group.streaming) {
+        val steerSet =
+          if (group.steerSegments.isEmpty()) emptySet()
+          else group.steerSegments.mapTo(HashSet(group.steerSegments.size * 2)) { it.first }
+        val kept = FoldReplies.retained(group.entries, steerSet)
+        if (kept.isNotEmpty()) (retainedSet ?: HashSet<String>().also { retainedSet = it }).addAll(kept)
+      }
+    }
+    for (index in feedEntries.indices) {
+      val entry = feedEntries[index]
+      if (entry is MessageEntry && entry.assistant?.phase == "final_answer") {
+        (retainedSet ?: HashSet<String>().also { retainedSet = it }).add(entry.id)
+      }
+    }
+    val retained: Set<String> = retainedSet ?: emptySet()
 
-    val trailing = HashSet<String>()
+    var trailing: HashSet<String>? = null
     for ((key, group) in groupsBefore) {
       if (key == activeRunId?.value || group.streaming) continue
       val terminal = group.entries.indexOfLast(::isTerminalMessage)
       if (terminal < 0) continue
       for (index in terminal + 1 until group.entries.size) {
         val entry = group.entries[index]
-        if (entry is GroupEntry && !entry.isAgentGroup) trailing.add(entry.id)
+        if (entry is GroupEntry && !entry.isAgentGroup) {
+          (trailing ?: HashSet<String>().also { trailing = it }).add(entry.id)
+        }
       }
     }
-    val source = ArrayList<Entry>(feedEntries.size)
-    feedEntries.forEachIndexed { index, raw ->
-      val entry = settleReasoning(raw, context.isLast && index == feedEntries.size - 1)
-      if (entry is GroupEntry && entry.id in trailing) source.addAll(splitTrailing(entry)) else source.add(entry)
+    var sourceChanged = false
+    val source: List<Entry>
+    if (trailing == null) {
+      var settled: ArrayList<Entry>? = null
+      for (index in feedEntries.indices) {
+        val raw = feedEntries[index]
+        val entry = settleReasoning(raw, context.isLast && index == feedEntries.size - 1)
+        if (entry !== raw) {
+          if (settled == null) {
+            settled = ArrayList<Entry>(feedEntries.size)
+            for (j in 0 until index) settled.add(feedEntries[j])
+          }
+          sourceChanged = true
+        }
+        settled?.add(entry)
+      }
+      source = settled ?: feedEntries
+    } else {
+      val outSource = ArrayList<Entry>(feedEntries.size)
+      for (index in feedEntries.indices) {
+        val raw = feedEntries[index]
+        val entry = settleReasoning(raw, context.isLast && index == feedEntries.size - 1)
+        if (entry is GroupEntry && entry.id in trailing!!) {
+          outSource.addAll(splitTrailing(entry))
+          sourceChanged = true
+        } else {
+          if (entry !== raw) sourceChanged = true
+          outSource.add(entry)
+        }
+      }
+      source = outSource
     }
-    val compactionCommandRuns = HashSet<RunId>()
-    val compactionItemRuns = HashSet<RunId>()
-    for (entry in source) {
-      val runId = entry.runId ?: continue
-      if (entry is MessageEntry && entry.isCompactionCommand) compactionCommandRuns.add(runId)
-      if (entry is GroupEntry && entry.isCompaction) compactionItemRuns.add(runId)
+    var compactionCommandRuns: HashSet<RunId>? = null
+    var compactionItemRuns: HashSet<RunId>? = null
+    var failedRuns: HashSet<RunId>? = null
+    if (context.latestRun?.status == "failed") {
+      failedRuns = HashSet<RunId>().apply { add(context.latestRun.runId) }
     }
-    val failedRuns = HashSet<RunId>()
-    if (context.latestRun?.status == "failed") failedRuns.add(context.latestRun.runId)
-    for (entry in source) {
-      if (entry !is GroupEntry) continue
-      for (activity in entry.activities) {
-        val item = activity.item
-        if (item is TurnItem.Error && item.header.status == ItemStatus.Failed && item.header.parentItemId == null) item.header.runId?.let(failedRuns::add)
+    for (index in source.indices) {
+      val entry = source[index]
+      val runId = entry.runId
+      if (entry is MessageEntry) {
+        if (runId != null && entry.isCompactionCommand) {
+          (compactionCommandRuns ?: HashSet<RunId>().also { compactionCommandRuns = it }).add(runId)
+        }
+      } else if (entry is GroupEntry) {
+        if (runId != null && entry.isCompaction) {
+          (compactionItemRuns ?: HashSet<RunId>().also { compactionItemRuns = it }).add(runId)
+        }
+        for (aIndex in entry.activities.indices) {
+          val item = entry.activities[aIndex].item
+          if (item is TurnItem.Error && item.header.status == ItemStatus.Failed && item.header.parentItemId == null) {
+            item.header.runId?.let { (failedRuns ?: HashSet<RunId>().also { f -> failedRuns = f }).add(it) }
+          }
+        }
       }
     }
-    val folds = deriveFolds(source, retained)
-    val foldByAnchor = HashMap<String, Fold>()
-    val foldKeyByEntry = HashMap<String, String>()
-    for (fold in folds) {
-      val anchor = source.first { it.id in fold.hidden }
-      foldByAnchor[anchor.id] = fold
-      for (id in fold.hidden) foldKeyByEntry[id] = fold.key
+    val folds = deriveFolds(if (sourceChanged) groupByRun(source) else groupsBefore, retained)
+    var foldByAnchor: HashMap<String, Fold>? = null
+    var foldKeyByEntry: HashMap<String, String>? = null
+    if (folds.isNotEmpty()) {
+      val anchors = HashMap<String, Fold>(folds.size * 2)
+      val byEntry = HashMap<String, String>()
+      for (index in folds.indices) {
+        val fold = folds[index]
+        val anchor = source.first { it.id in fold.hidden }
+        anchors[anchor.id] = fold
+        for (id in fold.hidden) byEntry[id] = fold.key
+      }
+      foldByAnchor = anchors
+      foldKeyByEntry = byEntry
     }
 
     val activeTail = source.lastOrNull()
     var liveFold: RunFoldRow? =
-      if (isWorking && activeRunId != null && activeRunId !in compactionCommandRuns) {
+      if (isWorking && activeRunId != null && (compactionCommandRuns == null || activeRunId !in compactionCommandRuns!!)) {
         rows.runFold("run-fold:${activeRunId.value}", activeRunId, FoldKind.Working, context.workingSinceMs, null, 0, 0)
       } else {
         null
       }
     var liveFoldReady = liveFold != null && source.none { it is MessageEntry && it.isUser && it.runId == activeRunId }
 
-    for (entry in source) {
+    for (index in source.indices) {
+      val entry = source[index]
       if (liveFold != null && entry.runId == activeRunId) {
         if (entry is MessageEntry && entry.isUser) {
           liveFoldReady = true
@@ -355,14 +436,14 @@ internal class SegmentDeriver(
           liveFold = null
         }
       }
-      foldByAnchor[entry.id]?.let { fold -> emitFold(fold, source) }
-      val foldKey = foldKeyByEntry[entry.id]
-      if (entry is MessageEntry && entry.runId != null && entry.runId in compactionItemRuns && entry.isCompactionCommand) continue
+      foldByAnchor?.get(entry.id)?.let { fold -> emitFold(fold, source) }
+      val foldKey = foldKeyByEntry?.get(entry.id)
+      if (entry is MessageEntry && entry.runId != null && compactionItemRuns != null && entry.runId in compactionItemRuns!! && entry.isCompactionCommand) continue
       when (entry) {
         is MessageEntry -> emitMessage(entry, foldKey)
         is GroupEntry -> {
           val isActiveTail = isWorking && entry === activeTail && entry.runId == activeRunId
-          val failedRun = entry.runId != null && entry.runId != activeRunId && entry.runId in failedRuns
+          val failedRun = entry.runId != null && entry.runId != activeRunId && failedRuns != null && entry.runId in failedRuns!!
           emitGroup(entry, foldKey, isActiveTail, failedRun)
         }
       }
@@ -372,17 +453,26 @@ internal class SegmentDeriver(
 
   private fun settleReasoning(entry: Entry, tail: Boolean): Entry {
     if (entry !is GroupEntry) return entry
-    var changed = false
-    val activities =
-      entry.activities.mapIndexed { index, activity ->
-        if (activity.isReasoning && activity.lifecycle == Lifecycle.InProgress && (!tail || index < entry.activities.size - 1)) {
-          changed = true
-          activity.settled()
-        } else {
-          activity
-        }
+    val list = entry.activities
+    var needsChange = false
+    for (index in list.indices) {
+      val activity = list[index]
+      if (activity.isReasoning && activity.lifecycle == Lifecycle.InProgress && (!tail || index < list.size - 1)) {
+        needsChange = true
+        break
       }
-    return if (changed) GroupEntry(entry.id, entry.runId, entry.createdAtMs, activities) else entry
+    }
+    if (!needsChange) return entry
+    val activities = ArrayList<Activity>(list.size)
+    for (index in list.indices) {
+      val activity = list[index]
+      if (activity.isReasoning && activity.lifecycle == Lifecycle.InProgress && (!tail || index < list.size - 1)) {
+        activities.add(activity.settled())
+      } else {
+        activities.add(activity)
+      }
+    }
+    return GroupEntry(entry.id, entry.runId, entry.createdAtMs, activities)
   }
 
   private fun splitTrailing(entry: GroupEntry): List<GroupEntry> {
@@ -395,9 +485,9 @@ internal class SegmentDeriver(
     return groups.map { GroupEntry(it[0].key, entry.runId, it[0].createdAtMs, it) }
   }
 
-  private fun deriveFolds(source: List<Entry>, retained: Set<String>): List<Fold> {
-    val groups = groupByRun(source)
-    val folds = ArrayList<Fold>()
+  private fun deriveFolds(groups: Map<String, RunGroup>, retained: Set<String>): List<Fold> {
+    if (groups.isEmpty()) return emptyList()
+    var folds: ArrayList<Fold>? = null
     val latest = context.latestRun
     for ((runKey, group) in groups) {
       val stopped = group.entries.any { entry -> entry is GroupEntry && entry.activities.any { it.item is TurnItem.RunInterruptResult } }
@@ -459,7 +549,7 @@ internal class SegmentDeriver(
           segmentStart = steer.createdAtMs
           segmentEnd = entries.fold(null as Long?) { acc, entry -> maxNullable(acc, endOf(entry)) } ?: steer.createdAtMs
         }
-        folds.add(
+        (folds ?: ArrayList<Fold>().also { folds = it }).add(
           Fold(
             key = "run-fold:$key",
             runKey = key,
@@ -471,7 +561,7 @@ internal class SegmentDeriver(
         )
       }
     }
-    return folds
+    return folds ?: emptyList()
   }
 
   private fun endOf(entry: Entry): Long? =
@@ -622,9 +712,50 @@ internal class SegmentDeriver(
   }
 
   private fun emitActivityGroup(entry: GroupEntry, foldKey: String?, activeTail: Boolean, failedRun: Boolean) {
-    val anchorById = HashMap<String, String>()
+    val activities = entry.activities
+    var hasInterrupt = false
+    for (i in activities.indices) {
+      val a = activities[i]
+      if (a.prominent || a.severeError || a.item is TurnItem.Notification) {
+        hasInterrupt = true
+        break
+      }
+    }
+    if (!hasInterrupt) {
+      var allVisible = true
+      for (i in activities.indices) {
+        val a = activities[i]
+        val vis =
+          (a.visible && !isWorkspacePreparation(a.item)) ||
+            (a.lifecycle == Lifecycle.InProgress && (failedRun || (isWorking && a.runId == activeRunId)))
+        if (!vis) {
+          allVisible = false
+          break
+        }
+      }
+      if (allVisible) {
+        if (activities.isEmpty()) return
+        emitToolGroup(activities, "work:${activities[0].key}", foldKey, activeTail)
+        return
+      }
+      val visible = ArrayList<Activity>(activities.size)
+      for (i in activities.indices) {
+        val a = activities[i]
+        if (
+          (a.visible && !isWorkspacePreparation(a.item)) ||
+            (a.lifecycle == Lifecycle.InProgress && (failedRun || (isWorking && a.runId == activeRunId)))
+        ) {
+          visible.add(a)
+        }
+      }
+      if (visible.isEmpty()) return
+      emitToolGroup(visible, "work:${activities[0].key}", foldKey, activeTail)
+      return
+    }
+    val anchorById = HashMap<String, String>(activities.size * 2)
     var anchor: String? = null
-    for (activity in entry.activities) {
+    for (i in activities.indices) {
+      val activity = activities[i]
       if (activity.prominent || activity.severeError) {
         anchor = null
         continue
@@ -633,7 +764,7 @@ internal class SegmentDeriver(
       anchorById[activity.key] = anchor
     }
     val visible =
-      entry.activities.filter { activity ->
+      activities.filter { activity ->
         (activity.visible && !isWorkspacePreparation(activity.item)) ||
           (activity.lifecycle == Lifecycle.InProgress && (failedRun || (isWorking && activity.runId == activeRunId)))
       }
@@ -711,19 +842,18 @@ internal class SegmentDeriver(
   }
 
   private fun finish(): List<FeedRow> {
-    val hiddenCounts = HashMap<String, Int>()
-    for (key in outFoldKeys) if (key != null) hiddenCounts[key] = (hiddenCounts[key] ?: 0) + 1
+    var hiddenCounts: HashMap<String, Int>? = null
+    for (index in outFoldKeys.indices) {
+      val key = outFoldKeys[index] ?: continue
+      val map = hiddenCounts ?: HashMap<String, Int>().also { hiddenCounts = it }
+      map[key] = (map[key] ?: 0) + 1
+    }
     val result = ArrayList<FeedRow>(out.size)
     for (index in out.indices) {
       val row = out[index]
       val foldKey = outFoldKeys[index]
-      val draft =
-        when {
-          row is RunFoldRow && row.kind != FoldKind.Working -> rows.withHiddenCount(row, hiddenCounts[row.key] ?: 0)
-          foldKey != null -> rows.withFoldKey(row, foldKey)
-          else -> row
-        }
-      result.add(rows.finalize(draft))
+      val hiddenCount = if (row is RunFoldRow && row.kind != FoldKind.Working) hiddenCounts?.get(row.key) ?: 0 else -1
+      result.add(rows.finalize(row, foldKey, hiddenCount))
     }
     return result
   }

@@ -17,21 +17,33 @@ import dev.deepu.fast.core.model.UserMessageRow
 import dev.deepu.fast.core.model.WorkGroupRow
 
 internal object RowHash {
-  fun of(row: FeedRow, blockHashes: LongArray? = null): Long {
-    val hasher = StableHasher().string(row.key).string(row.foldKey)
+  fun of(
+    row: FeedRow,
+    blockHashes: LongArray? = null,
+    hasher: StableHasher = StableHasher(),
+    foldKeyOverride: String? = row.foldKey,
+    hiddenCountOverride: Int = -1,
+  ): Long {
+    hasher.reset().string(row.key).string(foldKeyOverride)
     when (row) {
       is UserMessageRow -> {
         hasher.int(1).string(row.messageId.value).string(row.text).long(row.sentAtEpochMs).int(row.delivery.ordinal).int(row.attachments.size)
-        for (chip in row.attachments) hasher.string(chip.id).string(chip.name).string(chip.mimeType).bool(chip.isImage)
+        for (i in row.attachments.indices) {
+          val chip = row.attachments[i]
+          hasher.string(chip.id).string(chip.name).string(chip.mimeType).bool(chip.isImage)
+        }
       }
       is AssistantMessageRow -> blocks(hasher.int(2).string(row.messageId.value).bool(row.streaming), row.blocks, blockHashes)
       is ReasoningRow -> hasher.int(3).string(row.itemId.value).string(row.text).bool(row.streaming).string(row.summary)
-      is RunFoldRow ->
+      is RunFoldRow -> {
+        val hidden = if (hiddenCountOverride >= 0) hiddenCountOverride else row.hiddenRowCount
         hasher.int(4).string(row.runId.value).int(row.kind.ordinal).nullableLong(row.startedAtEpochMs).nullableLong(row.endedAtEpochMs)
-          .int(row.hiddenRowCount).int(row.agentCount)
+          .int(hidden).int(row.agentCount)
+      }
       is WorkGroupRow -> {
         hasher.int(5).string(row.summary).bool(row.live).bool(row.failed).int(row.entries.size)
-        for (entry in row.entries) {
+        for (i in row.entries.indices) {
+          val entry = row.entries[i]
           hasher.string(entry.itemId.value).int(entry.kind.ordinal).string(entry.label).string(entry.detail).bool(entry.live).bool(entry.failed)
             .nullableInt(entry.exitCode)
         }
@@ -50,6 +62,10 @@ internal object RowHash {
 
   private fun blocks(hasher: StableHasher, blocks: List<MdBlock>, cached: LongArray?) {
     hasher.int(blocks.size)
-    for (index in blocks.indices) hasher.long(if (cached != null && cached.size == blocks.size) cached[index] else BlockHash.of(blocks[index]))
+    if (cached != null && cached.size == blocks.size) {
+      for (index in blocks.indices) hasher.long(cached[index])
+    } else {
+      for (index in blocks.indices) hasher.long(BlockHash.of(blocks[index]))
+    }
   }
 }
