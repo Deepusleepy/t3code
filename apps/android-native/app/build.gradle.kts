@@ -34,6 +34,11 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      optimization {
+        keepRules {
+          ignoreFrom("org.jetbrains.kotlinx:kotlinx-serialization-core-jvm")
+        }
+      }
       signingConfig = signingConfigs.getByName("debug")
     }
   }

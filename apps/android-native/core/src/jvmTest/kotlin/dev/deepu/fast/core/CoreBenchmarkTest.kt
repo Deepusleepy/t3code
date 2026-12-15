@@ -22,6 +22,7 @@ import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.store.Database
+import dev.deepu.fast.core.store.FeedBinaryCodec
 import dev.deepu.fast.core.store.FeedRowLedger
 import dev.deepu.fast.core.store.ScreenCache
 import dev.deepu.fast.core.store.ThreadStore
@@ -173,7 +174,7 @@ class CoreBenchmarkTest {
         runBlocking {
           db.write {
             ledger.save(this, derivedRows)
-            execute("INSERT OR REPLACE INTO thread_state(env, thread, sequence, meta, visible, screen) VALUES (?, ?, ?, ?, ?, ?)", "env1", "t1", 40L, "{}", "[]", WireJson.encodeToString(ScreenCache.serializer(), screen))
+            execute("INSERT OR REPLACE INTO thread_state(env, thread, sequence, meta, visible, screen) VALUES (?, ?, ?, ?, ?, ?)", "env1", "t1", 40L, "{}", "[]", FeedBinaryCodec.encodeScreen(screen))
           }
         }
       }

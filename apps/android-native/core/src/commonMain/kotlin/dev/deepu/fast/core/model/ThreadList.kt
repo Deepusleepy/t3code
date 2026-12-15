@@ -47,7 +47,6 @@ data class ThreadListRow(
   val previewText: String?,
 )
 
-@Serializable
 data class ThreadListState(
   val rows: List<ThreadListRow>,
   val sectionCounts: Map<ThreadListSection, Int>,

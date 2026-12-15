@@ -36,7 +36,7 @@ class Database private constructor(
   }
 
   companion object {
-    const val SCHEMA_VERSION = 2
+    const val SCHEMA_VERSION = 3
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun open(
@@ -241,9 +241,9 @@ internal object Schema {
       "CREATE TABLE IF NOT EXISTS shell_projects(env TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS shell_threads(env TEXT NOT NULL, id TEXT NOT NULL, location TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS list_rows(env TEXT NOT NULL, thread TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS thread_state(env TEXT NOT NULL, thread TEXT NOT NULL, sequence INTEGER NOT NULL, meta TEXT NOT NULL, visible TEXT NOT NULL, screen TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS thread_state(env TEXT NOT NULL, thread TEXT NOT NULL, sequence INTEGER NOT NULL, meta TEXT NOT NULL, visible TEXT NOT NULL, screen BLOB NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS thread_records(env TEXT NOT NULL, thread TEXT NOT NULL, coll INTEGER NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, thread, coll, id)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS feed_rows(env TEXT NOT NULL, thread TEXT NOT NULL, sort_key INTEGER NOT NULL, key TEXT NOT NULL, fold_key TEXT, revision INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread, sort_key)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS feed_rows(env TEXT NOT NULL, thread TEXT NOT NULL, sort_key INTEGER NOT NULL, key TEXT NOT NULL, fold_key TEXT, revision INTEGER NOT NULL, row BLOB NOT NULL, PRIMARY KEY(env, thread, sort_key)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS outbox(command_id TEXT PRIMARY KEY, env TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL, message_id TEXT, payload TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, attempts INTEGER NOT NULL, first_sent_at INTEGER) WITHOUT ROWID",
       "CREATE INDEX IF NOT EXISTS outbox_thread ON outbox(env, thread)",
     )

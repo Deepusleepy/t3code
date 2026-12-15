@@ -5,7 +5,6 @@ import dev.deepu.fast.core.model.ApprovalDecision
 import dev.deepu.fast.core.model.ThreadListState
 import dev.deepu.fast.core.model.ThreadScreenState
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.Serializable
 
 /**
  * Everything the UI may ask of the client. All state is render-ready and all work runs off the
@@ -67,7 +66,6 @@ interface ThreadSession : AutoCloseable {
   fun discard(messageId: MessageId) {}
 }
 
-@Serializable
 data class EnvironmentSummary(
   val id: EnvironmentId,
   val label: String,
@@ -75,15 +73,12 @@ data class EnvironmentSummary(
   val connection: ConnectionStatus,
 )
 
-@Serializable
 enum class ConnectionStatus { Connecting, Connected, Reconnecting, Offline, AuthExpired }
 
-@Serializable
 sealed interface PairResult {
-  @Serializable data class Paired(val environment: EnvironmentSummary) : PairResult
+  data class Paired(val environment: EnvironmentSummary) : PairResult
 
-  @Serializable data class Failed(val reason: PairFailure, val message: String) : PairResult
+  data class Failed(val reason: PairFailure, val message: String) : PairResult
 }
 
-@Serializable
 enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }

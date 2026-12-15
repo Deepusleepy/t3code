@@ -14,16 +14,12 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.sync.Collection
 import dev.deepu.fast.core.sync.ThreadProjection
 import dev.deepu.fast.core.sync.VisibleRow
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** What the thread screen shows before any sync work: written with the rows, read in one lookup. */
-@Serializable
 data class ScreenCache(val header: ThreadHeader, val pending: List<PendingCard>, val history: HistoryState, val modelLabel: String?)
 
 data class CachedThread(val rows: List<FeedRow>, val screen: ScreenCache?, val oldestSortKey: Long?, val hasOlderRows: Boolean)
@@ -34,45 +30,67 @@ data class StoredProjection(val projection: ThreadProjection, val sequence: Long
 private const val NO_RESUME_BASE = -1L
 
 class ThreadStore(private val db: Database) {
-  private val rowSerializer = FeedRow.serializer()
-  private val screenSerializer = ScreenCache.serializer()
-
   suspend fun readTail(ref: ThreadRef, limit: Int): CachedThread = db.read { readTailIn(this, ref, limit) }
 
   suspend fun readBefore(ref: ThreadRef, sortKey: Long, limit: Int): CachedThread =
     db.read {
-      val raw =
-        query(
-          "SELECT sort_key, row FROM feed_rows WHERE env = ? AND thread = ? AND sort_key < ? ORDER BY sort_key DESC LIMIT ?",
-          ref.environmentId.value, ref.threadId.value, sortKey, limit + 1,
-        ) { it.getLong(0) to it.getText(1) }
-      toCached(raw, limit, null)
+      val env = ref.environmentId.value
+      val thread = ref.threadId.value
+      val sortKeys = LongArray(limit + 1)
+      val blobs = ArrayList<ByteArray>(limit + 1)
+      var count = 0
+      prepare("SELECT sort_key, row FROM feed_rows WHERE env = ? AND thread = ? AND sort_key < ? ORDER BY sort_key DESC LIMIT ?") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        stmt.bindLong(3, sortKey)
+        stmt.bindLong(4, (limit + 1).toLong())
+        while (stmt.step()) {
+          sortKeys[count++] = stmt.getLong(0)
+          blobs.add(stmt.getBlob(1))
+        }
+      }
+      toCached(sortKeys, blobs, count, limit, null)
     }
 
   fun readTailIn(scope: ReadScope, ref: ThreadRef, limit: Int): CachedThread {
-    val raw =
-      scope.query(
-        "SELECT sort_key, row FROM feed_rows WHERE env = ? AND thread = ? ORDER BY sort_key DESC LIMIT ?",
-        ref.environmentId.value, ref.threadId.value, limit + 1,
-      ) { it.getLong(0) to it.getText(1) }
-    val screen =
-      scope.queryOne("SELECT screen FROM thread_state WHERE env = ? AND thread = ?", ref.environmentId.value, ref.threadId.value) {
-        it.getText(0)
+    val env = ref.environmentId.value
+    val thread = ref.threadId.value
+    val sortKeys = LongArray(limit + 1)
+    val blobs = ArrayList<ByteArray>(limit + 1)
+    var count = 0
+    scope.prepare("SELECT sort_key, row FROM feed_rows WHERE env = ? AND thread = ? ORDER BY sort_key DESC LIMIT ?") { stmt ->
+      stmt.bindText(1, env)
+      stmt.bindText(2, thread)
+      stmt.bindLong(3, (limit + 1).toLong())
+      while (stmt.step()) {
+        sortKeys[count++] = stmt.getLong(0)
+        blobs.add(stmt.getBlob(1))
       }
-    return toCached(raw, limit, screen?.let { WireJson.decodeFromString(screenSerializer, it) })
+    }
+    val screen =
+      scope.prepare("SELECT screen FROM thread_state WHERE env = ? AND thread = ?") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        if (stmt.step()) FeedBinaryCodec.decodeScreen(stmt.getBlob(0)) else null
+      }
+    return toCached(sortKeys, blobs, count, limit, screen)
   }
 
-  private fun toCached(raw: List<Pair<Long, String>>, limit: Int, screen: ScreenCache?): CachedThread {
-    val page = if (raw.size > limit) raw.subList(0, limit) else raw
-    val rows = ArrayList<FeedRow>(page.size)
-    for (index in page.indices.reversed()) rows.add(WireJson.decodeFromString(rowSerializer, page[index].second))
-    return CachedThread(rows, screen, page.lastOrNull()?.first, raw.size > limit)
+  private fun toCached(sortKeys: LongArray, blobs: ArrayList<ByteArray>, count: Int, limit: Int, screen: ScreenCache?): CachedThread {
+    val pageSize = if (count > limit) limit else count
+    val rows = ArrayList<FeedRow>(pageSize)
+    for (index in pageSize - 1 downTo 0) rows.add(FeedBinaryCodec.decodeRow(blobs[index]))
+    return CachedThread(rows, screen, if (pageSize > 0) sortKeys[pageSize - 1] else null, count > limit)
   }
 
   fun loadProjection(scope: ReadScope, ref: ThreadRef): StoredProjection? {
+    val env = ref.environmentId.value
+    val thread = ref.threadId.value
     val state =
-      scope.queryOne("SELECT sequence, meta, visible FROM thread_state WHERE env = ? AND thread = ?", ref.environmentId.value, ref.threadId.value) {
-        Triple(it.getLong(0), it.getText(1), it.getText(2))
+      scope.prepare("SELECT sequence, meta, visible FROM thread_state WHERE env = ? AND thread = ?") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        if (stmt.step()) Triple(stmt.getLong(0), stmt.getText(1), stmt.getText(2)) else null
       } ?: return null
     val meta = WireJson.parseToJsonElement(state.second) as JsonObject
     val projection = ThreadProjection(meta.obj("thread") ?: return null, meta.requireString("updatedAt"))
@@ -80,13 +98,16 @@ class ThreadStore(private val db: Database) {
     projection.hasMoreHistory = meta.bool("hasMoreHistory") ?: false
     projection.latestLocalTurnOrdinal = meta.long("latestLocalTurnOrdinal")
     projection.partialTimeline = meta.bool("partialTimeline") ?: false
-    scope.query(
-      "SELECT coll, id, ord, json FROM thread_records WHERE env = ? AND thread = ? ORDER BY coll, ord",
-      ref.environmentId.value, ref.threadId.value,
-    ) { statement ->
-      projection[Collection.of(statement.getLong(0).toInt())].restore(
-        statement.getText(1), statement.getLong(2), WireJson.parseToJsonElement(statement.getText(3)) as JsonObject,
-      )
+    scope.prepare("SELECT coll, id, ord, json FROM thread_records WHERE env = ? AND thread = ? ORDER BY coll, ord") { stmt ->
+      stmt.bindText(1, env)
+      stmt.bindText(2, thread)
+      while (stmt.step()) {
+        projection[Collection.of(stmt.getLong(0).toInt())].restore(
+          stmt.getText(1),
+          stmt.getLong(2),
+          WireJson.parseToJsonElement(stmt.getText(3)) as JsonObject,
+        )
+      }
     }
     for (element in WireJson.parseToJsonElement(state.third) as JsonArray) {
       val row = element as JsonObject
@@ -102,30 +123,91 @@ class ThreadStore(private val db: Database) {
   fun saveProjection(scope: WriteScope, ref: ThreadRef, projection: ThreadProjection, sequence: Long?, replace: Boolean, screen: ScreenCache) {
     val env = ref.environmentId.value
     val thread = ref.threadId.value
-    if (replace) scope.execute("DELETE FROM thread_records WHERE env = ? AND thread = ?", env, thread)
-    for ((collection, list) in projection.records) {
-      if (!replace) {
-        for (id in list.removed) scope.execute("DELETE FROM thread_records WHERE env = ? AND thread = ? AND coll = ? AND id = ?", env, thread, collection.code, id)
+    if (replace) {
+      scope.prepare("DELETE FROM thread_records WHERE env = ? AND thread = ?") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        stmt.step()
       }
-      val ids = if (replace) list.values.map { it.requireString("id") } else list.dirty
-      for (id in ids) {
-        val record = list[id] ?: continue
-        scope.execute(
-          "INSERT OR REPLACE INTO thread_records(env, thread, coll, id, ord, json) VALUES (?, ?, ?, ?, ?, ?)",
-          env, thread, collection.code, id, list.ordinalOf(id), record.toString(),
-        )
+    } else {
+      var hasRemovals = false
+      for (list in projection.records.values) {
+        if (list.removed.isNotEmpty()) {
+          hasRemovals = true
+          break
+        }
+      }
+      if (hasRemovals) {
+        scope.prepare("DELETE FROM thread_records WHERE env = ? AND thread = ? AND coll = ? AND id = ?") { stmt ->
+          stmt.bindText(1, env)
+          stmt.bindText(2, thread)
+          for ((collection, list) in projection.records) {
+            if (list.removed.isEmpty()) continue
+            stmt.bindLong(3, collection.code.toLong())
+            for (id in list.removed) {
+              stmt.bindText(4, id)
+              stmt.step()
+              stmt.reset()
+            }
+          }
+        }
       }
     }
-    scope.execute(
+    var hasWrites = false
+    for (list in projection.records.values) {
+      if ((replace && list.size > 0) || (!replace && list.dirty.isNotEmpty())) {
+        hasWrites = true
+        break
+      }
+    }
+    if (hasWrites) {
+      scope.prepare("INSERT OR REPLACE INTO thread_records(env, thread, coll, id, ord, json) VALUES (?, ?, ?, ?, ?, ?)") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        for ((collection, list) in projection.records) {
+          if (replace) {
+            if (list.size == 0) continue
+            stmt.bindLong(3, collection.code.toLong())
+            for (record in list.values) {
+              val id = record.requireString("id")
+              stmt.bindText(4, id)
+              stmt.bindLong(5, list.ordinalOf(id))
+              stmt.bindText(6, record.toString())
+              stmt.step()
+              stmt.reset()
+            }
+          } else {
+            if (list.dirty.isEmpty()) continue
+            stmt.bindLong(3, collection.code.toLong())
+            for (id in list.dirty) {
+              val record = list[id] ?: continue
+              stmt.bindText(4, id)
+              stmt.bindLong(5, list.ordinalOf(id))
+              stmt.bindText(6, record.toString())
+              stmt.step()
+              stmt.reset()
+            }
+          }
+        }
+      }
+    }
+    val updateMeta = replace || projection.metaDirty
+    val updateVisible = replace || projection.visibleDirty
+    scope.prepare(
       "INSERT INTO thread_state(env, thread, sequence, meta, visible, screen) VALUES (?, ?, ?, ?, ?, ?) " +
         "ON CONFLICT(env, thread) DO UPDATE SET sequence = excluded.sequence, screen = excluded.screen, " +
         "meta = CASE WHEN ? THEN excluded.meta ELSE meta END, visible = CASE WHEN ? THEN excluded.visible ELSE visible END",
-      env, thread, sequence ?: NO_RESUME_BASE,
-      if (replace || projection.metaDirty) encodeMeta(projection) else "{}",
-      if (replace || projection.visibleDirty) encodeVisible(projection) else "[]",
-      WireJson.encodeToString(screenSerializer, screen),
-      replace || projection.metaDirty, replace || projection.visibleDirty,
-    )
+    ) { stmt ->
+      stmt.bindText(1, env)
+      stmt.bindText(2, thread)
+      stmt.bindLong(3, sequence ?: NO_RESUME_BASE)
+      stmt.bindText(4, if (updateMeta) encodeMeta(projection) else "{}")
+      stmt.bindText(5, if (updateVisible) encodeVisible(projection) else "[]")
+      stmt.bindBlob(6, FeedBinaryCodec.encodeScreen(screen))
+      stmt.bindLong(7, if (updateMeta) 1L else 0L)
+      stmt.bindLong(8, if (updateVisible) 1L else 0L)
+      stmt.step()
+    }
   }
 
   fun invalidateResumeBase(scope: WriteScope, ref: ThreadRef) {
@@ -141,20 +223,58 @@ class ThreadStore(private val db: Database) {
           "hasMoreHistory" to JsonPrimitive(projection.hasMoreHistory),
           "latestLocalTurnOrdinal" to (projection.latestLocalTurnOrdinal?.let(::JsonPrimitive) ?: JsonNull),
           "partialTimeline" to JsonPrimitive(projection.partialTimeline),
-        )
+        ),
       )
       .toString()
 
   private fun encodeVisible(projection: ThreadProjection): String {
+    val visible = projection.visible
+    if (visible.isEmpty()) return "[]"
     val threadId = projection.threadId
-    val rows =
-      projection.visible.map { row ->
-        val fields = linkedMapOf<String, JsonElement>("v" to JsonPrimitive(row.visibility), "t" to JsonPrimitive(row.sourceThreadId), "i" to JsonPrimitive(row.sourceItemId))
-        val sharesRecord = row.sourceThreadId == threadId && projection.turnItems[row.sourceItemId] === row.item
-        if (!sharesRecord) fields["item"] = row.item
-        JsonObject(fields)
+    val turnItems = projection.turnItems
+    val out = StringBuilder(visible.size * 48)
+    out.append('[')
+    for (index in visible.indices) {
+      if (index > 0) out.append(',')
+      val row = visible[index]
+      out.append("{\"v\":")
+      appendJsonString(out, row.visibility)
+      out.append(",\"t\":")
+      appendJsonString(out, row.sourceThreadId)
+      out.append(",\"i\":")
+      appendJsonString(out, row.sourceItemId)
+      val sharesRecord = row.sourceThreadId == threadId && turnItems[row.sourceItemId] === row.item
+      if (!sharesRecord) {
+        out.append(",\"item\":")
+        out.append(row.item.toString())
       }
-    return JsonArray(rows).toString()
+      out.append('}')
+    }
+    out.append(']')
+    return out.toString()
+  }
+
+  private fun appendJsonString(out: StringBuilder, value: String) {
+    out.append('"')
+    for (i in 0 until value.length) {
+      when (val c = value[i]) {
+        '"' -> out.append("\\\"")
+        '\\' -> out.append("\\\\")
+        '\n' -> out.append("\\n")
+        '\r' -> out.append("\\r")
+        '\t' -> out.append("\\t")
+        else -> {
+          if (c.code < 0x20) {
+            out.append("\\u00")
+            val hex = c.code
+            out.append(HEX[hex ushr 4]).append(HEX[hex and 0xF])
+          } else {
+            out.append(c)
+          }
+        }
+      }
+    }
+    out.append('"')
   }
 
   fun deleteThread(scope: WriteScope, ref: ThreadRef) {
@@ -163,6 +283,10 @@ class ThreadStore(private val db: Database) {
     scope.execute("DELETE FROM thread_records WHERE env = ? AND thread = ?", env, thread)
     scope.execute("DELETE FROM thread_state WHERE env = ? AND thread = ?", env, thread)
     scope.execute("DELETE FROM feed_rows WHERE env = ? AND thread = ?", env, thread)
+  }
+
+  private companion object {
+    const val HEX = "0123456789abcdef"
   }
 }
 
@@ -178,12 +302,15 @@ class FeedRowLedger(private val ref: ThreadRef) {
   class Saved internal constructor(internal val entries: HashMap<String, Any>)
 
   private var entries = HashMap<String, Entry>()
-  private val rowSerializer = FeedRow.serializer()
 
   fun load(scope: ReadScope) {
     val next = HashMap<String, Entry>()
-    scope.query("SELECT key, sort_key, revision FROM feed_rows WHERE env = ? AND thread = ?", ref.environmentId.value, ref.threadId.value) {
-      next[it.getText(0)] = Entry(it.getLong(1), it.getLong(2))
+    scope.prepare("SELECT key, sort_key, revision FROM feed_rows WHERE env = ? AND thread = ?") { stmt ->
+      stmt.bindText(1, ref.environmentId.value)
+      stmt.bindText(2, ref.threadId.value)
+      while (stmt.step()) {
+        next[stmt.getText(0)] = Entry(stmt.getLong(1), stmt.getLong(2))
+      }
     }
     entries = next
   }
@@ -192,30 +319,81 @@ class FeedRowLedger(private val ref: ThreadRef) {
   fun save(scope: WriteScope, rows: List<FeedRow>): Saved {
     val env = ref.environmentId.value
     val thread = ref.threadId.value
-    val keys = assignSortKeys(rows)
     val next = HashMap<String, Any>(rows.size * 2)
+    val writer = BinaryWriter(1024)
+    if (entries.isEmpty()) {
+      if (rows.isEmpty()) return Saved(next)
+      scope.prepare("INSERT OR REPLACE INTO feed_rows(env, thread, sort_key, key, fold_key, revision, row) VALUES (?, ?, ?, ?, ?, ?, ?)") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        for (index in rows.indices) {
+          val row = rows[index]
+          val sortKey = index.toLong() * GAP
+          stmt.bindLong(3, sortKey)
+          stmt.bindText(4, row.key)
+          val foldKey = row.foldKey
+          if (foldKey == null) stmt.bindNull(5) else stmt.bindText(5, foldKey)
+          stmt.bindLong(6, row.revision)
+          stmt.bindBlob(7, FeedBinaryCodec.encodeRow(row, writer))
+          stmt.step()
+          stmt.reset()
+          next[row.key] = Entry(sortKey, row.revision)
+        }
+      }
+      return Saved(next)
+    }
+
+    val keys = assignSortKeys(rows)
     val seen = HashSet<String>(rows.size * 2)
-    for (row in rows) seen.add(row.key)
+    for (index in rows.indices) seen.add(rows[index].key)
+    var deleteSortKeys: ArrayList<Long>? = null
     for ((key, entry) in entries) {
-      if (key !in seen) scope.execute("DELETE FROM feed_rows WHERE env = ? AND thread = ? AND sort_key = ?", env, thread, entry.sortKey)
+      if (key !in seen) (deleteSortKeys ?: ArrayList<Long>().also { deleteSortKeys = it }).add(entry.sortKey)
     }
     val writes = ArrayList<Int>()
-    for ((index, row) in rows.withIndex()) {
+    for (index in rows.indices) {
+      val row = rows[index]
       val entry = entries[row.key]
       if (entry != null && entry.sortKey == keys[index] && entry.revision == row.revision) {
         next[row.key] = entry
         continue
       }
-      if (entry != null && entry.sortKey != keys[index]) scope.execute("DELETE FROM feed_rows WHERE env = ? AND thread = ? AND sort_key = ?", env, thread, entry.sortKey)
+      if (entry != null && entry.sortKey != keys[index]) {
+        (deleteSortKeys ?: ArrayList<Long>().also { deleteSortKeys = it }).add(entry.sortKey)
+      }
       writes.add(index)
     }
-    for (index in writes) {
-      val row = rows[index]
-      scope.execute(
-        "INSERT OR REPLACE INTO feed_rows(env, thread, sort_key, key, fold_key, revision, row) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        env, thread, keys[index], row.key, row.foldKey, row.revision, WireJson.encodeToString(rowSerializer, row),
-      )
-      next[row.key] = Entry(keys[index], row.revision)
+    val toDelete = deleteSortKeys
+    if (toDelete != null && toDelete.isNotEmpty()) {
+      scope.prepare("DELETE FROM feed_rows WHERE env = ? AND thread = ? AND sort_key = ?") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        for (index in toDelete.indices) {
+          stmt.bindLong(3, toDelete[index])
+          stmt.step()
+          stmt.reset()
+        }
+      }
+    }
+    if (writes.isNotEmpty()) {
+      scope.prepare("INSERT OR REPLACE INTO feed_rows(env, thread, sort_key, key, fold_key, revision, row) VALUES (?, ?, ?, ?, ?, ?, ?)") { stmt ->
+        stmt.bindText(1, env)
+        stmt.bindText(2, thread)
+        for (wIndex in writes.indices) {
+          val index = writes[wIndex]
+          val row = rows[index]
+          val sortKey = keys[index]
+          stmt.bindLong(3, sortKey)
+          stmt.bindText(4, row.key)
+          val foldKey = row.foldKey
+          if (foldKey == null) stmt.bindNull(5) else stmt.bindText(5, foldKey)
+          stmt.bindLong(6, row.revision)
+          stmt.bindBlob(7, FeedBinaryCodec.encodeRow(row, writer))
+          stmt.step()
+          stmt.reset()
+          next[row.key] = Entry(sortKey, row.revision)
+        }
+      }
     }
     return Saved(next)
   }
@@ -229,8 +407,8 @@ class FeedRowLedger(private val ref: ThreadRef) {
     val keys = LongArray(rows.size)
     val kept = BooleanArray(rows.size)
     var last = Long.MIN_VALUE
-    for ((index, row) in rows.withIndex()) {
-      val existing = entries[row.key]?.sortKey ?: continue
+    for (index in rows.indices) {
+      val existing = entries[rows[index].key]?.sortKey ?: continue
       if (existing > last) {
         keys[index] = existing
         kept[index] = true
@@ -268,5 +446,3 @@ class FeedRowLedger(private val ref: ThreadRef) {
     const val GAP = 1L shl 20
   }
 }
-
-internal val pendingListSerializer = ListSerializer(PendingCard.serializer())

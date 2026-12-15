@@ -16,3 +16,6 @@
   static boolean getASSERTIONS_ENABLED() return false;
   static boolean getRECOVER_STACK_TRACES() return false;
 }
+
+-dontnote kotlinx.serialization.**
+-dontwarn kotlinx.serialization.internal.ClassValueReferences
