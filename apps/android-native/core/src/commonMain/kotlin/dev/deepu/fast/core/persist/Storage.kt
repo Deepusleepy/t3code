@@ -4,8 +4,6 @@ import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -40,7 +38,7 @@ private constructor(
   private val openCache: suspend () -> CacheStore,
   val user: UserStore,
   cache: CacheStore,
-  val cacheEvents: ReceiveChannel<CacheEvent>,
+  val cacheEvents: CacheEventStream,
 ) {
   companion object {
     /** Opens user.db and the cache reader, then deletes secrets a crash left without a registration. */
@@ -54,9 +52,9 @@ private constructor(
       newCredentialKey: () -> String,
       budget: CacheBudget = CacheBudget(),
     ): Storage {
-      val events = Channel<CacheEvent>(Channel.UNLIMITED)
-      val openCache = suspend { CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, budget) }
+      val events = CacheEventStream(budget.maxUnreadEvents)
       val user = UserStore.open(driver, paths.user, dispatchers.user)
+      val openCache = suspend { CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, user.grantFloors(), budget) }
       val cache =
         try {
           openCache()
@@ -93,14 +91,16 @@ private constructor(
       registration
     }
 
-  /** Forgets one host: its registration, drafts, outbox, cache and secret. */
+  /**
+   * Forgets one host: its registration, drafts, outbox, cache and secret. Throws when its cache rows
+   * could not be deleted; they already read as gone and are deleted with the next write or at the
+   * next open, and calling this again retries at once.
+   */
   suspend fun forgetHost(env: EnvironmentId) =
     lifecycle.withLock {
-      val gen = user.registration(env)?.owner?.gen ?: return@withLock
-      user.forget(env)
-      cache.retire(env, gen + 1)
-      cache.flush()
+      val cleared = cache.retire(env, user.forget(env))
       releaseOrphans()
+      cleared.await()
     }
 
   /** Throws the cache away and starts an empty one. User data is untouched. */

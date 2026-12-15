@@ -34,8 +34,8 @@ sealed interface ReceiptStatus {
   /** The outcome stayed unknown and automatic sending stopped. Retry sends the same command again. */
   data object Failed : Progress
 
-  /** The host proved it refused the command. Retry sends a new one. */
-  data class Rejected(val reason: String) : Progress
+  /** The host proved it refused the command. Retry sends a new one. [reason] is the host's error tag, or null for a rejection the old app recorded without one. */
+  data class Rejected(val reason: String?) : Progress
 
   /** Nothing went out: a control issued with no live session, or a message this device could not record. Retry sends it. */
   data object NotSent : Progress

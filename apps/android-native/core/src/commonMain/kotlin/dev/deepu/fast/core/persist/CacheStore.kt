@@ -4,15 +4,19 @@ import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -62,16 +66,40 @@ sealed interface CacheEvent {
 
   /**
    * Nothing in [keys] reached disk. The newest change of each may be submitted again at the same
-   * revision, and a failed deletion reads as a miss until one commits. Grants being retired in
-   * [retiring] already read as gone; their rows are removed with the next write.
+   * revision. A failed deletion reads as a miss and is retried with every later write until it
+   * commits or a newer base replaces it; if the process ends first, the next open starts with an
+   * empty cache. Grants being retired in [retiring] already read as gone; their rows are removed
+   * with the next write or at the next open.
    */
   data class WriteFailed(val keys: Set<CacheKey>, val retiring: Set<EnvironmentId>, val failure: Throwable) : CacheEvent
 
   /** A stored blob from another format version or damaged. It reads as a miss; the next write replaces it. */
   data class Unreadable(val key: CacheKey, val failure: BlobFormatException) : CacheEvent
+
+  /** The reader fell more than [CacheBudget.maxUnreadEvents] behind and the events after the ones it kept were dropped. The manifests hold the current state. */
+  data object Lagged : CacheEvent
 }
 
-data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: Int = 256)
+/**
+ * What happened to cache writes, in order. It never holds up a write and keeps at most
+ * [CacheBudget.maxUnreadEvents] unread events; a reader that falls further behind receives
+ * [CacheEvent.Lagged] after the ones that were kept.
+ */
+@OptIn(ExperimentalAtomicApi::class)
+class CacheEventStream internal constructor(capacity: Int) {
+  private val channel = Channel<CacheEvent>(capacity)
+  private val lagged = AtomicBoolean(false)
+
+  internal fun emit(event: CacheEvent) {
+    if (channel.trySend(event).isFailure) lagged.store(true)
+  }
+
+  fun tryReceive(): CacheEvent? = channel.tryReceive().getOrNull() ?: if (lagged.exchange(false)) CacheEvent.Lagged else null
+
+  suspend fun receive(): CacheEvent = tryReceive() ?: channel.receive()
+}
+
+data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: Int = 256, val maxUnreadEvents: Int = 1024)
 
 class ResumeBase(val basis: Blob, val seq: Long, val resume: Blob)
 
@@ -81,7 +109,8 @@ class ThreadManifest(val seq: Long?, val bytes: Long, val lastOpenMs: Long?)
  * cache.db: disposable, rebuilt from the server whenever it is missing, stale or broken. One reader
  * connection opens at start; the writer opens on the first write. Writes are queued as immutable
  * change sets and committed in batches, one transaction per batch, off the caller's thread. What
- * happened to them arrives on the events channel; the writer never runs caller code.
+ * happened to them arrives on the event stream; the writer never runs caller code, and its failure
+ * never cancels the caller's scope.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class CacheStore
@@ -93,10 +122,10 @@ private constructor(
   writerDispatcher: CoroutineDispatcher,
   scope: CoroutineScope,
   private val budget: CacheBudget,
-  private val events: SendChannel<CacheEvent>,
+  private val events: CacheEventStream,
 ) {
   companion object {
-    const val SCHEMA = 2
+    const val SCHEMA = 3
 
     internal const val MANIFEST =
       "SELECT seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open FROM thread_meta WHERE env = ? AND gen = ? AND thread = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
@@ -112,13 +141,15 @@ private constructor(
         "CREATE TABLE thread_paint(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
         "CREATE TABLE thread_resume(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, basis BLOB NOT NULL, resume BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
         "CREATE TABLE shell_cache(env TEXT NOT NULL, gen INTEGER NOT NULL, bytes INTEGER NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen))",
+        "CREATE TRIGGER thread_rows_follow_meta AFTER DELETE ON thread_meta BEGIN DELETE FROM thread_paint WHERE env = old.env AND gen = old.gen AND thread = old.thread; DELETE FROM thread_resume WHERE env = old.env AND gen = old.gen AND thread = old.thread; END",
       )
 
-    private val threadTables = listOf("thread_paint", "thread_resume", "thread_meta")
+    private const val STALE = 0
 
     /**
-     * Opens only the reader. A file from another schema, or one SQLite cannot read, is deleted
-     * with its journal files and created afresh.
+     * Opens only the reader. A file from another schema, one SQLite cannot read, or one a failed
+     * deletion marked stale is deleted with its journal files and created afresh. Rows of grants
+     * below [grants] are hidden at once and deleted by the writer.
      */
     suspend fun open(
       driver: SQLiteDriver,
@@ -127,7 +158,8 @@ private constructor(
       readerDispatcher: CoroutineDispatcher,
       writerDispatcher: CoroutineDispatcher,
       scope: CoroutineScope,
-      events: SendChannel<CacheEvent>,
+      events: CacheEventStream,
+      grants: GrantFloors,
       budget: CacheBudget = CacheBudget(),
     ): CacheStore {
       val serialReader = readerDispatcher.limitedParallelism(1)
@@ -137,7 +169,10 @@ private constructor(
           create(driver, path)
           openReader(driver, path) ?: error("cache.db unreadable after recreation")
         }
-        CacheStore(driver, path, reader, serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events)
+        val oldest = reader.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
+        CacheStore(driver, path, reader, serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events).apply {
+          for ((env, gen) in oldest) if (gen < grants.floor(env)) retire(env, grants.floor(env))
+        }
       }
     }
 
@@ -176,7 +211,7 @@ private constructor(
 
     class Opened(val owner: Owner, val thread: ThreadId, val atMs: Long) : Command
 
-    class Retire(val env: EnvironmentId, val belowGen: Long) : Command
+    class Retire(val env: EnvironmentId, val belowGen: Long, val done: CompletableDeferred<Unit>) : Command
 
     class Flush(val done: CompletableDeferred<Unit>) : Command
   }
@@ -188,23 +223,32 @@ private constructor(
   }
 
   private val inbox = Channel<Command>(Channel.UNLIMITED)
-  private val writerJob = scope.launch(writerDispatcher, CoroutineStart.LAZY) { runWriter() }
+  private val writerSupervisor = SupervisorJob(scope.coroutineContext[Job])
+  private val writerJob = scope.launch(writerDispatcher + writerSupervisor, CoroutineStart.LAZY) { runWriter() }.apply { invokeOnCompletion(::stopTakingWrites) }
   private var writer: Sql? = null
   private val hidden = AtomicReference(Hidden(emptyMap(), emptySet()))
   private val accepted = HashMap<CacheKey, Long>()
   private val retryable = HashMap<CacheKey, Long>()
   private val tombstones = HashSet<CacheKey>()
+  private val unfinishedDeletions = HashMap<CacheKey, CacheChange.ThreadDeleted>()
   private val unfinishedRetirements = LinkedHashMap<EnvironmentId, Long>()
+  private var markedStale = false
 
   fun submit(change: CacheChange) = enqueue(Command.Change(change))
 
   /** A cached open: one tiny row, no blob. */
   fun opened(owner: Owner, thread: ThreadId, atMs: Long) = enqueue(Command.Opened(owner, thread, atMs))
 
-  /** Hides every row of [env] below [belowGen] at once, deletes them, and refuses later writes for them. */
-  fun retire(env: EnvironmentId, belowGen: Long) {
+  /**
+   * Hides every row of [env] below [belowGen] at once, deletes them, and refuses later writes for
+   * them. Completes when the rows are gone; fails with the write failure, after which they still
+   * read as gone and are deleted with the next write or at the next open.
+   */
+  fun retire(env: EnvironmentId, belowGen: Long): Deferred<Unit> {
     updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deleted) }
-    enqueue(Command.Retire(env, belowGen))
+    val done = CompletableDeferred<Unit>()
+    enqueue(Command.Retire(env, belowGen, done))
+    return done
   }
 
   /** Suspends until everything submitted before this call is committed or reported failed. Throws if the writer can no longer run. */
@@ -238,7 +282,7 @@ private constructor(
     return try {
       codec.decode(blob)
     } catch (unreadable: BlobFormatException) {
-      events.trySend(CacheEvent.Unreadable(CacheKey(owner, CacheResource.Thread(thread)), unreadable))
+      events.emit(CacheEvent.Unreadable(CacheKey(owner, CacheResource.Thread(thread)), unreadable))
       null
     }
   }
@@ -281,31 +325,36 @@ private constructor(
   }
 
   private suspend fun runWriter() {
-    var cause: Throwable? = null
     try {
       for (first in inbox) {
         val batch = arrayListOf(first)
         while (true) batch += inbox.tryReceive().getOrNull() ?: break
         commit(batch)
       }
-    } catch (failure: Throwable) {
-      cause = failure
-      throw failure
     } finally {
-      inbox.close(cause)
-      while (true) {
-        val left = inbox.tryReceive().getOrNull() ?: break
-        if (left is Command.Flush) left.done.completeExceptionally(cause ?: IllegalStateException("cache store closed"))
-      }
       withContext(NonCancellable) { writer?.close() }
       writer = null
     }
   }
 
+  private fun stopTakingWrites(cause: Throwable?) {
+    val reason = if (cause == null || cause is CancellationException) IllegalStateException("cache store closed", cause) else cause
+    inbox.close(reason)
+    while (true) {
+      when (val left = inbox.tryReceive().getOrNull() ?: break) {
+        is Command.Flush -> left.done.completeExceptionally(reason)
+        is Command.Retire -> left.done.completeExceptionally(reason)
+        is Command.Change, is Command.Opened -> Unit
+      }
+    }
+    writerSupervisor.complete()
+  }
+
   private fun commit(batch: List<Command>) {
-    val pending = LinkedHashMap<CacheKey, ArrayList<CacheChange>>()
+    val pending = LinkedHashMap<CacheKey, CacheChange>()
     val opens = LinkedHashMap<Pair<Owner, ThreadId>, Long>()
-    val flushes = ArrayList<CompletableDeferred<Unit>>()
+    val waiting = ArrayList<CompletableDeferred<Unit>>()
+    val retired = ArrayList<CompletableDeferred<Unit>>()
     try {
       for (command in batch) {
         when (command) {
@@ -316,65 +365,61 @@ private constructor(
           }
           is Command.Retire -> {
             unfinishedRetirements[command.env] = maxOf(command.belowGen, unfinishedRetirements[command.env] ?: Long.MIN_VALUE)
-            val retired = hidden.load()
-            pending.keys.removeAll { retired.owner(it.owner) }
-            opens.keys.removeAll { retired.owner(it.first) }
-            accepted.keys.removeAll { retired.owner(it.owner) }
-            retryable.keys.removeAll { retired.owner(it.owner) }
-            tombstones.removeAll { retired.owner(it.owner) }
+            retired += command.done
+            val gone = hidden.load()
+            pending.keys.removeAll { gone.owner(it.owner) }
+            opens.keys.removeAll { gone.owner(it.first) }
+            accepted.keys.removeAll { gone.owner(it.owner) }
+            retryable.keys.removeAll { gone.owner(it.owner) }
+            tombstones.removeAll { gone.owner(it.owner) }
+            unfinishedDeletions.keys.removeAll { gone.owner(it.owner) }
+            publishDeletions()
           }
-          is Command.Flush -> flushes += command.done
+          is Command.Flush -> waiting += command.done
         }
       }
-      if (pending.isNotEmpty() || opens.isNotEmpty() || unfinishedRetirements.isNotEmpty()) write(pending, opens)
+      val failed = if (pending.isNotEmpty() || opens.isNotEmpty() || unfinishedRetirements.isNotEmpty() || unfinishedDeletions.isNotEmpty()) write(pending, opens) else null
+      for (done in retired) if (failed == null) done.complete(Unit) else done.completeExceptionally(failed)
     } catch (failure: Throwable) {
-      for (done in flushes) done.completeExceptionally(failure)
+      for (done in waiting + retired) done.completeExceptionally(failure)
       throw failure
     }
-    for (done in flushes) done.complete(Unit)
+    for (done in waiting) done.complete(Unit)
   }
 
-  private fun stage(change: CacheChange, pending: LinkedHashMap<CacheKey, ArrayList<CacheChange>>) {
+  private fun stage(change: CacheChange, pending: MutableMap<CacheKey, CacheChange>) {
     val key = change.key
     if (hidden.load().owner(key.owner)) return
-    if (change is CacheChange.ThreadPaint && key in tombstones) return
+    val queued = pending[key]
+    if (change is CacheChange.ThreadPaint && key in tombstones && queued !is CacheChange.ThreadBase) return
     val newest = accepted[key]
     if (newest != null && change.revision <= newest && retryable[key] != change.revision) return
     accepted[key] = maxOf(change.revision, newest ?: Long.MIN_VALUE)
     retryable.remove(key)
-    val queue = pending.getOrPut(key) { ArrayList(1) }
-    val last = queue.lastOrNull()
-    when (change) {
-      is CacheChange.ThreadPaint ->
-        when (last) {
-          is CacheChange.ThreadBase -> queue[queue.lastIndex] = CacheChange.ThreadBase(last.owner, last.thread, change.revision, last.basis, last.seq, change.paint, last.resume)
-          is CacheChange.ThreadPaint -> queue[queue.lastIndex] = change
-          else -> queue += change
-        }
-      is CacheChange.ShellPaint -> {
-        queue.clear()
-        queue += change
-      }
-      is CacheChange.ThreadBase, is CacheChange.ThreadDeleted -> {
-        if (change is CacheChange.ThreadDeleted) tombstones += key else tombstones -= key
-        queue.clear()
-        queue += change
-      }
-    }
+    if (change is CacheChange.ThreadDeleted) tombstones += key
+    pending[key] =
+      if (change is CacheChange.ThreadPaint && queued is CacheChange.ThreadBase) CacheChange.ThreadBase(queued.owner, queued.thread, change.revision, queued.basis, queued.seq, change.paint, queued.resume)
+      else change
   }
 
-  private fun write(pending: Map<CacheKey, List<CacheChange>>, opens: Map<Pair<Owner, ThreadId>, Long>) {
+  private fun write(pending: Map<CacheKey, CacheChange>, opens: Map<Pair<Owner, ThreadId>, Long>): Exception? {
     val retiring = LinkedHashMap(unfinishedRetirements)
+    val deleting = unfinishedDeletions.filterKeys { it !in pending }
     val written = ArrayList<CacheEvent>()
     try {
       val sql = writer ?: openWriter().also { writer = it }
       sql.transaction {
         for ((env, belowGen) in retiring) {
-          for (table in threadTables + "shell_cache") exec("DELETE FROM $table WHERE env = ? AND gen < ?", env.value, belowGen)
+          exec("DELETE FROM thread_meta WHERE env = ? AND gen < ?", env.value, belowGen)
+          exec("DELETE FROM shell_cache WHERE env = ? AND gen < ?", env.value, belowGen)
         }
-        for ((key, changes) in pending) {
-          for (change in changes) apply(change)
-          written += CacheEvent.Durable(key, changes.last().revision)
+        for ((key, deletion) in deleting) {
+          deleteThread(deletion.owner, deletion.thread)
+          written += CacheEvent.Durable(key, deletion.revision)
+        }
+        for ((key, change) in pending) {
+          apply(change)
+          written += CacheEvent.Durable(key, change.revision)
         }
         for ((at, atMs) in opens) {
           exec(
@@ -382,18 +427,42 @@ private constructor(
             at.first.env.value, at.first.gen, at.second.value, atMs,
           )
         }
-        if (pending.values.any { changes -> changes.any { it !is CacheChange.ThreadDeleted } }) written += enforceBudget(pending.keys)
+        if (pending.values.any { it !is CacheChange.ThreadDeleted }) written += enforceBudget(pending.keys)
+        if (markedStale) script("PRAGMA user_version=$SCHEMA")
       }
     } catch (failure: Exception) {
-      for ((key, changes) in pending) retryable[key] = changes.last().revision
-      val deletions = pending.filterValues { it.last() is CacheChange.ThreadDeleted }.keys
-      if (deletions.isNotEmpty()) updateHidden { Hidden(it.retiredBelow, it.deleted + deletions) }
-      events.trySend(CacheEvent.WriteFailed(pending.keys, retiring.keys, failure))
-      return
+      for ((key, change) in pending) {
+        retryable[key] = change.revision
+        if (change is CacheChange.ThreadDeleted) unfinishedDeletions[key] = change
+      }
+      publishDeletions()
+      if (unfinishedDeletions.isNotEmpty()) markStale(failure)
+      events.emit(CacheEvent.WriteFailed(pending.keys + deleting.keys, retiring.keys.toSet(), failure))
+      return failure
     }
+    markedStale = false
     for ((env, belowGen) in retiring) if (unfinishedRetirements[env] == belowGen) unfinishedRetirements.remove(env)
-    if (hidden.load().deleted.any { it in pending }) updateHidden { Hidden(it.retiredBelow, it.deleted - pending.keys) }
-    for (event in written) events.trySend(event)
+    unfinishedDeletions.clear()
+    for ((key, change) in pending) if (change is CacheChange.ThreadBase) tombstones -= key
+    publishDeletions()
+    for (event in written) events.emit(event)
+    return null
+  }
+
+  private fun publishDeletions() {
+    val deleted = unfinishedDeletions.keys.toSet()
+    if (hidden.load().deleted != deleted) updateHidden { Hidden(it.retiredBelow, deleted) }
+  }
+
+  private fun markStale(failure: Exception) {
+    val sql = writer ?: return
+    if (markedStale) return
+    try {
+      sql.script("PRAGMA user_version=$STALE")
+      markedStale = true
+    } catch (unmarked: Exception) {
+      failure.addSuppressed(unmarked)
+    }
   }
 
   private fun Sql.apply(change: CacheChange) {
@@ -420,9 +489,7 @@ private constructor(
     }
   }
 
-  private fun Sql.deleteThread(owner: Owner, thread: ThreadId) {
-    for (table in threadTables) exec("DELETE FROM $table WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value)
-  }
+  private fun Sql.deleteThread(owner: Owner, thread: ThreadId) = exec("DELETE FROM thread_meta WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value)
 
   private class Victim(val key: CacheKey, val bytes: Long)
 

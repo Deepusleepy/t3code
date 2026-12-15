@@ -24,10 +24,11 @@ import kotlinx.coroutines.launch
 /**
  * One environment's outbox. Messages are durable: each is stored with its exact payload before its
  * first send, sent in order per thread one at a time, and resent with the same command id while the
- * outcome is unknown, up to a budget counted before each send. Controls (stop and decisions) skip
- * that order and go out only at the moment the user acts on a live session; nothing ever sends one
- * later on its own. All state is confined to one coroutine; network calls run beside it and report
- * back, so nothing waits on the network while holding state.
+ * outcome is unknown, up to a budget counted before each send. A send proven never to have left
+ * gives its attempt back. Controls (stop and decisions) skip that order and go out only at the
+ * moment the user acts on a live session; nothing ever sends one later on its own. All state is
+ * confined to one coroutine; network calls run beside it and report back, so nothing waits on the
+ * network while holding state. A failure inside that coroutine goes to onError and never stops it.
  */
 @OptIn(ExperimentalUuidApi::class)
 class Outbox
@@ -64,6 +65,14 @@ private constructor(
     var gen = row.gen
     var order = row.order
     var attempts = row.attempts
+    val unresolvedSends = HashSet<Long>(4)
+    var refunds = 0
+
+    fun resetAttempts() {
+      attempts = 0
+      unresolvedSends.clear()
+      refunds = 0
+    }
   }
 
   private class LiveControl(id: OperationId, thread: ThreadId, commandId: String, payload: String) : Op(id, thread, commandId, payload, ReceiptStatus.NotSent) {
@@ -75,13 +84,17 @@ private constructor(
     var confirmed = false
   }
 
-  private val inbox = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+  private class Task(val run: suspend () -> Unit, val caller: CompletableDeferred<*>?)
+
+  private val inbox = Channel<Task>(Channel.UNLIMITED)
   private val ops = LinkedHashMap<OperationId, Op>()
   private val _receipts = MutableStateFlow<Map<OperationId, Receipt>>(emptyMap())
   val receipts: StateFlow<Map<OperationId, Receipt>> = _receipts.asStateFlow()
   private var port: CommandPort? = null
   private var dispatches = 0L
-  private val sends = SupervisorJob(scope.coroutineContext[Job])
+  private var refundsDue = false
+  private val supervisor = SupervisorJob(scope.coroutineContext[Job])
+  private val sends = SupervisorJob(supervisor)
   private val sendScope = CoroutineScope(scope.coroutineContext + sends)
 
   init {
@@ -89,28 +102,22 @@ private constructor(
     publish()
   }
 
-  private val actor =
-    scope.launch {
-      for (task in inbox) {
-        try {
-          task()
-          pump()
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          onError(failure)
-        }
-        publish()
-      }
-    }
+  private val actor = scope.launch(supervisor) { runActor() }
 
+  /** Stores the message and, when its thread is free on a live session, records its first attempt in the same commit and sends it. */
   suspend fun send(command: MessageCommand, draftRevision: Long): SubmitResult =
     onActor {
       val commandId = newId()
       val messageId = newId()
       val payload = CommandWire.message(command, commandId, messageId)
-      val result = store.submit(NewSubmission(OperationId(newId()), env, command.thread, messageId, command.text, draftRevision, commandId, payload, nowMs()))
-      if (result is SubmitResult.Submitted) ops[result.operation.id] = restore(result.operation)
+      val now = nowMs()
+      val sendNow = port?.takeIf { ops.values.none { op -> op.thread == command.thread && blocksThread(op) } }
+      val result = store.submit(NewSubmission(OperationId(newId()), env, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = sendNow?.let { now }))
+      if (result is SubmitResult.Submitted) {
+        val op = restore(result.operation)
+        ops[op.id] = op
+        if (sendNow != null && op is Message) dispatch(op, sendNow)
+      }
       result
     }
 
@@ -208,6 +215,43 @@ private constructor(
     sends.cancelAndJoin()
     inbox.close()
     actor.join()
+    supervisor.complete()
+  }
+
+  private suspend fun runActor() {
+    var stopped: Throwable? = null
+    try {
+      for (first in inbox) {
+        guarded { first.run() }
+        while (true) {
+          val next = inbox.tryReceive().getOrNull() ?: break
+          guarded { next.run() }
+        }
+        guarded { refundProvenNonSends() }
+        guarded { pump() }
+        publish()
+      }
+    } catch (failure: Throwable) {
+      stopped = failure
+      throw failure
+    } finally {
+      val reason = IllegalStateException("outbox stopped", stopped)
+      inbox.close(reason)
+      while (true) {
+        val left = inbox.tryReceive().getOrNull() ?: break
+        left.caller?.completeExceptionally(reason)
+      }
+    }
+  }
+
+  private inline fun guarded(block: () -> Unit) {
+    try {
+      block()
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Throwable) {
+      onError(failure)
+    }
   }
 
   private suspend fun reopen(op: Message): Boolean {
@@ -216,7 +260,7 @@ private constructor(
       ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(op.id)
       else -> return false
     }
-    op.attempts = 0
+    op.resetAttempts()
     op.phase = ReceiptStatus.Saved
     return true
   }
@@ -236,7 +280,10 @@ private constructor(
     val commandId = newId()
     val payload = CommandWire.rekey(op.payload, commandId)
     val order = if (op is LiveControl) null else store.requeue(op.id, commandId, payload)
-    if (op is Message && order != null) op.order = order
+    if (op is Message && order != null) {
+      op.order = order
+      op.resetAttempts()
+    }
     op.commandId = commandId
     op.payload = payload
   }
@@ -248,17 +295,14 @@ private constructor(
     val starting = ArrayList<Message>()
     for (op in messages) {
       if (op.thread in blocked) continue
-      when (op.phase) {
-        ReceiptStatus.Saved, ReceiptStatus.Uncertain -> {
-          blocked += op.thread
-          if (op.attempts < maxAttempts) starting += op
-          else {
-            op.phase = ReceiptStatus.Failed
-            store.markFailed(op.id)
-          }
+      if (blocksThread(op)) blocked += op.thread
+      if (op.phase != ReceiptStatus.Saved && op.phase != ReceiptStatus.Uncertain) continue
+      when {
+        op.attempts < maxAttempts -> starting += op
+        op.unresolvedSends.isEmpty() -> {
+          op.phase = ReceiptStatus.Failed
+          store.markFailed(op.id)
         }
-        ReceiptStatus.Sending, ReceiptStatus.Failed, ReceiptStatus.NotSent -> blocked += op.thread
-        ReceiptStatus.Accepted, ReceiptStatus.Echoed, is ReceiptStatus.Rejected -> Unit
       }
     }
     if (starting.isEmpty()) return
@@ -273,11 +317,31 @@ private constructor(
     }
     for (op in starting) {
       op.attempts++
-      start(op, port)
+      dispatch(op, port)
     }
   }
 
-  private fun start(op: Op, port: CommandPort) {
+  private suspend fun refundProvenNonSends() {
+    if (!refundsDue) return
+    refundsDue = false
+    val refunding = ops.values.filterIsInstance<Message>().filter { it.refunds > 0 }
+    if (refunding.isEmpty()) return
+    try {
+      store.refundAttempts(refunding.map { it.id to it.attempts - it.refunds })
+      for (op in refunding) {
+        op.attempts -= op.refunds
+        if (op.attempts == 0 && op.phase == ReceiptStatus.Uncertain) op.phase = ReceiptStatus.Saved
+      }
+    } finally {
+      for (op in refunding) op.refunds = 0
+    }
+  }
+
+  private fun dispatch(op: Message, port: CommandPort) {
+    op.unresolvedSends += start(op, port)
+  }
+
+  private fun start(op: Op, port: CommandPort): Long {
     val token = ++dispatches
     op.dispatch = token
     op.phase = ReceiptStatus.Sending
@@ -293,11 +357,16 @@ private constructor(
         }
       post { finished(op.id, token, port, outcome) }
     }
+    return token
   }
 
   private suspend fun finished(id: OperationId, token: Long, from: CommandPort, outcome: DispatchOutcome) {
     if ((outcome == DispatchOutcome.NotSent || outcome == DispatchOutcome.SessionLost) && port === from) port = null
     val op = ops[id] ?: return
+    if (op is Message && op.unresolvedSends.remove(token) && outcome == DispatchOutcome.NotSent) {
+      op.refunds++
+      refundsDue = true
+    }
     if (op.dispatch != token || (op.phase != ReceiptStatus.Sending && op.phase != ReceiptStatus.Uncertain)) return
     when (outcome) {
       DispatchOutcome.Accepted -> {
@@ -312,16 +381,13 @@ private constructor(
         op.phase = ReceiptStatus.Failed
         if (op !is LiveControl) store.markFailed(id)
       }
-      DispatchOutcome.NotSent ->
-        op.phase =
-          if (op is Message) {
-            op.attempts--
-            store.refundAttempt(id, op.attempts)
-            if (op.attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved
-          } else ReceiptStatus.NotSent
+      DispatchOutcome.NotSent -> op.phase = if (op is Message) ReceiptStatus.Uncertain else ReceiptStatus.NotSent
       DispatchOutcome.SessionLost, DispatchOutcome.NoReply -> op.phase = ReceiptStatus.Uncertain
     }
   }
+
+  private fun blocksThread(op: Op): Boolean =
+    op is Message && !isHeld(op) && (op.phase == ReceiptStatus.Saved || op.phase == ReceiptStatus.Sending || op.phase == ReceiptStatus.Uncertain || op.phase == ReceiptStatus.Failed || op.phase == ReceiptStatus.NotSent)
 
   private fun awaitsTap(op: Message): Boolean = op.phase == ReceiptStatus.Failed || op.phase == ReceiptStatus.NotSent || op.phase is ReceiptStatus.Rejected
 
@@ -347,12 +413,12 @@ private constructor(
   private fun holdReason(op: Op): HoldReason = if (op is Message && op.gen != UserStore.IMPORTED_GEN) HoldReason.OlderGrant else HoldReason.Imported
 
   private fun post(task: suspend () -> Unit) {
-    inbox.trySend(task)
+    inbox.trySend(Task(task, null))
   }
 
   private suspend fun <T> onActor(block: suspend () -> T): T {
     val result = CompletableDeferred<T>()
-    inbox.send { result.completeWith(runCatching { block() }) }
+    inbox.send(Task({ result.completeWith(runCatching { block() }) }, result))
     return result.await()
   }
 }

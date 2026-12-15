@@ -110,7 +110,7 @@ class CacheEvents(private val storage: Storage) {
 
   val all: List<CacheEvent>
     get() {
-      while (true) seen += storage.cacheEvents.tryReceive().getOrNull() ?: break
+      while (true) seen += storage.cacheEvents.tryReceive() ?: break
       return seen
     }
 }

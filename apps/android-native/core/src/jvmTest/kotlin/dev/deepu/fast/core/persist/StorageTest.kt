@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.persist
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import java.io.File
@@ -114,5 +115,28 @@ class StorageTest {
     assertTrue(vault.secrets.isEmpty())
     assertFalse(File(temp.paths.user).exists())
     assertFalse(File(temp.paths.cache).exists())
+  }
+
+  @Test
+  fun forgettingAHostWhoseCacheCannotBeClearedSaysSoAndFinishesAtTheNextOpen() = runTest {
+    val temp = TempStorage()
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val storage = temp.open(backgroundScope, dispatcher)
+    val owner = storage.pair("e1").owner
+    storage.cache.submit(CacheChange.ThreadBase(owner, thread, 1, Blob.adopt(byteArrayOf(7)), 100, Blob.adopt(byteArrayOf(1)), Blob.adopt(byteArrayOf(2))))
+    storage.cache.flush()
+    withConnection(temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_paint BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    assertTrue(runCatching { storage.forgetHost(env) }.isFailure, "a forget whose cache rows stayed on disk must not report success")
+    assertNull(storage.user.registration(env))
+    assertNull(storage.cache.resumeBase(owner, thread))
+    storage.close()
+    withConnection(temp.paths.cache) { it.execSQL("DROP TRIGGER no_delete") }
+    val reopened = temp.open(backgroundScope, dispatcher)
+    assertNull(reopened.cache.resumeBase(owner, thread), "the forgotten grant's cache must not come back")
+    reopened.cache.flush()
+    var left = -1L
+    withConnection(temp.paths.cache) { connection -> connection.prepare("SELECT (SELECT COUNT(*) FROM thread_paint) + (SELECT COUNT(*) FROM thread_resume) + (SELECT COUNT(*) FROM thread_meta)").use { it.step(); left = it.getLong(0) } }
+    assertEquals(0L, left, "the next open finishes the forget")
+    reopened.close()
   }
 }

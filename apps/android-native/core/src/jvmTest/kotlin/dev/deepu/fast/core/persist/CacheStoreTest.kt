@@ -9,10 +9,15 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import androidx.sqlite.execSQL
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -317,5 +322,140 @@ class CacheStoreTest {
       assertEquals(1, plan.size, plan.joinToString())
       assertTrue(plan.single().startsWith("SEARCH thread_meta USING PRIMARY KEY"), plan.joinToString())
     }
+  }
+
+  private fun rows(path: String, thread: ThreadId): Long {
+    var count = -1L
+    withConnection(path) { connection ->
+      connection.prepare("SELECT (SELECT COUNT(*) FROM thread_paint WHERE thread = ?) + (SELECT COUNT(*) FROM thread_resume WHERE thread = ?) + (SELECT COUNT(*) FROM thread_meta WHERE thread = ?)").use {
+        for (index in 1..3) it.bindText(index, thread.value)
+        it.step()
+        count = it.getLong(0)
+      }
+    }
+    return count
+  }
+
+  @Test
+  fun aFailedReplacementNeverBringsTheDeletedCursorBack() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 100))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) {
+      it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_resume BEGIN SELECT RAISE(ABORT, 'disk says no'); END")
+      it.execSQL("CREATE TRIGGER no_replace BEFORE UPDATE ON thread_resume BEGIN SELECT RAISE(ABORT, 'disk says no'); END")
+    }
+    s.cache.submit(CacheChange.ThreadDeleted(s.owner, t1, 2))
+    s.cache.flush()
+    s.cache.submit(base(s.owner, t1, revision = 3, seq = 300))
+    s.cache.flush()
+    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 4, bytes(4)))
+    s.cache.flush()
+    assertNull(s.cache.resumeBase(s.owner, t1), "only a committed base may bring the thread back")
+    assertNull(s.cache.paint(s.owner, t1))
+    assertNull(s.cache.manifest(s.owner, t1))
+    s.storage.close()
+  }
+
+  @Test
+  fun aFailedDeletionIsRetriedWithTheNextWrite() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 100))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_resume BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    s.cache.submit(CacheChange.ThreadDeleted(s.owner, t1, 2))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) { it.execSQL("DROP TRIGGER no_delete") }
+    s.cache.opened(s.owner, t2, 1)
+    s.cache.flush()
+    assertEquals(0L, rows(s.temp.paths.cache, t1), "the pending deletion commits with the next write")
+    assertEquals(CacheEvent.Durable(CacheKey(s.owner, CacheResource.Thread(t1)), 2), s.events.last())
+    s.storage.close()
+  }
+
+  @Test
+  fun aDeletionThatNeverCommittedStaysGoneAfterARestart() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 100))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_resume BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    s.cache.submit(CacheChange.ThreadDeleted(s.owner, t1, 2))
+    s.cache.flush()
+    s.storage.close()
+    val reopened = s.temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+    assertNull(reopened.cache.resumeBase(s.owner, t1), "a deleted thread must not come back after a restart")
+    assertNull(reopened.cache.paint(s.owner, t1))
+    reopened.close()
+  }
+
+  @Test
+  fun oneEvictionStaysWithinTheResumeWriteBudget() = runTest {
+    val s = opened(CacheBudget(maxBytes = Long.MAX_VALUE, maxThreads = 1))
+    s.cache.submit(base(s.owner, t1, 1, 1))
+    s.cache.flush()
+    val before = s.driver.writes
+    s.cache.submit(base(s.owner, t2, 1, 1))
+    s.cache.flush()
+    assertNull(s.cache.manifest(s.owner, t1))
+    assertTrue(s.cache.manifest(s.owner, t2) != null)
+    val writes = s.driver.writes - before
+    assertTrue(writes <= 5, "a base that evicts one thread wrote $writes statements")
+    s.storage.close()
+  }
+
+  @Test
+  fun aFlushAfterTheOwningScopeEndsFailsInsteadOfHanging() = runTest {
+    val scope = CoroutineScope(Job() + StandardTestDispatcher(testScheduler))
+    val storage = TempStorage().open(scope, StandardTestDispatcher(testScheduler))
+    scope.cancel()
+    val failure = runCatching { withTimeout(1_000) { storage.cache.flush() } }.exceptionOrNull()
+    assertTrue(failure != null && failure !is TimeoutCancellationException, "flush ended with $failure")
+  }
+
+  @Test
+  fun aWriterErrorNeverCancelsTheCallersOtherWork() = runTest {
+    val handled = ArrayList<Throwable>()
+    val scope = CoroutineScope(Job() + StandardTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, failure -> handled += failure })
+    val sibling = scope.launch { awaitCancellation() }
+    val s = opened(scope = scope)
+    s.driver.failNextWrite = AssertionError("writer bug")
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1))
+    assertEquals("writer bug", runCatching { withTimeout(10_000) { s.cache.flush() } }.exceptionOrNull()?.message)
+    assertTrue(sibling.isActive, "the cache writer failing must not cancel unrelated work in the caller's scope")
+    assertEquals(listOf("writer bug"), handled.map { it.message })
+    sibling.cancel()
+  }
+
+  private fun submitLargeBase(s: Opened): WeakReference<Blob> {
+    val resume = sized(1_048_576, 5)
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1, resume = resume))
+    return WeakReference(resume)
+  }
+
+  @Test
+  fun aWriteFailureNeverKeepsTheFailedDataAlive() = runTest {
+    val s = opened()
+    s.cache.opened(s.owner, t2, 1)
+    s.cache.flush()
+    s.driver.failNextWrite = IllegalStateException("disk says no")
+    val resume = submitLargeBase(s)
+    s.cache.flush()
+    val failed = s.events.filterIsInstance<CacheEvent.WriteFailed>().single()
+    repeat(3) { System.gc() }
+    assertNull(resume.get(), "the failure event still reaches the 1 MB resume blob")
+    assertEquals(setOf(CacheKey(s.owner, CacheResource.Thread(t1))), failed.keys)
+    s.storage.close()
+  }
+
+  @Test
+  fun anUnreadEventStreamStaysBounded() = runTest {
+    val s = opened(CacheBudget(maxThreads = 10_000))
+    for (index in 0 until 3_000) s.cache.submit(CacheChange.ThreadPaint(s.owner, ThreadId("t$index"), 1, bytes(1)))
+    s.cache.flush()
+    val events = s.events
+    assertTrue(events.size <= 1_025, "an unread stream held ${events.size} events")
+    assertEquals(CacheEvent.Lagged, events.last(), "a reader that fell behind is told so after the events that were kept")
+    assertEquals(CacheEvent.Durable(CacheKey(s.owner, CacheResource.Thread(ThreadId("t0"))), 1), events.first())
+    s.storage.close()
   }
 }

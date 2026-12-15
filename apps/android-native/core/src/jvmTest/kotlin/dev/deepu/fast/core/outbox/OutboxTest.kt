@@ -228,13 +228,15 @@ class OutboxTest {
   @Test
   fun reconnectsNeverDispatchAMessageMoreThanTheAttemptBudget() = runTest {
     val rig = rig()
-    val ports = List(5) { CountingPort { awaitCancellation() } }
+    val sessions = List(5) { CompletableDeferred<Unit>() }
+    val ports = sessions.map { ended -> CountingPort { ended.await(); DispatchOutcome.SessionLost } }
     rig.outbox.connect(ports[0], rig.gen)
     val id = rig.outbox.message("hung", 1)
     settle()
-    for (port in ports.drop(1)) {
+    for (index in 1 until ports.size) {
+      sessions[index - 1].complete(Unit)
       rig.outbox.disconnect()
-      rig.outbox.connect(port, rig.gen)
+      rig.outbox.connect(ports[index], rig.gen)
       settle()
     }
     assertEquals(3, ports.sumOf { it.dispatches })
@@ -427,18 +429,19 @@ class OutboxTest {
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
     val rig = rig()
-    link(host, rig)
-    rig.outbox.awaitStatus(rig.outbox.message("connected", 1), ReceiptStatus.Accepted)
+    val message = rig.outbox.message("unsaved", 1)
     withConnection(rig.temp!!.paths.user) { it.execSQL("CREATE TRIGGER no_attempts BEFORE UPDATE OF attempts ON outbox BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
-    val message = rig.outbox.message("unsaved", 2)
+    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
     val stop = rig.outbox.control(ControlCommand.Stop(t2, RunId("r1")))
     rig.outbox.awaitStatus(stop, ReceiptStatus.Accepted)
     withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_attempts") }
     host.killAll()
     testScheduler.advanceTimeBy(10_000)
     runCurrent()
+    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    settle()
     assertEquals(ReceiptStatus.NotSent, rig.outbox.status(message))
-    assertEquals(listOf("connected", "run.interrupt"), ledger.kinds())
+    assertEquals(listOf("run.interrupt"), ledger.kinds())
     assertEquals(1, rig.errors.size, "the local write failure is reported")
     assertTrue(rig.outbox.retry(message))
     rig.outbox.awaitStatus(message, ReceiptStatus.Accepted)
@@ -527,5 +530,88 @@ class OutboxTest {
     assertEquals(10, dispatches(host).size)
     assertEquals(1, (driver.commits["user.db"] ?: 0) - before)
     assertEquals(List(10) { ReceiptStatus.Sending }, ids.map { rig.outbox.status(it) })
+  }
+
+  @Test
+  fun aRefundThatCannotBeWrittenLeavesTheMessageRecoverable() = runTest {
+    val host = FakeHost(backgroundScope)
+    CommandLedger(host)
+    val rig = rig()
+    withConnection(rig.temp!!.paths.user) { it.execSQL("CREATE TRIGGER no_refund BEFORE UPDATE OF attempts ON outbox WHEN NEW.attempts < OLD.attempts BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    rig.outbox.connect(CountingPort { DispatchOutcome.NotSent }, rig.gen)
+    val id = rig.outbox.message("refund", 1)
+    settle()
+    assertTrue(rig.outbox.status(id) != ReceiptStatus.Sending, "a proven non-send is not in flight")
+    assertEquals(1, rig.storage.user.operations(env).single().attempts, "memory and disk agree on the unrefunded attempt")
+    withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_refund") }
+    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
+    assertEquals(1, dispatches(host).size)
+    assertEquals(1, rig.errors.size, "the failed refund is reported")
+  }
+
+  @Test
+  fun lateNonSendsGiveTheirAttemptsBackSoTheBudgetIsNeverSpentWithoutASend() = runTest {
+    val rig = rig()
+    val outcomes = List(3) { CompletableDeferred<DispatchOutcome>() }
+    for (outcome in outcomes) {
+      rig.outbox.connect(CommandPort { outcome.await() }, rig.gen)
+      if (outcome === outcomes[0]) rig.outbox.message("late", 1)
+      settle()
+      rig.outbox.disconnect()
+    }
+    val healthy = CountingPort { DispatchOutcome.Accepted }
+    rig.outbox.connect(healthy, rig.gen)
+    settle()
+    for (outcome in outcomes) outcome.complete(DispatchOutcome.NotSent)
+    settle()
+    assertEquals(1, healthy.dispatches, "three proven non-sends left the budget unspent")
+    assertEquals(listOf(ReceiptStatus.Accepted), rig.outbox.receipts.value.values.map { it.status })
+  }
+
+  @Test
+  fun manyNonSendsGiveTheirAttemptsBackInOneCommit() = runTest {
+    val driver = CountingDriver()
+    val rig = rig(driver = driver)
+    val ids = (1..10).map { rig.outbox.message("m$it", 1, ThreadId("t$it")) }
+    val before = driver.commits["user.db"] ?: 0
+    rig.outbox.connect(CountingPort { DispatchOutcome.NotSent }, rig.gen)
+    settle()
+    assertEquals(2, (driver.commits["user.db"] ?: 0) - before, "one commit records the attempts and one gives them back")
+    assertEquals(List(10) { ReceiptStatus.Saved }, ids.map { rig.outbox.status(it) })
+    assertEquals(List(10) { 0 }, rig.storage.user.operations(env).map { it.attempts })
+  }
+
+  @Test
+  fun aFirstSendCommitsOnceBeforeItLeavesAndItsAttemptIsAlreadyDurable() = runTest {
+    val driver = CountingDriver()
+    val rig = rig(driver = driver)
+    var commitsBeforeWire = -1
+    var attemptsOnDisk = -1
+    val before = driver.commits["user.db"] ?: 0
+    rig.outbox.connect(
+      CommandPort {
+        commitsBeforeWire = (driver.commits["user.db"] ?: 0) - before
+        attemptsOnDisk = rig.storage.user.operations(env).single().attempts
+        DispatchOutcome.Accepted
+      },
+      rig.gen,
+    )
+    val id = rig.outbox.message("first", 1)
+    rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
+    assertEquals(1, commitsBeforeWire)
+    assertEquals(1, attemptsOnDisk, "the attempt is durable before the first byte")
+  }
+
+  @Test
+  fun anErrorInsideTheOutboxIsReportedAndTheOutboxKeepsAnswering() = runTest {
+    val driver = CountingDriver()
+    val rig = rig(driver = driver)
+    val id = rig.outbox.message("queued", 1)
+    driver.failNextWrite = AssertionError("outbox bug")
+    rig.outbox.connect(CountingPort { DispatchOutcome.Accepted }, rig.gen)
+    settle()
+    assertTrue(withTimeout(10_000) { rig.outbox.discard(id) }, "the outbox still answers after an error")
+    assertEquals(listOf("outbox bug"), rig.errors.map { it.message })
   }
 }

@@ -76,7 +76,7 @@ class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: Str
   private fun legacyStatus(state: String): ReceiptStatus.Progress? =
     when (state) {
       "Accepted", "Delivered" -> null
-      "Rejected" -> ReceiptStatus.Rejected("")
+      "Rejected" -> ReceiptStatus.Rejected(null)
       "Failed" -> ReceiptStatus.Failed
       else -> ReceiptStatus.Saved
     }

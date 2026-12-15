@@ -38,6 +38,11 @@ data class Draft(val revision: Long, val text: String?, val sent: SentRevision?)
 
 data class SentRevision(val revision: Long, val operation: OperationId)
 
+/** Per environment, the generation below which no cached row belongs to a live grant: its registration's, or for a forgotten host one no grant has had yet. */
+class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
+  fun floor(env: EnvironmentId): Long = live[env] ?: unallocated
+}
+
 /** An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new command id. */
 data class StoredOperation(
   val id: OperationId,
@@ -64,6 +69,7 @@ class NewSubmission(
   val commandId: String,
   val payload: String,
   val createdAtMs: Long,
+  val firstAttemptAtMs: Long? = null,
 )
 
 /**
@@ -81,7 +87,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE TABLE registrations(env TEXT PRIMARY KEY, gen INTEGER NOT NULL, label TEXT NOT NULL, origin TEXT NOT NULL, descriptor TEXT NOT NULL, credential TEXT NOT NULL, added_at INTEGER NOT NULL) WITHOUT ROWID",
             "CREATE TABLE orphan_credentials(credential TEXT PRIMARY KEY) WITHOUT ROWID",
             "CREATE TABLE drafts(env TEXT NOT NULL, thread TEXT NOT NULL, revision INTEGER NOT NULL, text TEXT, sent_revision INTEGER, sent_op TEXT, PRIMARY KEY(env, thread), CHECK ((sent_revision IS NULL) = (sent_op IS NULL))) WITHOUT ROWID",
-            "CREATE TABLE outbox(seq INTEGER PRIMARY KEY, op TEXT NOT NULL UNIQUE, env TEXT NOT NULL, thread TEXT NOT NULL, gen INTEGER NOT NULL, message_id TEXT, text TEXT, draft_revision INTEGER, command_id TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('Pending', 'Failed', 'Rejected')), rejection TEXT, attempts INTEGER NOT NULL, first_sent_at INTEGER, created_at INTEGER NOT NULL, CHECK ((message_id IS NULL) = (text IS NULL)), CHECK (message_id IS NOT NULL OR draft_revision IS NULL), CHECK ((status = 'Rejected') = (rejection IS NOT NULL)))",
+            "CREATE TABLE outbox(seq INTEGER PRIMARY KEY, op TEXT NOT NULL UNIQUE, env TEXT NOT NULL, thread TEXT NOT NULL, gen INTEGER NOT NULL, message_id TEXT, text TEXT, draft_revision INTEGER, command_id TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('Pending', 'Failed', 'Rejected')), rejection TEXT, attempts INTEGER NOT NULL, first_sent_at INTEGER, created_at INTEGER NOT NULL, CHECK ((message_id IS NULL) = (text IS NULL)), CHECK (message_id IS NOT NULL OR draft_revision IS NULL), CHECK (status = 'Rejected' OR rejection IS NULL))",
             "CREATE INDEX outbox_env ON outbox(env, seq)",
           ),
         )
@@ -140,7 +146,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun releaseCredential(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
-  internal suspend fun forget(env: EnvironmentId): CredentialRef? =
+  /** Returns a generation newer than any grant [env] has had. */
+  internal suspend fun forget(env: EnvironmentId): Long =
     onStore {
       transaction {
         val registration = registrationOf(env)
@@ -148,8 +155,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
         registration?.credential?.also { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", it.key) }
+        unallocatedGen()
       }
     }
+
+  internal suspend fun grantFloors(): GrantFloors =
+    onStore { GrantFloors(query("SELECT env, gen FROM registrations") { EnvironmentId(it.getText(0)) to it.getLong(1) }.toMap(), unallocatedGen()) }
 
   suspend fun draft(env: EnvironmentId, thread: ThreadId): Draft? =
     onStore {
@@ -168,8 +179,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
 
   /**
-   * Stores the submission and clears that draft revision in one transaction. Text typed after the
-   * tap has a newer revision and stays. A second submission of the same revision returns the first.
+   * Stores the submission and clears that draft revision in one transaction, with its first attempt
+   * when [NewSubmission.firstAttemptAtMs] is set. Text typed after the tap has a newer revision and
+   * stays. A second submission of the same revision returns the first.
    */
   suspend fun submit(submission: NewSubmission): SubmitResult =
     onStore {
@@ -184,8 +196,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         }
         val gen = queryOne("SELECT gen FROM registrations WHERE env = ?", env) { it.getLong(0) } ?: return@transaction SubmitResult.NotRegistered
         exec(
-          "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', 0, NULL, ?)",
-          submission.id.value, env, thread, gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, submission.createdAtMs,
+          "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
+          submission.id.value, env, thread, gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
         )
         exec(
           "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
@@ -205,12 +217,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  internal suspend fun refundAttempt(id: OperationId, attempts: Int) =
-    onStore { exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? = 0 THEN NULL ELSE first_sent_at END WHERE op = ?", attempts, attempts, id.value) }
+  internal suspend fun refundAttempts(attempts: List<Pair<OperationId, Int>>) =
+    onStore {
+      transaction {
+        for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? = 0 THEN NULL ELSE first_sent_at END WHERE op = ?", count, count, id.value)
+      }
+    }
 
   internal suspend fun markFailed(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$FAILED', rejection = NULL WHERE op = ?", id.value) }
 
-  internal suspend fun markRejected(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$REJECTED', rejection = ? WHERE op = ?", reason, id.value) }
+  internal suspend fun markRejected(id: OperationId, reason: String?) = onStore { exec("UPDATE outbox SET status = '$REJECTED', rejection = ? WHERE op = ?", reason, id.value) }
 
   internal suspend fun reopen(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$PENDING', rejection = NULL, attempts = 0 WHERE op = ?", id.value) }
 
@@ -265,8 +281,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
 
+  private fun Sql.unallocatedGen(): Long = queryOne("SELECT value FROM meta WHERE key = ?", NEXT_GEN) { it.getLong(0) } ?: 1L
+
   private fun Sql.allocateGen(): Long {
-    val gen = queryOne("SELECT value FROM meta WHERE key = ?", NEXT_GEN) { it.getLong(0) } ?: 1L
+    val gen = unallocatedGen()
     exec("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", NEXT_GEN, gen + 1)
     return gen
   }
@@ -292,7 +310,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       status =
         when (row.getText(9)) {
           FAILED -> ReceiptStatus.Failed
-          REJECTED -> ReceiptStatus.Rejected(row.getText(10))
+          REJECTED -> ReceiptStatus.Rejected(row.text(10))
           else -> if (attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved
         },
       attempts = attempts,

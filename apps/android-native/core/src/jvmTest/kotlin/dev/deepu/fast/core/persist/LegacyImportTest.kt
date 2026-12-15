@@ -48,7 +48,7 @@ class LegacyImportTest {
     assertEquals(payload, pending.payload)
     assertEquals(Triple(2, 21L, 20L), Triple(pending.attempts, pending.firstSentAtMs, pending.createdAtMs))
     assertEquals(ThreadId("t1") to OperationKind.Message("m-pending", "hi", null), pending.thread to pending.kind)
-    assertEquals(listOf(ReceiptStatus.Uncertain, ReceiptStatus.Rejected(""), ReceiptStatus.Uncertain), imported.map { it.status })
+    assertEquals(listOf(ReceiptStatus.Uncertain, ReceiptStatus.Rejected(null), ReceiptStatus.Uncertain), imported.map { it.status }, "the old app kept no rejection reason, so none is invented")
     assertEquals(listOf(UserStore.IMPORTED_GEN), imported.map { it.gen }.distinct())
     assertEquals(true, imported.all { it.gen < host.owner.gen }, "older than any grant, so held until confirmed")
     storage.close()
