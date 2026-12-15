@@ -73,11 +73,12 @@ class KeyOrderTest {
     val failures = ArrayList<String>()
     for (sample in samples) {
       val canonical = decode(sample, sample.value)
+      val reused = Codecs()
       val orders = listOf(Order.Reversed, Order.TagsFirst, Order.TagsLast) + (0 until maxOf(SEEDED_ORDERS, smallOrders(sample.value))).map(Order::Shuffled)
       for (order in orders) {
         val shuffled = reorder(sample.value, order) as JsonObject
         decodes++
-        val failure = mismatch(sample, canonical, decode(sample, shuffled)) ?: continue
+        val failure = mismatch(sample, canonical, decode(sample, shuffled, reused)) ?: continue
         failures.add("$failure\n  seed $SEED order $order: ${shuffled.toString().take(2_000)}")
         break
       }
@@ -146,22 +147,27 @@ class KeyOrderTest {
     }
   }
 
-  private fun decode(sample: Sample, value: JsonObject): Outcome {
+  private class Codecs {
+    val thread = ThreadStreamCodec(T1)
+    val shell = ShellStreamCodec()
+  }
+
+  private fun decode(sample: Sample, value: JsonObject, codecs: Codecs = Codecs()): Outcome {
     val emitted = ArrayList<Any>()
     val sequences = ArrayList<Long?>()
     try {
       when (sample.stream) {
-        Stream.History -> emitted.add(ThreadStreamCodec(T1).decodeHistoryPage(value.toString()))
+        Stream.History -> emitted.add(codecs.thread.decodeHistoryPage(value.toString()))
         Stream.Thread -> {
           val text = "[$value,$MARKER]"
-          ThreadStreamCodec(T1).decodeValues(text, 0, text.length) {
+          codecs.thread.decodeValues(text, 0, text.length) {
             emitted.add(it)
             sequences.add(sequenceOf(it))
           }
         }
         Stream.Shell -> {
           val text = "[$value,$MARKER]"
-          ShellStreamCodec().decodeValues(text, 0, text.length) {
+          codecs.shell.decodeValues(text, 0, text.length) {
             emitted.add(comparable(it))
             sequences.add(sequenceOf(it))
           }
