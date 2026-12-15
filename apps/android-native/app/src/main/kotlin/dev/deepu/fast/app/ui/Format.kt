@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.ui
 
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -36,7 +35,7 @@ object Format {
   fun messageTime(epochMs: Long, nowMs: Long, is24Hour: Boolean): String {
     val zone = ZoneId.systemDefault()
     val at = Instant.ofEpochMilli(epochMs).atZone(zone)
-    val today = LocalDate.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
     val clock = at.format(if (is24Hour) time24 else time12)
     return when {
       at.toLocalDate() == today -> clock

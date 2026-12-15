@@ -61,7 +61,12 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
       handled = request.seq
       when {
         pairingUrl != null ->
-          if (client.pair(pairingUrl) is PairResult.Paired) stack.replaceAll { id -> Route.Home(id) }
+          if (BuildConfig.LAUNCH_AUTOMATION) {
+            if (client.pair(pairingUrl) is PairResult.Paired) stack.replaceAll { id -> Route.Home(id) }
+          } else {
+            if (stack.routes.size == 1 && stack.top is Route.Pair) stack.replaceAll { id -> Route.Pair(id, pairingUrl) }
+            else stack.push { id -> Route.Pair(id, pairingUrl) }
+          }
         thread != null -> {
           val top = stack.top
           if (!(top is Route.Thread && top.ref == thread)) {
@@ -91,6 +96,7 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
         is Route.Pair ->
           PairScreen(
             client,
+            initialLink = route.link,
             onPaired = { stack.replaceAll { id -> Route.Home(id) } },
             onBack = if (stack.routes.size > 1) pop else null,
           )

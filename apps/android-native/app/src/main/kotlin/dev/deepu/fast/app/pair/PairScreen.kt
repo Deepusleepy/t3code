@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -39,13 +40,13 @@ import dev.deepu.fast.core.PairResult
 import kotlinx.coroutines.launch
 
 @Composable
-fun PairScreen(client: FastClient, onPaired: () -> Unit, onBack: (() -> Unit)?) {
+fun PairScreen(client: FastClient, initialLink: String?, onPaired: () -> Unit, onBack: (() -> Unit)?) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val link = rememberTextFieldState()
+  val link = rememberTextFieldState(initialLink.orEmpty())
   var error by rememberSaveable { mutableStateOf<String?>(null) }
-  var busy by rememberSaveable { mutableStateOf(false) }
+  var busy by remember { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
   Column(Modifier.fillMaxSize().background(theme.colors.header)) {
     AppBar(title = "Add environment", subtitle = null, onBack = onBack)

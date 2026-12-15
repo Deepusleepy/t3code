@@ -45,7 +45,15 @@ fun WebScreen(client: FastClient, environmentId: EnvironmentId, path: String, ti
   var webView by remember { mutableStateOf<WebView?>(null) }
   var canGoBack by remember { mutableStateOf(false) }
   LaunchedEffect(environmentId, path) {
-    target = client.webUrl(environmentId, path)?.let { WebTarget.Ready(it, it.substringBefore("/pair#") + path) } ?: WebTarget.Unavailable
+    val url =
+      try {
+        client.webUrl(environmentId, path)
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        null
+      }
+    target = url?.let { WebTarget.Ready(it, it.substringBefore("/pair#") + path) } ?: WebTarget.Unavailable
   }
   BackHandler(enabled = canGoBack) { webView?.goBack() }
   Column(Modifier.fillMaxSize().background(theme.colors.header)) {

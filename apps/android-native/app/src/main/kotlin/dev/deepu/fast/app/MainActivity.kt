@@ -25,7 +25,10 @@ data class LaunchRequest(
     const val SCHEME = "deepufast"
 
     fun from(intent: Intent?, seq: Long): LaunchRequest {
-      val base = LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
+      val base =
+        if (BuildConfig.LAUNCH_AUTOMATION) {
+          LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
+        } else LaunchRequest(seq)
       val uri = intent?.data?.takeIf { it.scheme == SCHEME } ?: return base
       val segments = uri.pathSegments
       return when (uri.host) {
@@ -44,7 +47,8 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
-    val client = (application as FastApp).client(ClientKind.parse(intent?.getStringExtra(LaunchRequest.EXTRA_CLIENT)))
+    val requested = if (BuildConfig.LAUNCH_AUTOMATION) ClientKind.parse(intent?.getStringExtra(LaunchRequest.EXTRA_CLIENT)) else null
+    val client = (application as FastApp).client(requested)
     if (savedInstanceState == null) launches.value = LaunchRequest.from(intent, 1)
     setContent { FastThemeProvider { FastAppRoot(client, launches) } }
   }

@@ -7,7 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import dev.deepu.fast.app.ui.BottomNav
+import dev.deepu.fast.app.ui.NavTab
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,7 +124,6 @@ fun HomeScreen(
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
-  val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
   ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
     Column(Modifier.fillMaxSize().background(theme.colors.header)) {
       AppBar(
@@ -138,11 +140,6 @@ fun HomeScreen(
         onBack = null,
       ) {
         IconButton(Glyphs.Link, onClick = onPair)
-        IconButton(
-          Glyphs.Settings,
-          onClick = { onOpenWeb("/settings", "Settings") },
-          enabled = environments.isNotEmpty(),
-        )
       }
       Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
         if (items.isEmpty()) {
@@ -151,7 +148,7 @@ fun HomeScreen(
           LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = theme.space.listTop, bottom = navBottom + theme.size.fabHeight + theme.space.gutter * 2),
+            contentPadding = PaddingValues(top = theme.space.listTop, bottom = theme.size.fabHeight + theme.space.gutter * 2),
           ) {
             items(items.size, key = { items[it].key }, contentType = { items[it]::class }) { index ->
               when (val item = items[index]) {
@@ -170,10 +167,25 @@ fun HomeScreen(
         }
         if (environments.isNotEmpty()) {
           NewThreadFab(
-            onClick = { onOpenWeb("/new", "New thread") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = navBottom + theme.space.gutter),
+            onClick = { onOpenWeb("/", "New thread") },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
           )
         }
+      }
+      if (environments.isNotEmpty()) {
+        BottomNav(
+          remember(onOpenWeb) {
+            listOf(
+              NavTab("Chats", Glyphs.Message) {},
+              NavTab("Pulls", Glyphs.PullRequest) { onOpenWeb("/pull-requests", "Pull requests") },
+              NavTab("Usage", Glyphs.Usage) { onOpenWeb("/usage", "Usage") },
+              NavTab("Settings", Glyphs.Settings) { onOpenWeb("/settings", "Settings") },
+            )
+          },
+          selected = 0,
+        )
+      } else {
+        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
       }
     }
   }

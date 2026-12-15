@@ -10,6 +10,8 @@ import dev.deepu.fast.core.feed.DefaultFeedDeriver
 import dev.deepu.fast.core.net.OkHttpTransport
 import dev.deepu.fast.core.store.Database
 import java.io.File
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,6 +24,8 @@ enum class ClientKind {
     fun parse(raw: String?): ClientKind? = entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
   }
 }
+
+private val clientFailures = CoroutineExceptionHandler { _, failure -> Log.e("FastClient", "Background client work failed", failure) }
 
 class FastApp : Application() {
   private var created: FastClient? = null
@@ -47,7 +51,7 @@ class FastApp : Application() {
       http = transport,
       sockets = transport,
       deriver = DefaultFeedDeriver(),
-      scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+      scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures),
       nowMs = System::currentTimeMillis,
     ).also { it.start() }
   }

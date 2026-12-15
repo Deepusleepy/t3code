@@ -87,6 +87,10 @@ object Glyphs {
   val ExternalLink = Glyph("M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6 M11 13l9 -9 M15 4h5v5")
   val Refresh = Glyph("M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4 M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4")
   val Compress = Glyph("M4 4l5 5 M9 5v4h-4 M20 20l-5 -5 M15 19v-4h4")
+  val PullRequest =
+    Glyph("M4 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M4 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M16 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M6 8v8 M11 6h5a2 2 0 0 1 2 2v8 M14 9l-3 -3l3 -3")
+  val Usage =
+    Glyph("M3 13a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z M15 9a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z M9 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z")
   val Link = Glyph("M9 15l6 -6 M11 6l.46 -.54a5 5 0 0 1 7.07 7.07l-.53 .47 M13 18l-.4 .53a5 5 0 0 1 -7.07 -7.07l.47 -.46")
   val Queue = Glyph("M11 6h9 M11 12h9 M12 18h8 M4 16a2 2 0 1 1 4 0c0 .59 -.5 1 -1 1.5l-3 2.5h4 M6 10v-6l-2 2")
 }

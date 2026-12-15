@@ -5,17 +5,19 @@ plugins {
 }
 
 val defaultClient = providers.gradleProperty("fastClient").orElse("fake").get()
+val launchAutomation = providers.gradleProperty("launchAutomation").orNull == "true"
 
 android {
   namespace = "dev.deepu.fast.app"
   compileSdk = 36
   defaultConfig {
     applicationId = "dev.deepu.fast"
-    minSdk = 28
+    minSdk = 30
     targetSdk = 36
     versionCode = 1
     versionName = "0.1.0"
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
+    buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
   }
   buildFeatures {
     compose = true
