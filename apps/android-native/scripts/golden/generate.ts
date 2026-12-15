@@ -458,6 +458,14 @@ const contract: Record<string, string[]> = {
   backgroundTask: fieldsOf(shell("threads.[].pendingBackgroundTasks.[]")),
   group: fieldsOf(shell("threads.[].group")),
   project: fieldsOf(shell("projects.[]")),
+  runStatuses: valuesOf([...projection("runs.[]"), ...shell("threads.[]")], "status"),
+  itemStatuses: valuesOf(projection("turnItems.[]"), "status"),
+  requestStatuses: valuesOf(projection("runtimeRequests.[]"), "status"),
+  messageRoles: valuesOf(projection("messages.[]"), "role"),
+  capabilityTypes: valuesOf(projection("runtimeRequests.[].responseCapability"), "type"),
+  rowVisibilities: valuesOf(projection("visibleTurnItems.[]"), "visibility"),
+  deltaTargets: valuesOf(shapes(v.OrchestrationV2ThreadStreamItem, ""), "target"),
+  shellLocations: valuesOf(shapes(v.OrchestrationV2ShellStreamItemBase, ""), "location"),
 };
 for (const [name, fields] of Object.entries(contract)) if (fields.length === 0) throw Error("contract shape " + name + " resolved to nothing");
 write("contract/fields", contract, { method: null, direction: "value", expect: "field names per decoder table" });

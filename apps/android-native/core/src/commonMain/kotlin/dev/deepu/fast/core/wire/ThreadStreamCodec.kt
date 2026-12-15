@@ -188,10 +188,10 @@ internal object EventTypes : KeyTable() {
   }
 }
 
-private val visibilities =
+internal val visibilities =
   Tokens(Visibility.Unknown, "local" to Visibility.Local, "inherited" to Visibility.Inherited, "synthetic" to Visibility.Synthetic)
 
-private val deltaTargets = Tokens<DeltaTarget?>(null, "message" to DeltaTarget.Message, "turn-item" to DeltaTarget.TurnItem, "plan" to DeltaTarget.Plan)
+internal val deltaTargets = Tokens<DeltaTarget?>(null, "message" to DeltaTarget.Message, "turn-item" to DeltaTarget.TurnItem, "plan" to DeltaTarget.Plan)
 
 /** Finds where each known member of the object at the reader starts, without reading any of them. */
 internal fun JsonReader.indexMembers(keys: KeyTable, offsets: IntArray) {

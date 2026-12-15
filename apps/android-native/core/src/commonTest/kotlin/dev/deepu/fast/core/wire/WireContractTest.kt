@@ -55,10 +55,18 @@ class WireContractTest {
       "backgroundTask" to BackgroundTaskKeys,
       "group" to GroupKeys,
       "project" to ProjectKeys,
+      "runStatuses" to WireTokens.runStatus,
+      "itemStatuses" to itemStatus,
+      "requestStatuses" to WireTokens.requestStatus,
+      "messageRoles" to WireTokens.role,
+      "capabilityTypes" to WireTokens.capability,
+      "rowVisibilities" to visibilities,
+      "deltaTargets" to deltaTargets,
+      "shellLocations" to locations,
     )
 
   @Test
-  fun everyUpstreamFieldIsReadOrDeliberatelySkipped() {
+  fun everyUpstreamFieldAndLiteralIsReadOrDeliberatelySkipped() {
     val contract = Golden.json("contract/fields")
     val drift = ArrayList<String>()
     for ((shape, fields) in contract) {

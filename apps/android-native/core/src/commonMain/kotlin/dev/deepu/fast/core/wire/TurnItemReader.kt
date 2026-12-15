@@ -233,7 +233,7 @@ internal object SourceKeys : KeyTable() {
   }
 }
 
-private val itemStatus =
+internal val itemStatus =
   Tokens(
     ItemStatus.Unknown,
     "idle" to ItemStatus.Idle, "pending" to ItemStatus.Pending, "running" to ItemStatus.Running, "waiting" to ItemStatus.Waiting,

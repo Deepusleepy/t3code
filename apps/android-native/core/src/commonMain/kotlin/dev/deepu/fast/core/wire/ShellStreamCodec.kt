@@ -175,7 +175,7 @@ internal object ProjectKeys : KeyTable() {
   }
 }
 
-private val locations = Tokens(ShellLocation.Active, "active" to ShellLocation.Active, "archive" to ShellLocation.Archive)
+internal val locations = Tokens(ShellLocation.Active, "active" to ShellLocation.Active, "archive" to ShellLocation.Archive)
 
 /**
  * Decodes one `subscribeShell` stream. The compact shell form needs no flag here: a field the host

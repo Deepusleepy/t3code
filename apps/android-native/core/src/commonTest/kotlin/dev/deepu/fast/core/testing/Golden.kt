@@ -13,7 +13,7 @@ object Golden {
   fun json(name: String): JsonObject = WireJson.parseToJsonElement(text(name)) as JsonObject
 
   /** The fixture as the server sends it: one line, no insignificant whitespace. */
-  fun wire(name: String): String = json(name).toString()
+  fun wire(name: String): String = WireJson.parseToJsonElement(text(name)).toString()
 
   fun values(name: String): List<JsonObject> = (json(name)["values"] as JsonArray).map { it as JsonObject }
 
