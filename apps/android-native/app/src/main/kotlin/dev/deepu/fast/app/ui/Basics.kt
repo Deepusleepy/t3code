@@ -24,6 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import android.graphics.Matrix
@@ -76,6 +79,7 @@ fun PressFade(
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
   fadeWhenDisabled: Boolean = true,
+  label: String? = null,
   content: @Composable () -> Unit,
 ) {
   val interaction = remember { MutableInteractionSource() }
@@ -91,7 +95,8 @@ fun PressFade(
             else -> 1f
           }
       }
-      .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
+      .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+      .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
     contentAlignment = Alignment.Center,
   ) {
     content()
@@ -101,13 +106,14 @@ fun PressFade(
 @Composable
 fun IconButton(
   glyph: Glyph,
+  label: String,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
   tint: Color = Fast.colors.headerForeground,
   enabled: Boolean = true,
   iconSize: Dp = Fast.size.icon,
 ) {
-  PressFade(onClick, modifier.size(Fast.size.touch), enabled) { Icon(glyph, tint, iconSize) }
+  PressFade(onClick, modifier.size(Fast.size.touch), enabled, label = label) { Icon(glyph, tint, iconSize) }
 }
 
 enum class ButtonTone { Primary, Secondary, Danger }

@@ -41,7 +41,6 @@ fun sendSlot(composer: ComposerState, hasText: Boolean): SendSlot =
 fun Composer(
   text: TextFieldState,
   composer: ComposerState,
-  placeholder: String,
   onSend: () -> Unit,
   onStop: () -> Unit,
   modifier: Modifier = Modifier,
@@ -70,6 +69,7 @@ fun Composer(
     ) {
       IconButton(
         Glyphs.Plus,
+        "Attach",
         onClick = {},
         enabled = false,
         tint = colors.icon,
@@ -85,7 +85,7 @@ fun Composer(
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         decorator = { field ->
           Box(contentAlignment = Alignment.CenterStart) {
-            if (text.text.isEmpty()) Txt(placeholder, type.body, colors.placeholder, maxLines = 1)
+            if (text.text.isEmpty()) Txt("Ask anything", type.body, colors.placeholder, maxLines = 1)
             field()
           }
         },
@@ -123,6 +123,13 @@ private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
     modifier = Modifier.size(theme.size.composerRow),
     enabled = slot != SendSlot.Stopping && slot != SendSlot.Disabled,
     fadeWhenDisabled = false,
+    label =
+      when (slot) {
+        SendSlot.Send, SendSlot.Disabled -> "Send"
+        SendSlot.Queue -> "Queue message"
+        SendSlot.Stop -> "Stop"
+        SendSlot.Stopping -> "Stopping"
+      },
   ) {
     Box(Modifier.size(theme.size.sendCircle).background(fill, CircleShape), contentAlignment = Alignment.Center) {
       Icon(glyph, tint, theme.size.iconSmall)

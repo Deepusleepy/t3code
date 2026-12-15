@@ -41,7 +41,7 @@ fun AppBar(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (onBack != null) {
-        IconButton(Glyphs.ArrowLeft, onClick = onBack, modifier = Modifier.padding(start = theme.space.unit))
+        IconButton(Glyphs.ArrowLeft, "Back", onClick = onBack, modifier = Modifier.padding(start = theme.space.unit))
       }
       Column(Modifier.weight(1f).padding(start = if (onBack != null) theme.space.unit else theme.space.gutter)) {
         Txt(title, type.title, colors.headerForeground, maxLines = 1)

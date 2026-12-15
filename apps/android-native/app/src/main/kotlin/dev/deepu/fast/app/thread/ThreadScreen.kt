@@ -64,7 +64,6 @@ import dev.deepu.fast.core.ThreadSession
 import dev.deepu.fast.core.model.ComposerState
 import dev.deepu.fast.core.model.PendingCard
 import dev.deepu.fast.core.model.ApprovalCard
-import dev.deepu.fast.core.model.ApprovalDecision
 import dev.deepu.fast.core.model.QuestionCard
 import dev.deepu.fast.core.model.RunControl
 import dev.deepu.fast.core.model.SyncState
@@ -137,9 +136,9 @@ fun ThreadScreen(
           subtitleAccent = state.sync == SyncState.CatchingUp,
           onBack = onBack,
         ) {
-          IconButton(Glyphs.Folder, onClick = { onOpenWeb("$webPath?panel=files", "Files") })
-          IconButton(Glyphs.GitMerge, onClick = { onOpenWeb("$webPath?panel=git", "Git") })
-          IconButton(Glyphs.Terminal, onClick = { onOpenWeb("$webPath?panel=terminal", "Terminal") })
+          IconButton(Glyphs.Folder, "Files", onClick = { onOpenWeb("$webPath?panel=files", "Files") })
+          IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenWeb("$webPath?panel=git", "Git") })
+          IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenWeb("$webPath?panel=terminal", "Terminal") })
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
           if (transcript.count == 0 && state.sync != SyncState.Cached && state.sync != SyncState.Live) {
@@ -176,6 +175,7 @@ private fun ScrollToEndButton(handle: TranscriptHandle, modifier: Modifier) {
     val theme = Fast.theme
     PressFade(
       onClick = handle::scrollToEnd,
+      label = "Scroll to latest",
       modifier =
         modifier
           .padding(bottom = theme.space.panelGap)
@@ -217,7 +217,11 @@ private fun BottomPanels(
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
         if (approval != null) {
-          ApprovalCardView(approval, onDecision = { decision -> session.respond(approval.requestId, decision) }, onOpenWeb = onOpenWeb)
+          ApprovalCardView(
+            approval,
+            onDecision = { decision, feedback -> session.respond(approval.requestId, decision, feedback) },
+            onOpenWeb = onOpenWeb,
+          )
         }
         if (question != null) {
           val custom = remember(question.requestId) { customAnswerFields(question) }
@@ -232,19 +236,12 @@ private fun BottomPanels(
       }
     }
     if (question == null) {
-      val placeholder = if (approval?.supportsFeedback == true) "Send feedback to decline this request" else "Ask anything"
       Composer(
         text = text,
         composer = composer,
-        placeholder = placeholder,
         onSend = {
-          val message = text.text.toString()
-          if (approval != null && approval.supportsFeedback) {
-            session.respond(approval.requestId, ApprovalDecision.Decline, message.trim())
-          } else {
-            handle.followNextAppend()
-            session.send(message)
-          }
+          handle.followNextAppend()
+          session.send(text.text.toString())
           text.clearText()
         },
         onStop = session::stop,

@@ -30,6 +30,7 @@ import dev.deepu.fast.app.ui.Choice
 import dev.deepu.fast.app.ui.ChoiceSheet
 import dev.deepu.fast.core.ConnectionStatus
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.EnvironmentSummary
 import dev.deepu.fast.app.ui.BottomNav
 import dev.deepu.fast.app.ui.NavTab
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -157,11 +158,11 @@ fun HomeScreen(
           subtitleAccent = list.sync == SyncState.CatchingUp,
           onBack = null,
         ) {
-          IconButton(Glyphs.Link, onClick = onPair)
+          IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
           if (items.isEmpty()) {
-            HomeEmpty(environments.isEmpty(), list.sync, onPair, Modifier.align(Alignment.Center))
+            HomeEmpty(environments, list.sync, onPair, Modifier.align(Alignment.Center))
           } else {
             LazyColumn(
               state = listState,
@@ -234,20 +235,22 @@ private fun ConnectionStatus.tone(colors: FastColors) =
   }
 
 @Composable
-private fun HomeEmpty(noEnvironments: Boolean, sync: SyncState, onPair: () -> Unit, modifier: Modifier) {
+private fun HomeEmpty(environments: List<EnvironmentSummary>, sync: SyncState, onPair: () -> Unit, modifier: Modifier) {
   when {
-    noEnvironments ->
+    environments.isEmpty() ->
       EmptyState("No environments connected", "Add an environment to load projects and start coding sessions.", modifier) {
         FastButton("Add environment", ButtonTone.Primary, onClick = onPair)
       }
-    sync == SyncState.Connecting || sync == SyncState.CatchingUp ->
-      EmptyState("Loading threads", "Loading projects and threads from the saved environment.", modifier)
-    sync == SyncState.Offline || sync == SyncState.Failed ->
+    sync == SyncState.Offline || sync == SyncState.Failed || environments.all { it.connection.unreachable } ->
       EmptyState("Environment unavailable", "The saved environment is offline. Check that it is running and reachable.", modifier)
-    else ->
+    sync == SyncState.Live ->
       EmptyState("No threads yet", "Create a task to start a new coding runtime in one of your connected projects.", modifier)
+    else -> EmptyState("Loading threads", "Loading projects and threads from the saved environment.", modifier)
   }
 }
+
+private val ConnectionStatus.unreachable
+  get() = this == ConnectionStatus.Offline || this == ConnectionStatus.AuthExpired
 
 @Composable
 private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {

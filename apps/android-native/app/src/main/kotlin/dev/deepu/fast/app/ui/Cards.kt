@@ -22,6 +22,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.text.input.clearText
 import dev.deepu.fast.core.feed.QuestionAnswers
@@ -64,7 +68,7 @@ fun ApprovalDecision.tone(): ButtonTone =
   }
 
 @Composable
-fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit, onOpenWeb: () -> Unit) {
+fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision, feedback: String?) -> Unit, onOpenWeb: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -82,7 +86,7 @@ fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit,
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
     if (!card.answerable) {
-      AnswerInWeb(onOpenWeb)
+      OpenOnHost(onOpenWeb)
       return@CardFrame
     }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
@@ -90,21 +94,78 @@ fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit,
         FastButton(
           option.label,
           option.decision.tone(),
-          onClick = { onDecision(option.decision) },
+          onClick = { onDecision(option.decision, null) },
           modifier = Modifier.fillMaxWidth(),
           enabled = !card.inFlight,
         )
         val warning = option.warning
         if (warning != null) Txt(warning, type.label, colors.warningForeground)
       }
+      if (card.supportsFeedback) DeclineWithFeedback(card, onDecline = { feedback -> onDecision(ApprovalDecision.Decline, feedback) })
     }
   }
 }
 
 @Composable
-private fun AnswerInWeb(onOpenWeb: () -> Unit) {
+private fun DeclineWithFeedback(card: ApprovalCard, onDecline: (String) -> Unit) {
+  val theme = Fast.theme
+  var open by rememberSaveable(card.requestId.value) { mutableStateOf(false) }
+  val feedback = rememberSaveable(card.requestId.value, saver = TextFieldState.Saver) { TextFieldState() }
+  if (!open) {
+    FastButton("Decline with feedback", ButtonTone.Secondary, onClick = { open = true }, modifier = Modifier.fillMaxWidth(), enabled = !card.inFlight)
+    return
+  }
+  CardTextField(feedback, "Tell the agent what to do instead")
+  Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+    FastButton(
+      "Cancel",
+      ButtonTone.Secondary,
+      onClick = {
+        open = false
+        feedback.clearText()
+      },
+      modifier = Modifier.weight(1f),
+    )
+    FastButton(
+      "Send feedback",
+      ButtonTone.Danger,
+      onClick = { onDecline(feedback.text.toString().trim()) },
+      modifier = Modifier.weight(1f),
+      enabled = feedback.text.isNotBlank() && !card.inFlight,
+    )
+  }
+}
+
+@Composable
+private fun OpenOnHost(onOpenWeb: () -> Unit) {
   Txt("This request can't be answered here.", Fast.type.footnote, Fast.colors.foregroundMuted)
-  FastButton("Answer this in the web view", ButtonTone.Secondary, onClick = onOpenWeb, modifier = Modifier.fillMaxWidth())
+  FastButton("Open on host", ButtonTone.Secondary, onClick = onOpenWeb, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun CardTextField(state: TextFieldState, placeholder: String) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  val shape = theme.radius.fieldShape
+  BasicTextField(
+    state = state,
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .background(colors.card, shape)
+        .border(theme.size.hairline, colors.border, shape)
+        .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
+    textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
+    cursorBrush = SolidColor(colors.primary),
+    lineLimits = TextFieldLineLimits.MultiLine(1, 3),
+    decorator = { field ->
+      Box {
+        if (state.text.isEmpty()) Txt(placeholder, type.body, colors.placeholder, maxLines = 1)
+        field()
+      }
+    },
+  )
 }
 
 @Composable
@@ -148,7 +209,7 @@ fun QuestionCardView(
       }
     }
     if (!card.answerable) {
-      AnswerInWeb(onOpenWeb)
+      OpenOnHost(onOpenWeb)
       return@CardFrame
     }
     val answers = QuestionAnswers.build(card.questions, card.questions.associate { it.id to draftOf(it, selections, customAnswers) })
@@ -218,26 +279,6 @@ private fun QuestionBlock(question: Question, draft: QuestionDraft, custom: Text
         }
       }
     }
-    if (question.allowCustomAnswer && custom != null && enabled) {
-      val shape = theme.radius.fieldShape
-      BasicTextField(
-        state = custom,
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .background(colors.card, shape)
-            .border(theme.size.hairline, colors.border, shape)
-            .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
-        textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
-        cursorBrush = SolidColor(colors.primary),
-        lineLimits = TextFieldLineLimits.MultiLine(1, 3),
-        decorator = { field ->
-          Box {
-            if (custom.text.isEmpty()) Txt("Other answer", type.body, colors.placeholder, maxLines = 1)
-            field()
-          }
-        },
-      )
-    }
+    if (question.allowCustomAnswer && custom != null && enabled) CardTextField(custom, "Other answer")
   }
 }
