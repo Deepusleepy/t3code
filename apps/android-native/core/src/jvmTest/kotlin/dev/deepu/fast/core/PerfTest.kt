@@ -94,7 +94,8 @@ class PerfTest {
       db.close()
       if (run == 0) report.appendLine("snapshot frame bytes: ${frame.length}")
     }
-    assertEquals(items, lastRowCount)
+    val emptyStreamingReplyIsHidden = items - 1
+    assertEquals(emptyStreamingReplyIsHidden, lastRowCount)
     report.appendLine("3000-item snapshot parse+reduce+derive: median ${"%.1f".format(median(reduceRuns.drop(2)))} ms (first ${"%.1f".format(reduceRuns[0])} ms)")
     report.appendLine("3000-item snapshot persist (records + feed rows, one txn): median ${"%.1f".format(median(persistRuns.drop(2)))} ms (first ${"%.1f".format(persistRuns[0])} ms)")
 
@@ -116,6 +117,9 @@ class PerfTest {
       offset += 5
     }
     assertEquals(deltas * 5, projection.messages["m${items - 1}"]!!["text"].toString().length - 2)
+    assertEquals(items, output.rows.size)
+    val reply = output.rows.last() as dev.deepu.fast.core.model.AssistantMessageRow
+    assertEquals(true, reply.streaming)
     val steady = perDelta.drop(500)
     report.appendLine(
       "per delta parse+apply+derive+publish on a 3000-row thread: median ${"%.3f".format(median(steady))} ms, p99 ${"%.3f".format(steady.sorted()[steady.size * 99 / 100])} ms"
