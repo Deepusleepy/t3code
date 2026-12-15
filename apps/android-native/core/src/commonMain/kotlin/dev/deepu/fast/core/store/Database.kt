@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.execSQL
+import dev.deepu.fast.core.commands.DISPATCH_KIND
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -152,8 +153,8 @@ fun SQLiteStatement.longOrNull(column: Int): Long? = if (isNull(column)) null el
 private const val BUSY_TIMEOUT_MS = 5_000
 
 /**
- * Environments and unsent commands are user data and survive a schema change; everything else is a
- * cache of server state and is rebuilt from the next snapshot.
+ * Environments and unsent messages are user data and survive a schema change. Stops and other
+ * commands tied to a moment are dropped; everything else is server state rebuilt from the next snapshot.
  */
 internal object Schema {
   val tables = listOf("environments", "shell_state", "shell_projects", "shell_threads", "list_rows", "thread_state", "thread_records", "feed_rows", "outbox")
@@ -168,10 +169,11 @@ internal object Schema {
   fun migrate(connection: SQLiteConnection) {
     connection.execSQL("BEGIN IMMEDIATE")
     try {
-      val environments = readOrEmpty(connection, "SELECT id, label, origin, descriptor, added_at FROM environments") {
+      val existing = connection.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").use { val names = HashSet<String>(); while (it.step()) names.add(it.getText(0)); names }
+      val environments = readIf("environments" in existing, connection, "SELECT id, label, origin, descriptor, added_at FROM environments") {
         KeptEnvironment(it.getText(0), it.getText(1), it.getText(2), it.getText(3), it.getLong(4))
       }
-      val commands = readOrEmpty(connection, "SELECT command_id, env, thread, kind, message_id, payload, state, created_at, attempts FROM outbox") {
+      val commands = readIf("outbox" in existing, connection, "SELECT command_id, env, thread, kind, message_id, payload, state, created_at, attempts FROM outbox WHERE kind = '$DISPATCH_KIND'") {
         KeptCommand(it.getText(0), it.getText(1), it.getText(2), it.getText(3), it.textOrNull(4), it.getText(5), it.getText(6), it.getLong(7), it.getLong(8))
       }
       for (table in tables) connection.execSQL("DROP TABLE IF EXISTS $table")
@@ -198,9 +200,9 @@ internal object Schema {
     }
   }
 
-  private fun <T> readOrEmpty(connection: SQLiteConnection, sql: String, row: (SQLiteStatement) -> T): List<T> {
-    val statement = runCatching { connection.prepare(sql) }.getOrNull() ?: return emptyList()
-    return statement.use {
+  private fun <T> readIf(present: Boolean, connection: SQLiteConnection, sql: String, row: (SQLiteStatement) -> T): List<T> {
+    if (!present) return emptyList()
+    return connection.prepare(sql).use {
       val out = ArrayList<T>()
       while (it.step()) out.add(row(it))
       out

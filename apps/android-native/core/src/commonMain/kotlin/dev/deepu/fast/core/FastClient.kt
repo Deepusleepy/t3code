@@ -12,8 +12,8 @@ import kotlinx.serialization.Serializable
  * calling thread. Every method is safe to call from the main thread and never blocks it.
  */
 interface FastClient {
-  /** False until cached environments and list rows are published, so the first screen never guesses. */
-  val ready: StateFlow<Boolean>
+  /** Loading until cached environments and list rows are published, so the first screen never guesses. */
+  val startup: StateFlow<Startup>
   val environments: StateFlow<List<EnvironmentSummary>>
   val threadList: StateFlow<ThreadListState>
 
@@ -33,6 +33,14 @@ interface FastClient {
 
   /** The app left the foreground: persist everything open, then drop sockets after a short grace. */
   fun onBackground() {}
+}
+
+sealed interface Startup {
+  data object Loading : Startup
+
+  data object Ready : Startup
+
+  data class Failed(val reason: String) : Startup
 }
 
 interface ThreadSession : AutoCloseable {

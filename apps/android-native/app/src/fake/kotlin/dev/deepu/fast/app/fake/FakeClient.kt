@@ -4,6 +4,7 @@ import dev.deepu.fast.core.ConnectionStatus
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.EnvironmentSummary
 import dev.deepu.fast.core.FastClient
+import dev.deepu.fast.core.Startup
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.PairFailure
@@ -48,7 +49,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class FakeClient : FastClient {
-  override val ready: StateFlow<Boolean> = MutableStateFlow(true)
+  override val startup: StateFlow<Startup> = MutableStateFlow(Startup.Ready)
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val transcripts = ConcurrentHashMap<String, Deferred<List<FeedRow>>>()
 

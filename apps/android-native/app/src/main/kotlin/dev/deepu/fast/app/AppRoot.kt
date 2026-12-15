@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.mutableStateOf
@@ -25,11 +26,13 @@ import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.thread.ComposeTranscript
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.app.web.WebScreen
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.FastClient
+import dev.deepu.fast.core.Startup
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 
@@ -37,10 +40,19 @@ private val transcriptRenderer = ComposeTranscript
 
 @Composable
 fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
-  val ready by client.ready.collectAsState()
-  if (!ready) {
-    Box(Modifier.fillMaxSize().background(Fast.colors.screen))
-    return
+  val startup by client.startup.collectAsState()
+  when (val current = startup) {
+    Startup.Ready -> {}
+    Startup.Loading -> {
+      Box(Modifier.fillMaxSize().background(Fast.colors.screen))
+      return
+    }
+    is Startup.Failed -> {
+      Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
+        EmptyState("Could not open local data", current.reason, Modifier.align(Alignment.Center))
+      }
+      return
+    }
   }
   val initial = remember { launches.value }
   var handled by rememberSaveable { mutableLongStateOf(if (initial.pairingUrl != null) initial.seq - 1 else initial.seq) }

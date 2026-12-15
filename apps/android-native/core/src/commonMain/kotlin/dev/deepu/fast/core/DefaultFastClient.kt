@@ -87,38 +87,50 @@ class DefaultFastClient(
   private val prefetched = MutableStateFlow<Map<ThreadRef, Deferred<CachedThread>>>(emptyMap())
   private val closing = HashMap<ThreadRef, Job>()
   private val started = CompletableDeferred<Unit>()
-  private val _ready = MutableStateFlow(false)
-  override val ready: StateFlow<Boolean> = _ready.asStateFlow()
+  private val _startup = MutableStateFlow<Startup>(Startup.Loading)
+  override val startup: StateFlow<Startup> = _startup.asStateFlow()
   private val listPublished = MutableStateFlow(false)
 
   /** Loads cached environments and list rows, then connects. Safe to call from the main thread. */
   fun start() {
     scope.launch(Dispatchers.IO) {
-      db = openDatabase()
-      threadStore = ThreadStore(db)
-      opened.complete(db)
-      val stored = db.read {
-        query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
-          StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), WireJson.parseToJsonElement(it.getText(3)) as JsonObject)
-        }
+      try {
+        load()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Throwable) {
+        opened.completeExceptionally(failure)
+        _startup.value = Startup.Failed(failure.message ?: failure::class.simpleName ?: "Unknown error")
+        throw failure
       }
-      val rows = db.read {
-        query("SELECT env, row FROM list_rows") { it.getText(0) to WireJson.decodeFromString(ThreadListRow.serializer(), it.getText(1)) }
-      }
-      withContext(db.writer) {
-        for (environment in stored) {
-          val runtime = runtimeFor(environment)
-          runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey })))
-        }
-      }
-      if (stored.isNotEmpty()) {
-        _environments.first { it.size == stored.size }
-        listPublished.first { it }
-      }
-      _ready.value = true
-      started.complete(Unit)
-      for (runtime in runtimes.value.values) runtime.start()
     }
+  }
+
+  private suspend fun load() {
+    db = openDatabase()
+    threadStore = ThreadStore(db)
+    opened.complete(db)
+    val stored = db.read {
+      query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
+        StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), WireJson.parseToJsonElement(it.getText(3)) as JsonObject)
+      }
+    }
+    val rows = db.read {
+      query("SELECT env, row FROM list_rows") { it.getText(0) to WireJson.decodeFromString(ThreadListRow.serializer(), it.getText(1)) }
+    }
+    withContext(db.writer) {
+      for (environment in stored) {
+        val runtime = runtimeFor(environment)
+        runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey })))
+      }
+    }
+    if (stored.isNotEmpty()) {
+      _environments.first { it.size == stored.size }
+      listPublished.first { it }
+    }
+    _startup.value = Startup.Ready
+    started.complete(Unit)
+    for (runtime in runtimes.value.values) runtime.start()
   }
 
   private data class StoredEnvironment(val id: EnvironmentId, val label: String, val origin: String, val descriptor: JsonObject)
