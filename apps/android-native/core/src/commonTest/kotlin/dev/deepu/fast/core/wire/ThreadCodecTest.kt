@@ -7,6 +7,7 @@ import dev.deepu.fast.core.domain.ThreadStreamValue
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.testing.chunkValues
 import dev.deepu.fast.core.testing.decodeThread
 import dev.deepu.fast.core.testing.replacing
 import dev.deepu.fast.core.testing.threadValues
@@ -57,7 +58,7 @@ class ThreadCodecTest {
     assertEquals(4, threadValues("detail/delta-variants").size)
     assertEquals(ThreadStreamValue.Synchronized, threadValues("detail/delta-variants").last())
     val stream = Golden.json("detail/trace-stream").getValue("chunks") as JsonArray
-    assertEquals(listOf(1, 3, 2, 2), stream.map { chunk -> dev.deepu.fast.core.testing.chunkValues(chunk.toString(), ThreadStreamCodec(dev.deepu.fast.core.testing.T1)::decode).size })
+    assertEquals(listOf(1, 3, 2, 2), stream.map { chunk -> ThreadStreamCodec(dev.deepu.fast.core.testing.T1).chunkValues(chunk.toString()).size })
     val escaped = threadValues("framing/chunk-escaped-text").map { assertIs<ThreadStreamValue.TextDelta>(it) }
     assertEquals("quote \" backslash \\ tab \t newline \n emoji \uD83D\uDE00 cjk \u6F22\u5B57 nul-ish \u0001", escaped[0].chunk)
     assertEquals(escaped[0].chunk.length, escaped[1].offset)

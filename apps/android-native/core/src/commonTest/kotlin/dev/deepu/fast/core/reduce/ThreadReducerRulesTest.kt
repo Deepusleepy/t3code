@@ -95,7 +95,7 @@ class ThreadReducerRulesTest {
     val stream = (Golden.json("detail/trace-stream").getValue("chunks") as JsonArray).map { it.toString() }
     val codec = ThreadStreamCodec(T1)
     var state: ThreadState? = null
-    for (value in chunkValues(stream[0], codec::decode) + chunkValues(stream[1], codec::decode)) state = state.reduced(value)
+    for (value in codec.chunkValues(stream[0]) + codec.chunkValues(stream[1])) state = state.reduced(value)
     val delta = (Golden.json("detail/trace-stream").getValue("chunks") as JsonArray)[2].let { (it as JsonObject).getValue("values") as JsonArray }[0] as JsonObject
     val held = state!!
     assertIs<Rejection.DeltaMismatch>(rejection(held, delta.replacing("offset", value = 2L).toString()))
@@ -112,7 +112,7 @@ class ThreadReducerRulesTest {
     for (value in threadValues("detail/snapshot-full-empty")) state = state.reduced(value)
     val stream = (Golden.json("detail/trace-stream").getValue("chunks") as JsonArray).map { it.toString() }
     val codec = ThreadStreamCodec(T1)
-    for (value in chunkValues(stream[1], codec::decode)) state = state.reduced(value)
+    for (value in codec.chunkValues(stream[1])) state = state.reduced(value)
     val chunk = "x".repeat(700)
     var offset = state!!.messages["m2"]!!.text.length
     for (index in 0 until 4) {

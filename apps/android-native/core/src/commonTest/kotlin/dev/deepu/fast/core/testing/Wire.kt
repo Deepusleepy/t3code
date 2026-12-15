@@ -4,10 +4,8 @@ import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadStreamValue
 import dev.deepu.fast.core.wire.FrameSink
 import dev.deepu.fast.core.wire.FrameSlicer
-import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.ShellStreamCodec
 import dev.deepu.fast.core.wire.ThreadStreamCodec
-import dev.deepu.fast.core.wire.forEachValue
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -45,16 +43,12 @@ class RecordingSink : FrameSink {
   }
 }
 
-/** Decodes every value of every chunk in [frame] in place, the way the router hands them to a subscription. */
-fun <T> chunkValues(frame: String, decode: (String, Int, Int) -> T): List<T> {
-  val values = ArrayList<T>()
-  val reader = JsonReader()
+/** Hands [decodeValues] the bounds of every chunk's `values` array in [frame], the way the router hands them to a subscription. */
+fun eachChunk(frame: String, decodeValues: (text: String, start: Int, end: Int) -> Unit) {
   FrameSlicer().slice(
     frame,
     object : FrameSink {
-      override fun chunk(requestId: String, text: String, start: Int, end: Int) {
-        forEachValue(text, start, end, reader) { from, to -> values.add(decode(text, from, to)) }
-      }
+      override fun chunk(requestId: String, text: String, start: Int, end: Int) = decodeValues(text, start, end)
 
       override fun exit(requestId: String, text: String, start: Int, end: Int) = Unit
 
@@ -69,12 +63,17 @@ fun <T> chunkValues(frame: String, decode: (String, Int, Int) -> T): List<T> {
       override fun unknown() = Unit
     },
   )
-  return values
 }
 
-fun threadValues(name: String): List<ThreadStreamValue> = ThreadStreamCodec(T1).let { codec -> chunkValues(Golden.wire(name), codec::decode) }
+fun ThreadStreamCodec.chunkValues(frame: String): List<ThreadStreamValue> =
+  ArrayList<ThreadStreamValue>().also { values -> eachChunk(frame) { text, start, end -> decodeValues(text, start, end, values::add) } }
 
-fun shellValues(name: String): List<ShellStreamValue> = ShellStreamCodec().let { codec -> chunkValues(Golden.wire(name), codec::decode) }
+fun ShellStreamCodec.chunkValues(frame: String): List<ShellStreamValue> =
+  ArrayList<ShellStreamValue>().also { values -> eachChunk(frame) { text, start, end -> decodeValues(text, start, end, values::add) } }
+
+fun threadValues(name: String): List<ThreadStreamValue> = ThreadStreamCodec(T1).chunkValues(Golden.wire(name))
+
+fun shellValues(name: String): List<ShellStreamValue> = ShellStreamCodec().chunkValues(Golden.wire(name))
 
 /** A copy with the member at [path] replaced, or removed when [value] is null. */
 fun JsonObject.replacing(vararg path: String, value: JsonElement?): JsonObject {

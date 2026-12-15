@@ -367,43 +367,48 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   private fun skipString() {
-    var from = pos + 1
+    pos = stringEnd(text, pos, limit)
+  }
+
+  /** The index just past the string that opens at [open]. */
+  private fun stringEnd(text: String, open: Int, limit: Int): Int {
+    var from = open + 1
     while (true) {
       val quote = text.indexOf('"', from)
-      if (quote < 0 || quote >= limit) fail("unterminated string")
-      var backslashes = 0
+      if (quote < 0 || quote >= limit) {
+        pos = open
+        fail("unterminated string")
+      }
       var back = quote - 1
-      while (back > pos && text[back] == '\\') {
-        backslashes++
-        back--
-      }
-      if (backslashes and 1 == 0) {
-        pos = quote + 1
-        return
-      }
+      while (back > open && text[back] == '\\') back--
+      if ((quote - back) and 1 == 1) return quote + 1
       from = quote + 1
     }
   }
 
   private fun skipContainer() {
+    val text = text
+    val limit = limit
+    var index = pos
     var depth = 0
-    while (pos < limit) {
-      when (text[pos]) {
-        '"' -> {
-          skipString()
-          continue
-        }
-        '{', '[' -> depth++
-        '}', ']' -> {
-          depth--
-          if (depth == 0) {
-            pos++
-            return
-          }
+    while (index < limit) {
+      val char = text[index]
+      if (char == '"') {
+        index = stringEnd(text, index, limit)
+        continue
+      }
+      if (char == '{' || char == '[') {
+        depth++
+      } else if (char == '}' || char == ']') {
+        depth--
+        if (depth == 0) {
+          pos = index + 1
+          return
         }
       }
-      pos++
+      index++
     }
+    pos = index
     fail("unterminated value")
   }
 

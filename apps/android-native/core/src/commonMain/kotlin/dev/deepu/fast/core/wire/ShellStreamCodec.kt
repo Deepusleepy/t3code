@@ -190,8 +190,26 @@ class ShellStreamCodec {
 
   /** Decodes the stream value in `text[start, end)`. Throws [WireFault] when a known record is malformed. */
   fun decode(text: String, start: Int = 0, end: Int = text.length): ShellStreamValue {
+    reader.reset(text, start, end)
+    val value = value()
+    reader.expectEnd()
+    return value
+  }
+
+  /**
+   * Decodes each element of the chunk `values` array in `text[start, end)` and hands it to [emit] in
+   * order. Values before a malformed one are emitted before the [WireFault] is thrown.
+   */
+  fun decodeValues(text: String, start: Int, end: Int, emit: (ShellStreamValue) -> Unit) {
     val r = reader
     r.reset(text, start, end)
+    r.beginArray()
+    while (r.nextElement()) emit(value())
+    r.expectEnd()
+  }
+
+  private fun value(): ShellStreamValue {
+    val r = reader
     r.indexMembers(ShellItemKeys, members)
     val resume = r.pos
     if (!seek(ShellItemKeys.kind)) throw WireFault("shell value without kind")
@@ -235,7 +253,6 @@ class ShellStreamCodec {
         else -> throw WireFault("unknown shell stream kind")
       }
     r.pos = resume
-    r.expectEnd()
     return value
   }
 

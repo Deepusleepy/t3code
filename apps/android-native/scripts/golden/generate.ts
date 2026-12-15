@@ -188,7 +188,6 @@ s7.filter((line) => line.dispatchMode !== undefined).forEach((mode, index) => {
   write("commands/send-mode-" + index, request(M.dispatchCommand, { ...sendBase, commandId: "cm" + index, messageId: "mm" + index, ...mode }), { method: M.dispatchCommand, direction: "client", expect: mode.dispatchMode.type });
 });
 
-// Dialects: one window through every lossless encoding the server offers
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const eventSeeds = new Map((lines("appendix-A.jsonl") as any[]).map((seed) => [seed.event.type as string, seed.event.payload]));
 const itemSeeds = new Map((lines("appendix-B.jsonl") as any[]).map((seed) => [seed.event.payload.type as string, seed.event.payload]));
@@ -302,7 +301,6 @@ write("dialect/shell-thread-updated-compact", encodeMarked(shellOut, shellThread
 write("dialect/shell-project-updated-plain", encode(shellOut, shellProjectUpdate), { method: M.subscribeShell, direction: "value", expect: "project row" });
 write("dialect/shell-project-updated-compact", encodeMarked(shellOut, shellProjectUpdate, { compactShell: true }), { method: M.subscribeShell, direction: "value", expect: "same project row" });
 
-// Traces: the reference client's own reducer says what each script must end as
 const threadCodec = Schema.toCodecJson(threadOut) as any;
 const decodeThreadItem = Schema.decodeUnknownSync(threadCodec);
 const encodeThreadItem = Schema.encodeSync(threadCodec);
@@ -383,7 +381,6 @@ const windowScript = [
 trace("window-live", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript.filter((entry: any) => !entry.history), "bounded window with live updates, still partial");
 trace("window", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript, "bounded window through every compact form, live updates, then an older page");
 
-// Contract: the field names each decoder table has to account for
 // A compact-form wrapper encodes to unchecked JSON, so its wire shape is the codec under its last encoding link.
 const documentOf = (schema: Schema.Top): any => {
   const ast = schema.ast as any;

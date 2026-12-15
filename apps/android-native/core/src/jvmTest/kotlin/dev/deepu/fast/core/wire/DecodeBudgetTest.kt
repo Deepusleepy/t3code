@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.wire
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadStreamValue
 import dev.deepu.fast.core.net.RpcFrames
 import dev.deepu.fast.core.net.ServerFrame
 import dev.deepu.fast.core.testing.HeavyThread
@@ -19,7 +20,7 @@ class DecodeBudgetTest {
   private val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
   private val thread = ThreadId(HeavyThread.THREAD)
   private val slicer = FrameSlicer()
-  private val values = JsonReader()
+  private val discard: (ThreadStreamValue) -> Unit = {}
 
   private fun allocatedBy(work: () -> Unit): Long {
     val self = Thread.currentThread().id
@@ -41,7 +42,7 @@ class DecodeBudgetTest {
       frame,
       object : FrameSink {
         override fun chunk(requestId: String, text: String, start: Int, end: Int) {
-          forEachValue(text, start, end, values) { from, to -> codec.decode(text, from, to) }
+          codec.decodeValues(text, start, end, discard)
         }
 
         override fun exit(requestId: String, text: String, start: Int, end: Int) = Unit

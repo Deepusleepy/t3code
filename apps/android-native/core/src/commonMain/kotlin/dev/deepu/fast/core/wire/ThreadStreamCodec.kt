@@ -224,8 +224,26 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
 
   /** Decodes the stream value in `text[start, end)`. Throws [WireFault] when a known record is malformed. */
   fun decode(text: String, start: Int = 0, end: Int = text.length): ThreadStreamValue {
+    reader.reset(text, start, end)
+    val value = value()
+    reader.expectEnd()
+    return value
+  }
+
+  /**
+   * Decodes each element of the chunk `values` array in `text[start, end)` and hands it to [emit] in
+   * order. Values before a malformed one are emitted before the [WireFault] is thrown.
+   */
+  fun decodeValues(text: String, start: Int, end: Int, emit: (ThreadStreamValue) -> Unit) {
     val r = reader
     r.reset(text, start, end)
+    r.beginArray()
+    while (r.nextElement()) emit(value())
+    r.expectEnd()
+  }
+
+  private fun value(): ThreadStreamValue {
+    val r = reader
     r.indexMembers(ThreadItemKeys, members)
     val resume = r.pos
     val value =
@@ -237,7 +255,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         else -> throw WireFault("unknown thread stream kind")
       }
     r.pos = resume
-    r.expectEnd()
     return value
   }
 
@@ -552,16 +569,5 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     } finally {
       records.ids = null
     }
-  }
-}
-
-/** Calls [action] with the bounds of each element of the JSON array in `text[start, end)`. */
-inline fun forEachValue(text: String, start: Int, end: Int, reader: JsonReader, action: (Int, Int) -> Unit) {
-  reader.reset(text, start, end)
-  reader.beginArray()
-  while (reader.nextElement()) {
-    val from = reader.pos
-    reader.skipValue()
-    action(from, reader.pos)
   }
 }
