@@ -180,7 +180,7 @@ class EngineLiveTest {
     assertEquals(2, rig.faultsOf(T1).count { it is StreamFault.Rejected && it.form == OptIn.TextDeltas })
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertSameThread(thread.expected(), lease.view.value.live())
-    assertEquals(70, rig.storage.cache.manifest(rig.owner, T1)?.seq ?: 70)
+    assertNull(rig.storage.cache.manifest(rig.owner, T1), "nothing is stored while the run goes on")
     rig.assertQuiet()
   }
 

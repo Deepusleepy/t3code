@@ -219,7 +219,10 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
 
   /**
    * Makes [thread] resident and, when a session is up, puts its subscribe on the wire after one
-   * hand-off to the engine's pool, before any read of storage. It may be called from the main thread.
+   * hand-off to the engine's pool, before any storage work. Only the first open of a process can
+   * wait on storage, for the one read of the grant's stored cursors that starts with the engine.
+   * It may be called from the main thread. A lease taken after [close] shows nothing and refuses
+   * every intent.
    */
   fun open(thread: ThreadId): ThreadLease {
     while (true) {

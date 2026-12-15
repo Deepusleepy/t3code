@@ -289,6 +289,30 @@ class EngineDispatchSafetyTest {
   }
 
   @Test
+  fun aRequestThroughAThreadThatLeftMemoryOrAnEngineThatClosedIsAnsweredAndNeverLeftWaiting() = runTest {
+    val rig = EngineRig(this)
+    rig.bounds = EngineBounds(retainedMs = 1_000)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    lease.release()
+    rig.pass(5_000)
+    val hello = ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1)
+    val throughAThreadThatLeft = backgroundScope.async { lease.submit(hello) }
+    rig.pass(1_000)
+    assertTrue(throughAThreadThatLeft.isCompleted, "the caller is still waiting")
+    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(throughAThreadThatLeft.await()).reason)
+    rig.engine.close()
+    val afterClose = backgroundScope.async { rig.engine.open(T1).submit(hello) }
+    rig.pass(1_000)
+    assertTrue(afterClose.isCompleted, "the caller is still waiting")
+    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(afterClose.await()).reason)
+    assertTrue(rig.dispatches().isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aStopForARunThatIsOnlyQueuedIsRefused() = runTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
