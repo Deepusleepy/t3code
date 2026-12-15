@@ -26,10 +26,6 @@ import dev.deepu.fast.core.model.UserMessageRow
 import dev.deepu.fast.core.model.WorkEntry
 import dev.deepu.fast.core.model.WorkGroupRow
 
-/**
- * Builds rows for one thread. Draft rows carry revision 0; [finalize] gives each a content revision
- * and returns the previous instance when nothing visible changed.
- */
 internal class RowFactory {
   val previous = HashMap<String, FeedRow>()
   private val markdown = HashMap<String, MarkdownDocument>()

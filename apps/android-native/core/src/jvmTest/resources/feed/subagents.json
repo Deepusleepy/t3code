@@ -1,0 +1,10 @@
+{
+  "comment": "Subagents render as their own rows, separate from tool groups, with status mapped from the item.",
+  "runs": [{ "id": "r1", "ordinal": 1, "status": "running", "startedAt": 0 }],
+  "items": [
+    { "id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Audit the repo", "at": 0 },
+    { "id": "i2", "runId": "r1", "type": "command_execution", "input": "ls", "exitCode": 0, "at": 1 },
+    { "id": "i3", "runId": "r1", "type": "subagent", "title": "/root/work/code_reviewer", "status": "running", "subagentId": "a1", "origin": "provider_native", "driver": "codex", "providerInstanceId": "codex", "childThreadId": null, "prompt": "Review", "result": null, "at": 2 },
+    { "id": "i4", "runId": "r1", "type": "subagent", "title": "Subagent: tester", "status": "completed", "subagentId": "a2", "origin": "provider_native", "driver": "codex", "providerInstanceId": "codex", "childThreadId": null, "prompt": "Test", "result": "ok", "at": 3 }
+  ]
+}

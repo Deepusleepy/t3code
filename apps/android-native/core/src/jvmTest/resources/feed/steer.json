@@ -1,0 +1,11 @@
+{
+  "comment": "A steer mid-run splits the fold: work before it under 'Worked for', work after it under 'Continued for'.",
+  "runs": [{ "id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 100 }],
+  "items": [
+    { "id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Add logging", "at": 0 },
+    { "id": "i2", "runId": "r1", "type": "command_execution", "input": "rg log", "exitCode": 0, "at": 5 },
+    { "id": "i3", "runId": "r1", "type": "user_message", "messageId": "m2", "text": "Use the existing logger", "inputIntent": "steer", "at": 10 },
+    { "id": "i4", "runId": "r1", "type": "file_change", "fileName": "Log.kt", "changes": [{ "operation": "update", "path": "Log.kt" }], "at": 50 },
+    { "id": "i5", "runId": "r1", "type": "assistant_message", "messageId": "m3", "text": "Switched to the existing logger.", "at": 100 }
+  ]
+}

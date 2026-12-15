@@ -3,12 +3,19 @@ package dev.deepu.fast.core.feed
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.model.ApprovalCard
+import dev.deepu.fast.core.model.ApprovalDecision
+import dev.deepu.fast.core.model.ApprovalOption
 import dev.deepu.fast.core.model.AssistantMessageRow
 import dev.deepu.fast.core.model.DividerKind
 import dev.deepu.fast.core.model.DividerRow
 import dev.deepu.fast.core.model.FeedRow
 import dev.deepu.fast.core.model.PendingCard
 import dev.deepu.fast.core.model.PlanRow
+import dev.deepu.fast.core.model.Question
+import dev.deepu.fast.core.model.QuestionCard
+import dev.deepu.fast.core.model.QuestionOption
+import dev.deepu.fast.core.model.ReasoningRow
 import dev.deepu.fast.core.model.SubagentRow
 import dev.deepu.fast.core.model.SubagentStatus
 import kotlinx.serialization.json.JsonObject
@@ -40,6 +47,10 @@ class DefaultFeedDeriver(private val maxThreads: Int = 8) : FeedDeriver {
     while (threads.size > maxThreads) threads.remove(threads.keys.first())
     return state.derive(input, previous)
   }
+
+  companion object {
+    const val LIVE_ACTIVITY_ROW_KEY = "live-activity-row"
+  }
 }
 
 private class ThreadFeedState {
@@ -49,6 +60,8 @@ private class ThreadFeedState {
   private val rows = RowFactory()
   private var lastOutput: FeedOutput? = null
   private var thinkingRow: FeedRow? = null
+  private var boundsSlots: List<Slot> = emptyList()
+  private var bounds = IntArray(0)
 
   fun derive(input: FeedInput, previous: FeedOutput?): FeedOutput {
     if (previous != null && previous !== lastOutput) {
@@ -61,7 +74,7 @@ private class ThreadFeedState {
     val latestRun = latest?.let { LatestRun(it.id, it.status, it.startedAtEpochMs, it.completedAtEpochMs) }
     val workingSince = if (latestRun?.unsettled == true) latest.startedAtEpochMs ?: latest.requestedAtEpochMs else null
 
-    val bounds = segmentBounds(current)
+    val bounds = boundsFor(current)
     val latestIndex = latestRun?.let { run -> current.indexOfFirst { it.item.header.runId == run.runId } } ?: -1
     val nextSegments = HashMap<String, SegmentResult>(bounds.size * 2)
     val output = ArrayList<FeedRow>(current.size)
@@ -134,6 +147,25 @@ private class ThreadFeedState {
     return next
   }
 
+  private fun boundsFor(current: List<Slot>): IntArray {
+    if (!sameShape(boundsSlots, current)) {
+      bounds = segmentBounds(current)
+      boundsSlots = current
+    }
+    return bounds
+  }
+
+  private fun sameShape(left: List<Slot>, right: List<Slot>): Boolean {
+    if (left.size != right.size) return false
+    for (index in left.indices) {
+      val a = left[index]
+      val b = right[index]
+      if (a === b) continue
+      if (a.item.header.runId != b.item.header.runId || (a.item is TurnItem.UserMessage) != (b.item is TurnItem.UserMessage)) return false
+    }
+    return true
+  }
+
   private fun segmentBounds(slots: List<Slot>): IntArray {
     if (slots.isEmpty()) return IntArray(0)
     val first = HashMap<RunId, Int>()
@@ -182,24 +214,20 @@ private class ThreadFeedState {
     }
     if (waitingOn > 0 && last is SubagentRow && last.status == SubagentStatus.Working) return null
     val label = if (waitingOn > 0) (if (waitingOn == 1) "Waiting on 1 agent" else "Waiting on $waitingOn agents") else "Thinking"
-    val draft = rows.reasoning(LIVE_ACTIVITY_ROW_KEY, ItemId(""), "", true, label)
+    val draft = rows.reasoning(DefaultFeedDeriver.LIVE_ACTIVITY_ROW_KEY, ItemId(""), "", true, label)
     val prior = thinkingRow
-    val row = if (prior != null && prior is dev.deepu.fast.core.model.ReasoningRow && prior.summary == label) prior else rows.finalize(draft)
+    val row = if (prior != null && prior is ReasoningRow && prior.summary == label) prior else rows.finalize(draft)
     thinkingRow = row
     return row
-  }
-
-  companion object {
-    const val LIVE_ACTIVITY_ROW_KEY = "live-activity-row"
   }
 }
 
 internal object PendingCards {
   private val APPROVAL_DEFAULTS =
     listOf(
-      dev.deepu.fast.core.model.ApprovalOption(dev.deepu.fast.core.model.ApprovalDecision.Accept, "Allow once"),
-      dev.deepu.fast.core.model.ApprovalOption(dev.deepu.fast.core.model.ApprovalDecision.AcceptForSession, "Allow session"),
-      dev.deepu.fast.core.model.ApprovalOption(dev.deepu.fast.core.model.ApprovalDecision.Decline, "Decline"),
+      ApprovalOption(ApprovalDecision.Accept, "Allow once"),
+      ApprovalOption(ApprovalDecision.AcceptForSession, "Allow session"),
+      ApprovalOption(ApprovalDecision.Decline, "Decline"),
     )
 
   fun derive(input: FeedInput, slots: List<Slot>, previous: List<PendingCard>?): List<PendingCard> {
@@ -213,15 +241,15 @@ internal object PendingCards {
         val item = slots.lastOrNull { (it.item as? TurnItem.UserInputRequest)?.requestId == request.id.value }?.item as? TurnItem.UserInputRequest
           ?: continue
         cards.add(
-          dev.deepu.fast.core.model.QuestionCard(
+          QuestionCard(
             requestId = request.id,
             questions =
               item.questions.map { question ->
-                dev.deepu.fast.core.model.Question(
+                Question(
                   id = question.id,
                   header = question.header,
                   prompt = question.question,
-                  options = question.options.map { dev.deepu.fast.core.model.QuestionOption(it.label, it.description, it.value) },
+                  options = question.options.map { QuestionOption(it.label, it.description, it.value) },
                   multiSelect = question.multiSelect,
                   minSelections = question.minSelections,
                   required = question.required,
@@ -239,11 +267,11 @@ internal object PendingCards {
       val item = slots.lastOrNull { (it.item as? TurnItem.ApprovalRequest)?.requestId == request.id.value }?.item as? TurnItem.ApprovalRequest
       val options =
         item?.options?.mapNotNull { option ->
-          val decision = dev.deepu.fast.core.model.ApprovalDecision.entries.firstOrNull { it.wire == option.decision } ?: return@mapNotNull null
-          dev.deepu.fast.core.model.ApprovalOption(decision, option.label)
+          val decision = ApprovalDecision.entries.firstOrNull { it.wire == option.decision } ?: return@mapNotNull null
+          ApprovalOption(decision, option.label)
         }?.takeIf { it.isNotEmpty() } ?: APPROVAL_DEFAULTS
       cards.add(
-        dev.deepu.fast.core.model.ApprovalCard(
+        ApprovalCard(
           requestId = request.id,
           kind = request.kind,
           title = item?.appName ?: request.kind,

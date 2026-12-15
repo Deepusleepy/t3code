@@ -36,7 +36,10 @@ object MarkdownParser {
         val tail = parseFrom(text, from)
         val blocks = ArrayList<MdBlock>(reuse + tail.blocks.size)
         for (index in 0 until reuse) blocks.add(previous.blocks[index])
-        blocks.addAll(tail.blocks)
+        val oldLast = previous.blocks[reuse]
+        tail.blocks.forEachIndexed { index, block ->
+          blocks.add(if (index == 0 && block == oldLast && tail.blockStarts[0] == from) oldLast else block)
+        }
         val starts = IntArray(reuse + tail.blockStarts.size)
         previous.blockStarts.copyInto(starts, 0, 0, reuse)
         tail.blockStarts.copyInto(starts, reuse)

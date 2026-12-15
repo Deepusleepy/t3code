@@ -22,7 +22,6 @@ import dev.deepu.fast.core.model.UserMessageRow
 import dev.deepu.fast.core.model.WorkEntry
 import dev.deepu.fast.core.model.WorkGroupRow
 
-/** What a segment's rows depend on beyond its own items. Equal contexts let a segment be reused. */
 internal data class SegmentContext(
   val latestRun: LatestRun?,
   val latestRunElsewhere: Boolean,

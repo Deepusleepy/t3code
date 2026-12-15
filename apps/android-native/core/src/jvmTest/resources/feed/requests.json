@@ -1,0 +1,17 @@
+{
+  "comment": "Pending approval and question cards joined from runtime requests and their turn items.",
+  "runs": [{ "id": "r1", "ordinal": 1, "status": "waiting", "startedAt": 0 }],
+  "items": [
+    { "id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Ship it", "at": 0 },
+    { "id": "i2", "runId": "r1", "type": "approval_request", "status": "waiting", "requestId": "rq1", "requestKind": "command", "prompt": "Run tests?", "reason": "Touches the network", "options": [{ "decision": "accept", "label": "Allow" }, { "decision": "decline", "label": "Decline" }], "at": 1 },
+    { "id": "i3", "runId": "r1", "type": "user_input_request", "status": "waiting", "requestId": "rq2", "questions": [{ "id": "q1", "header": "Target", "question": "Which OS?", "options": [{ "label": "Android", "description": "Native", "value": "android" }] }, { "id": "q2", "header": "Tests", "question": "Which checks?", "options": [{ "label": "Unit", "description": "Fast" }, { "label": "UI", "description": "Screen tests" }], "multiSelect": true, "minSelections": 1, "required": true }], "at": 2 },
+    { "id": "i4", "runId": "r1", "type": "approval_request", "status": "waiting", "requestId": "rq3", "requestKind": "file-change", "prompt": "Edit App.kt", "at": 3 }
+  ],
+  "runtimeRequests": [
+    { "id": "rq1", "kind": "command", "status": "pending", "responseCapability": { "type": "live", "providerSessionId": "ps1", "supportsFeedback": true }, "createdAt": 1 },
+    { "id": "rq2", "kind": "user_input", "status": "pending", "responseCapability": { "type": "message" }, "createdAt": 2 },
+    { "id": "rq3", "kind": "file-change", "status": "pending", "responseCapability": { "type": "live", "providerSessionId": "ps1" }, "createdAt": 3 },
+    { "id": "rq4", "kind": "permission", "status": "expired", "responseCapability": { "type": "not_resumable", "reason": "Session ended" }, "createdAt": 4 },
+    { "id": "rq5", "kind": "auth_refresh", "status": "pending", "responseCapability": { "type": "live", "providerSessionId": "ps1" }, "createdAt": 5 }
+  ]
+}

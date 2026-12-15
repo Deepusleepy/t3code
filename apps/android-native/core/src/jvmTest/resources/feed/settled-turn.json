@@ -1,0 +1,16 @@
+{
+  "comment": "One settled turn: work and a commentary reply fold under 'Worked for', the final answer stays visible.",
+  "runs": [{ "id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 125 }],
+  "items": [
+    { "id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Fix the flaky scroll test", "at": 0 },
+    { "id": "i2", "runId": "r1", "type": "reasoning", "text": "**Inspecting the test**\n\nThe scroll test waits on a timer.", "at": 2 },
+    { "id": "i3", "runId": "r1", "type": "command_execution", "input": "/bin/zsh -lc 'rg scrollToEnd apps/mobile'", "exitCode": 0, "at": 5 },
+    { "id": "i4", "runId": "r1", "type": "command_execution", "input": "vp test run scroll.test.ts", "exitCode": 1, "at": 9 },
+    { "id": "i5", "runId": "r1", "type": "assistant_message", "messageId": "m2", "text": "Let me check the timer setup.", "phase": "commentary", "at": 20 },
+    { "id": "i6", "runId": "r1", "type": "file_change", "fileName": "scroll.test.ts", "changes": [{ "operation": "update", "path": "apps/mobile/scroll.test.ts" }], "at": 40 },
+    { "id": "i7", "runId": "r1", "type": "command_execution", "input": "vp test run scroll.test.ts", "exitCode": 0, "at": 60 },
+    { "id": "i8", "runId": "r1", "type": "todo_list", "planId": "p1", "steps": [{ "id": "s1", "text": "Fix", "status": "completed" }], "at": 61 },
+    { "id": "i9", "runId": "r1", "type": "checkpoint", "checkpointId": "c1", "scopeId": "s1", "files": [], "at": 62 },
+    { "id": "i10", "runId": "r1", "type": "assistant_message", "messageId": "m3", "text": "## Fixed\n\nThe test now uses **fake timers**. Run `vp test` to confirm.", "phase": "final_answer", "at": 124 }
+  ]
+}

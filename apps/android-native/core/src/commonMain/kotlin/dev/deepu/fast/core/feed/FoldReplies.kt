@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.feed
 
-/** Port of shared/turnFoldReplies: replies a settled run's fold keeps visible besides its terminal answer. */
 internal object FoldReplies {
   private sealed interface Reply
 

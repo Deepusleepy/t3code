@@ -1,0 +1,16 @@
+{
+  "comment": "A stopped run folds as 'You stopped after' once a newer run exists; the newer settled run folds as 'Worked'.",
+  "runs": [
+    { "id": "r1", "ordinal": 1, "status": "interrupted", "startedAt": 0, "completedAt": 30 },
+    { "id": "r2", "ordinal": 2, "status": "completed", "startedAt": 40, "completedAt": 50 }
+  ],
+  "items": [
+    { "id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Refactor everything", "at": 0 },
+    { "id": "i2", "runId": "r1", "type": "command_execution", "input": "git status", "exitCode": 0, "at": 2 },
+    { "id": "i3", "runId": "r1", "type": "run_interrupt_request", "message": "user_requested", "at": 29 },
+    { "id": "i4", "runId": "r1", "type": "run_interrupt_result", "message": "user_requested", "status": "completed", "at": 30 },
+    { "id": "i5", "runId": "r2", "type": "user_message", "messageId": "m2", "text": "Just fix the import", "at": 40 },
+    { "id": "i6", "runId": "r2", "type": "file_change", "fileName": "App.kt", "changes": [{ "operation": "update", "path": "App.kt" }], "at": 45 },
+    { "id": "i7", "runId": "r2", "type": "assistant_message", "messageId": "m3", "text": "Done.", "at": 50 }
+  ]
+}

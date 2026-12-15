@@ -14,7 +14,6 @@ internal enum class ActivityStatus { Success, Failure, Neutral }
 
 internal enum class ToolAction { Read, Edit, Command, ThreadCreate, FileSearch, CodeSearch, Search, Other, Update }
 
-/** One non-message turn item, classified once per item revision. */
 internal class Activity(
   val key: String,
   val itemId: ItemId,

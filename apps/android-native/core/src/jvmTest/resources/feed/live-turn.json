@@ -1,0 +1,9 @@
+{
+  "comment": "A running turn: Working fold at the top, live work group, then the Thinking row.",
+  "runs": [{ "id": "r1", "ordinal": 1, "status": "running", "startedAt": 0 }],
+  "items": [
+    { "id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Run the checks", "at": 0 },
+    { "id": "i2", "runId": "r1", "type": "reasoning", "text": "Planning which checks to run.", "status": "running", "at": 1 },
+    { "id": "i3", "runId": "r1", "type": "command_execution", "input": "CI=1 vp run check:changed", "status": "running", "at": 3 }
+  ]
+}
