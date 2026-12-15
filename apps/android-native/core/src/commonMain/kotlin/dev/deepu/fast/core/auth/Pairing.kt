@@ -95,5 +95,14 @@ class EnvironmentHttp(private val http: HttpTransport) {
   }
 }
 
-fun webSocketUrl(origin: Origin): String =
-  origin.webSocketBase + "/ws?orchestrationProtocol=$ORCHESTRATION_PROTOCOL&clientSurface=mobile&clientDeviceType=phone&clientOs=android"
+fun webSocketUrl(origin: Origin, ackWindow: Int = 1): String =
+  buildString {
+    append(origin.webSocketBase)
+    append("/ws?orchestrationProtocol=")
+    append(ORCHESTRATION_PROTOCOL)
+    append("&clientSurface=mobile&clientDeviceType=phone&clientOs=android")
+    if (ackWindow > 1) {
+      append("&ackWindow=")
+      append(ackWindow)
+    }
+  }

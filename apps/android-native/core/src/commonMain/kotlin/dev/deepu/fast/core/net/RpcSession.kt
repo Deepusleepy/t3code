@@ -73,6 +73,7 @@ private constructor(
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
   private val liveness: Liveness,
+  internal val ackWindow: Int,
 ) : WireListener {
   private sealed interface Inbound {
     class Text(val text: String) : Inbound
@@ -83,6 +84,7 @@ private constructor(
   private val lock = Mutex()
   private val unary = HashMap<String, Pair<String, CompletableDeferred<JsonElement>>>()
   private val streams = HashMap<String, RpcStream>()
+  private val probeWaiters = ArrayList<CompletableDeferred<Boolean>>()
   private val inbox = Channel<Inbound>(Channel.UNLIMITED)
   private val opened = CompletableDeferred<Unit>()
   val ended = CompletableDeferred<SessionEnd>()
@@ -101,8 +103,9 @@ private constructor(
       scope: CoroutineScope,
       nowMs: () -> Long,
       liveness: Liveness = Liveness(),
+      ackWindow: Int = 1,
     ): RpcSession {
-      val session = RpcSession(scope, nowMs, liveness)
+      val session = RpcSession(scope, nowMs, liveness, ackWindow.coerceAtLeast(1))
       session.socket = factory.open(url, headers, session)
       val router = scope.launch { session.routeInbox() }
       val ok =
@@ -133,6 +136,36 @@ private constructor(
   @Volatile private var closing = false
 
   fun quietForMs(): Long = nowMs() - lastInboundMs
+
+  /** Sends an app-level Ping and waits up to [timeoutMs] for any inbound traffic (including Pong). */
+  suspend fun probe(timeoutMs: Long = 1_500L): Boolean {
+    if (!isOpen) return false
+    val waiter = CompletableDeferred<Boolean>()
+    lock.withLock {
+      if (!isOpen) return false
+      probeWaiters.add(waiter)
+    }
+    if (!socket.send(RpcFrames.PING)) {
+      lock.withLock { probeWaiters.remove(waiter) }
+      return false
+    }
+    return try {
+      withTimeoutOrNull(timeoutMs) { waiter.await() } == true
+    } finally {
+      if (!waiter.isCompleted) withContext(NonCancellable) { lock.withLock { probeWaiters.remove(waiter) } }
+    }
+  }
+
+  private fun notifyInboundProbes(alive: Boolean) {
+    if (probeWaiters.isEmpty()) return
+    scope.launch {
+      val waiters = lock.withLock {
+        if (probeWaiters.isEmpty()) emptyList()
+        else ArrayList(probeWaiters).also { probeWaiters.clear() }
+      }
+      for (w in waiters) w.complete(alive)
+    }
+  }
 
   val isOpen: Boolean
     get() = !closing && !ended.isCompleted
@@ -197,11 +230,13 @@ private constructor(
     lastInboundMs = nowMs()
     firstPingMs = -1
     lastPingMs = -1
+    notifyInboundProbes(true)
     inbox.trySend(Inbound.Text(text))
   }
 
   override fun onClosed(failure: Throwable?, httpCode: Int?) {
     closing = true
+    notifyInboundProbes(false)
     inbox.trySend(Inbound.Closed(SessionEnd.Closed(failure, httpCode)))
     opened.complete(Unit)
   }
@@ -261,15 +296,18 @@ private constructor(
 
   private suspend fun finish(end: SessionEnd) {
     closing = true
-    val (calls, subs) =
+    val (calls, subs, probes) =
       lock.withLock {
         if (!ended.complete(end)) return
         val calls = unary.values.toList()
         val subs = streams.values.toList()
+        val probes = probeWaiters.toList()
         unary.clear()
         streams.clear()
-        calls to subs
+        probeWaiters.clear()
+        Triple(calls, subs, probes)
       }
+    for (p in probes) p.complete(false)
     for (job in jobs) if (job != currentJobOrNull()) job.cancel()
     for ((_, deferred) in calls) deferred.completeExceptionally(ConnectionLost(end))
     for (stream in subs) {
@@ -307,13 +345,32 @@ private constructor(
   }
 }
 
-/** A server stream. [next] hands out chunks in order and acknowledges each one as it is taken. */
+/** A server stream. [next] hands out chunks in order and batches Acks by the session's ackWindow. */
 class RpcStream internal constructor(val requestId: String, val tag: String, private val session: RpcSession) {
   internal val events = Channel<StreamEvent>(Channel.UNLIMITED)
+  private var unacked = 0
+
+  private fun maybeAck(event: StreamEvent) {
+    if (event !is StreamEvent.Values) return
+    unacked++
+    if (unacked >= session.ackWindow) {
+      unacked = 0
+      session.ack(requestId)
+    }
+  }
 
   suspend fun next(): StreamEvent {
     val event = events.receiveCatching().getOrNull() ?: return StreamEvent.Lost(SessionEnd.ClosedByClient)
-    if (event is StreamEvent.Values) session.ack(requestId)
+    maybeAck(event)
+    return event
+  }
+
+  /** Returns an immediately buffered event without suspending, or null if the channel is empty. */
+  fun tryNext(): StreamEvent? {
+    val result = events.tryReceive()
+    if (!result.isSuccess) return null
+    val event = result.getOrNull() ?: return null
+    maybeAck(event)
     return event
   }
 

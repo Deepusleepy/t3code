@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -30,9 +31,9 @@ const val SUBSCRIBE_SHELL = "orchestration.subscribeShell"
 const val GET_OLDER_SETTLED = "orchestration.getOlderSettledThreads"
 
 /**
- * Keeps one environment's thread list live: resumes from the committed shell sequence, applies
- * deltas on the writer, re-derives only the rows a batch touched, and persists the shell rows,
- * derived list rows and cursor in one transaction.
+ * Keeps one environment's thread list live: resumes from the committed shell sequence without
+ * eagerly parsing cached shell JSON, hydrates raw shell records lazily only if a delta needs them,
+ * drains buffered chunks in one pass, and persists changes off the critical paint path.
  */
 class ShellSync(
   private val environmentId: EnvironmentId,
@@ -45,6 +46,8 @@ class ShellSync(
   private val nowMs: () -> Long,
   private val monotonicMs: () -> Long,
   private val reportError: (String, Throwable) -> Unit = { _, _ -> },
+  private val onThreadRemoved: (String) -> Unit = {},
+  private val onShellLive: () -> Unit = {},
 ) {
   private val state = ShellState()
   private val rowCache = HashMap<String, ThreadListRow>()
@@ -58,23 +61,46 @@ class ShellSync(
   val sync: StateFlow<SyncState> = _sync.asStateFlow()
   private val _omittedOlderSettled = MutableStateFlow(0)
   val omittedOlderSettled: StateFlow<Int> = _omittedOlderSettled.asStateFlow()
-  private var olderSettledJob: Job? = null
   private var job: Job? = null
   private var flushJob: Job? = null
-  private var loaded = false
+  private var olderSettledJob: Job? = null
+  private var sequenceLoaded = false
+  private var projectsLoaded = false
+  private var threadsLoaded = false
+  private var sequenceDirty = false
   private var syncedAtMs: Long? = null
   private var flushFailureReported = false
 
   val sequence: Long?
     get() = state.sequence
 
-  fun projectTitle(projectId: String?): String? = projectId?.let { state.projects[it]?.string("title") }
+  fun projectTitle(projectId: String?): String? {
+    if (projectId == null) return null
+    state.projects[projectId]?.string("title")?.let { return it }
+    for (row in rowCache.values) {
+      if (row.projectId.value == projectId && row.projectTitle.isNotEmpty()) return row.projectTitle
+    }
+    return null
+  }
 
   fun rowStatus(threadId: String): RowStatus? = rowCache[threadId]?.status
 
-  /** Cached rows read at cold start, before the writer has loaded the full shell. */
-  fun seed(rows: List<ThreadListRow>) {
-    if (_rows.value.isEmpty()) _rows.value = rows
+  /** Seeds cached list rows and stored sequence from startup's single read, avoiding double-decoding. */
+  fun seed(rows: List<ThreadListRow>, storedSequence: Long? = null) {
+    if (!sequenceLoaded && storedSequence != null) {
+      state.sequence = storedSequence
+      sequenceLoaded = true
+    }
+    if (rowCache.isEmpty() && rows.isNotEmpty()) {
+      for (row in rows) {
+        val id = row.ref.threadId.value
+        rowCache[id] = row
+        persistedRowIds.add(id)
+      }
+      _rows.value = rows
+    } else if (_rows.value.isEmpty()) {
+      _rows.value = rows
+    }
   }
 
   fun start() {
@@ -87,45 +113,69 @@ class ShellSync(
     job = null
   }
 
-  /** Re-derives every row, for foreground and clock changes (snooze wake, relative states). */
+  /** Re-derives rows whose clock-dependent states (snooze wake) could have changed. */
   fun refreshTime() {
     scope.launch(db.writer) {
+      val now = nowMs()
+      val needsTimeRefresh = rowCache.values.any { it.snoozedUntilEpochMs != null && it.snoozedUntilEpochMs <= now }
+      if (!needsTimeRefresh) return@launch
+      ensureAllRawLoaded()
       allRowsDirty = true
       deriveRows()
     }
   }
 
-  private fun load() {
-    if (loaded) return
-    loaded = true
+  private fun ensureSequenceLoaded() {
+    if (sequenceLoaded) return
+    sequenceLoaded = true
     db.readOnWriter {
       state.sequence = queryOne("SELECT sequence FROM shell_state WHERE env = ?", environmentId.value) { it.getLong(0) }
+    }
+  }
+
+  private fun ensureProjectsLoaded() {
+    if (projectsLoaded) return
+    projectsLoaded = true
+    db.readOnWriter {
       query("SELECT id, json FROM shell_projects WHERE env = ?", environmentId.value) {
-        state.projects[it.getText(0)] = WireJson.parseToJsonElement(it.getText(1)) as JsonObject
-      }
-      query("SELECT id, location, json FROM shell_threads WHERE env = ?", environmentId.value) {
-        val target = if (it.getText(1) == "archive") state.archived else state.threads
-        target[it.getText(0)] = WireJson.parseToJsonElement(it.getText(2)) as JsonObject
-      }
-      val rowSerializer = ThreadListRow.serializer()
-      query("SELECT thread, row FROM list_rows WHERE env = ?", environmentId.value) {
         val id = it.getText(0)
-        persistedRowIds.add(id)
-        val row =
-          try {
-            WireJson.decodeFromString(rowSerializer, it.getText(1))
-          } catch (unreadable: IllegalArgumentException) {
-            null
-          }
-        if (row != null) rowCache[id] = row else rowsToWrite.add(id)
+        if (id !in state.projects) state.projects[id] = WireJson.parseToJsonElement(it.getText(1)) as JsonObject
       }
     }
-    allRowsDirty = true
-    deriveRows()
+  }
+
+  private fun ensureThreadLoaded(id: String) {
+    if (threadsLoaded || id in state.threads || id in state.archived) return
+    db.readOnWriter {
+      queryOne("SELECT location, json FROM shell_threads WHERE env = ? AND id = ?", environmentId.value, id) {
+        val loc = it.getText(0)
+        val obj = WireJson.parseToJsonElement(it.getText(1)) as JsonObject
+        if (loc == "archive") state.archived[id] = obj else state.threads[id] = obj
+      }
+    }
+  }
+
+  private fun ensureAllRawLoaded() {
+    ensureSequenceLoaded()
+    ensureProjectsLoaded()
+    if (threadsLoaded) return
+    threadsLoaded = true
+    db.readOnWriter {
+      query("SELECT id, location, json FROM shell_threads WHERE env = ?", environmentId.value) {
+        val id = it.getText(0)
+        if (id !in state.threads && id !in state.archived) {
+          val target = if (it.getText(1) == "archive") state.archived else state.threads
+          target[id] = WireJson.parseToJsonElement(it.getText(2)) as JsonObject
+        }
+      }
+      if (persistedRowIds.isEmpty()) {
+        query("SELECT thread FROM list_rows WHERE env = ?", environmentId.value) { persistedRowIds.add(it.getText(0)) }
+      }
+    }
   }
 
   private suspend fun run() {
-    load()
+    ensureSequenceLoaded()
     var attempt = 0
     var restarts = 0
     while (true) {
@@ -167,6 +217,7 @@ class ShellSync(
         ShellEnd.Restart -> {
           stream.cancel()
           state.sequence = null
+          sequenceDirty = true
           flush()
           if (restarts++ > 0) delay(backoff.delayFor(restarts - 2))
         }
@@ -199,50 +250,114 @@ class ShellSync(
   private suspend fun consume(stream: RpcStream, resumedFromRetained: Boolean): ShellEnd {
     var withoutSnapshot = resumedFromRetained
     while (true) {
-      when (val event = stream.next()) {
-        is StreamEvent.Lost -> return ShellEnd.Lost
-        is StreamEvent.Ended -> return ShellEnd.Ended(event.result)
-        is StreamEvent.Values -> {
-          var synchronizedNow = false
-          for (value in event.values) {
-            val outcome =
-              try {
-                ShellReducer.apply(state, value as? JsonObject ?: throw MalformedWire("shell value"))
-              } catch (error: Exception) {
-                if (!isMalformed(error)) throw error
-                ShellOutcome.SnapshotRequired
-              }
-            when (outcome) {
-              ShellOutcome.Applied, ShellOutcome.Ignored -> Unit
-              is ShellOutcome.Synchronized -> {
-                val through = outcome.throughSequence
-                val current = state.sequence
-                if (withoutSnapshot && through != null && (current == null || through > current)) state.sequence = through
-                synchronizedNow = true
-              }
-              ShellOutcome.SnapshotRequired -> {
-                collectDirty()
-                deriveRows()
-                return ShellEnd.Restart
-              }
-            }
-            if (state.replaced) withoutSnapshot = false
-          }
-          collectDirty()
-          deriveRows()
-          if (synchronizedNow) {
-            if (syncedAtMs == null) syncedAtMs = monotonicMs()
-            _sync.value = SyncState.Live
-            flush()
-          } else scheduleFlush()
+      val first = stream.next()
+      val batch = ArrayList<StreamEvent>(4)
+      batch.add(first)
+      if (first is StreamEvent.Values) {
+        while (true) {
+          val buffered = stream.tryNext() ?: break
+          batch.add(buffered)
+          if (buffered !is StreamEvent.Values) break
         }
       }
+
+      var synchronizedNow = false
+      var terminal: ShellEnd? = null
+      var restart = false
+      val seqBefore = state.sequence
+
+      for (event in batch) {
+        when (event) {
+          is StreamEvent.Lost -> {
+            terminal = ShellEnd.Lost
+            break
+          }
+          is StreamEvent.Ended -> {
+            terminal = ShellEnd.Ended(event.result)
+            break
+          }
+          is StreamEvent.Values -> {
+            for (rawValue in event.values) {
+              val value = rawValue as? JsonObject
+              if (value == null) {
+                restart = true
+                break
+              }
+              val kind = value.string("kind")
+              when (kind) {
+                "snapshot" -> {
+                  if (value.containsKey("resolvedRepositoryIdentityRoots")) ensureProjectsLoaded()
+                }
+                "thread.updated" -> ensureProjectsLoaded()
+                "thread.patched" -> {
+                  ensureProjectsLoaded()
+                  value.string("threadId")?.let(::ensureThreadLoaded)
+                }
+                "project.updated", "project.removed" -> ensureAllRawLoaded()
+                "thread.removed" -> {
+                  value.string("threadId")?.let { removedId ->
+                    if (value.string("location") != "archive") onThreadRemoved(removedId)
+                  }
+                }
+              }
+              val outcome =
+                try {
+                  ShellReducer.apply(state, value)
+                } catch (error: Exception) {
+                  if (!isMalformed(error)) throw error
+                  ShellOutcome.SnapshotRequired
+                }
+              when (outcome) {
+                ShellOutcome.Applied, ShellOutcome.Ignored -> Unit
+                is ShellOutcome.Synchronized -> {
+                  val through = outcome.throughSequence
+                  val current = state.sequence
+                  if (withoutSnapshot && through != null && (current == null || through > current)) {
+                    state.sequence = through
+                  }
+                  synchronizedNow = true
+                }
+                ShellOutcome.SnapshotRequired -> {
+                  restart = true
+                  break
+                }
+              }
+              if (state.replaced) {
+                withoutSnapshot = false
+                projectsLoaded = true
+                threadsLoaded = true
+              }
+            }
+            if (restart) break
+          }
+        }
+      }
+
+      if (state.sequence != seqBefore) sequenceDirty = true
+      val hadChanges = state.replaced || state.dirtyThreads.isNotEmpty() || state.dirtyProjects.isNotEmpty()
+      if (hadChanges) {
+        collectDirty()
+        deriveRows()
+      }
+      if (restart) return ShellEnd.Restart
+      if (synchronizedNow) {
+        if (syncedAtMs == null) syncedAtMs = monotonicMs()
+        if (_sync.value != SyncState.Live) _sync.value = SyncState.Live
+        onShellLive()
+      }
+      if (hasPendingWrites()) {
+        scheduleFlush(if (synchronizedNow) INITIAL_FLUSH_MS else ThreadSync.FLUSH_MS)
+      }
+      if (terminal != null) return terminal
     }
   }
 
   private val pendingThreadWrites = HashSet<String>()
   private val pendingProjectWrites = HashSet<String>()
   private var pendingReplace = false
+
+  private fun hasPendingWrites(): Boolean =
+    pendingReplace || pendingThreadWrites.isNotEmpty() || pendingProjectWrites.isNotEmpty() || rowsToWrite.isNotEmpty() || sequenceDirty
 
   private fun collectDirty() {
     if (state.replaced) {
@@ -314,7 +429,8 @@ class ShellSync(
           } catch (_: Exception) {
             return@launch
           }
-        val threads = (expanded["threads"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+        ensureProjectsLoaded()
+        val threads = (expanded["threads"] as? JsonArray).orEmpty()
         var added = 0
         for (el in threads) {
           val thread = el as? JsonObject ?: continue
@@ -332,19 +448,19 @@ class ShellSync(
         if (added > 0) {
           collectDirty()
           deriveRows()
-          scheduleFlush()
+          scheduleFlush(ThreadSync.FLUSH_MS)
         } else {
           _omittedOlderSettled.value = state.remainingOlderSettledCount
         }
       }
   }
 
-  suspend fun flushNow() = withContext(db.writer) { if (loaded) flush() }
+  suspend fun flushNow() = withContext(db.writer) { if (hasPendingWrites()) flush() }
 
-  private fun scheduleFlush() {
+  private fun scheduleFlush(delayMs: Long) {
     if (flushJob?.isActive == true) return
     flushJob = scope.launch(db.writer) {
-      delay(ThreadSync.FLUSH_MS)
+      delay(delayMs)
       flush()
     }
   }
@@ -352,6 +468,7 @@ class ShellSync(
   private fun flush() {
     flushJob?.cancel()
     flushJob = null
+    if (!hasPendingWrites()) return
     val env = environmentId.value
     val rowSerializer = ThreadListRow.serializer()
     val written = HashSet<String>()
@@ -392,9 +509,11 @@ class ShellSync(
             written.add(id)
           }
         }
-        val sequence = state.sequence
-        if (sequence == null) execute("DELETE FROM shell_state WHERE env = ?", env)
-        else execute("INSERT OR REPLACE INTO shell_state(env, sequence) VALUES (?, ?)", env, sequence)
+        if (sequenceDirty || pendingReplace) {
+          val sequence = state.sequence
+          if (sequence == null) execute("DELETE FROM shell_state WHERE env = ?", env)
+          else execute("INSERT OR REPLACE INTO shell_state(env, sequence) VALUES (?, ?)", env, sequence)
+        }
       }
     } catch (cancelled: CancellationException) {
       throw cancelled
@@ -409,6 +528,7 @@ class ShellSync(
     persistedRowIds.removeAll(deleted)
     persistedRowIds.addAll(written)
     pendingReplace = false
+    sequenceDirty = false
     pendingThreadWrites.clear()
     pendingProjectWrites.clear()
     rowsToWrite.clear()
@@ -417,4 +537,8 @@ class ShellSync(
   internal fun threadJson(threadId: String): JsonObject? = state.threads[threadId] ?: state.archived[threadId]
 
   internal fun threadIds(): Set<String> = state.threads.keys
+
+  private companion object {
+    const val INITIAL_FLUSH_MS = 120L
+  }
 }

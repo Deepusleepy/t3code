@@ -4,9 +4,14 @@ import dev.deepu.fast.core.ConnectionStatus
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.commands.CommandPayloads
+import dev.deepu.fast.core.commands.DISPATCH_COMMAND
+import dev.deepu.fast.core.commands.DISPATCH_KIND
+import dev.deepu.fast.core.commands.Ids
 import dev.deepu.fast.core.commands.OutboxEntry
 import dev.deepu.fast.core.commands.OutboxState
 import dev.deepu.fast.core.feed.FeedOutput
+import dev.deepu.fast.core.isoInstant
 import dev.deepu.fast.core.model.ApprovalCard
 import dev.deepu.fast.core.model.ComposerState
 import dev.deepu.fast.core.model.Delivery
@@ -20,11 +25,6 @@ import dev.deepu.fast.core.model.SyncState
 import dev.deepu.fast.core.model.ThreadHeader
 import dev.deepu.fast.core.model.ThreadScreenState
 import dev.deepu.fast.core.model.UserMessageRow
-import dev.deepu.fast.core.commands.CommandPayloads
-import dev.deepu.fast.core.commands.DISPATCH_COMMAND
-import dev.deepu.fast.core.commands.DISPATCH_KIND
-import dev.deepu.fast.core.commands.Ids
-import dev.deepu.fast.core.isoInstant
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
@@ -42,12 +42,13 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.store.CachedThread
 import dev.deepu.fast.core.store.FeedRowLedger
 import dev.deepu.fast.core.store.ScreenCache
+import dev.deepu.fast.core.store.StoredThreadCursor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,18 +70,26 @@ private sealed interface StreamEnd {
 }
 
 /**
- * Keeps one thread's projection live while it is open. Everything here runs on the environment's
- * writer, in order: apply a chunk, derive feed rows, publish, and persist at most every
- * [ThreadSync.FLUSH_MS] with the cursor in the same transaction as the records it covers.
+ * Keeps one thread's projection live while open or speculatively warming. Subscribes immediately
+ * using the in-memory cursor index without eagerly reading cached records from SQLite, loads
+ * stored records lazily only when a replay/delta needs them, coalesces buffered chunks, and keeps
+ * speculative prefetch strictly side-effect-free until a real viewer attaches.
  */
-class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
+class ThreadSync(
+  val ref: ThreadRef,
+  private val env: EnvironmentRuntime,
+  initialCursor: StoredThreadCursor? = null,
+  private var preopened: Pair<RpcSession, RpcStream>? = null,
+) {
   private val _state = MutableStateFlow(ThreadScreenState.empty(ref))
   val state: StateFlow<ThreadScreenState> = _state.asStateFlow()
 
   private var projection: ThreadProjection? = null
   private var generation = 0
-  private var sequence: Long? = null
-  private var resumable = false
+  private var sequence: Long? = initialCursor?.takeIf { it.canResume }?.sequence
+  private var resumable = initialCursor?.canResume == true
+  private var hasStoredBase = initialCursor?.canResume == true
+  private var storedUpdatedAtMs: Long = initialCursor?.updatedAtMs ?: 0L
   private var replaceOnFlush = false
   private var output: FeedOutput? = null
   private val ledger = FeedRowLedger(ref)
@@ -89,6 +98,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   private var sync = SyncState.Cached
   private var history = HistoryState.Complete
   private var cachedRows: List<FeedRow> = emptyList()
+  private var cachedScreen: ScreenCache? = null
   private var mismatches = 0
   private var textDeltas = true
   private var stopRequestedRun: String? = null
@@ -115,16 +125,42 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   var appliedValues = 0L
     private set
 
+  val isLive: Boolean
+    get() = sync == SyncState.Live
+
+  val isSyncing: Boolean
+    get() = sync == SyncState.Connecting || sync == SyncState.CatchingUp
+
   companion object {
     const val FLUSH_MS = 500L
+    const val INITIAL_FLUSH_MS = 120L
     const val PROJECTION_ERROR_LIMIT = 3
     private val executingStatuses = setOf("preparing", "starting", "running", "waiting")
     private val activeStatuses = executingStatuses + "queued"
+
+    fun buildSubscribePayload(threadId: String, afterSequence: Long?, textDeltas: Boolean = true): JsonObject {
+      val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
+        "threadId" to JsonPrimitive(threadId),
+        "requestCompletionMarker" to JsonPrimitive(true),
+        "acceptBoundedSnapshot" to JsonPrimitive(true),
+        "acceptPrunedOffWindowMessages" to JsonPrimitive(true),
+        "acceptDeferredWork" to JsonPrimitive(true),
+        "acceptDeferredTurns" to JsonPrimitive(true),
+        "acceptCompactTurnItems" to JsonPrimitive(true),
+        "acceptCompactIds" to JsonPrimitive(true),
+        "acceptDedupedBodies" to JsonPrimitive(true),
+        "acceptCompactItemBodies" to JsonPrimitive(true),
+      )
+      if (textDeltas) fields["acceptTextDeltas"] = JsonPrimitive(true)
+      if (afterSequence != null) fields["afterSequence"] = JsonPrimitive(afterSequence)
+      return JsonObject(fields)
+    }
   }
 
   fun start(cached: CachedThread?) {
-    if (cached != null) {
+    if (cached != null && projection == null && cachedRows.isEmpty()) {
       cachedRows = cached.rows
+      cachedScreen = cached.screen
       cached.screen?.let { history = it.history }
       _state.value = render(cached.screen)
     }
@@ -135,7 +171,9 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       listOf(
         env.scope.launch(env.db.writer) {
           env.outbox.entries.collect { entries ->
-            outbox = entries.filter { it.threadId == ref.threadId }
+            val next = entries.filter { it.threadId == ref.threadId }
+            if (next == outbox) return@collect
+            outbox = next
             reconcileOutbox()
             scheduleConfirmation()
             publish()
@@ -143,11 +181,21 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         },
         env.scope.launch(env.db.writer) {
           env.link.status.collect { status ->
-            credentialUsable = status != ConnectionStatus.AuthExpired
+            val usable = status != ConnectionStatus.AuthExpired
+            if (usable == credentialUsable) return@collect
+            credentialUsable = usable
             publish()
           }
         },
       )
+  }
+
+  /** Called when a real UI viewer attaches; dispatches the deferred visit if already live. */
+  fun onViewerAttached() {
+    if (viewers > 0 && sync == SyncState.Live && !visited) {
+      visited = true
+      visit()
+    }
   }
 
   /** Ends all work for this thread and persists what is pending. Runs to completion even if the caller is cancelled. */
@@ -165,20 +213,40 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
     }
 
   private suspend fun run() {
-    loadFromStore()
+    if (sequence == null && !hasStoredBase && projection == null) {
+      env.cursorFor(ref.threadId)?.let { cursor ->
+        if (cursor.canResume) {
+          sequence = cursor.sequence
+          resumable = true
+          hasStoredBase = true
+          storedUpdatedAtMs = cursor.updatedAtMs
+        }
+      }
+    }
     var attempt = 0
     var resyncs = 0
     var projectionErrors = 0
     while (true) {
-      setSync(if (projection == null) SyncState.Connecting else if (sync == SyncState.Live) SyncState.CatchingUp else sync)
-      val session = env.link.awaitSession()
-      val stream =
-        try {
-          session.stream(SUBSCRIBE_THREAD, subscribePayload())
-        } catch (lost: ConnectionLost) {
-          delay(env.backoff.delayFor(attempt++))
-          continue
-        }
+      val hasBase = projection != null || hasStoredBase || cachedRows.isNotEmpty()
+      val handed = preopened
+      preopened = null
+      val session: RpcSession
+      val stream: RpcStream
+      if (handed != null && handed.first.isOpen) {
+        session = handed.first
+        stream = handed.second
+      } else {
+        handed?.second?.cancel()
+        setSync(if (!hasBase) SyncState.Connecting else if (sync == SyncState.Live) SyncState.CatchingUp else sync)
+        session = env.link.awaitSession()
+        stream =
+          try {
+            session.stream(SUBSCRIBE_THREAD, subscribePayload())
+          } catch (lost: ConnectionLost) {
+            delay(env.backoff.delayFor(attempt++))
+            continue
+          }
+      }
       setSync(SyncState.CatchingUp)
       streamSession = session
       syncedAtMs = null
@@ -194,13 +262,17 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         }
       when (end) {
         StreamEnd.Lost -> {
-          setSync(if (projection == null) SyncState.Offline else SyncState.Cached)
+          setSync(if (projection == null && cachedRows.isEmpty()) SyncState.Offline else SyncState.Cached)
           attempt = 0
         }
         StreamEnd.Resync -> {
           stream.cancel()
           resumable = false
-          flush()
+          hasStoredBase = false
+          sequence = null
+          env.clearThreadCursor(ref.threadId)
+          if (projection != null) flush()
+          else env.db.writeBlocking { env.threadStore.invalidateResumeBase(this, ref) }
           if (resyncs++ > 0) delay(env.backoff.delayFor(resyncs - 2))
         }
         is StreamEnd.Ended -> {
@@ -241,105 +313,159 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   private fun isDeleted(): Boolean = projection?.thread?.isNullOrAbsent("deletedAt") == false
 
   private fun subscribePayload(): JsonObject {
-    val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
-      "threadId" to JsonPrimitive(ref.threadId.value),
-      "requestCompletionMarker" to JsonPrimitive(true),
-      "acceptBoundedSnapshot" to JsonPrimitive(true),
-      "acceptPrunedOffWindowMessages" to JsonPrimitive(true),
-      "acceptDeferredWork" to JsonPrimitive(true),
-      "acceptDeferredTurns" to JsonPrimitive(true),
-      "acceptCompactTurnItems" to JsonPrimitive(true),
-      "acceptCompactIds" to JsonPrimitive(true),
-      "acceptDedupedBodies" to JsonPrimitive(true),
-      "acceptCompactItemBodies" to JsonPrimitive(true),
-    )
-    if (textDeltas) fields["acceptTextDeltas"] = JsonPrimitive(true)
     val base = sequence
     val current = projection
     val safeToResume =
       resumable &&
-        current != null &&
         base != null &&
-        !current.hasActiveSubagent() &&
-        !current.hasPendingQuestionWithoutCard()
-    if (safeToResume) fields["afterSequence"] = JsonPrimitive(base)
-    return JsonObject(fields)
+        (hasStoredBase || (current != null && !current.hasActiveSubagent() && !current.hasPendingQuestionWithoutCard()))
+    return buildSubscribePayload(ref.threadId.value, if (safeToResume) base else null, textDeltas)
   }
 
-  private fun loadFromStore() {
-    if (projection != null) return
+  private fun ensureProjectionLoaded(): Boolean {
+    if (projection != null) return true
     val stored =
       try {
         env.db.readOnWriter { env.threadStore.loadProjection(this, ref) }
       } catch (malformed: Exception) {
         if (!isMalformed(malformed)) throw malformed
         null
-      } ?: return
+      } ?: run {
+        hasStoredBase = false
+        return false
+      }
     env.db.readOnWriter { ledger.load(this) }
     ledgerLoaded = true
     adopt(stored.projection)
-    sequence = stored.sequence
+    if (sequence == null) sequence = stored.sequence
     resumable = stored.sequence != null
-    output = FeedOutput(cachedRows, _state.value.pending)
-    derive()
+    hasStoredBase = false
+    storedUpdatedAtMs = Timestamps.parseMs(stored.projection.updatedAt) ?: storedUpdatedAtMs
+    if (cachedRows.isNotEmpty() && output == null) {
+      output = FeedOutput(cachedRows, cachedScreen?.pending ?: _state.value.pending)
+    }
+    return true
   }
 
   private fun adopt(next: ThreadProjection) {
     historyJob?.cancel()
     historyJob = null
     projection = next
+    hasStoredBase = false
     generation++
     history = if (next.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
   }
 
   private suspend fun consume(stream: RpcStream): StreamEnd {
     while (true) {
-      when (val event = stream.next()) {
-        is StreamEvent.Lost -> return StreamEnd.Lost
-        is StreamEvent.Ended -> return StreamEnd.Ended(event.result)
-        is StreamEvent.Values -> {
-          var synchronizedNow = false
-          var flushNow = false
-          for (value in event.values) {
-            val outcome =
-              try {
-                applyValue(value as? JsonObject ?: throw MalformedWire("stream value is not an object"))
-              } catch (mismatch: DeltaMismatch) {
-                mismatches += 1
-                if (mismatches >= 2) textDeltas = false
-                ValueOutcome.Resync
-              } catch (error: Exception) {
-                if (!isMalformed(error)) throw error
-                ValueOutcome.Resync
-              }
-            when (outcome) {
-              ValueOutcome.Applied -> appliedValues++
-              ValueOutcome.Done -> {
-                appliedValues++
-                flushNow = true
-              }
-              ValueOutcome.Synchronized -> synchronizedNow = true
-              ValueOutcome.Resync -> {
-                derive()
-                return StreamEnd.Resync
-              }
-            }
-          }
-          if (synchronizedNow) {
-            sync = SyncState.Live
-            if (syncedAtMs == null) syncedAtMs = env.monotonicMs()
-            liveSession = streamSession
-            mismatches = 0
-          }
-          derive()
-          if (synchronizedNow && !visited) {
-            visited = true
-            visit()
-          }
-          if (synchronizedNow || flushNow || replaceOnFlush) flush() else scheduleFlush()
+      val first = stream.next()
+      val batch = ArrayList<StreamEvent>(4)
+      batch.add(first)
+      if (first is StreamEvent.Values) {
+        while (true) {
+          val buffered = stream.tryNext() ?: break
+          batch.add(buffered)
+          if (buffered !is StreamEvent.Values) break
         }
       }
+
+      var synchronizedNow = false
+      var flushImmediate = false
+      var hadData = false
+      var resync = false
+      var terminal: StreamEnd? = null
+
+      for (event in batch) {
+        when (event) {
+          is StreamEvent.Lost -> {
+            terminal = StreamEnd.Lost
+            break
+          }
+          is StreamEvent.Ended -> {
+            terminal = StreamEnd.Ended(event.result)
+            break
+          }
+          is StreamEvent.Values -> {
+            for (value in event.values) {
+              val outcome =
+                try {
+                  applyValue(value as? JsonObject ?: throw MalformedWire("stream value is not an object"))
+                } catch (mismatch: DeltaMismatch) {
+                  mismatches += 1
+                  if (mismatches >= 2) textDeltas = false
+                  ValueOutcome.Resync
+                } catch (error: Exception) {
+                  if (!isMalformed(error)) throw error
+                  ValueOutcome.Resync
+                }
+              when (outcome) {
+                ValueOutcome.Applied -> {
+                  appliedValues++
+                  hadData = true
+                }
+                ValueOutcome.Done -> {
+                  appliedValues++
+                  hadData = true
+                  flushImmediate = true
+                }
+                ValueOutcome.Synchronized -> synchronizedNow = true
+                ValueOutcome.Resync -> {
+                  resync = true
+                  break
+                }
+              }
+            }
+            if (resync) break
+          }
+        }
+      }
+
+      if (resync) {
+        if (hadData) derive()
+        return StreamEnd.Resync
+      }
+
+      if (synchronizedNow) {
+        sync = SyncState.Live
+        if (syncedAtMs == null) syncedAtMs = env.monotonicMs()
+        liveSession = streamSession
+        mismatches = 0
+      }
+
+      if (hadData) {
+        derive()
+        updateCursorIndex()
+      } else if (synchronizedNow) {
+        if (projection == null && cachedRows.isEmpty() && hasStoredBase) {
+          if (ensureProjectionLoaded()) derive() else publish()
+        } else {
+          publish()
+        }
+      }
+
+      if (synchronizedNow && viewers > 0 && !visited) {
+        visited = true
+        visit()
+      }
+
+      if (hadData) {
+        if (flushImmediate) flush()
+        else scheduleFlush(if (synchronizedNow || replaceOnFlush) INITIAL_FLUSH_MS else FLUSH_MS)
+      }
+
+      if (terminal != null) return terminal
     }
+  }
+
+  private fun updateCursorIndex() {
+    val current = projection ?: return
+    val seq = if (resumable) sequence else null
+    val flags =
+      (if (current.hasActiveSubagent()) 1 else 0) or
+        (if (current.hasPendingQuestionWithoutCard()) 2 else 0)
+    val updatedMs = Timestamps.parseMs(current.updatedAt) ?: env.wallClockMs()
+    storedUpdatedAtMs = updatedMs
+    env.recordThreadCursor(ref.threadId, StoredThreadCursor(seq, flags, updatedMs))
   }
 
   private enum class ValueOutcome { Applied, Done, Synchronized, Resync }
@@ -356,6 +482,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         return ValueOutcome.Applied
       }
       "event" -> {
+        if (projection == null && hasStoredBase) ensureProjectionLoaded()
         val current = projection ?: return ValueOutcome.Resync
         val seq = value.long("sequence") ?: throw MalformedWire("event without sequence")
         if (isDuplicate(seq)) return ValueOutcome.Applied
@@ -365,6 +492,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         return ValueOutcome.Applied
       }
       "text-delta" -> {
+        if (projection == null && hasStoredBase) ensureProjectionLoaded()
         val current = projection ?: return ValueOutcome.Resync
         val seq = value.long("sequence") ?: throw MalformedWire("delta without sequence")
         if (isDuplicate(seq)) return ValueOutcome.Applied
@@ -426,15 +554,17 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   /** Marks the thread seen up to now. Not durable: a visit that misses the connection is simply skipped. */
   private fun visit() {
-    val current = projection ?: return
-    val watermark = maxOf(env.wallClockMs(), Timestamps.parseMs(current.updatedAt) ?: 0L)
+    if (viewers <= 0) return
+    val current = projection
+    val updatedMs = current?.let { Timestamps.parseMs(it.updatedAt) } ?: storedUpdatedAtMs
+    val watermark = maxOf(env.wallClockMs(), updatedMs)
     val payload = CommandPayloads.visit(Ids.uuid(), ref.threadId, isoInstant(watermark))
     env.scope.launch {
       try {
         env.callLive(DISPATCH_COMMAND, payload)
       } catch (cancelled: CancellationException) {
         throw cancelled
-      } catch (ignored: Exception) {
+      } catch (_: Exception) {
       }
     }
   }
@@ -451,15 +581,16 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   }
 
   private fun publish() {
-    _state.value = render(null)
+    val next = render(null)
+    if (_state.value != next) _state.value = next
   }
 
   private fun render(screen: ScreenCache?): ThreadScreenState {
     val current = projection
     val derived = output
     val rows = derived?.rows ?: cachedRows
-    val pendingCards = derived?.pending ?: screen?.pending ?: _state.value.pending
-    val header = if (current != null) header(current) else screen?.header ?: _state.value.header
+    val pendingCards = derived?.pending ?: screen?.pending ?: cachedScreen?.pending ?: _state.value.pending
+    val header = if (current != null) header(current) else screen?.header ?: cachedScreen?.header ?: _state.value.header
     val optimistic = optimisticRows(rows)
     return ThreadScreenState(
       ref = ref,
@@ -467,7 +598,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       rows = if (optimistic.isEmpty()) rows else rows + optimistic,
       history = history,
       sync = sync,
-      composer = composer(current, screen),
+      composer = composer(current, screen ?: cachedScreen),
       pending = markInFlight(pendingCards),
     )
   }
@@ -508,7 +639,6 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       else when (card) {
         is ApprovalCard -> card.copy(inFlight = true)
         is QuestionCard -> card.copy(inFlight = true)
-        else -> card
       }
     }
   }
@@ -546,10 +676,10 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   /**
    * Interrupts [target], the run the composer showed when the user tapped Stop, on the session
    * that synchronized this thread. A tap for a run that is no longer executing is stale and sends
-   * nothing. Never queued or replayed. A stop that cannot go through right now leaves the run
-   * showing as running and sets [ComposerState.stopFailed] so the screen can say so.
+   * nothing. Never queued or replayed.
    */
   fun requestStop(target: RunId) {
+    if (projection == null && hasStoredBase) ensureProjectionLoaded()
     val current = projection ?: return
     val runId = executingRun(current)?.string("id")
     if (runId != target.value) return
@@ -570,7 +700,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           false
         } catch (cancelled: CancellationException) {
           throw cancelled
-        } catch (error: Exception) {
+        } catch (_: Exception) {
           true
         }
       if (failed && stopRequestedRun == runId) {
@@ -583,10 +713,10 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   suspend fun flushNow() = withContext(env.db.writer) { flush() }
 
-  private fun scheduleFlush() {
+  private fun scheduleFlush(delayMs: Long = FLUSH_MS) {
     if (flushJob?.isActive == true) return
     flushJob = env.scope.launch(env.db.writer) {
-      delay(FLUSH_MS)
+      delay(delayMs)
       flush()
     }
   }
@@ -599,12 +729,15 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
     val rows = output?.rows ?: return
     val screen = ScreenCache(header(current), output?.pending.orEmpty(), history, current.thread.obj("modelSelection")?.string("model"))
     val replace = replaceOnFlush
+    val nowMs = env.wallClockMs()
     val saved =
       try {
         env.db.writeBlocking {
           if (!ledgerLoaded) ledger.load(this)
-          env.threadStore.saveProjection(this, ref, current, if (resumable) sequence else null, replace, screen)
-          ledger.save(this, rows)
+          env.threadStore.saveProjection(this, ref, current, if (resumable) sequence else null, replace, screen, accessedAtMs = nowMs)
+          val savedLedger = ledger.save(this, rows)
+          if (replace) env.threadStore.evictOldThreads(this, ref.environmentId.value, MAX_DISK_THREADS, env.threads.keys)
+          savedLedger
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
@@ -621,11 +754,13 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
     ledgerLoaded = true
     replaceOnFlush = false
     dirty = false
+    updateCursorIndex()
   }
 
   /** Fetches and merges one older page, at most one at a time. Live processing continues meanwhile. */
   fun loadOlder() {
     if (historyJob?.isActive == true) return
+    if (projection == null && hasStoredBase) ensureProjectionLoaded()
     val current = projection ?: return
     val cursor = current.historyCursor ?: return
     val startedIn = generation
@@ -637,7 +772,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
             withContext(Dispatchers.IO) { env.fetchHistory(ref.threadId.value, cursor) }
           } catch (cancelled: CancellationException) {
             throw cancelled
-          } catch (error: Exception) {
+          } catch (_: Exception) {
             if (generation == startedIn) setHistory(HistoryState.OlderFailed)
             return@launch
           }
@@ -651,12 +786,13 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         }
         history = if (current.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
         derive()
-        flush()
+        scheduleFlush(INITIAL_FLUSH_MS)
       }
   }
 
   /** Expands one deferred-work anchor in place via `history?view=work`. */
   fun expandDeferredWork(anchorItemId: String, cursor: String) {
+    if (projection == null && hasStoredBase) ensureProjectionLoaded()
     val current = projection ?: return
     val startedIn = generation
     env.scope.launch(env.db.writer) {
@@ -678,13 +814,14 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         }
       if (added > 0 || current.visibleDirty) {
         derive()
-        scheduleFlush()
+        scheduleFlush(INITIAL_FLUSH_MS)
       }
     }
   }
 
   /** Fetches the full uncompacted turn item from the server when a preview-only item is expanded. */
   fun hydrateItem(itemId: String) {
+    if (projection == null && hasStoredBase) ensureProjectionLoaded()
     val current = projection ?: return
     val startedIn = generation
     env.scope.launch(env.db.writer) {
@@ -713,12 +850,14 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         current.visibleDirty = true
       }
       derive()
-      scheduleFlush()
+      scheduleFlush(INITIAL_FLUSH_MS)
     }
   }
 
   internal fun encodeForTest(): String = WireJson.encodeToString(ThreadScreenState.serializer(), _state.value)
 }
+
+private const val MAX_DISK_THREADS = 60
 
 /** Wire data the reducers could not read: always a resync or a skipped page, never a crash. */
 internal fun isMalformed(error: Throwable): Boolean =

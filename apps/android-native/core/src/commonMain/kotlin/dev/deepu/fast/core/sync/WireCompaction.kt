@@ -15,35 +15,6 @@ import kotlinx.serialization.json.intOrNull
 
 object WireCompaction {
   private val emptyJsonArray = JsonArray(emptyList())
-
-  private val threadShellNullKeys =
-    arrayOf(
-      "branch", "worktreePath", "forkedFrom", "activeProviderThreadId", "latestRunId", "latestRunRequestedAt",
-      "latestRunStartedAt", "latestRunCompletedAt", "activeRunId", "activityRunStartedAt", "activityRunStatus",
-      "lastError", "lastErrorClass", "lastErrorCode", "usageLimitResetAt", "pendingRuntimeRequest",
-      "latestVisibleMessage", "latestUserMessageAt", "latestUserAuthoredMessageAt", "goal", "archivedAt",
-      "settledOverride", "settledAt", "unsettledAt", "snoozedUntil", "snoozedAt", "limitRecovery", "pinnedAt",
-      "autoSettleDisabledAt", "pinOrderKey", "lastVisitedAt", "opens", "titleRegeneration", "lastTitleRegeneration",
-      "deletedAt",
-    )
-
-  private val threadShellScalarDefaults: List<Pair<String, JsonPrimitive>> =
-    listOf(
-      "createdBy" to JsonPrimitive("user"),
-      "creationSource" to JsonPrimitive("web"),
-      "runtimeMode" to JsonPrimitive("full-access"),
-      "interactionMode" to JsonPrimitive("default"),
-      "latestRunStopRequested" to JsonPrimitive(false),
-      "latestRunBackgroundWake" to JsonPrimitive(false),
-      "latestRunQuiet" to JsonPrimitive(false),
-      "blockedOnThreadWait" to JsonPrimitive(false),
-      "status" to JsonPrimitive("idle"),
-      "pendingGuestMessageCount" to JsonPrimitive(0),
-      "hasActionableProposedPlan" to JsonPrimitive(false),
-      "itemCount" to JsonPrimitive(0),
-    )
-
-  private val threadShellEmptyArrays = arrayOf("pendingBackgroundTasks", "providerInstanceHistory")
   private val projectInternKeys = arrayOf("id", "workspaceRoot")
   private val threadInternKeys =
     arrayOf("id", "projectId", "providerInstanceId", "branch", "worktreePath", "activeProviderThreadId", "latestRunId", "activeRunId")
@@ -88,6 +59,22 @@ object WireCompaction {
   }
 
   private fun expandRecord(record: JsonObject, ids: JsonArray): JsonObject {
+    var needsExpand = false
+    for ((k, v) in record) {
+      if ((k == "id" || k.endsWith("Id")) && v is JsonPrimitive && !v.isString) {
+        needsExpand = true
+        break
+      }
+      if (k.endsWith("Ids") && v is JsonArray && v.any { it is JsonPrimitive && !it.isString }) {
+        needsExpand = true
+        break
+      }
+      if (k == "item" && v is JsonObject) {
+        needsExpand = true
+        break
+      }
+    }
+    if (!needsExpand) return record
     var changed = false
     val out = LinkedHashMap<String, JsonElement>(record.size * 2)
     for ((k, v) in record) {
@@ -131,31 +118,113 @@ object WireCompaction {
     when (kind) {
       "snapshot" -> {
         val container = out["snapshot"] as? JsonObject ?: return JsonObject(out)
-        var current = if (ids != null) expandShellSnapshotStrings(container, ids) else container
-        if (hasCompact) current = expandShellSnapshotContainer(current, listOf("projects", "threads", "archivedThreads"))
-        out["snapshot"] = current
+        out["snapshot"] = expandShellSnapshotSinglePass(container, ids, hasCompact, listOf("projects", "threads", "archivedThreads"))
       }
       "thread.updated" -> {
         if (hasCompact) {
           val thread = out["thread"] as? JsonObject
-          if (thread != null) out["thread"] = expandThreadShell(thread)
+          if (thread != null) out["thread"] = expandThreadShellSinglePass(thread, null, expandDefaults = true)
         }
       }
       "project.updated" -> {
         if (hasCompact) {
           val project = out["project"] as? JsonObject
-          if (project != null) out["project"] = expandProjectShell(project)
+          if (project != null) out["project"] = expandProjectShellSinglePass(project, null, expandDefaults = true)
         }
       }
       null -> {
-        var current = JsonObject(out)
-        if (ids != null) current = expandShellSnapshotStrings(current, ids)
-        if (hasCompact) current = expandShellSnapshotContainer(current, listOf("threads"))
-        return current
+        return expandShellSnapshotSinglePass(JsonObject(out), ids, hasCompact, listOf("threads"))
       }
     }
     return JsonObject(out)
   }
+
+  private fun expandShellSnapshotSinglePass(
+    container: JsonObject,
+    ids: JsonArray?,
+    hasCompact: Boolean,
+    emptyArrays: List<String>,
+  ): JsonObject {
+    val out = LinkedHashMap<String, JsonElement>(container.size + emptyArrays.size)
+    out.putAll(container)
+    if (hasCompact) {
+      for (key in emptyArrays) if (key !in out) out[key] = emptyJsonArray
+    }
+    (out["projects"] as? JsonArray)?.let { arr ->
+      out["projects"] = JsonArray(arr.map { if (it is JsonObject) expandProjectShellSinglePass(it, ids, hasCompact) else it })
+    }
+    (out["threads"] as? JsonArray)?.let { arr ->
+      out["threads"] = JsonArray(arr.map { if (it is JsonObject) expandThreadShellSinglePass(it, ids, hasCompact) else it })
+    }
+    (out["archivedThreads"] as? JsonArray)?.let { arr ->
+      out["archivedThreads"] = JsonArray(arr.map { if (it is JsonObject) expandThreadShellSinglePass(it, ids, hasCompact) else it })
+    }
+    if (ids != null) {
+      (out["olderSettled"] as? JsonObject)?.let { older ->
+        (older["counts"] as? JsonArray)?.let { counts ->
+          out["olderSettled"] = JsonObject(older + ("counts" to expandShellCountsStrings(counts, ids)))
+        }
+      }
+      (out["counts"] as? JsonArray)?.let { counts ->
+        out["counts"] = expandShellCountsStrings(counts, ids)
+      }
+    }
+    return JsonObject(out)
+  }
+
+  private fun expandProjectShellSinglePass(project: JsonObject, ids: JsonArray?, expandDefaults: Boolean): JsonObject {
+    val out = LinkedHashMap<String, JsonElement>(project.size + 4)
+    out.putAll(project)
+    if (ids != null) {
+      for (k in projectInternKeys) out[k]?.let { out[k] = resolveShellString(it, ids) }
+      out["defaultModelSelection"]?.let { out["defaultModelSelection"] = expandShellModelSelection(it, ids) }
+    }
+    if (expandDefaults) {
+      if ("updatedAt" !in out) {
+        val created = out["createdAt"]
+        if (created is JsonPrimitive && created.isString) out["updatedAt"] = created
+      }
+    }
+    return JsonObject(out)
+  }
+
+  private fun expandThreadShellSinglePass(thread: JsonObject, ids: JsonArray?, expandDefaults: Boolean): JsonObject {
+    val out = LinkedHashMap<String, JsonElement>(thread.size + 8)
+    out.putAll(thread)
+    if (ids != null) {
+      for (k in threadInternKeys) out[k]?.let { out[k] = resolveShellString(it, ids) }
+      out["modelSelection"]?.let { out["modelSelection"] = expandShellModelSelection(it, ids) }
+      (out["lineage"] as? JsonObject)?.let { lineage ->
+        val lm = LinkedHashMap(lineage)
+        lm["parentThreadId"]?.let { lm["parentThreadId"] = resolveShellString(it, ids) }
+        lm["rootThreadId"]?.let { lm["rootThreadId"] = resolveShellString(it, ids) }
+        out["lineage"] = JsonObject(lm)
+      }
+      (out["providerInstanceHistory"] as? JsonArray)?.let { arr ->
+        out["providerInstanceHistory"] = JsonArray(arr.map { resolveShellString(it, ids) })
+      }
+    }
+    if (expandDefaults) {
+      if ("status" !in out) out["status"] = IDLE_STATUS
+      if ("latestRunCompletedAt" !in out) out["latestRunCompletedAt"] = JsonNull
+      if ("providerInstanceId" !in out) {
+        val inst = (out["modelSelection"] as? JsonObject)?.get("instanceId")
+        if (inst is JsonPrimitive && inst.isString) out["providerInstanceId"] = inst
+      }
+      if ("visibleItemCount" !in out) {
+        val count = out["itemCount"]
+        if (count is JsonPrimitive && !count.isString) out["visibleItemCount"] = count
+      }
+      if ("updatedAt" !in out) {
+        val settled = out["settledAt"]
+        val baseline = if (settled is JsonPrimitive && settled.isString) settled else out["createdAt"]
+        if (baseline is JsonPrimitive && baseline.isString) out["updatedAt"] = baseline
+      }
+    }
+    return JsonObject(out)
+  }
+
+  private val IDLE_STATUS = JsonPrimitive("idle")
 
   private fun resolveShellString(element: JsonElement, ids: JsonArray): JsonElement {
     val prim = element as? JsonPrimitive ?: return element
@@ -177,29 +246,6 @@ object WireCompaction {
     return JsonObject(m)
   }
 
-  private fun expandShellProjectStrings(project: JsonObject, ids: JsonArray): JsonObject {
-    val m = LinkedHashMap(project)
-    for (k in projectInternKeys) m[k]?.let { m[k] = resolveShellString(it, ids) }
-    m["defaultModelSelection"]?.let { m["defaultModelSelection"] = expandShellModelSelection(it, ids) }
-    return JsonObject(m)
-  }
-
-  private fun expandShellThreadStrings(thread: JsonObject, ids: JsonArray): JsonObject {
-    val m = LinkedHashMap(thread)
-    for (k in threadInternKeys) m[k]?.let { m[k] = resolveShellString(it, ids) }
-    m["modelSelection"]?.let { m["modelSelection"] = expandShellModelSelection(it, ids) }
-    (m["lineage"] as? JsonObject)?.let { lineage ->
-      val lm = LinkedHashMap(lineage)
-      lm["parentThreadId"]?.let { lm["parentThreadId"] = resolveShellString(it, ids) }
-      lm["rootThreadId"]?.let { lm["rootThreadId"] = resolveShellString(it, ids) }
-      m["lineage"] = JsonObject(lm)
-    }
-    (m["providerInstanceHistory"] as? JsonArray)?.let { arr ->
-      m["providerInstanceHistory"] = JsonArray(arr.map { resolveShellString(it, ids) })
-    }
-    return JsonObject(m)
-  }
-
   private fun expandShellCountsStrings(entries: JsonArray, ids: JsonArray): JsonArray =
     JsonArray(
       entries.map { entry ->
@@ -209,100 +255,6 @@ object WireCompaction {
         if (resolved === pid) entry else JsonObject(obj + ("projectId" to resolved))
       }
     )
-
-  private fun expandShellSnapshotStrings(container: JsonObject, ids: JsonArray): JsonObject {
-    val out = LinkedHashMap(container)
-    (out["projects"] as? JsonArray)?.let { arr ->
-      out["projects"] = JsonArray(arr.map { if (it is JsonObject) expandShellProjectStrings(it, ids) else it })
-    }
-    (out["threads"] as? JsonArray)?.let { arr ->
-      out["threads"] = JsonArray(arr.map { if (it is JsonObject) expandShellThreadStrings(it, ids) else it })
-    }
-    (out["archivedThreads"] as? JsonArray)?.let { arr ->
-      out["archivedThreads"] = JsonArray(arr.map { if (it is JsonObject) expandShellThreadStrings(it, ids) else it })
-    }
-    (out["olderSettled"] as? JsonObject)?.let { older ->
-      (older["counts"] as? JsonArray)?.let { counts ->
-        out["olderSettled"] = JsonObject(older + ("counts" to expandShellCountsStrings(counts, ids)))
-      }
-    }
-    (out["counts"] as? JsonArray)?.let { counts ->
-      out["counts"] = expandShellCountsStrings(counts, ids)
-    }
-    return JsonObject(out)
-  }
-
-  private fun expandShellSnapshotContainer(container: JsonObject, emptyArrays: List<String>): JsonObject {
-    val out = LinkedHashMap(container)
-    for (key in emptyArrays) if (key !in out) out[key] = emptyJsonArray
-    (out["projects"] as? JsonArray)?.let { arr ->
-      out["projects"] = JsonArray(arr.map { if (it is JsonObject) expandProjectShell(it) else it })
-    }
-    (out["threads"] as? JsonArray)?.let { arr ->
-      out["threads"] = JsonArray(arr.map { if (it is JsonObject) expandThreadShell(it) else it })
-    }
-    (out["archivedThreads"] as? JsonArray)?.let { arr ->
-      out["archivedThreads"] = JsonArray(arr.map { if (it is JsonObject) expandThreadShell(it) else it })
-    }
-    return JsonObject(out)
-  }
-
-  private fun expandProjectShell(project: JsonObject): JsonObject {
-    val out = LinkedHashMap<String, JsonElement>(project.size + 4)
-    out.putAll(project)
-    if ("defaultModelSelection" !in out) out["defaultModelSelection"] = JsonNull
-    if ("scripts" !in out) out["scripts"] = emptyJsonArray
-    if ("updatedAt" !in out) {
-      val created = project["createdAt"]
-      if (created is JsonPrimitive && created.isString) out["updatedAt"] = created
-    }
-    return JsonObject(out)
-  }
-
-  private fun expandThreadShell(thread: JsonObject): JsonObject {
-    val out = LinkedHashMap<String, JsonElement>(thread.size + 52)
-    out.putAll(thread)
-    for (k in threadShellNullKeys) if (k !in out) out[k] = JsonNull
-    for ((k, def) in threadShellScalarDefaults) if (k !in out) out[k] = def
-    for (k in threadShellEmptyArrays) if (k !in out) out[k] = emptyJsonArray
-    if ("providerInstanceId" !in out) {
-      val inst = (out["modelSelection"] as? JsonObject)?.get("instanceId")
-      if (inst is JsonPrimitive && inst.isString) out["providerInstanceId"] = inst
-    }
-    if ("visibleItemCount" !in out) {
-      val count = out["itemCount"]
-      if (count is JsonPrimitive && !count.isString) out["visibleItemCount"] = count
-    }
-    if ("updatedAt" !in out) {
-      val settled = out["settledAt"]
-      val baseline = if (settled is JsonPrimitive && settled.isString) settled else out["createdAt"]
-      if (baseline is JsonPrimitive && baseline.isString) out["updatedAt"] = baseline
-    }
-    val idElem = out["id"]
-    if ("lineage" !in out) {
-      if (idElem is JsonPrimitive && idElem.isString) {
-        out["lineage"] =
-          JsonObject(
-            mapOf(
-              "parentThreadId" to JsonNull,
-              "relationshipToParent" to JsonNull,
-              "rootThreadId" to idElem,
-            )
-          )
-      }
-    } else {
-      val lineage = out["lineage"] as? JsonObject
-      if (lineage != null) {
-        val lm = LinkedHashMap<String, JsonElement>(lineage.size + 3)
-        lm.putAll(lineage)
-        if ("parentThreadId" !in lm) lm["parentThreadId"] = JsonNull
-        if ("relationshipToParent" !in lm) lm["relationshipToParent"] = JsonNull
-        if ("rootThreadId" !in lm && idElem is JsonPrimitive && idElem.isString) lm["rootThreadId"] = idElem
-        out["lineage"] = JsonObject(lm)
-      }
-    }
-    return JsonObject(out)
-  }
 
   fun restoreSnapshotProjection(snapshotValue: JsonObject): JsonObject {
     val expanded = expandRecordIdTable(snapshotValue, "projection")

@@ -57,6 +57,7 @@ class EnvironmentLink(
   private val nowMs: () -> Long,
   private val liveness: Liveness = Liveness(),
   private val backoff: Backoff = Backoff(),
+  private val ackWindow: () -> Int = { 1 },
 ) {
   private val _session = MutableStateFlow<RpcSession?>(null)
   val session: StateFlow<RpcSession?> = _session.asStateFlow()
@@ -114,11 +115,28 @@ class EnvironmentLink(
     wakeups.trySend(Unit)
   }
 
-  /** Reconnects now; a live socket quiet for longer than [maxQuietMs] is replaced, since it may be dead. */
+  private var probeJob: Job? = null
+
+  /**
+   * Reconnects if paused/offline; if a live socket has been quiet longer than [maxQuietMs], probes
+   * it with a Ping first and replaces it only if the probe fails, keeping active subscriptions warm.
+   */
   fun resume(maxQuietMs: Long) {
     active.value = true
     val current = _session.value
-    if (current != null && current.quietForMs() > maxQuietMs) current.cancel()
+    if (current != null && current.isOpen && current.quietForMs() > maxQuietMs) {
+      if (probeJob?.isActive != true) {
+        probeJob =
+          scope.launch {
+            val alive = current.probe(FOREGROUND_PROBE_TIMEOUT_MS)
+            if (!alive && _session.value === current) {
+              current.cancel()
+              wakeups.trySend(Unit)
+            }
+          }
+      }
+      return
+    }
     wakeups.trySend(Unit)
   }
 
@@ -160,10 +178,11 @@ class EnvironmentLink(
         return@coroutineScope
       }
       _status.value = if (attempt == 0) ConnectionStatus.Connecting else ConnectionStatus.Reconnecting
-      val url = webSocketUrl(origin)
+      val window = ackWindow().coerceIn(1, 4)
+      val url = webSocketUrl(origin, ackWindow = window)
       val session =
         try {
-          RpcSession.open(sockets, url, authorizer.headers(current, "GET", url), this, nowMs, liveness)
+          RpcSession.open(sockets, url, authorizer.headers(current, "GET", url), this, nowMs, liveness, ackWindow = window)
         } catch (lost: ConnectionLost) {
           lastEnd = lost.end
           val code = (lost.end as? SessionEnd.Closed)?.httpCode
@@ -206,3 +225,4 @@ class EnvironmentLink(
 }
 
 private const val RETIRE_TIMEOUT_MS = 2_000L
+private const val FOREGROUND_PROBE_TIMEOUT_MS = 1_500L

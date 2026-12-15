@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class ClientKind {
@@ -45,14 +46,16 @@ class FastApp : Application() {
     }
 
   private fun realClient(): DefaultFastClient {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures).also { clientScope = it }
     val transport by lazy { OkHttpTransport() }
+    scope.launch(Dispatchers.IO) { transport }
     return DefaultFastClient(
       openDatabase = { Database.open(AndroidSQLiteDriver(), getDatabasePath(DATABASE_FILE).also { it.parentFile?.mkdirs() }.path) },
       credentials = KeystoreCredentialStore(File(noBackupFilesDir, "credentials.bin")),
       http = HttpTransport { request -> withContext(Dispatchers.IO) { transport.execute(request) } },
       sockets = WireSocketFactory { url, headers, listener -> transport.open(url, headers, listener) },
       deriver = DefaultFeedDeriver(),
-      scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures).also { clientScope = it },
+      scope = scope,
       monotonicMs = SystemClock::elapsedRealtime,
       wallClockMs = System::currentTimeMillis,
       reportError = { message, failure -> Log.e("FastClient", message, failure) },

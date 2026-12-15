@@ -21,13 +21,14 @@ import dev.deepu.fast.core.model.ThreadListSection
 import dev.deepu.fast.core.model.ThreadListState
 import dev.deepu.fast.core.model.ThreadScreenState
 import dev.deepu.fast.core.net.HttpTransport
-import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.net.Liveness
+import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.store.CachedThread
 import dev.deepu.fast.core.store.Database
+import dev.deepu.fast.core.store.StoredThreadCursor
 import dev.deepu.fast.core.store.ThreadStore
 import dev.deepu.fast.core.sync.Backoff
 import dev.deepu.fast.core.sync.EnvironmentRuntime
@@ -35,8 +36,8 @@ import dev.deepu.fast.core.sync.ThreadSync
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -48,10 +49,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -73,7 +74,11 @@ class DefaultFastClient(
   private val liveness: Liveness = Liveness(),
   private val backoff: Backoff = Backoff(),
   private val closeGraceMs: Long = 10_000,
+  private val backgroundGraceMs: Long = DEFAULT_BACKGROUND_GRACE_MS,
+  private val foregroundQuietMs: Long = DEFAULT_FOREGROUND_QUIET_MS,
   private val cachedRowLimit: Int = 60,
+  private val idlePrefetchDelayMs: Long = 150L,
+  private val idlePrefetchLimit: Int = 3,
   private val reportError: (String, Throwable) -> Unit = { _, _ -> },
 ) : FastClient {
   private val opened = CompletableDeferred<Database>()
@@ -93,7 +98,7 @@ class DefaultFastClient(
   override val startup: StateFlow<Startup> = _startup.asStateFlow()
   private val listPublished = MutableStateFlow(false)
 
-  /** Loads cached environments and list rows, then connects. Safe to call from the main thread. */
+  /** Loads cached environments, starts sockets immediately in parallel with cached rows, then syncs. */
   fun start() {
     scope.launch(Dispatchers.IO) {
       try {
@@ -108,31 +113,60 @@ class DefaultFastClient(
     }
   }
 
+  private data class StartupCache(
+    val listRows: List<Pair<String, ThreadListRow>>,
+    val shellSequences: Map<String, Long>,
+    val threadCursors: Map<ThreadRef, StoredThreadCursor>,
+  )
+
   private suspend fun load() {
     db = openDatabase()
     threadStore = ThreadStore(db)
     opened.complete(db)
-    val stored = db.read {
-      query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
-        StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), readDescriptor(it.getText(3)))
+    val stored =
+      db.read {
+        query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
+          StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), readDescriptor(it.getText(3)))
+        }
       }
-    }
-    val rows = db.read {
-      query("SELECT env, row FROM list_rows") { it.getText(0) to readListRow(it.getText(1)) }
-    }.mapNotNull { (env, row) -> row?.let { env to it } }
-    withContext(db.writer) {
-      for (environment in stored) {
-        val runtime = runtimeFor(environment)
-        runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey })))
+    val created =
+      if (stored.isNotEmpty()) {
+        withContext(db.writer) {
+          stored.map { environment ->
+            runtimeFor(environment).also { it.startLink() }
+          }
+        }
+      } else emptyList()
+
+    val cache =
+      if (stored.isNotEmpty()) {
+        db.readTransaction {
+          val rows =
+            query("SELECT env, row FROM list_rows") { it.getText(0) to readListRow(it.getText(1)) }
+              .mapNotNull { (env, row) -> row?.let { env to it } }
+          val seqs = HashMap<String, Long>()
+          query("SELECT env, sequence FROM shell_state") { seqs[it.getText(0)] = it.getLong(1) }
+          val cursors = threadStore.loadCursorIndex(this)
+          StartupCache(rows, seqs, cursors)
+        }
+      } else StartupCache(emptyList(), emptyMap(), emptyMap())
+
+    if (created.isNotEmpty()) {
+      val rowsByEnv = cache.listRows.groupBy({ it.first }, { it.second })
+      withContext(db.writer) {
+        for (runtime in created) {
+          val envId = runtime.environmentId.value
+          runtime.seedCursors(cache.threadCursors)
+          val sorted = rowsByEnv[envId].orEmpty().sortedWith(compareBy({ it.section.ordinal }, { it.sortKey }))
+          runtime.shell.seed(sorted, cache.shellSequences[envId])
+          runtime.startSync()
+        }
       }
-    }
-    if (stored.isNotEmpty()) {
       _environments.first { it.size == stored.size }
       listPublished.first { it }
     }
     _startup.value = Startup.Ready
     started.complete(Unit)
-    for (runtime in runtimes.value.values) runtime.start()
   }
 
   private fun readDescriptor(text: String): JsonObject =
@@ -172,6 +206,8 @@ class DefaultFastClient(
         backoff = backoff,
         liveness = liveness,
         reportError = reportError,
+        idlePrefetchDelayMs = idlePrefetchDelayMs,
+        idlePrefetchLimit = idlePrefetchLimit,
       )
     runtimes.value = runtimes.value + (environment.id to runtime)
     observe()
@@ -266,23 +302,63 @@ class DefaultFastClient(
 
   private fun capabilitiesOf(descriptor: JsonObject): JsonObject = (descriptor["capabilities"] as? JsonObject) ?: JsonObject(emptyMap())
 
+  /**
+   * Starts reading the cached tail AND speculatively subscribes on the live socket at touch-down.
+   * Strictly read-only: never sends `thread.visit` until a real viewer opens the thread.
+   */
   override fun prefetch(ref: ThreadRef) {
-    if (prefetched.value.containsKey(ref)) return
-    val read = scope.async(start = CoroutineStart.LAZY) {
-      opened.await()
-      threadStore.readTail(ref, cachedRowLimit)
+    val runtime = runtimes.value[ref.environmentId]
+    if (runtime != null) {
+      runtime.cancelIdlePrefetch()
+      if (runtime.liveLookup[ref.threadId.value] != null) return
     }
-    var evicted: List<Deferred<CachedThread>> = emptyList()
-    prefetched.update { current ->
-      if (current.containsKey(ref)) return@update current
-      val next = LinkedHashMap(current)
-      next[ref] = read
-      val excess = next.size - PREFETCH_LIMIT
-      evicted = if (excess > 0) next.keys.take(excess).mapNotNull { next.remove(it) } else emptyList()
-      next
+    if (!prefetched.value.containsKey(ref)) {
+      val read = scope.async(start = CoroutineStart.LAZY) {
+        opened.await()
+        threadStore.readTail(ref, cachedRowLimit)
+      }
+      var evicted: List<Deferred<CachedThread>> = emptyList()
+      prefetched.update { current ->
+        if (current.containsKey(ref)) return@update current
+        val next = LinkedHashMap(current)
+        next[ref] = read
+        val excess = next.size - PREFETCH_LIMIT
+        evicted = if (excess > 0) next.keys.take(excess).mapNotNull { next.remove(it) } else emptyList()
+        next
+      }
+      for (stale in evicted) stale.cancel()
+      if (prefetched.value[ref] === read) read.start() else read.cancel()
     }
-    for (stale in evicted) stale.cancel()
-    if (prefetched.value[ref] === read) read.start() else read.cancel()
+    if (runtime != null && runtime.link.session.value?.isOpen == true) {
+      val preopened = preopenThreadStream(ref, runtime)
+      scope.launch(db.writer) {
+        if (runtime.threads.containsKey(ref.threadId.value)) {
+          preopened?.await()?.second?.cancel()
+          return@launch
+        }
+        val handed = preopened?.await()
+        val sync = ThreadSync(ref, runtime, runtime.cursorFor(ref.threadId), handed)
+        runtime.registerThread(ref.threadId.value, sync)
+        sync.start(null)
+        scheduleUnpromotedCleanup(ref, runtime, sync, TOUCH_PREFETCH_GRACE_MS)
+      }
+    }
+  }
+
+  private fun preopenThreadStream(ref: ThreadRef, runtime: EnvironmentRuntime): Deferred<Pair<dev.deepu.fast.core.net.RpcSession, dev.deepu.fast.core.net.RpcStream>?>? {
+    val liveSession = runtime.link.session.value?.takeIf { it.isOpen } ?: return null
+    val cursor = runtime.cursorFor(ref.threadId)
+    val afterSeq = cursor?.takeIf { it.canResume }?.sequence
+    val payload = ThreadSync.buildSubscribePayload(ref.threadId.value, afterSeq)
+    return scope.async(Dispatchers.IO) {
+      try {
+        liveSession to liveSession.stream(dev.deepu.fast.core.sync.SUBSCRIBE_THREAD, payload)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        null
+      }
+    }
   }
 
   override fun openThread(ref: ThreadRef): ThreadSession {
@@ -291,53 +367,98 @@ class DefaultFastClient(
       cached = current[ref]
       current - ref
     }
-    val ready = cached?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()
-    val session = DefaultThreadSession(ref, ready)
+    val runtime = runtimes.value[ref.environmentId]
+    runtime?.cancelIdlePrefetch()
+    val warmSync = runtime?.liveLookup?.get(ref.threadId.value)
+    val warmState = warmSync?.state?.value?.takeIf { it.rows.isNotEmpty() || it.sync == SyncState.Live }
+    val ready = if (warmState != null) null else cached?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()
+    val preopened = if (warmSync == null && runtime != null) preopenThreadStream(ref, runtime) else null
+    val session = DefaultThreadSession(ref, ready, warmState)
     session.opening =
       scope.launch {
         val db = opened.await()
-        withContext(db.writer) { openOnWriter(ref, session, cached, ready) }
+        withContext(db.writer) { openOnWriter(ref, session, cached, ready, preopened) }
       }
     return session
   }
 
-  private suspend fun openOnWriter(ref: ThreadRef, session: DefaultThreadSession, cached: Deferred<CachedThread>?, ready: CachedThread?) {
+  private suspend fun openOnWriter(
+    ref: ThreadRef,
+    session: DefaultThreadSession,
+    cached: Deferred<CachedThread>?,
+    ready: CachedThread?,
+    preopened: Deferred<Pair<dev.deepu.fast.core.net.RpcSession, dev.deepu.fast.core.net.RpcStream>?>?,
+  ) {
     closing.remove(ref)?.cancelAndJoin()
     val runtime = runtimes.value[ref.environmentId] ?: run {
       started.await()
       runtimes.value[ref.environmentId]
     }
     if (runtime == null) {
+      preopened?.await()?.second?.cancel()
       session.fail()
       return
     }
-    val initial =
-      ready ?: try {
-        (cached ?: scope.async(db.reader) { threadStore.readTail(ref, cachedRowLimit) }).await()
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (error: Exception) {
-        null
-      }
+    runtime.cancelIdlePrefetch()
     val existing = runtime.threads[ref.threadId.value]
-    val sync = existing ?: ThreadSync(ref, runtime).also { runtime.threads[ref.threadId.value] = it }
+    if (existing != null) {
+      preopened?.await()?.second?.cancel()
+      existing.viewers++
+      session.attach(existing, runtime)
+      existing.onViewerAttached()
+      if (existing.state.value.rows.isEmpty() && !existing.isLive && cached != null) {
+        scope.launch(db.writer) {
+          val initial = runCatching { cached.await() }.getOrNull()
+          if (initial != null && initial.rows.isNotEmpty()) existing.start(initial)
+        }
+      }
+      return
+    }
+    val handed = runCatching { preopened?.await() }.getOrNull()
+    val sync = ThreadSync(ref, runtime, runtime.cursorFor(ref.threadId), handed)
+    runtime.registerThread(ref.threadId.value, sync)
     sync.viewers++
-    sync.start(if (existing == null) initial else null)
+    sync.start(ready)
     session.attach(sync, runtime)
+    sync.onViewerAttached()
+    if (ready == null) {
+      val tailDeferred = cached ?: scope.async(db.reader) { threadStore.readTail(ref, cachedRowLimit) }
+      scope.launch(db.writer) {
+        val initial =
+          try {
+            tailDeferred.await()
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (_: Exception) {
+            null
+          }
+        if (initial != null && (initial.rows.isNotEmpty() || initial.screen != null)) {
+          sync.start(initial)
+        }
+      }
+    }
+  }
+
+  private fun scheduleUnpromotedCleanup(ref: ThreadRef, runtime: EnvironmentRuntime, sync: ThreadSync, graceMs: Long) {
+    closing.remove(ref)?.cancel()
+    closing[ref] =
+      scope.launch(db.writer) {
+        delay(graceMs)
+        if (sync.viewers > 0 || runtime.threads[ref.threadId.value] !== sync) return@launch
+        if (runtime.removeThread(ref.threadId.value, sync)) sync.stop()
+        if (closing[ref] === coroutineContext[Job]) closing.remove(ref)
+      }
   }
 
   private fun releaseOnWriter(ref: ThreadRef, runtime: EnvironmentRuntime, sync: ThreadSync) {
     sync.viewers--
     if (sync.viewers > 0) return
-    closing.remove(ref)?.cancel()
-    closing[ref] =
-      scope.launch(db.writer) {
-        delay(closeGraceMs)
-        if (sync.viewers > 0 || runtime.threads[ref.threadId.value] !== sync) return@launch
-        runtime.threads.remove(ref.threadId.value)
-        sync.stop()
-        if (closing[ref] === coroutineContext[Job]) closing.remove(ref)
-      }
+    runtime.markWarm(ref.threadId.value)
+    val evicted = runtime.evictExcessWarm()
+    if (evicted.isNotEmpty()) {
+      scope.launch(db.writer) { for (old in evicted) old.stop() }
+    }
+    scheduleUnpromotedCleanup(ref, runtime, sync, closeGraceMs)
   }
 
   private fun submitDurable(ref: ThreadRef, kind: String, messageId: String?, payload: (commandId: String) -> JsonObject) {
@@ -360,7 +481,7 @@ class DefaultFastClient(
       stored.origin + "/pair#token=" + token
     } catch (cancelled: CancellationException) {
       throw cancelled
-    } catch (failure: Exception) {
+    } catch (_: Exception) {
       null
     }
   }
@@ -386,7 +507,8 @@ class DefaultFastClient(
         backgroundDrop?.cancel()
         backgroundDrop = null
         for (runtime in runtimes.value.values) {
-          runtime.link.resume(maxQuietMs = FOREGROUND_QUIET_MS)
+          runtime.setForeground(true)
+          runtime.link.resume(maxQuietMs = foregroundQuietMs)
           runtime.shell.refreshTime()
         }
       }
@@ -398,7 +520,12 @@ class DefaultFastClient(
     scope.launch {
       val db = opened.await()
       withContext(db.writer) {
+        for (job in closing.values.toList()) job.cancel()
+        closing.clear()
         for (runtime in runtimes.value.values) {
+          runtime.setForeground(false)
+          val unviewed = runtime.takeAllUnviewedThreads()
+          for (sync in unviewed) sync.stop()
           runtime.shell.flushNow()
           for (sync in runtime.threads.values) sync.flushNow()
         }
@@ -406,7 +533,7 @@ class DefaultFastClient(
         backgroundDrop?.cancel()
         backgroundDrop =
           scope.launch(db.writer) {
-            delay(BACKGROUND_GRACE_MS)
+            delay(backgroundGraceMs)
             if (!foreground) for (runtime in runtimes.value.values) runtime.link.pause()
           }
       }
@@ -415,8 +542,12 @@ class DefaultFastClient(
 
   internal fun runtime(environmentId: EnvironmentId): EnvironmentRuntime? = runtimes.value[environmentId]
 
-  private inner class DefaultThreadSession(override val ref: ThreadRef, cached: CachedThread?) : ThreadSession {
-    private val _state = MutableStateFlow(initialState(cached))
+  private inner class DefaultThreadSession(
+    override val ref: ThreadRef,
+    cached: CachedThread?,
+    warmState: ThreadScreenState?,
+  ) : ThreadSession {
+    private val _state = MutableStateFlow(warmState ?: initialState(cached))
     override val state: StateFlow<ThreadScreenState> = _state.asStateFlow()
     private val attached = CompletableDeferred<Pair<EnvironmentRuntime, ThreadSync>>()
     private var forward: Job? = null
@@ -438,7 +569,11 @@ class DefaultFastClient(
 
     fun attach(sync: ThreadSync, runtime: EnvironmentRuntime) {
       attached.complete(runtime to sync)
-      forward = scope.launch { sync.state.collect { _state.value = it } }
+      val current = sync.state.value
+      if (current.rows.isNotEmpty() || current.sync == SyncState.Live || _state.value.rows.isEmpty()) {
+        _state.value = current
+      }
+      forward = scope.launch(start = CoroutineStart.UNDISPATCHED) { sync.state.collect { _state.value = it } }
     }
 
     fun fail() {
@@ -515,8 +650,9 @@ class DefaultFastClient(
 }
 
 private const val PREFETCH_LIMIT = 4
-private const val BACKGROUND_GRACE_MS = 5_000L
-private const val FOREGROUND_QUIET_MS = 5_000L
+private const val TOUCH_PREFETCH_GRACE_MS = 2_500L
+private const val DEFAULT_BACKGROUND_GRACE_MS = 60_000L
+private const val DEFAULT_FOREGROUND_QUIET_MS = 5_000L
 
 internal fun isoInstant(epochMs: Long): String {
   val msOfDay = ((epochMs % 86_400_000L) + 86_400_000L) % 86_400_000L

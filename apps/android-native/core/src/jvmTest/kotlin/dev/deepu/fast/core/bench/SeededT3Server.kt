@@ -55,6 +55,13 @@ class SeededT3Server(
 
   private val running = AtomicBoolean(true)
   private val connections = CopyOnWriteArrayList<Socket>()
+  private val activeThreadStreams = CopyOnWriteArrayList<ActiveThreadStream>()
+
+  private class ActiveThreadStream(
+    val threadId: String,
+    val requestId: String,
+    val send: (List<JsonElement>) -> Unit,
+  )
 
   private val wsUpgrades = AtomicLong(0)
   private val httpRequests = AtomicLong(0)
@@ -193,6 +200,8 @@ class SeededT3Server(
     synchronized(this) {
       val t = threadData[threadId] ?: error("unknown thread $threadId")
       var ord = (t.turnItems.lastOrNull()?.long("ordinal") ?: 0L) + 1L
+      val newEvents = ArrayList<JsonElement>()
+      val startEventCount = t.eventLog.size
       for (turn in 0 until turns) {
         val runIdx = t.runs.size + 1
         val runId = "$threadId-run-$runIdx"
@@ -283,7 +292,14 @@ class SeededT3Server(
         activeThreads[threadId] = patched
         shellChangeLog.add(appSequence to threadId)
       }
-      return t.sequence
+      for (idx in startEventCount until t.eventLog.size) newEvents.add(t.eventLog[idx].second)
+      val seqOut = t.sequence
+      if (newEvents.isNotEmpty()) {
+        for (sub in activeThreadStreams) {
+          if (sub.threadId == threadId) runCatching { sub.send(newEvents) }
+        }
+      }
+      return seqOut
     }
   }
 
@@ -696,6 +712,7 @@ class SeededT3Server(
       sendWsText(frame)
     }
 
+    val connStreams = ArrayList<ActiveThreadStream>()
     val din = DataInputStream(input)
     try {
       while (running.get() && !sock.isClosed) {
@@ -732,7 +749,15 @@ class SeededT3Server(
                   sendWsText("""{"_tag":"Pong"}""")
                 }
                 "Ack" -> ackFrames.incrementAndGet()
-                "Interrupt" -> interruptFrames.incrementAndGet()
+                "Interrupt" -> {
+                  interruptFrames.incrementAndGet()
+                  val targetId = frame.string("requestId")
+                  if (targetId != null) {
+                    val removed = connStreams.filter { it.requestId == targetId }
+                    connStreams.removeAll(removed)
+                    activeThreadStreams.removeAll(removed)
+                  }
+                }
                 "Request" -> {
                   val reqId = frame.string("id") ?: continue
                   val tag = frame.string("tag") ?: continue
@@ -745,8 +770,14 @@ class SeededT3Server(
                     }
                     "orchestration.subscribeThread" -> {
                       subscribeThreadCalls.incrementAndGet()
+                      val tid = reqPayload.string("threadId")
                       val values = handleSubscribeThread(reqPayload)
                       sendChunk(reqId, values)
+                      if (tid != null) {
+                        val sub = ActiveThreadStream(tid, reqId) { evs -> sendChunk(reqId, evs) }
+                        connStreams.add(sub)
+                        activeThreadStreams.add(sub)
+                      }
                     }
                     "orchestration.dispatchCommand" -> {
                       dispatchCommandCalls.incrementAndGet()
@@ -768,6 +799,7 @@ class SeededT3Server(
         }
       }
     } finally {
+      activeThreadStreams.removeAll(connStreams)
       deflater?.end()
       inflater?.end()
     }

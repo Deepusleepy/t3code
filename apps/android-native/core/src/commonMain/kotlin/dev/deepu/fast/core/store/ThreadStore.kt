@@ -1,6 +1,9 @@
 package dev.deepu.fast.core.store
 
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.sync.Timestamps
 import dev.deepu.fast.core.model.FeedRow
 import dev.deepu.fast.core.model.HistoryState
 import dev.deepu.fast.core.model.PendingCard
@@ -30,6 +33,11 @@ data class CachedThread(val rows: List<FeedRow>, val screen: ScreenCache?, val o
 
 data class StoredProjection(val projection: ThreadProjection, val sequence: Long?)
 
+data class StoredThreadCursor(val sequence: Long?, val resumeFlags: Int, val updatedAtMs: Long) {
+  val canResume: Boolean
+    get() = sequence != null && resumeFlags == 0
+}
+
 /** A sequence of -1 on disk means the projection is a display cache that cannot serve as a resume base. */
 private const val NO_RESUME_BASE = -1L
 
@@ -37,7 +45,17 @@ class ThreadStore(private val db: Database) {
   private val rowSerializer = FeedRow.serializer()
   private val screenSerializer = ScreenCache.serializer()
 
-  suspend fun readTail(ref: ThreadRef, limit: Int): CachedThread = db.read { readTailIn(this, ref, limit) }
+  suspend fun readTail(ref: ThreadRef, limit: Int): CachedThread = db.readTransaction { readTailIn(this, ref, limit) }
+
+  fun loadCursorIndex(scope: ReadScope): Map<ThreadRef, StoredThreadCursor> {
+    val map = HashMap<ThreadRef, StoredThreadCursor>()
+    scope.query("SELECT env, thread, sequence, resume_flags, updated_at_ms FROM thread_state") {
+      val ref = ThreadRef(EnvironmentId(it.getText(0)), ThreadId(it.getText(1)))
+      val seq = it.getLong(2).takeIf { s -> s != NO_RESUME_BASE }
+      map[ref] = StoredThreadCursor(seq, it.getLong(3).toInt(), it.getLong(4))
+    }
+    return map
+  }
 
   suspend fun readBefore(ref: ThreadRef, sortKey: Long, limit: Int): CachedThread =
     db.read {
@@ -92,14 +110,22 @@ class ThreadStore(private val db: Database) {
       val row = element as JsonObject
       val sourceItemId = row.requireString("i")
       val item = row.obj("item") ?: projection.turnItems[sourceItemId] ?: return null
-      projection.visible.add(VisibleRow(row.requireString("v"), row.requireString("t"), sourceItemId, item))
+      projection.appendVisible(VisibleRow(row.requireString("v"), row.requireString("t"), sourceItemId, item))
     }
     projection.clearChanges()
     return StoredProjection(projection, state.first.takeIf { it != NO_RESUME_BASE })
   }
 
   /** Writes what changed since the last save, plus the cursor, in the caller's transaction. */
-  fun saveProjection(scope: WriteScope, ref: ThreadRef, projection: ThreadProjection, sequence: Long?, replace: Boolean, screen: ScreenCache) {
+  fun saveProjection(
+    scope: WriteScope,
+    ref: ThreadRef,
+    projection: ThreadProjection,
+    sequence: Long?,
+    replace: Boolean,
+    screen: ScreenCache,
+    accessedAtMs: Long = 0L,
+  ) {
     val env = ref.environmentId.value
     val thread = ref.threadId.value
     if (replace) scope.execute("DELETE FROM thread_records WHERE env = ? AND thread = ?", env, thread)
@@ -116,16 +142,33 @@ class ThreadStore(private val db: Database) {
         )
       }
     }
+    val resumeFlags =
+      (if (projection.hasActiveSubagent()) 1 else 0) or
+        (if (projection.hasPendingQuestionWithoutCard()) 2 else 0)
+    val updatedAtMs = Timestamps.parseMs(projection.updatedAt) ?: 0L
     scope.execute(
-      "INSERT INTO thread_state(env, thread, sequence, meta, visible, screen) VALUES (?, ?, ?, ?, ?, ?) " +
-        "ON CONFLICT(env, thread) DO UPDATE SET sequence = excluded.sequence, screen = excluded.screen, " +
+      "INSERT INTO thread_state(env, thread, sequence, resume_flags, updated_at_ms, last_accessed_ms, meta, visible, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+        "ON CONFLICT(env, thread) DO UPDATE SET sequence = excluded.sequence, resume_flags = excluded.resume_flags, " +
+        "updated_at_ms = excluded.updated_at_ms, last_accessed_ms = excluded.last_accessed_ms, screen = excluded.screen, " +
         "meta = CASE WHEN ? THEN excluded.meta ELSE meta END, visible = CASE WHEN ? THEN excluded.visible ELSE visible END",
-      env, thread, sequence ?: NO_RESUME_BASE,
+      env, thread, sequence ?: NO_RESUME_BASE, resumeFlags, updatedAtMs, accessedAtMs,
       if (replace || projection.metaDirty) encodeMeta(projection) else "{}",
       if (replace || projection.visibleDirty) encodeVisible(projection) else "[]",
       WireJson.encodeToString(screenSerializer, screen),
       replace || projection.metaDirty, replace || projection.visibleDirty,
     )
+  }
+
+  fun evictOldThreads(scope: WriteScope, env: String, maxThreads: Int, keepIds: Set<String>) {
+    val ordered =
+      scope.query("SELECT thread FROM thread_state WHERE env = ? ORDER BY last_accessed_ms DESC", env) { it.getText(0) }
+    if (ordered.size <= maxThreads) return
+    val envId = EnvironmentId(env)
+    for (index in maxThreads until ordered.size) {
+      val id = ordered[index]
+      if (id in keepIds) continue
+      deleteThread(scope, ThreadRef(envId, ThreadId(id)))
+    }
   }
 
   fun invalidateResumeBase(scope: WriteScope, ref: ThreadRef) {

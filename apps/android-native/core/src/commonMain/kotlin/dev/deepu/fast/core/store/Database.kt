@@ -26,7 +26,7 @@ class Database private constructor(
   private val readStatements = Statements(readConnection)
 
   companion object {
-    const val SCHEMA_VERSION = 2
+    const val SCHEMA_VERSION = 3
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun open(
@@ -41,12 +41,18 @@ class Database private constructor(
         write.execSQL("PRAGMA journal_mode=WAL")
         write.execSQL("PRAGMA synchronous=NORMAL")
         write.execSQL("PRAGMA foreign_keys=OFF")
+        write.execSQL("PRAGMA temp_store=MEMORY")
+        write.execSQL("PRAGMA cache_size=-8000")
+        runCatching { write.execSQL("PRAGMA mmap_size=33554432") }
         val version = write.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0) else 0L }
         if (version != SCHEMA_VERSION.toLong()) Schema.migrate(write)
         val read = driver.open(path)
         try {
           read.execSQL("PRAGMA busy_timeout=$BUSY_TIMEOUT_MS")
           read.execSQL("PRAGMA query_only=1")
+          read.execSQL("PRAGMA temp_store=MEMORY")
+          read.execSQL("PRAGMA cache_size=-4000")
+          runCatching { read.execSQL("PRAGMA mmap_size=33554432") }
         } catch (failure: Throwable) {
           runCatching { read.close() }
           throw failure
@@ -75,6 +81,20 @@ class Database private constructor(
   }
 
   suspend fun <T> read(block: ReadScope.() -> T): T = withContext(reader) { ReadScope(readStatements).block() }
+
+  /** Runs multiple statements against one consistent WAL snapshot on [reader]. */
+  suspend fun <T> readTransaction(block: ReadScope.() -> T): T =
+    withContext(reader) {
+      readConnection.execSQL("BEGIN DEFERRED")
+      try {
+        val result = ReadScope(readStatements).block()
+        readConnection.execSQL("COMMIT")
+        result
+      } catch (error: Throwable) {
+        runCatching { readConnection.execSQL("ROLLBACK") }.exceptionOrNull()?.let(error::addSuppressed)
+        throw error
+      }
+    }
 
   /** Reads with the writer connection, for state the writer is about to mutate. Call on [writer]. */
   fun <T> readOnWriter(block: ReadScope.() -> T): T = ReadScope(writeStatements).block()
@@ -218,11 +238,11 @@ internal object Schema {
     listOf(
       "CREATE TABLE IF NOT EXISTS environments(id TEXT PRIMARY KEY, label TEXT NOT NULL, origin TEXT NOT NULL, descriptor TEXT NOT NULL, added_at INTEGER NOT NULL) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS shell_state(env TEXT PRIMARY KEY, sequence INTEGER NOT NULL) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS shell_projects(env TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS shell_threads(env TEXT NOT NULL, id TEXT NOT NULL, location TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS list_rows(env TEXT NOT NULL, thread TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS thread_state(env TEXT NOT NULL, thread TEXT NOT NULL, sequence INTEGER NOT NULL, meta TEXT NOT NULL, visible TEXT NOT NULL, screen TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS thread_records(env TEXT NOT NULL, thread TEXT NOT NULL, coll INTEGER NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, thread, coll, id)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS shell_projects(env TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id))",
+      "CREATE TABLE IF NOT EXISTS shell_threads(env TEXT NOT NULL, id TEXT NOT NULL, location TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id))",
+      "CREATE TABLE IF NOT EXISTS list_rows(env TEXT NOT NULL, thread TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread))",
+      "CREATE TABLE IF NOT EXISTS thread_state(env TEXT NOT NULL, thread TEXT NOT NULL, sequence INTEGER NOT NULL, resume_flags INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL DEFAULT 0, last_accessed_ms INTEGER NOT NULL DEFAULT 0, meta TEXT NOT NULL, visible TEXT NOT NULL, screen TEXT NOT NULL, PRIMARY KEY(env, thread))",
+      "CREATE TABLE IF NOT EXISTS thread_records(env TEXT NOT NULL, thread TEXT NOT NULL, coll INTEGER NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, thread, coll, id))",
       "CREATE TABLE IF NOT EXISTS feed_rows(env TEXT NOT NULL, thread TEXT NOT NULL, sort_key INTEGER NOT NULL, key TEXT NOT NULL, fold_key TEXT, revision INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread, sort_key)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS outbox(command_id TEXT PRIMARY KEY, env TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL, message_id TEXT, payload TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, attempts INTEGER NOT NULL, first_sent_at INTEGER) WITHOUT ROWID",
       "CREATE INDEX IF NOT EXISTS outbox_thread ON outbox(env, thread)",

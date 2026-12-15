@@ -1,7 +1,10 @@
 package dev.deepu.fast.core.net
 
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -15,9 +18,26 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
+private class TcpNoDelaySocketFactory(private val delegate: SocketFactory = SocketFactory.getDefault()) : SocketFactory() {
+  private fun Socket.tune(): Socket = apply { runCatching { tcpNoDelay = true } }
+
+  override fun createSocket(): Socket = delegate.createSocket().tune()
+
+  override fun createSocket(host: String, port: Int): Socket = delegate.createSocket(host, port).tune()
+
+  override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+    delegate.createSocket(host, port, localHost, localPort).tune()
+
+  override fun createSocket(host: InetAddress, port: Int): Socket = delegate.createSocket(host, port).tune()
+
+  override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+    delegate.createSocket(address, port, localAddress, localPort).tune()
+}
+
 class OkHttpTransport(
   val client: OkHttpClient =
     OkHttpClient.Builder()
+      .socketFactory(TcpNoDelaySocketFactory())
       .connectTimeout(15, TimeUnit.SECONDS)
       .readTimeout(60, TimeUnit.SECONDS)
       .pingInterval(0, TimeUnit.SECONDS)
