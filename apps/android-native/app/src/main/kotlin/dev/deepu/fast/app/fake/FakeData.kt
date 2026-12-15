@@ -43,7 +43,9 @@ import kotlin.random.Random
 
 object FakeData {
   val environment = EnvironmentId("env-fake")
+  val secondEnvironment = EnvironmentId("env-fake-2")
   const val BIG_THREAD = "t-big"
+  const val FAILED_SEND_THREAD = "t-failed"
   const val APPROVAL_THREAD = "t-approval"
   const val QUESTION_THREAD = "t-question"
   const val BIG_ROW_COUNT = 3_000
@@ -157,7 +159,7 @@ object FakeData {
             options =
               listOf(
                 ApprovalOption(ApprovalDecision.Accept, "Allow once"),
-                ApprovalOption(ApprovalDecision.AcceptForSession, "Allow session"),
+                ApprovalOption(ApprovalDecision.AcceptForSession, "Allow session", "Also allows every later command in this session."),
                 ApprovalOption(ApprovalDecision.Decline, "Decline"),
               ),
             supportsFeedback = true,
@@ -282,7 +284,8 @@ object FakeData {
       val groups = 1 + random.nextInt(3)
       for (g in 0 until groups) {
         if (random.nextInt(3) == 0) {
-          rows += ReasoningRow("reasoning-$turn-$g", foldKey, 1, ItemId("r-$turn-$g"), paragraphs[random.nextInt(paragraphs.size)], streaming = false)
+          val summary = if (g == 0) "Checking the flush order" else ""
+          rows += ReasoningRow("reasoning-$turn-$g", foldKey, 1, ItemId("r-$turn-$g"), paragraphs[random.nextInt(paragraphs.size)], streaming = false, summary = summary)
         }
         val entries =
           List(1 + random.nextInt(5)) { e ->
@@ -352,6 +355,10 @@ object FakeData {
         rows += UnsupportedRow("unsupported-$turn", null, 1, ItemId("u-$turn"), "mcpApp", "Interactive chart (MCP app)")
       }
       at += 60_000
+    }
+    if (threadId == FAILED_SEND_THREAD) {
+      rows +=
+        UserMessageRow("user-failed", null, 1, MessageId("m-user-failed"), "Retry the build with 8 GB of heap.", emptyList(), at, Delivery.Failed)
     }
     return rows
   }

@@ -54,7 +54,10 @@ class FakeClient : FastClient {
 
   override val environments: StateFlow<List<EnvironmentSummary>> =
     MutableStateFlow(
-      listOf(EnvironmentSummary(FakeData.environment, "Studio Mac", "http://192.168.1.20:3773", ConnectionStatus.Connected))
+      listOf(
+        EnvironmentSummary(FakeData.environment, "Studio Mac", "http://192.168.1.20:3773", ConnectionStatus.Connected),
+        EnvironmentSummary(FakeData.secondEnvironment, "Build box", "http://192.168.1.31:3773", ConnectionStatus.Offline),
+      )
     )
 
   private val list = MutableStateFlow(FakeData.threadList(System.currentTimeMillis()))
@@ -277,6 +280,16 @@ private class FakeSession(
 
   override fun answer(requestId: RuntimeRequestId, answers: Map<String, Answer>) {
     removePending(requestId)
+  }
+
+  override fun retry(messageId: MessageId) {
+    mutable.update { state ->
+      state.copy(rows = state.rows.map { if (it is UserMessageRow && it.messageId == messageId) it.copy(delivery = Delivery.Sent, revision = it.revision + 1) else it })
+    }
+  }
+
+  override fun discard(messageId: MessageId) {
+    mutable.update { state -> state.copy(rows = state.rows.filterNot { it is UserMessageRow && it.messageId == messageId }) }
   }
 
   override fun dismissQuestion(requestId: RuntimeRequestId) {

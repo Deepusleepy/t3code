@@ -166,8 +166,9 @@ fun HomeScreen(
             LazyColumn(
               state = listState,
               modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(top = theme.space.listTop, bottom = theme.size.fabHeight + theme.space.gutter * 2),
+              contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
             ) {
+              item(key = TOP_SPACER_KEY, contentType = TOP_SPACER_KEY) { Spacer(Modifier.height(theme.space.listTop)) }
               items(items.size, key = { items[it].key }, contentType = { items[it]::class }) { index ->
                 when (val item = items[index]) {
                   is HomeItem.Divider -> DividerHeader(item.label)
@@ -266,3 +267,5 @@ private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {
     }
   }
 }
+
+private const val TOP_SPACER_KEY = "home-top"

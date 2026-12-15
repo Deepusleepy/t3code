@@ -1,6 +1,7 @@
 package dev.deepu.fast.app
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { splash -> splash.remove() }
     val requested = if (BuildConfig.LAUNCH_AUTOMATION) ClientKind.parse(intent?.getStringExtra(LaunchRequest.EXTRA_CLIENT)) else null
     client = (application as FastApp).client(requested)
     launches.value =
