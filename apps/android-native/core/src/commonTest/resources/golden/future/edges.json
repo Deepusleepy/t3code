@@ -1042,6 +1042,41 @@
       ]
     },
     {
+      "name": "item/null-time",
+      "values": [
+        {
+          "kind": "event",
+          "sequence": 91,
+          "event": {
+            "id": "e91",
+            "threadId": "t1",
+            "occurredAt": null,
+            "type": "turn-item.updated",
+            "payload": {
+              "type": "next",
+              "id": "i91",
+              "ordinal": 40
+            }
+          }
+        },
+        {
+          "kind": "synchronized"
+        }
+      ],
+      "upstream": [
+        {
+          "kind": "unknown-event",
+          "sequence": 91,
+          "eventType": "turn-item.updated"
+        },
+        {
+          "kind": "synchronized",
+          "sequence": null,
+          "eventType": null
+        }
+      ]
+    },
+    {
       "name": "item/string-cleanup",
       "values": [
         {

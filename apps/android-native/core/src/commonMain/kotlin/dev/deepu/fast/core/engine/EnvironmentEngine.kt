@@ -37,6 +37,12 @@ class EngineConfig(
   val cacheFeed: CacheFeed,
   val connector: SessionConnector,
   val fills: FillPort,
+  /**
+   * Where the engine runs. Cancelling it ends the engine like a crash: what its threads had not yet
+   * stored is lost, and a message whose acceptance was not yet recorded goes again, under the same
+   * command id, on the next start. The app ends an engine with [EnvironmentEngine.close], which
+   * first records every answer the host already gave.
+   */
   val scope: CoroutineScope,
   val dispatchers: EngineDispatchers,
   val nowMs: () -> Long,
@@ -92,7 +98,8 @@ private constructor(
   companion object {
     /**
      * Takes the grant, loads its stored operations, starts the link and reads the cache manifests
-     * once. An engine opened for a grant the environment no longer has comes back closed.
+     * once. An engine opened for a grant the environment no longer has comes back closed and never
+     * connects.
      */
     suspend fun open(config: EngineConfig): EnvironmentEngine {
       val grant = config.storage.hold(config.owner)
@@ -110,7 +117,7 @@ private constructor(
           throw failure
         }
       val engine = EnvironmentEngine(config, threads, outbox, job, grant)
-      engine.start()
+      if (grant.isCurrent) engine.start()
       grant.onRevoked { engine.stop(Unwritten.Drop) }
       return engine
     }
