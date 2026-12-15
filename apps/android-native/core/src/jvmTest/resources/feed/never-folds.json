@@ -1,0 +1,21 @@
+{
+  "comment": "Prominent items, notifications, handoffs and question answers stay outside the fold.",
+  "runs": [{ "id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 90 }],
+  "items": [
+    { "id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Plan the migration", "at": 0 },
+    { "id": "i2", "runId": "r1", "type": "command_execution", "input": "ls", "exitCode": 0, "at": 2 },
+    { "id": "i3", "runId": "r1", "type": "system_notice", "message": "MCP server restarted", "level": "info", "at": 3 },
+    { "id": "i4", "runId": "r1", "type": "notification", "source": { "kind": "delegated_task", "taskIds": [] }, "outcome": "failed", "summary": "Background task failed", "at": 4 },
+    { "id": "i5", "runId": "r1", "type": "proposed_plan", "planId": "p1", "markdown": "## Plan\n\n1. Move\n2. Test", "streaming": false, "at": 5 },
+    { "id": "i6", "runId": "r1", "type": "user_input_request", "requestId": "rq9", "questions": [{ "id": "q1", "header": "Scope", "question": "Which modules?", "options": [{ "label": "All", "description": "Everything" }] }], "questionAnswer": { "requestId": "rq9", "questionTextById": { "q1": "Which modules?" }, "answers": { "q1": "All" }, "attachmentsByQuestionId": {} }, "at": 6 },
+    { "id": "i7", "runId": "r1", "type": "user_message", "messageId": "async-answer:rq9", "text": "All", "at": 6 },
+    { "id": "i8", "runId": "r1", "type": "error", "status": "failed", "failure": { "class": "provider_error", "message": "Connection lost", "code": null, "retryable": true }, "at": 7 },
+    { "id": "i9", "runId": "r1", "type": "compaction", "driver": null, "beforeTokenCount": 549000, "afterTokenCount": 16800, "at": 8 },
+    { "id": "i10", "runId": "r1", "type": "secret_request", "label": "API key", "reason": "Needed for deploy", "secretStatus": "pending", "at": 9 },
+    { "id": "i11", "runId": "r1", "type": "mystery_future_item", "at": 10 },
+    { "id": "i12", "runId": "r1", "type": "command_execution", "input": "Preparing workspace", "exitCode": 0, "at": 11 },
+    { "id": "i13", "runId": "r1", "type": "assistant_message", "messageId": "m9", "text": "   ", "at": 12 },
+    { "id": "i14", "runId": "r1", "type": "user_message", "messageId": "m10", "text": "queued later", "inputIntent": "queued_turn", "status": "pending", "at": 13 },
+    { "id": "i15", "runId": "r1", "type": "assistant_message", "messageId": "m2", "text": "Plan ready.", "at": 89 }
+  ]
+}

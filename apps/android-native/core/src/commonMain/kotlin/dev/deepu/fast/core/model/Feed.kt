@@ -53,6 +53,7 @@ data class ReasoningRow(
   val itemId: ItemId,
   val text: String,
   val streaming: Boolean,
+  val summary: String = "",
 ) : FeedRow
 
 @Serializable
@@ -94,7 +95,7 @@ data class WorkEntry(
 )
 
 @Serializable
-enum class WorkKind { Command, Edit, Read, Search, Web, Agent, Tool, Warning, Alert, Message }
+enum class WorkKind { Command, Edit, Read, Search, Web, Agent, Tool, Warning, Alert, Message, Reasoning }
 
 @Serializable
 data class SubagentRow(
