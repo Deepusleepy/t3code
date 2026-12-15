@@ -43,6 +43,7 @@ class EnvironmentRuntime(
   val wallClockMs: () -> Long,
   val backoff: Backoff = Backoff(),
   liveness: Liveness = Liveness(),
+  val reportError: (String, Throwable) -> Unit = { _, _ -> },
 ) {
   @Volatile var label: String = label
     private set
@@ -51,7 +52,7 @@ class EnvironmentRuntime(
   @Volatile var capabilities: JsonObject = capabilities
     private set
   val link = EnvironmentLink(scope, sockets, { credentials.load(environmentId) }, authorizer, monotonicMs, liveness, backoff)
-  val shell = ShellSync(environmentId, { this.label }, db, scope, link, backoff, wallClockMs)
+  val shell = ShellSync(environmentId, { this.label }, db, scope, link, backoff, wallClockMs, reportError)
   val outbox = Outbox(environmentId, db, scope, link.session, wallClockMs)
   val threads = HashMap<String, ThreadSync>()
 
@@ -81,9 +82,14 @@ class EnvironmentRuntime(
 
   suspend fun authorizedGet(pathAndQuery: String): String = authorized("GET", pathAndQuery, null)
 
+  /** HTTP on the origin the stored credential was issued for, the same one the socket uses. */
   suspend fun authorized(method: String, pathAndQuery: String, body: String?): String {
     val credential = credential() ?: throw HttpFailure(401, "")
-    val url = origin + pathAndQuery
+    return authorized(credential, method, pathAndQuery, body)
+  }
+
+  suspend fun authorized(credential: Credential, method: String, pathAndQuery: String, body: String?): String {
+    val url = credential.origin + pathAndQuery
     val headers = authorizer.headers(credential, method, url) + ("x-t3-orchestration-protocol" to ORCHESTRATION_PROTOCOL.toString())
     val response = withContext(Dispatchers.IO) { http.execute(HttpRequest(method, url, headers, body, if (body != null) "application/json" else null)) }
     if (response.code !in 200..299) throw HttpFailure(response.code, response.body)

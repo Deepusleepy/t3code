@@ -53,9 +53,8 @@ object CommandPayloads {
       )
     )
 
-  fun stopThread(commandId: String, threadId: ThreadId) = base("thread.stop", commandId, threadId)
-
-  fun interruptRun(commandId: String, threadId: ThreadId, runId: RunId) = base("run.interrupt", commandId, threadId, "runId" to JsonPrimitive(runId.value))
+  fun interruptRun(commandId: String, threadId: ThreadId, runId: RunId) =
+    base("run.interrupt", commandId, threadId, "runId" to JsonPrimitive(runId.value), "holdQueue" to JsonPrimitive(true))
 
   fun respond(commandId: String, threadId: ThreadId, requestId: RuntimeRequestId, decision: ApprovalDecision, feedback: String?): JsonObject {
     val fields = mutableListOf<Pair<String, JsonElement>>("requestId" to JsonPrimitive(requestId.value), "decision" to JsonPrimitive(decision.wire))

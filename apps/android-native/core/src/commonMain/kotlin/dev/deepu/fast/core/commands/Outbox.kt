@@ -22,8 +22,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
-enum class OutboxState { Queued, Sending, Uncertain, Accepted, Failed, Delivered }
+/** [Failed]: the outcome stayed unknown, so a retry resends the same command. [Rejected]: the server refused it, so a retry is a new command. */
+enum class OutboxState { Queued, Sending, Uncertain, Accepted, Failed, Rejected, Delivered }
 
 data class OutboxEntry(
   val commandId: String,
@@ -66,6 +68,8 @@ class Outbox(
   private var job: Job? = null
 
   companion object {
+    /** Commands about a moment that has passed by the next launch. Never stored, never replayed. */
+    val MOMENT_KINDS = setOf("thread.stop", "run.interrupt", "thread.visit")
     const val MAX_SENDS = 3
     const val CONFIRMATION_MS = 60_000L
   }
@@ -94,7 +98,10 @@ class Outbox(
               )
             }
           }
-        _entries.value = loaded + _entries.value.filter { pending -> loaded.none { it.commandId == pending.commandId } }
+        val moments = loaded.filter { it.kind in MOMENT_KINDS }
+        if (moments.isNotEmpty()) db.writeBlocking { for (entry in moments) execute("DELETE FROM outbox WHERE command_id = ?", entry.commandId) }
+        val kept = loaded.filter { it.kind !in MOMENT_KINDS }
+        _entries.value = kept + _entries.value.filter { pending -> kept.none { it.commandId == pending.commandId } }
         sessions.filterNotNull().collect { drain(it) }
       }
   }
@@ -107,17 +114,28 @@ class Outbox(
     }
   }
 
-  /** Queues a failed send again with the same command and message ids. */
+  /**
+   * Queues a failed send again with the same message id. An unknown outcome resends the same
+   * command so the server dedupes it; a rejected one becomes a new command, since the server keeps
+   * the rejection under the old id.
+   */
   suspend fun retry(messageId: String) =
     withContext(db.writer) {
-      val entry = _entries.value.firstOrNull { it.messageId == messageId && it.state == OutboxState.Failed } ?: return@withContext
-      replace(entry.copy(state = OutboxState.Queued, attempts = 0, firstSentAtMs = null))
+      val entry = _entries.value.firstOrNull { it.messageId == messageId && it.state in retryable } ?: return@withContext
+      val queued = entry.copy(state = OutboxState.Queued, attempts = 0, firstSentAtMs = null)
+      if (entry.state == OutboxState.Rejected) {
+        val commandId = Ids.uuid()
+        val fresh = queued.copy(commandId = commandId, payload = JsonObject(entry.payload + ("commandId" to JsonPrimitive(commandId))))
+        remove(entry.commandId)
+        persist(fresh)
+        _entries.value = _entries.value + fresh
+      } else replace(queued)
       sessions.value?.let { session -> scope.launch(db.writer) { drain(session) } }
     }
 
   suspend fun discard(messageId: String) =
     withContext(db.writer) {
-      val entry = _entries.value.firstOrNull { it.messageId == messageId && it.state == OutboxState.Failed } ?: return@withContext
+      val entry = _entries.value.firstOrNull { it.messageId == messageId && it.state in retryable } ?: return@withContext
       remove(entry.commandId)
     }
 
@@ -131,7 +149,7 @@ class Outbox(
       if (entry.threadId != threadId || entry.kind != DISPATCH_KIND) continue
       val messageId = entry.messageId ?: continue
       when {
-        entry.state == OutboxState.Delivered -> if (isRendered(messageId)) forget(entry.commandId)
+        entry.state == OutboxState.Delivered || entry.state == OutboxState.Accepted -> if (isRendered(messageId)) forget(entry.commandId)
         isSeen(messageId) -> {
           deleteRow(entry.commandId)
           if (isRendered(messageId)) forget(entry.commandId) else setInMemory(entry.copy(state = OutboxState.Delivered))
@@ -175,16 +193,22 @@ class Outbox(
       val now = current(entry.commandId) ?: return@withContext
       if (now.attempts != attempt || now.state != OutboxState.Sending) return@withContext
       when (outcome) {
-        Outcome.Accepted -> if (now.kind == DISPATCH_KIND) replace(now.copy(state = OutboxState.Accepted)) else remove(now.commandId)
+        Outcome.Accepted ->
+          if (now.kind == DISPATCH_KIND) {
+            deleteRow(now.commandId)
+            setInMemory(now.copy(state = OutboxState.Accepted))
+          } else remove(now.commandId)
         Outcome.Unknown -> replace(now.copy(state = if (attempt >= MAX_SENDS) OutboxState.Failed else OutboxState.Uncertain))
-        Outcome.Rejected -> if (now.kind == DISPATCH_KIND) replace(now.copy(state = OutboxState.Failed)) else remove(now.commandId)
+        Outcome.Rejected -> if (now.kind == DISPATCH_KIND) replace(now.copy(state = OutboxState.Rejected)) else remove(now.commandId)
       }
     }
   }
 
   private enum class Outcome { Accepted, Unknown, Rejected }
 
-  private val awaitingConfirmation = setOf(OutboxState.Sending, OutboxState.Uncertain, OutboxState.Accepted)
+  private val awaitingConfirmation = setOf(OutboxState.Sending, OutboxState.Uncertain)
+
+  private val retryable = setOf(OutboxState.Failed, OutboxState.Rejected)
 
   private fun current(commandId: String): OutboxEntry? = _entries.value.firstOrNull { it.commandId == commandId }
 

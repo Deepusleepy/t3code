@@ -1,6 +1,7 @@
 package dev.deepu.fast.core
 
 import dev.deepu.fast.core.auth.InMemoryCredentialStore
+import dev.deepu.fast.core.commands.CommandPayloads
 import dev.deepu.fast.core.model.AssistantMessageRow
 import dev.deepu.fast.core.model.Delivery
 import dev.deepu.fast.core.model.HistoryState
@@ -48,6 +49,7 @@ class ClientTest {
   private val trace = (Golden.json("detail/trace-stream")["chunks"] as JsonArray).map { ((it as JsonObject)["values"] as JsonArray).map { value -> value as JsonObject } }
 
   private val databases = ArrayList<Database>()
+  private val synchronizedMarker = JsonObject(mapOf("kind" to JsonPrimitive("synchronized")))
   private val historyGate = java.util.concurrent.atomic.AtomicReference(java.util.concurrent.CompletableFuture.completedFuture(Unit))
 
   @AfterTest
@@ -97,7 +99,12 @@ class ClientTest {
     val seen = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
     @Volatile var holdReplies = false
 
+    @Volatile var rejectDispatches = false
+
     fun reply(requestId: String) = connection.exitSuccess(requestId, JsonObject(mapOf("sequence" to JsonPrimitive(1))))
+
+    fun reject(requestId: String) =
+      connection.push("""{"_tag":"Exit","requestId":"$requestId","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestratorCommandRejectedError","message":"not ready"}}]}}""")
 
     init {
       scope.launch {
@@ -112,7 +119,11 @@ class ClientTest {
                   val hold = holdReplies
                   seen.add(frame.obj("payload")!!)
                   commands.send(frame.obj("payload")!!)
-                  if (hold) held.send(frame.string("id")!!) else reply(frame.string("id")!!)
+                  when {
+                    hold -> held.send(frame.string("id")!!)
+                    rejectDispatches && frame.obj("payload")!!.string("type") == "message.dispatch" -> reject(frame.string("id")!!)
+                    else -> reply(frame.string("id")!!)
+                  }
                 }
               }
             "Interrupt" -> interrupts.send(frame.string("requestId")!!)
@@ -187,25 +198,31 @@ class ClientTest {
     val resume = withTimeout(5_000) { second.threadRequests.receive() }
     assertEquals(45L, resume.obj("payload")!!.long("afterSequence"))
     val resumedId = resume.string("id")!!
-    second.connection.chunk(resumedId, trace[2][0], trace[2][1])
+    second.connection.chunk(resumedId, trace[2][0], trace[2][1], synchronizedMarker)
     session.state.await("done delta") { state -> state.rows.filterIsInstance<AssistantMessageRow>().singleOrNull()?.streaming == false }
     assertTrue(session.state.value.assistantText()!!.contains("Hi😀!") && !session.state.value.assistantText()!!.contains("Hi😀!!"))
 
+    session.state.await("live") { it.sync == SyncState.Live }
     session.stop()
-    assertEquals("t1", second.command("thread.stop").string("threadId"))
+    val interrupt = second.command("run.interrupt")
+    assertEquals("r1", interrupt.string("runId"))
+    assertEquals(true, interrupt["holdQueue"]?.toString()?.toBoolean())
     session.state.await("stopping") { it.composer.run is RunControl.Stopping }
     second.connection.chunk(resumedId, *trace[3].toTypedArray())
     session.state.await("idle and live") { it.composer.run == RunControl.Idle && it.sync == SyncState.Live }
     assertEquals("t1", second.command("thread.visit").string("threadId"))
 
+    second.holdReplies = true
     session.send("  hello  ")
     val send = second.command("message.dispatch")
     assertEquals("hello", send.string("text"))
     val messageId = send.string("messageId")!!
     val pending = session.state.await("optimistic row") { state -> state.rows.any { it is UserMessageRow && it.messageId.value == messageId } }
     assertEquals(Delivery.Pending, pending.rows.filterIsInstance<UserMessageRow>().single { it.messageId.value == messageId }.delivery)
+    second.holdReplies = false
+    second.reply(withTimeout(5_000) { second.held.receive() })
+    session.state.await("receipt is delivery") { state -> state.rows.single { it is UserMessageRow && it.messageId.value == messageId }.let { (it as UserMessageRow).delivery == Delivery.Sent } }
     second.connection.chunk(resumedId, userMessage(messageId, 49))
-    session.state.await("delivered") { state -> state.rows.single { it is UserMessageRow && it.messageId.value == messageId }.let { (it as UserMessageRow).delivery == Delivery.Sent } }
     second.connection.chunk(resumedId, userItem(messageId, 50))
     val reconciled = session.state.await("reconciled") { state -> state.rows.none { it.key == "pending:$messageId" } }
     assertEquals(1, reconciled.rows.count { it is UserMessageRow && it.messageId.value == messageId })
@@ -283,7 +300,7 @@ class ClientTest {
   }
 
   @Test
-  fun aStopThatCannotReachTheServerIsNeverReplayed() = runBlocking {
+  fun aStopIsOnlySentWhileTheThreadIsLiveAndIsNeverReplayed() = runBlocking {
     val sockets = FakeSockets(autoAccept = false)
     val client = client(database(), sockets)
     client.start()
@@ -294,29 +311,84 @@ class ClientTest {
     val streamId = withTimeout(5_000) { first.threadRequests.receive() }.string("id")!!
     first.connection.chunk(streamId, *trace[0].toTypedArray())
     first.connection.chunk(streamId, *trace[1].toTypedArray())
-    session.state.await("running") { it.composer.run is RunControl.Running }
+    session.state.await("running while catching up") { it.sync == SyncState.CatchingUp && it.composer.run is RunControl.Running }
+    session.stop()
+    session.state.await("stop refused during catch-up") { it.composer.stopFailed && it.composer.run is RunControl.Running }
 
-    val controls = java.util.concurrent.CopyOnWriteArrayList<RunControl>()
-    val watcher = scope.launch(Dispatchers.Unconfined) { session.state.collect { controls.add(it.composer.run) } }
+    first.connection.chunk(streamId, synchronizedMarker)
+    session.state.await("live") { it.sync == SyncState.Live }
+    first.command("thread.visit")
     first.connection.kill()
     val pendingSocket = sockets.nextConnection()
     session.stop()
-    withTimeout(5_000) {
-      while (true) {
-        val stopping = controls.indexOfFirst { it is RunControl.Stopping }
-        if (stopping >= 0 && controls.drop(stopping + 1).any { it is RunControl.Running }) break
-        kotlinx.coroutines.yield()
-      }
-    }
-    watcher.cancel()
+    session.state.await("stop refused while offline") { it.composer.stopFailed && it.composer.run is RunControl.Running }
 
     pendingSocket.accept()
     val second = Server(pendingSocket)
     second.serveShell()
     session.send("after")
     second.command("message.dispatch")
-    assertTrue(second.seen.none { it.string("type") == "thread.stop" || it.string("type") == "run.interrupt" }, second.seen.toString())
-    assertTrue(session.state.value.composer.run is RunControl.Running, session.state.value.composer.run.toString())
+    assertTrue((first.seen + second.seen).none { it.string("type") == "thread.stop" || it.string("type") == "run.interrupt" }, (first.seen + second.seen).toString())
+  }
+
+  @Test
+  fun storedStopsFromAnEarlierLaunchAreDroppedNotReplayed() = runBlocking {
+    val db = database()
+    val credentials = InMemoryCredentialStore()
+    val sockets = FakeSockets()
+    val client = client(db, sockets, credentials)
+    pairedAndSynced(client, sockets)
+    db.write {
+      execute(
+        "INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts, first_sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "old-stop", "env1", "t1", "run.interrupt", null, CommandPayloads.interruptRun("old-stop", ThreadId("t1"), RunId("r1")).toString(), "Queued", 1L, 0, null,
+      )
+    }
+    val laterSockets = FakeSockets()
+    val later = client(db, laterSockets, credentials)
+    later.start()
+    val server = Server(laterSockets.nextConnection())
+    server.serveShell()
+    later.openThread(ref).send("after restart")
+    server.command("message.dispatch")
+    assertTrue(server.seen.none { it.string("type") == "run.interrupt" }, server.seen.toString())
+    assertEquals(0L, db.read { queryOne("SELECT COUNT(*) FROM outbox WHERE kind = 'run.interrupt'") { it.getLong(0) } })
+  }
+
+  @Test
+  fun retryAfterARejectionSendsANewCommandForTheSameMessage() = runBlocking {
+    val sockets = FakeSockets()
+    val client = client(database(), sockets)
+    val (server, session, _) = pairedAndSynced(client, sockets)
+    server.rejectDispatches = true
+    session.send("hello")
+    val rejected = server.command("message.dispatch")
+    val messageId = rejected.string("messageId")!!
+    session.state.await("not sent") { state -> state.rows.any { it is UserMessageRow && it.messageId.value == messageId && it.delivery == Delivery.Failed } }
+    server.rejectDispatches = false
+    session.retry(MessageId(messageId))
+    val retried = server.command("message.dispatch")
+    assertEquals(messageId, retried.string("messageId"))
+    assertTrue(retried.string("commandId") != rejected.string("commandId"), retried.toString())
+    session.state.await("sent") { state -> state.rows.any { it is UserMessageRow && it.messageId.value == messageId && it.delivery == Delivery.Sent } }
+    Unit
+  }
+
+  @Test
+  fun rePairingAConnectedHostMovesShellAndThreadToTheNewAddress() = runBlocking {
+    val sockets = FakeSockets()
+    val client = client(database(), sockets)
+    val (_, session, _) = pairedAndSynced(client, sockets)
+    assertIs<PairResult.Paired>(client.pair("http://192.168.1.9:3774/pair#token=PAIRCODE"))
+    val moved = Server(sockets.nextConnection())
+    assertTrue(moved.connection.url.startsWith("ws://192.168.1.9:3774/"), moved.connection.url)
+    moved.serveShell()
+    val resumed = withTimeout(5_000) { moved.threadRequests.receive() }
+    assertEquals(48L, resumed.obj("payload")!!.long("afterSequence"))
+    moved.connection.chunk(resumed.string("id")!!, synchronizedMarker)
+    session.state.await("live on the new host") { it.sync == SyncState.Live }
+    client.threadList.await("list live on the new host") { it.sync == SyncState.Live }
+    Unit
   }
 
   @Test

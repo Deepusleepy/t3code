@@ -36,7 +36,13 @@ data class ThreadHeader(val title: String, val subtitle: String?, val status: Ro
 enum class HistoryState { Complete, HasOlder, LoadingOlder, OlderFailed }
 
 @Serializable
-data class ComposerState(val run: RunControl, val modelLabel: String?, val canSend: Boolean)
+data class ComposerState(
+  val run: RunControl,
+  val modelLabel: String?,
+  val canSend: Boolean,
+  /** The last stop for the shown run did not reach the server; the run is still going. */
+  val stopFailed: Boolean = false,
+)
 
 @Serializable
 sealed interface RunControl {

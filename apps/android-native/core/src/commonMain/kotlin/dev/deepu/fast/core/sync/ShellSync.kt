@@ -41,6 +41,7 @@ class ShellSync(
   private val link: EnvironmentLink,
   private val backoff: Backoff,
   private val nowMs: () -> Long,
+  private val reportError: (String, Throwable) -> Unit = { _, _ -> },
 ) {
   private val state = ShellState()
   private val rowCache = HashMap<String, ThreadListRow>()
@@ -55,6 +56,8 @@ class ShellSync(
   private var job: Job? = null
   private var flushJob: Job? = null
   private var loaded = false
+  private var syncedThisStream = false
+  private var flushFailureReported = false
 
   val sequence: Long?
     get() = state.sequence
@@ -69,7 +72,7 @@ class ShellSync(
   }
 
   fun start() {
-    if (job != null) return
+    if (job?.isActive == true) return
     job = scope.launch(db.writer) { run() }
   }
 
@@ -138,6 +141,7 @@ class ShellSync(
           delay(backoff.delayFor(attempt++))
           continue
         }
+      syncedThisStream = false
       val end =
         try {
           consume(stream, resumedFromRetained = resumeFrom != null)
@@ -164,7 +168,7 @@ class ShellSync(
           delay(backoff.delayFor(attempt++))
         }
       }
-      if (_sync.value == SyncState.Live) {
+      if (syncedThisStream && end != ShellEnd.Restart) {
         attempt = 0
         restarts = 0
       }
@@ -217,6 +221,7 @@ class ShellSync(
           collectDirty()
           deriveRows()
           if (synchronizedNow) {
+            syncedThisStream = true
             _sync.value = SyncState.Live
             flush()
           } else scheduleFlush()
@@ -328,8 +333,13 @@ class ShellSync(
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (error: Exception) {
+      if (!flushFailureReported) {
+        flushFailureReported = true
+        reportError("Saving the thread list failed; it stays in memory and saving retries", error)
+      }
       return
     }
+    flushFailureReported = false
     persistedRowIds.removeAll(deleted)
     persistedRowIds.addAll(written)
     pendingReplace = false

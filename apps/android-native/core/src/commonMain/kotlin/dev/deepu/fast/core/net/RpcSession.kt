@@ -3,6 +3,7 @@ package dev.deepu.fast.core.net
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -104,7 +105,15 @@ private constructor(
       val session = RpcSession(scope, nowMs, liveness)
       session.socket = factory.open(url, headers, session)
       val router = scope.launch { session.routeInbox() }
-      val ok = withTimeoutOrNull(liveness.openTimeoutMs) { session.opened.await() }
+      val ok =
+        try {
+          withTimeoutOrNull(liveness.openTimeoutMs) { session.opened.await() }
+        } catch (cancelled: CancellationException) {
+          session.closing = true
+          session.socket.cancel()
+          router.cancel()
+          throw cancelled
+        }
       if (ok == null) {
         session.closing = true
         session.socket.cancel()
@@ -170,6 +179,13 @@ private constructor(
   fun close() {
     closing = true
     socket.close()
+    inbox.trySend(Inbound.Closed(SessionEnd.ClosedByClient))
+  }
+
+  /** Ends the session at once without a closing handshake, for a socket that may already be dead. */
+  fun cancel() {
+    closing = true
+    socket.cancel()
     inbox.trySend(Inbound.Closed(SessionEnd.ClosedByClient))
   }
 
