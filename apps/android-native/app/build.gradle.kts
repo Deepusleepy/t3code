@@ -42,7 +42,27 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
   kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
-  packaging { resources { excludes += setOf("META-INF/*.kotlin_module", "META-INF/versions/**", "META-INF/*.version") } }
+  androidResources {
+    localeFilters += listOf("en")
+  }
+  experimentalProperties["android.experimental.r8.dex-startup-optimization"] = true
+  packaging {
+    resources {
+      excludes += setOf(
+        "META-INF/*.kotlin_module",
+        "META-INF/versions/**",
+        "META-INF/*.version",
+        "META-INF/androidx/**",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "kotlin/*.kotlin_builtins",
+        "kotlin/**/*.kotlin_builtins",
+        "kotlin-tooling-metadata.json",
+        "DebugProbesKt.bin",
+        "okhttp3/internal/publicsuffix/NOTICE",
+      )
+    }
+  }
 }
 
 val checkReleaseClient =

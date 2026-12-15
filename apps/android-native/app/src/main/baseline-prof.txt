@@ -2,4 +2,15 @@ HSPLdev/deepu/fast/app/**->**(**)**
 SPLdev/deepu/fast/app/**->**(**)**
 Ldev/deepu/fast/app/**;
 HSPLdev/deepu/fast/core/**->**(**)**
+SPLdev/deepu/fast/core/**->**(**)**
 Ldev/deepu/fast/core/**;
+HSPLandroidx/sqlite/**->**(**)**
+Landroidx/sqlite/**;
+HSPLkotlinx/serialization/json/**->**(**)**
+Lkotlinx/serialization/json/**;
+HSPLkotlinx/serialization/internal/**->**(**)**
+Lkotlinx/serialization/internal/**;
+HSPLokhttp3/**->**(**)**
+Lokhttp3/**;
+HSPLokio/**->**(**)**
+Lokio/**;
