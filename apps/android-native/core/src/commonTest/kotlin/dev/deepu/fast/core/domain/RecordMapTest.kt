@@ -76,6 +76,15 @@ class RecordMapTest {
   }
 
   @Test
+  fun removingTheLastRecordGivesTheCanonicalEmptyMap() {
+    var map = RecordMap.owning(LinkedHashMap((0 until 256).associate { "k$it" to it }))
+    for (i in 0 until 256) map = map.put("k$i", -i)
+    for (i in 0 until 256) map = map.remove("k$i")
+    assertSame(RecordMap.empty(), map)
+    assertSame(RecordMap.empty(), RecordMap.empty<Int>().put("a", 1).remove("a"))
+  }
+
+  @Test
   fun hashCollisionsAndLargeOverlaysStayPersistent() {
     val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
     assertEquals(1, colliding.map { it.hashCode() }.toSet().size)
@@ -103,23 +112,6 @@ class RecordMapTest {
           else -> i
         }
       assertEquals(expected, large["k-$i"])
-    }
-  }
-
-  @Test
-  fun appendListCrossesChunkBoundariesWithoutMutatingEarlierVersions() {
-    val base = List(10) { it }
-    var list: List<Int> = base
-    val snapshots = ArrayList<List<Int>>()
-    for (i in 10 until 200) {
-      list = AppendList.append(list, i)
-      snapshots.add(list)
-    }
-    assertEquals(200, list.size)
-    assertEquals((0 until 200).toList(), list)
-    snapshots.forEachIndexed { index, held ->
-      assertEquals(11 + index, held.size)
-      assertEquals(10 + index, held.last())
     }
   }
 }

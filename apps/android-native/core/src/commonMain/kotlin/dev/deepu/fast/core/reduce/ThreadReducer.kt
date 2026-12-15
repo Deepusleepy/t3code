@@ -3,7 +3,6 @@ package dev.deepu.fast.core.reduce
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
-import dev.deepu.fast.core.domain.AppendList
 import dev.deepu.fast.core.domain.AttemptStatus
 import dev.deepu.fast.core.domain.DedupedBodies
 import dev.deepu.fast.core.domain.DeltaTarget
@@ -287,23 +286,16 @@ object ThreadReducer {
       val id = item.header.id
       val ordinal = item.header.ordinal
       val pages = timeline.pages
-      if (isNew && pages.isNotEmpty()) {
-        val last = pages.last()
-        val tail = last.refs
-        if (tail is AppendList && tail.maxLocalOrdinal != AppendList.UNKNOWN && tail.maxLocalOrdinal < ordinal) {
-          val next = ItemRef(meta.id, id, Visibility.Local, ordinal)
-          timeline = timeline.copy(pages = replaceLast(pages, last.copy(refs = tail.append(next, ordinal))))
-          return
-        }
+      if (isNew && pages.all { it.maxLocalOrdinal < ordinal }) {
+        appendRow(ItemRef(meta.id, id, Visibility.Local, ordinal))
+        return
       }
       var foundPage = -1
       var foundIndex = -1
       var canAppend = true
-      var pageIndex = pages.size - 1
-      search@ while (pageIndex >= 0) {
+      search@ for (pageIndex in pages.size - 1 downTo 0) {
         val refs = pages[pageIndex].refs
-        var index = refs.size - 1
-        while (index >= 0) {
+        for (index in refs.size - 1 downTo 0) {
           val ref = refs[index]
           if (isOwn(ref) && ref.item == id) {
             foundPage = pageIndex
@@ -311,9 +303,7 @@ object ThreadReducer {
             break@search
           }
           if (ref.isLocal && ref.ordinal >= ordinal) canAppend = false
-          index--
         }
-        pageIndex--
       }
       if (foundPage != -1) {
         val previous = pages[foundPage].refs[foundIndex]
@@ -321,12 +311,7 @@ object ThreadReducer {
       } else if (partial && !isNew && shouldDropMissingPartialItem(item)) return
       val next = ItemRef(meta.id, id, Visibility.Local, ordinal)
       if (foundPage == -1 && canAppend) {
-        timeline =
-          timeline.copy(
-            pages =
-              if (pages.isEmpty()) listOf(Page(null, AppendList.append(emptyList(), next, ordinal)))
-              else replaceLast(pages, pages.last().let { it.copy(refs = AppendList.append(it.refs, next, ordinal)) }),
-          )
+        appendRow(next)
         return
       }
       val kept = if (foundPage == -1) pages else replaceAt(pages, foundPage, pages[foundPage].let { it.copy(refs = removeAt(it.refs, foundIndex)) })
@@ -345,8 +330,16 @@ object ThreadReducer {
             when {
               placed -> placedPages
               kept.isEmpty() -> listOf(Page(null, listOf(next)))
-              else -> replaceLast(kept, kept.last().let { it.copy(refs = AppendList.append(it.refs, next)) })
+              else -> replaceLast(kept, kept.last().let { it.copy(refs = insertAt(it.refs, it.refs.size, next)) })
             },
+        )
+    }
+
+    private fun appendRow(next: ItemRef) {
+      val pages = timeline.pages
+      timeline =
+        timeline.copy(
+          pages = if (pages.isEmpty()) listOf(Page(null, listOf(next))) else replaceLast(pages, pages.last().let { it.copy(refs = insertAt(it.refs, it.refs.size, next)) }),
         )
     }
 
@@ -485,6 +478,23 @@ object ThreadReducer {
         }
       val id = item.header.id.value
       items = items.put(id, next)
+      if (!isListedFromTail(next) && isVisible(next)) upsertVisible(next, timeline.isPartial)
+    }
+
+    private fun isListedFromTail(item: TurnItem): Boolean {
+      val id = item.header.id
+      val ordinal = item.header.ordinal
+      val pages = timeline.pages
+      for (pageIndex in pages.size - 1 downTo 0) {
+        val refs = pages[pageIndex].refs
+        for (index in refs.size - 1 downTo 0) {
+          val ref = refs[index]
+          if (!ref.isLocal) continue
+          if (ref.ordinal < ordinal) return false
+          if (ref.item == id && ref.source == meta.id) return true
+        }
+      }
+      return false
     }
 
     fun history(page: HistoryPage, cursor: String): ThreadReduction {
