@@ -34,7 +34,7 @@ class MarkdownDocument internal constructor(
   }
 }
 
-private class IntBuf(initialCapacity: Int = 16) {
+internal class IntBuf(initialCapacity: Int = 16) {
   var data = IntArray(initialCapacity)
   var size = 0
 
@@ -115,7 +115,7 @@ object MarkdownParser {
     return MarkdownDocument(text, blocks, starts)
   }
 
-  private fun expandLeadingTabs(line: String): String {
+  internal fun expandLeadingTabs(line: String): String {
     val len = line.length
     if (len == 0) return line
     val c0 = line[0]
@@ -155,7 +155,13 @@ private class ListMarker(
   val content: String,
 )
 
-private class BlockParser(private val lines: List<String>, private val blockStartLines: IntBuf?) {
+internal class BlockParser(private val lines: List<String>, private val blockStartLines: IntBuf?) {
+  private var nesting = 0
+
+  constructor(lines: List<String>, blockStartLines: IntBuf?, nesting: Int) : this(lines, blockStartLines) {
+    this.nesting = nesting
+  }
+
   fun parse(): List<MdBlock> {
     val blocks = ArrayList<MdBlock>(minOf(lines.size, 32).coerceAtLeast(4))
     var index = 0
@@ -173,6 +179,7 @@ private class BlockParser(private val lines: List<String>, private val blockStar
   }
 
   private fun parseBlock(start: Int, out: MutableList<MdBlock>): Int {
+    if (nesting > MarkdownLimits.MAX_NESTING) return parseParagraph(start, out)
     val line = lines[start]
     val indent = indentOf(line)
     if (indent >= 4) return parseIndentedCode(start, out)
@@ -265,6 +272,10 @@ private class BlockParser(private val lines: List<String>, private val blockStar
       index++
     }
     val text = code.toString()
+    if (nesting > 0 && (text.length > MarkdownLimits.MAX_HIGHLIGHT_CHARS || !(index - 1 > start && isClosingFence(lines[index - 1], fence)))) {
+      out.add(MdCode(fence.language, text, emptyList()))
+      return index
+    }
     out.add(MdCode(fence.language, text, CodeHighlighter.highlight(fence.language, text)))
     return index
   }
@@ -334,6 +345,10 @@ private class BlockParser(private val lines: List<String>, private val blockStar
         break
       }
       index++
+    }
+    if (nesting > 0) {
+      out.add(MdQuote(BlockParser(quoted, null, nesting + 1).parse()))
+      return index
     }
     out.add(MdQuote(BlockParser(quoted, null).parse()))
     return index
@@ -423,6 +438,9 @@ private class BlockParser(private val lines: List<String>, private val blockStar
         }
         if (checked != null) itemLines[0] = head.substring(minOf(4, head.length))
       }
+      if (nesting > 0) {
+        items.add(MdListItem(checked, BlockParser(itemLines, null, nesting + 1).parse()))
+      } else
       items.add(MdListItem(checked, BlockParser(itemLines, null).parse()))
       index = cursor
       val next = if (index < lines.size) listMarker(lines[index]) else null
@@ -456,6 +474,7 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     val delimCells = delimiterRowCells(delimiter) ?: return null
     val header = splitRow(lines[start])
     if (delimCells.size != header.size) return null
+    if (nesting > 0 && header.size > MarkdownLimits.MAX_TABLE_COLUMNS) return null
     val rows = ArrayList<List<dev.deepu.fast.core.model.MdInline>>()
     var index = start + 2
     while (index < lines.size) {

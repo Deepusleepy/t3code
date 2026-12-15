@@ -44,4 +44,22 @@ class TextChunksTest {
     assertSame(TextChunks.Empty.joined(), TextChunks.Empty)
     assertEquals("x", TextChunks.Empty.append("x").toString())
   }
+
+  @Test
+  fun aSliceIsTheSameRangeOfTheJoinedTextWhereverItFalls() {
+    var text = TextChunks.Empty
+    var step = 0
+    while (text.length < 3_000) {
+      text = text.append("tok${step++} ".repeat(1 + step % 37))
+    }
+    val whole = text.toString()
+    val edges = listOf(0, 1, 511, 512, 513, 1_024, whole.length - 1, whole.length)
+    for (from in edges + (0 until whole.length step 97)) {
+      for (to in edges + (from..whole.length step 131)) {
+        if (to < from || to > whole.length) continue
+        assertEquals(whole.substring(from, to), text.slice(from, to), "$from..$to")
+      }
+    }
+    assertEquals("", TextChunks.Empty.slice(0, 0))
+  }
 }

@@ -60,7 +60,12 @@ $core/outbox/CommandPort.kt
 
 allowed_removals() {
   case "$1" in
-    *) ;;
+    */markdown/MarkdownParser.kt)
+      printf '%s\n' \
+        'private class IntBuf(initialCapacity: Int = 16) {' \
+        '  private fun expandLeadingTabs(line: String): String {' \
+        'private class BlockParser(private val lines: List<String>, private val blockStartLines: IntBuf?) {'
+      ;;
   esac
 }
 
