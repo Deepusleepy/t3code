@@ -96,9 +96,12 @@ internal class RowFactory {
     }
 
   fun finalize(draft: FeedRow): FeedRow {
-    val prior = previous[draft.key] ?: return withRevision(draft, 1)
-    val candidate = withRevision(draft, prior.revision)
-    return if (candidate == prior) prior else withRevision(draft, prior.revision + 1)
+    val prior = previous[draft.key]
+    if (prior != null && withRevision(draft, prior.revision) == prior) return prior
+    val document = if (draft is AssistantMessageRow || draft is PlanRow) markdown[draft.key] else null
+    val blocks = (draft as? AssistantMessageRow)?.blocks ?: (draft as? PlanRow)?.blocks
+    val hashes = if (document != null && document.blocks === blocks) document.blockHashes else null
+    return withRevision(draft, RowHash.of(draft, hashes))
   }
 
   private fun withRevision(row: FeedRow, revision: Long): FeedRow =

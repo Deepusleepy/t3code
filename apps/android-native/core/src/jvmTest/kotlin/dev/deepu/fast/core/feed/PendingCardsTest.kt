@@ -44,6 +44,14 @@ class PendingCardsTest {
   }
 
   @Test
+  fun anApprovalItemWithoutPromptOrReasonGoesToTheHost() {
+    val approval = assertIs<ApprovalCard>(pending.single { it.requestId.value == "rq6" })
+    assertTrue(approval.options.isEmpty())
+    assertFalse(approval.answerable)
+    assertFalse(approval.supportsFeedback)
+  }
+
+  @Test
   fun requestsWithoutALiveSessionAreShownButNotAnswerable() {
     val approval = assertIs<ApprovalCard>(pending.single { it.requestId.value == "rq4" })
     assertEquals(listOf("Allow"), approval.options.map { it.label })
@@ -51,7 +59,7 @@ class PendingCardsTest {
     assertFalse(approval.supportsFeedback)
     val question = assertIs<QuestionCard>(pending.single { it.requestId.value == "rq5" })
     assertFalse(question.answerable)
-    assertEquals(listOf("rq1", "rq2", "rq3", "rq4", "rq5"), pending.map { it.requestId.value })
+    assertEquals(listOf("rq1", "rq2", "rq3", "rq4", "rq5", "rq6"), pending.map { it.requestId.value })
   }
 }
 

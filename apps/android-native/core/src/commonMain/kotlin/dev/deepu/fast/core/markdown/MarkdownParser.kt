@@ -19,6 +19,7 @@ class MarkdownDocument internal constructor(
   val text: String,
   val blocks: List<MdBlock>,
   internal val blockStarts: IntArray,
+  internal val blockHashes: LongArray = LongArray(blocks.size) { BlockHash.of(blocks[it]) },
 )
 
 object MarkdownParser {
@@ -36,16 +37,20 @@ object MarkdownParser {
         val from = previous.blockStarts[reuse]
         val tail = parseFrom(text, from)
         val blocks = ArrayList<MdBlock>(reuse + tail.blocks.size)
+        val hashes = LongArray(reuse + tail.blocks.size)
         for (index in 0 until reuse) blocks.add(previous.blocks[index])
+        previous.blockHashes.copyInto(hashes, 0, 0, reuse)
         tail.blocks.forEachIndexed { index, block ->
           val old = previous.blocks.getOrNull(reuse + index)
           val sameStart = reuse + index < previous.blockStarts.size && tail.blockStarts[index] == previous.blockStarts[reuse + index]
-          blocks.add(if (old != null && sameStart && old == block) old else block)
+          val keep = old != null && sameStart && old == block
+          blocks.add(if (keep) old!! else block)
+          hashes[reuse + index] = if (keep) previous.blockHashes[reuse + index] else tail.blockHashes[index]
         }
         val starts = IntArray(reuse + tail.blockStarts.size)
         previous.blockStarts.copyInto(starts, 0, 0, reuse)
         tail.blockStarts.copyInto(starts, reuse)
-        return MarkdownDocument(text, blocks, starts)
+        return MarkdownDocument(text, blocks, starts, hashes)
       }
     }
     return parseFrom(text, 0)

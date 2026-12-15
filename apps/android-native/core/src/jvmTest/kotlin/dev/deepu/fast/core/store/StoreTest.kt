@@ -12,6 +12,12 @@ import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.TestFeedDeriver
 import dev.deepu.fast.core.testing.tempDatabase
 import dev.deepu.fast.core.sync.FeedInputBuilder
+import dev.deepu.fast.core.feed.DefaultFeedDeriver
+import dev.deepu.fast.core.feed.FeedOutput
+import dev.deepu.fast.core.feed.SyntheticThread
+import dev.deepu.fast.core.model.AssistantMessageRow
+import dev.deepu.fast.core.model.FeedRow
+import dev.deepu.fast.core.net.WireJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -107,6 +113,53 @@ class StoreTest {
       queryOne("SELECT total_changes()") { it.getLong(0) }!! - before
     }
     assertEquals(0L, changes)
+    db.close()
+  }
+
+  private suspend fun Database.changes(block: WriteScope.() -> Unit): Long =
+    write {
+      val before = queryOne("SELECT total_changes()") { it.getLong(0) }!!
+      block()
+      queryOne("SELECT total_changes()") { it.getLong(0) }!! - before
+    }
+
+  @Test
+  fun coldReopenAfterStreamingRewritesNothing() = runBlocking {
+    val db = tempDatabase()
+    val thread = SyntheticThread(turns = 20, liveTail = true)
+    val live = DefaultFeedDeriver()
+    val ledger = FeedRowLedger(ref)
+    var output = live.derive(thread.input(), null)
+    ledger.commit(db.write { ledger.save(this, output.rows) })
+    repeat(40) { step ->
+      output = live.derive(thread.appendToTail(if (step % 10 == 0) "\n\nNext" else " word"), output)
+      ledger.commit(db.write { ledger.save(this, output.rows) })
+    }
+
+    for (seed in listOf(null, FeedOutput(ThreadStore(db).readTail(ref, 60).rows, emptyList()))) {
+      val reopened = FeedRowLedger(ref)
+      db.read { reopened.load(this) }
+      val rows = DefaultFeedDeriver().derive(thread.input(), seed).rows
+      assertEquals(0L, db.changes { reopened.save(this, rows) }, "seeded with ${seed?.rows?.size ?: 0} cached rows")
+    }
+    db.close()
+  }
+
+  @Test
+  fun aChangedRowIsWrittenAfterAColdReopen() = runBlocking {
+    val db = tempDatabase()
+    val thread = SyntheticThread(turns = 5, liveTail = false)
+    val first = FeedRowLedger(ref)
+    first.commit(db.write { first.save(this, DefaultFeedDeriver().derive(thread.input(), null).rows) })
+
+    val changed = DefaultFeedDeriver().derive(thread.appendToTail(" Also fixed the flaky test."), null).rows
+    val reopened = FeedRowLedger(ref)
+    db.read { reopened.load(this) }
+    assertTrue(db.changes { reopened.commit(reopened.save(this, changed)) } > 0)
+    val stored =
+      db.read { query("SELECT key, row FROM feed_rows") { it.getText(0) to it.getText(1) } }.toMap()
+    val reply = changed.last { it is AssistantMessageRow }
+    assertEquals(reply, WireJson.decodeFromString(FeedRow.serializer(), stored.getValue(reply.key)))
     db.close()
   }
 }
