@@ -12,6 +12,8 @@ import kotlinx.serialization.Serializable
  * calling thread. Every method is safe to call from the main thread and never blocks it.
  */
 interface FastClient {
+  /** False until cached environments and list rows are published, so the first screen never guesses. */
+  val ready: StateFlow<Boolean>
   val environments: StateFlow<List<EnvironmentSummary>>
   val threadList: StateFlow<ThreadListState>
 

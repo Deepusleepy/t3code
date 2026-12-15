@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -76,6 +77,9 @@ class DefaultFastClient(
   private val prefetched = MutableStateFlow<Map<ThreadRef, Deferred<CachedThread>>>(emptyMap())
   private val closing = HashMap<ThreadRef, Job>()
   private val started = CompletableDeferred<Unit>()
+  private val _ready = MutableStateFlow(false)
+  override val ready: StateFlow<Boolean> = _ready.asStateFlow()
+  private val listPublished = MutableStateFlow(false)
 
   /** Loads cached environments and list rows, then connects. Safe to call from the main thread. */
   fun start() {
@@ -94,6 +98,11 @@ class DefaultFastClient(
           runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second })
         }
       }
+      if (stored.isNotEmpty()) {
+        _environments.first { it.size == stored.size }
+        listPublished.first { it }
+      }
+      _ready.value = true
       started.complete(Unit)
       for (runtime in runtimes.value.values) runtime.start()
     }
@@ -146,7 +155,10 @@ class DefaultFastClient(
           val counts = rows.groupingBy { it.section }.eachCount()
           ThreadListState(rows, ThreadListSection.entries.associateWith { counts[it] ?: 0 }, combinedSync(parts.map { it.second }))
         }
-        .onEach { _threadList.value = it }
+        .onEach {
+          _threadList.value = it
+          listPublished.value = true
+        }
         .launchIn(scope)
     observers = listOf(environmentsJob, listJob)
   }

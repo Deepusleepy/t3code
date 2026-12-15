@@ -32,7 +32,7 @@ import dev.deepu.fast.core.FastClient
 private sealed interface WebTarget {
   data object Resolving : WebTarget
 
-  data class Ready(val url: String) : WebTarget
+  data class Ready(val pairingUrl: String, val destination: String) : WebTarget
 
   data object Unavailable : WebTarget
 }
@@ -45,7 +45,7 @@ fun WebScreen(client: FastClient, environmentId: EnvironmentId, path: String, ti
   var webView by remember { mutableStateOf<WebView?>(null) }
   var canGoBack by remember { mutableStateOf(false) }
   LaunchedEffect(environmentId, path) {
-    target = client.webUrl(environmentId, path)?.let { WebTarget.Ready(it) } ?: WebTarget.Unavailable
+    target = client.webUrl(environmentId, path)?.let { WebTarget.Ready(it, it.substringBefore("/pair#") + path) } ?: WebTarget.Unavailable
   }
   BackHandler(enabled = canGoBack) { webView?.goBack() }
   Column(Modifier.fillMaxSize().background(theme.colors.header)) {
@@ -68,13 +68,20 @@ fun WebScreen(client: FastClient, environmentId: EnvironmentId, path: String, ti
               WebView(context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                val home = current.destination.removeSuffix(path) + "/"
+                var redeemed = false
                 webViewClient =
                   object : WebViewClient() {
                     override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                      canGoBack = view.canGoBack()
+                      if (!redeemed && url == home) {
+                        redeemed = true
+                        view.loadUrl(current.destination)
+                        view.clearHistory()
+                      }
+                      canGoBack = redeemed && view.canGoBack()
                     }
                   }
-                loadUrl(current.url)
+                loadUrl(current.pairingUrl)
                 webView = this
               }
             },

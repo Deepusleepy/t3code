@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class FakeClient : FastClient {
+  override val ready: StateFlow<Boolean> = MutableStateFlow(true)
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val transcripts = ConcurrentHashMap<String, Deferred<List<FeedRow>>>()
 

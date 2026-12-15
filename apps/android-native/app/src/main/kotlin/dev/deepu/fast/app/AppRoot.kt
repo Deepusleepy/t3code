@@ -6,7 +6,17 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import dev.deepu.fast.core.PairResult
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -26,18 +36,42 @@ import dev.deepu.fast.core.ThreadRef
 private val transcriptRenderer = ComposeTranscript
 
 @Composable
-fun FastAppRoot(client: FastClient, launch: LaunchRequest) {
+fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>) {
+  val ready by client.ready.collectAsState()
+  if (!ready) {
+    Box(Modifier.fillMaxSize().background(Fast.colors.screen))
+    return
+  }
+  val initial = remember { launches.value }
+  var handled by rememberSaveable { mutableLongStateOf(if (initial.pairingUrl != null) initial.seq - 1 else initial.seq) }
   val stack =
     rememberSaveable(saver = BackStack.Saver) {
       val environment = client.environments.value.firstOrNull()
       val base = if (environment == null) Route.Pair("0") else Route.Home("0")
-      val opened =
-        if (environment != null && launch.threadId != null) {
-          listOf(base, Route.Thread("1", ThreadRef(environment.id, ThreadId(launch.threadId))))
-        } else listOf(base)
+      val thread = initial.thread ?: initial.fakeThreadId?.let { id -> environment?.let { ThreadRef(it.id, ThreadId(id)) } }
+      val opened = if (environment != null && thread != null) listOf(base, Route.Thread("1", thread)) else listOf(base)
       BackStack(opened, opened.size.toLong())
     }
-  var pendingAutoSend by rememberSaveable { mutableStateOf(launch.autoSend) }
+  var pendingAutoSend by rememberSaveable { mutableStateOf(initial.autoSend) }
+  LaunchedEffect(Unit) {
+    launches.collect { request ->
+      val pairingUrl = request.pairingUrl
+      val thread = request.thread
+      if (request.seq <= handled) return@collect
+      handled = request.seq
+      when {
+        pairingUrl != null ->
+          if (client.pair(pairingUrl) is PairResult.Paired) stack.replaceAll { id -> Route.Home(id) }
+        thread != null -> {
+          val top = stack.top
+          if (!(top is Route.Thread && top.ref == thread)) {
+            stack.replaceAll { id -> Route.Home(id) }
+            stack.push { id -> Route.Thread(id, thread) }
+          }
+        }
+      }
+    }
+  }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val holder = rememberSaveableStateHolder()
   val pop: () -> Unit = {
