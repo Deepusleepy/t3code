@@ -8,6 +8,7 @@ import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.ReceiptStatus
@@ -56,7 +57,7 @@ class EngineIntentTest {
   }
 
   private suspend fun EngineRig.decide(lease: ThreadLease): OperationId {
-    val version = assertNotNull(ThreadIntents.version(lease.view.value.live(), RuntimeRequestId("rq1")))
+    val version = assertNotNull(RequestShown.of(lease.view.value.live(), RuntimeRequestId("rq1")))
     val operation = assertIs<IntentResult.Issued>(lease.submit(ThreadIntent.Respond(RuntimeRequestId("rq1"), version, ApprovalDecision.Accept, null))).operation
     val outcomes = ArrayList<ControlOutcome?>()
     repeat(3_000) {
@@ -146,7 +147,7 @@ class EngineIntentTest {
     rig.host.refuseUpgrades = null
     rig.pass(60_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
-    assertEquals(ReceiptStatus.Rejected(Outbox.TARGET_RUN_ENDED), rig.engine.receipts.value[steer]?.status)
+    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.engine.receipts.value[steer]?.status)
     assertTrue(rig.dispatches().isEmpty())
     assertEquals(IntentRefusal.RunEnded, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Send("faster", emptyList(), SendMode.Steer(r1), 2))).reason)
     val current = lease.send("faster", SendMode.Steer(r2), 3)

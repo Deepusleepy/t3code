@@ -13,13 +13,15 @@ import dev.deepu.fast.core.persist.ThreadManifest
  * What the cache holds for one grant, kept in memory so an open never waits on a read to know where
  * it may resume from. It starts from one read of the manifests and then follows the store's events.
  * A write is noted before it is submitted, so the event that reports it durable can be matched to
- * the cursor it carried.
+ * the cursor it carried. A later read of the manifests never undoes an event that arrived while it
+ * was being made.
  */
 internal class CacheMirror(private val owner: Owner) {
   private class Pending(val revision: Long, val seq: Seq)
 
   private val durable = HashMap<ThreadId, Seq>()
   private val pending = HashMap<ThreadId, ArrayDeque<Pending>>()
+  private var movedDuringRead: HashSet<ThreadId>? = null
 
   var isLoaded = false
     private set
@@ -27,10 +29,17 @@ internal class CacheMirror(private val owner: Owner) {
   /** The stored cursor of [thread], or [Seq.None] when it has no resume base on disk. */
   fun durable(thread: ThreadId): Seq = durable[thread] ?: Seq.None
 
-  /** Replaces everything known with what the manifests say now. Writes still on their way keep their notes. */
+  /** A read of the manifests is starting. What events say from here on is newer than what it will return. */
+  fun reading() {
+    movedDuringRead = HashSet()
+  }
+
+  /** Replaces what is known with what the read begun at [reading] returned, except for threads an event moved since. Writes still on their way keep their notes. */
   fun load(manifests: Map<ThreadId, ThreadManifest>) {
-    durable.clear()
-    for ((thread, manifest) in manifests) manifest.seq?.let { durable[thread] = Seq(it) }
+    val newer = movedDuringRead ?: emptySet()
+    movedDuringRead = null
+    durable.keys.retainAll(newer)
+    for ((thread, manifest) in manifests) if (thread !in newer) manifest.seq?.let { durable[thread] = Seq(it) }
     isLoaded = true
   }
 
@@ -50,10 +59,10 @@ internal class CacheMirror(private val owner: Owner) {
         val written = waiting.firstOrNull { it.revision == event.revision }
         waiting.removeAll { it.revision <= event.revision }
         if (waiting.isEmpty()) pending.remove(thread)
-        if (written != null) if (written.seq.isKnown) durable[thread] = written.seq else durable.remove(thread)
+        if (written != null) moved(thread, written.seq)
       }
-      is CacheEvent.Evicted -> thread(event.key)?.let(durable::remove)
-      is CacheEvent.Unreadable -> thread(event.key)?.let(durable::remove)
+      is CacheEvent.Evicted -> thread(event.key)?.let(::forget)
+      is CacheEvent.Unreadable -> thread(event.key)?.let(::forget)
       is CacheEvent.WriteFailed -> {
         val failed = ArrayList<ThreadId>()
         for (key in event.keys) {
@@ -62,14 +71,17 @@ internal class CacheMirror(private val owner: Owner) {
         }
         return failed
       }
-      is CacheEvent.DeletionUnrecorded -> for (key in event.keys) thread(key)?.let(durable::remove)
+      is CacheEvent.DeletionUnrecorded -> for (key in event.keys) thread(key)?.let(::forget)
       CacheEvent.Lagged -> Unit
     }
     return emptyList()
   }
 
-  fun forget(thread: ThreadId) {
-    durable.remove(thread)
+  fun forget(thread: ThreadId) = moved(thread, Seq.None)
+
+  private fun moved(thread: ThreadId, seq: Seq) {
+    if (seq.isKnown) durable[thread] = seq else durable.remove(thread)
+    movedDuringRead?.add(thread)
   }
 
   private fun thread(key: CacheKey): ThreadId? = if (key.owner == owner) (key.resource as? CacheResource.Thread)?.id else null

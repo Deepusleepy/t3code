@@ -45,14 +45,18 @@ class OutboxTest {
   private val t1 = ThreadId("t1")
   private val t2 = ThreadId("t2")
 
+  private companion object {
+    const val SESSION = 1L
+  }
+
   private class Rig(val storage: Storage, val outbox: Outbox, val gen: Long, val temp: TempStorage?, val errors: List<Throwable>)
 
-  private suspend fun TestScope.rig(storage: Storage? = null, driver: CountingDriver = CountingDriver(), guard: DispatchGuard = DispatchGuard { _, _ -> TargetRun.Unknown }): Rig {
+  private suspend fun TestScope.rig(storage: Storage? = null, driver: CountingDriver = CountingDriver(), guard: DispatchGuard = DispatchGuard { _, _, _ -> TargetEvidence.Holds }): Rig {
     val temp = if (storage == null) TempStorage() else null
     val opened = storage ?: temp!!.open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
     val gen = opened.user.registration(env)?.owner?.gen ?: opened.pair("e1").owner.gen
     val errors = ArrayList<Throwable>()
-    val outbox = Outbox.open(env, opened.user, backgroundScope, { testScheduler.currentTime }, errors::add, guard = guard)
+    val outbox = Outbox.open(env, gen, opened.user, backgroundScope, { testScheduler.currentTime }, errors::add, guard)
     return Rig(opened, outbox, gen, temp, errors)
   }
 
@@ -67,7 +71,7 @@ class OutboxTest {
           }
         if (session != null) {
           try {
-            rig.outbox.connect(RpcCommandPort(session), rig.gen)
+            rig.outbox.connect(RpcCommandPort(session), SESSION)
             session.ended.await()
           } finally {
             rig.outbox.disconnect()
@@ -100,7 +104,12 @@ class OutboxTest {
   private fun Outbox.status(id: OperationId) = receipts.value[id]?.status
 
   private suspend fun Outbox.message(text: String, revision: Long, thread: ThreadId = t1, mode: SendMode = SendMode.Auto): OperationId =
-    (send(MessageCommand(thread, text, emptyList(), mode), revision) as SubmitResult.Submitted).operation.id
+    (send(MessageCommand(thread, text, emptyList(), mode), revision).await() as SubmitResult.Submitted).operation.id
+
+  private suspend fun Outbox.issue(command: ControlCommand): OperationId = control(command, null, SESSION).await()
+
+  /** One more tap on [id], through the thread it belongs to. */
+  private suspend fun Outbox.tap(id: OperationId): Boolean = retry(id, receipts.value[id]?.thread ?: t1, SESSION).await()
 
   private fun dispatches(host: FakeHost) = host.requestsFor(CommandLedger.DISPATCH)
 
@@ -138,8 +147,8 @@ class OutboxTest {
     val ledger = CommandLedger(host)
     val rig = rig()
     link(host, rig)
-    val first = rig.outbox.send(MessageCommand(t1, "hi", emptyList(), SendMode.Auto), 4)
-    val second = rig.outbox.send(MessageCommand(t1, "hi", emptyList(), SendMode.Auto), 4)
+    val first = rig.outbox.send(MessageCommand(t1, "hi", emptyList(), SendMode.Auto), 4).await()
+    val second = rig.outbox.send(MessageCommand(t1, "hi", emptyList(), SendMode.Auto), 4).await()
     val id = (first as SubmitResult.Submitted).operation.id
     assertEquals(SubmitResult.Duplicate(id), second)
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
@@ -193,7 +202,7 @@ class OutboxTest {
     var silent = true
     CommandLedger(host) { if (silent) Reply.Silent else null }
     val rig = rig()
-    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    rig.outbox.connect(RpcCommandPort(session(host)), SESSION)
     val id = rig.outbox.message("blip", 1)
     settle()
     assertEquals(1, dispatches(host).size)
@@ -202,7 +211,7 @@ class OutboxTest {
     assertEquals(ReceiptStatus.Uncertain, rig.outbox.status(id))
     silent = false
     rig.outbox.disconnect()
-    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    rig.outbox.connect(RpcCommandPort(session(host)), SESSION)
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(listOf(0, 1), dispatches(host).map { it.connection })
   }
@@ -215,12 +224,12 @@ class OutboxTest {
     val dead = session(host)
     host.killAll()
     settle()
-    rig.outbox.connect(RpcCommandPort(dead), rig.gen)
+    rig.outbox.connect(RpcCommandPort(dead), SESSION)
     val id = rig.outbox.message("early", 1)
     settle()
     assertEquals(ReceiptStatus.Saved, rig.outbox.status(id))
     assertEquals(0, rig.storage.user.operations(env).single().attempts)
-    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    rig.outbox.connect(RpcCommandPort(session(host)), SESSION)
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(1, dispatches(host).size)
   }
@@ -230,13 +239,13 @@ class OutboxTest {
     val rig = rig()
     val sessions = List(5) { CompletableDeferred<Unit>() }
     val ports = sessions.map { ended -> CountingPort { ended.await(); DispatchOutcome.SessionLost } }
-    rig.outbox.connect(ports[0], rig.gen)
+    rig.outbox.connect(ports[0], SESSION)
     val id = rig.outbox.message("hung", 1)
     settle()
     for (index in 1 until ports.size) {
       sessions[index - 1].complete(Unit)
       rig.outbox.disconnect()
-      rig.outbox.connect(ports[index], rig.gen)
+      rig.outbox.connect(ports[index], SESSION)
       settle()
     }
     assertEquals(3, ports.sumOf { it.dispatches })
@@ -244,7 +253,7 @@ class OutboxTest {
     rig.outbox.close()
     val restarted = rig(rig.storage)
     val port = CountingPort { awaitCancellation() }
-    restarted.outbox.connect(port, rig.gen)
+    restarted.outbox.connect(port, SESSION)
     settle()
     assertEquals(0, port.dispatches, "the spent budget survives a restart")
   }
@@ -259,8 +268,8 @@ class OutboxTest {
     val first = rig.outbox.message("first", 1)
     val second = rig.outbox.message("second", 2)
     rig.outbox.awaitStatus(first, ReceiptStatus.Sending)
-    val stop = rig.outbox.control(ControlCommand.Stop(t1, RunId("run-a")))
-    val approve = rig.outbox.control(ControlCommand.Respond(t1, RuntimeRequestId("q1"), ApprovalDecision.Accept, null))
+    val stop = rig.outbox.issue(ControlCommand.Stop(t1, RunId("run-a")))
+    val approve = rig.outbox.issue(ControlCommand.Respond(t1, RuntimeRequestId("q1"), ApprovalDecision.Accept, null))
     rig.outbox.awaitStatus(stop, ReceiptStatus.Accepted)
     rig.outbox.awaitStatus(approve, ReceiptStatus.Accepted)
     assertEquals(ReceiptStatus.Saved, rig.outbox.status(second))
@@ -278,7 +287,7 @@ class OutboxTest {
     link(host, rig)
     val id = rig.outbox.message("try", 1)
     rig.outbox.awaitStatus(id, ReceiptStatus.Rejected("OrchestratorCommandRejectedError"))
-    assertTrue(rig.outbox.retry(id))
+    assertTrue(rig.outbox.tap(id))
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     val (refused, accepted) = dispatches(host).map { it.payload }
     assertTrue(refused.string("commandId") != accepted.string("commandId"))
@@ -297,7 +306,7 @@ class OutboxTest {
     rig.outbox.awaitStatus(a, ReceiptStatus.Rejected("OrchestratorCommandRejectedError"))
     val b = rig.outbox.message("b", 2)
     rig.outbox.awaitStatus(b, ReceiptStatus.Sending)
-    assertTrue(rig.outbox.retry(a))
+    assertTrue(rig.outbox.tap(a))
     settle()
     assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Sending), listOf(rig.outbox.status(a), rig.outbox.status(b)))
     rig.outbox.awaitStatus(a, ReceiptStatus.Accepted)
@@ -321,7 +330,7 @@ class OutboxTest {
     rig.outbox.awaitStatus(a, ReceiptStatus.Rejected("OrchestratorCommandRejectedError"))
     val b = rig.outbox.message("b", 2)
     rig.outbox.awaitStatus(b, ReceiptStatus.Failed)
-    assertTrue(rig.outbox.retry(a))
+    assertTrue(rig.outbox.tap(a))
     settle()
     assertEquals(ReceiptStatus.Saved, rig.outbox.status(a))
     rig.outbox.close()
@@ -339,7 +348,7 @@ class OutboxTest {
     link(host, rig)
     val id = rig.outbox.message("stubborn", 1)
     rig.outbox.awaitStatus(id, ReceiptStatus.Failed)
-    assertTrue(rig.outbox.retry(id))
+    assertTrue(rig.outbox.tap(id))
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(1, dispatches(host).map { it.payload }.distinct().size)
   }
@@ -360,7 +369,7 @@ class OutboxTest {
     runCurrent()
     assertEquals(ReceiptStatus.Echoed, rig.outbox.status(id))
     assertEquals(emptyList(), rig.storage.user.operations(env))
-    assertFalse(rig.outbox.retry(id))
+    assertFalse(rig.outbox.tap(id))
   }
 
   @Test
@@ -378,7 +387,7 @@ class OutboxTest {
     runCurrent()
     assertEquals(emptyList(), dispatches(host))
     val queuedCommand = before.storage.user.operations(env).single().commandId
-    assertTrue(after.outbox.confirm(id))
+    assertTrue(after.outbox.confirm(id).await())
     after.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(listOf(queuedCommand), ledger.committed.keys.toList())
   }
@@ -413,14 +422,14 @@ class OutboxTest {
     val host = FakeHost(backgroundScope)
     CommandLedger(host)
     val rig = rig()
-    val stop = rig.outbox.control(ControlCommand.Stop(t2, RunId("r9")))
+    val stop = rig.outbox.issue(ControlCommand.Stop(t2, RunId("r9")))
     assertEquals(ReceiptStatus.NotSent, rig.outbox.status(stop))
-    assertFalse(rig.outbox.retry(stop), "a control goes only on a live session")
+    assertFalse(rig.outbox.tap(stop), "a control goes only on a live session")
     link(host, rig)
     val probe = rig.outbox.message("after", 1)
     rig.outbox.awaitStatus(probe, ReceiptStatus.Accepted)
     assertEquals(ReceiptStatus.NotSent, rig.outbox.status(stop))
-    assertTrue(rig.outbox.retry(stop))
+    assertTrue(rig.outbox.tap(stop))
     rig.outbox.awaitStatus(stop, ReceiptStatus.Accepted)
   }
 
@@ -431,19 +440,19 @@ class OutboxTest {
     val rig = rig()
     val message = rig.outbox.message("unsaved", 1)
     withConnection(rig.temp!!.paths.user) { it.execSQL("CREATE TRIGGER no_attempts BEFORE UPDATE OF attempts ON outbox BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
-    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
-    val stop = rig.outbox.control(ControlCommand.Stop(t2, RunId("r1")))
+    rig.outbox.connect(RpcCommandPort(session(host)), SESSION)
+    val stop = rig.outbox.issue(ControlCommand.Stop(t2, RunId("r1")))
     rig.outbox.awaitStatus(stop, ReceiptStatus.Accepted)
     withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_attempts") }
     host.killAll()
     testScheduler.advanceTimeBy(10_000)
     runCurrent()
-    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    rig.outbox.connect(RpcCommandPort(session(host)), SESSION)
     settle()
     assertEquals(ReceiptStatus.NotSent, rig.outbox.status(message))
     assertEquals(listOf("run.interrupt"), ledger.kinds())
     assertEquals(1, rig.errors.size, "the local write failure is reported")
-    assertTrue(rig.outbox.retry(message))
+    assertTrue(rig.outbox.tap(message))
     rig.outbox.awaitStatus(message, ReceiptStatus.Accepted)
   }
 
@@ -455,13 +464,13 @@ class OutboxTest {
     val rig = rig()
     link(host, rig)
     rig.outbox.awaitStatus(rig.outbox.message("connected", 1), ReceiptStatus.Accepted)
-    val answer = rig.outbox.control(ControlCommand.Answer(t1, RuntimeRequestId("q1"), mapOf("size" to AnswerValue.Single("Small"))))
+    val answer = rig.outbox.issue(ControlCommand.Answer(t1, RuntimeRequestId("q1"), mapOf("size" to AnswerValue.Single("Small"))))
     rig.outbox.awaitStatus(answer, ReceiptStatus.Uncertain)
     testScheduler.advanceTimeBy(10_000)
     runCurrent()
     val decisions = { dispatches(host).map { it.payload }.filter { it.string("type") == "runtime-request.respond" } }
     assertEquals(1, decisions().size)
-    assertTrue(rig.outbox.retry(answer))
+    assertTrue(rig.outbox.tap(answer))
     rig.outbox.awaitStatus(answer, ReceiptStatus.Accepted)
     val (lost, retried) = decisions()
     assertEquals(lost, retried)
@@ -473,48 +482,70 @@ class OutboxTest {
     val payload = """{"type":"runtime-request.respond","commandId":"c-old","threadId":"t1","requestId":"q1","decision":"accept"}"""
     storage.user.commitLegacyImport(
       listOf(LegacyHost(env, "Desk", "https://desk", "{}", 1)),
-      listOf(LegacyCommand("c-old", env, t1, OperationKind.Control, payload, if (attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved, attempts, 2, 3)),
+      listOf(LegacyCommand("c-old", env, t1, OperationKind.ImportedControl, payload, if (attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved, attempts, 2, 3)),
     )
     return storage to payload
   }
 
   @Test
-  fun aDecisionImportedFromTheOldAppIsHeldThenSentOnceAsTheSameCommand() = runTest {
-    val (storage, payload) = importedDecision(attempts = 1)
-    val host = FakeHost(backgroundScope)
-    val ledger = CommandLedger(host)
-    val rig = rig(storage)
-    link(host, rig)
-    val id = OperationId("c-old")
-    rig.outbox.awaitStatus(id, ReceiptStatus.Held(HoldReason.Imported))
-    testScheduler.advanceTimeBy(10_000)
-    runCurrent()
-    assertEquals(emptyList(), dispatches(host))
-    assertTrue(rig.outbox.confirm(id))
-    rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
-    assertEquals(listOf(json(payload)), ledger.committed.values.toList())
-    assertEquals(emptyList(), storage.user.operations(env))
+  fun aDecisionImportedFromTheOldAppIsNeverSentAndCanOnlyBeDiscarded() = runTest {
+    for (attempts in listOf(0, 1)) {
+      val (storage, _) = importedDecision(attempts)
+      val host = FakeHost(backgroundScope)
+      CommandLedger(host)
+      val rig = rig(storage)
+      val linked = link(host, rig)
+      val id = OperationId("c-old")
+      rig.outbox.awaitStatus(id, ReceiptStatus.Held(HoldReason.Imported))
+      assertEquals(OperationKind.ImportedControl, rig.outbox.receipts.value[id]?.kind)
+      assertFalse(rig.outbox.confirm(id).await(), "nothing records what the user saw when deciding")
+      assertFalse(rig.outbox.tap(id))
+      testScheduler.advanceTimeBy(10_000)
+      runCurrent()
+      assertEquals(emptyList(), dispatches(host))
+      linked.cancel()
+      rig.outbox.close()
+      val restarted = rig(storage)
+      assertEquals(ReceiptStatus.Held(HoldReason.Imported), restarted.outbox.status(id))
+      assertTrue(restarted.outbox.discard(id).await())
+      assertEquals(emptyList(), storage.user.operations(env))
+    }
   }
 
   @Test
-  fun anImportedApprovalConfirmedOfflineIsNeverSentOnReconnect() = runTest {
-    val (storage, _) = importedDecision(attempts = 0)
+  fun aControlGoesOnlyOnTheSessionItsThreadWasCheckedOn() = runTest {
     val host = FakeHost(backgroundScope)
-    CommandLedger(host) { Reply.Silent }
-    val rig = rig(storage)
-    val id = OperationId("c-old")
-    assertFalse(rig.outbox.confirm(id), "confirming a decision needs a live session")
+    val ledger = CommandLedger(host)
+    val rig = rig()
+    rig.outbox.connect(RpcCommandPort(session(host)), 7)
+    val late = rig.outbox.control(ControlCommand.Stop(t1, RunId("r1")), null, 6).await()
+    settle()
+    assertEquals(ReceiptStatus.NotSent, rig.outbox.status(late))
+    assertFalse(rig.outbox.retry(late, t1, 6).await())
+    assertFalse(rig.outbox.retry(late, t2, 7).await(), "an operation goes again only through its own thread")
+    assertTrue(ledger.committed.isEmpty())
+    assertTrue(rig.outbox.retry(late, t1, 7).await())
+    rig.outbox.awaitStatus(late, ReceiptStatus.Accepted)
+    assertEquals(listOf("run.interrupt"), ledger.kinds())
+  }
+
+  @Test
+  fun aDecisionTheUserMayStillSendAgainIsNeverForgottenToMakeRoomUntilItsThreadMovedOn() = runTest {
+    val host = FakeHost(backgroundScope)
+    var silent = 1
+    CommandLedger(host) { if (it.payload.string("type") != "message.dispatch" && silent-- > 0) Reply.Silent else null }
+    val rig = rig()
     link(host, rig)
-    settle()
-    testScheduler.advanceTimeBy(10_000)
-    runCurrent()
-    assertEquals(emptyList(), dispatches(host))
-    assertTrue(rig.outbox.confirm(id))
-    settle()
-    assertEquals(1, dispatches(host).size)
-    rig.outbox.close()
-    val restarted = rig(storage)
-    assertEquals(ReceiptStatus.Held(HoldReason.Imported), restarted.outbox.status(id))
+    rig.outbox.awaitStatus(rig.outbox.message("connected", 1), ReceiptStatus.Accepted)
+    val answer = rig.outbox.issue(ControlCommand.Dismiss(t1, RuntimeRequestId("q1")))
+    rig.outbox.awaitStatus(answer, ReceiptStatus.Uncertain)
+    for (index in 2..200) rig.outbox.awaitStatus(rig.outbox.message("m$index", index.toLong()), ReceiptStatus.Accepted)
+    assertEquals(ReceiptStatus.Uncertain, rig.outbox.status(answer))
+    rig.outbox.superseded(answer)
+    rig.outbox.awaitStatus(rig.outbox.message("m201", 201), ReceiptStatus.Accepted)
+    assertFalse(answer in rig.outbox.receipts.value)
+    assertFalse(rig.outbox.tap(answer))
+    assertEquals(1, dispatches(host).count { it.payload.string("type") == "thread.user-input.dismiss" })
   }
 
   @Test
@@ -525,7 +556,7 @@ class OutboxTest {
     val before = driver.commits["user.db"] ?: 0
     val host = FakeHost(backgroundScope)
     CommandLedger(host) { Reply.Silent }
-    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    rig.outbox.connect(RpcCommandPort(session(host)), SESSION)
     settle()
     assertEquals(10, dispatches(host).size)
     assertEquals(1, (driver.commits["user.db"] ?: 0) - before)
@@ -538,13 +569,13 @@ class OutboxTest {
     CommandLedger(host)
     val rig = rig()
     withConnection(rig.temp!!.paths.user) { it.execSQL("CREATE TRIGGER no_refund BEFORE UPDATE OF attempts ON outbox WHEN NEW.attempts < OLD.attempts BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
-    rig.outbox.connect(CountingPort { DispatchOutcome.NotSent }, rig.gen)
+    rig.outbox.connect(CountingPort { DispatchOutcome.NotSent }, SESSION)
     val id = rig.outbox.message("refund", 1)
     settle()
     assertTrue(rig.outbox.status(id) != ReceiptStatus.Sending, "a proven non-send is not in flight")
     assertEquals(1, rig.storage.user.operations(env).single().attempts, "memory and disk agree on the unrefunded attempt")
     withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_refund") }
-    rig.outbox.connect(RpcCommandPort(session(host)), rig.gen)
+    rig.outbox.connect(RpcCommandPort(session(host)), SESSION)
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(1, dispatches(host).size)
     assertEquals(1, rig.errors.size, "the failed refund is reported")
@@ -555,13 +586,13 @@ class OutboxTest {
     val rig = rig()
     val outcomes = List(3) { CompletableDeferred<DispatchOutcome>() }
     for (outcome in outcomes) {
-      rig.outbox.connect(CommandPort { outcome.await() }, rig.gen)
+      rig.outbox.connect(CommandPort { outcome.await() }, SESSION)
       if (outcome === outcomes[0]) rig.outbox.message("late", 1)
       settle()
       rig.outbox.disconnect()
     }
     val healthy = CountingPort { DispatchOutcome.Accepted }
-    rig.outbox.connect(healthy, rig.gen)
+    rig.outbox.connect(healthy, SESSION)
     settle()
     for (outcome in outcomes) outcome.complete(DispatchOutcome.NotSent)
     settle()
@@ -575,7 +606,7 @@ class OutboxTest {
     val rig = rig(driver = driver)
     val ids = (1..10).map { rig.outbox.message("m$it", 1, ThreadId("t$it")) }
     val before = driver.commits["user.db"] ?: 0
-    rig.outbox.connect(CountingPort { DispatchOutcome.NotSent }, rig.gen)
+    rig.outbox.connect(CountingPort { DispatchOutcome.NotSent }, SESSION)
     settle()
     assertEquals(2, (driver.commits["user.db"] ?: 0) - before, "one commit records the attempts and one gives them back")
     assertEquals(List(10) { ReceiptStatus.Saved }, ids.map { rig.outbox.status(it) })
@@ -609,9 +640,9 @@ class OutboxTest {
     val rig = rig(driver = driver)
     val id = rig.outbox.message("queued", 1)
     driver.failNextWrite = AssertionError("outbox bug")
-    rig.outbox.connect(CountingPort { DispatchOutcome.Accepted }, rig.gen)
+    rig.outbox.connect(CountingPort { DispatchOutcome.Accepted }, SESSION)
     settle()
-    assertTrue(withTimeout(10_000) { rig.outbox.discard(id) }, "the outbox still answers after an error")
+    assertTrue(withTimeout(10_000) { rig.outbox.discard(id).await() }, "the outbox still answers after an error")
     assertEquals(listOf("outbox bug"), rig.errors.map { it.message })
   }
 
@@ -635,58 +666,117 @@ class OutboxTest {
   }
 
   @Test
-  fun aTargetedMessageSavedOfflineWaitsWhileItsThreadCatchesUpAndHoldsBackOnlyItsOwnThread() = runTest {
-    var answer = TargetRun.Unsettled
-    val asked = ArrayList<Pair<ThreadId, RunId>>()
+  fun aMessageIntoARunSavedOfflineWaitsWhileItsThreadCatchesUpAndHoldsBackOnlyItsOwnThread() = runTest {
+    var answer: TargetEvidence = TargetEvidence.Unsettled
+    val asked = ArrayList<Triple<ThreadId, RunId, Long>>()
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
-    val rig = rig(guard = { thread, run -> asked += thread to run; answer })
+    val rig = rig(guard = { thread, run, session -> asked += Triple(thread, run, session); answer })
     val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
     val behind = rig.outbox.message("behind", 2)
     val elsewhere = rig.outbox.message("elsewhere", 1, t2)
+    assertEquals(setOf(t1), rig.outbox.awaited.value)
     link(host, rig)
     rig.outbox.awaitStatus(elsewhere, ReceiptStatus.Accepted)
     settle()
     assertEquals(listOf<String?>("elsewhere"), ledger.texts())
     assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Saved), listOf(rig.outbox.status(steer), rig.outbox.status(behind)))
-    assertEquals(setOf(t1 to RunId("r1")), asked.toSet())
-    answer = TargetRun.Active
+    assertEquals(setOf(Triple(t1, RunId("r1"), SESSION)), asked.toSet())
+    assertEquals(setOf(t1), rig.outbox.awaited.value)
+    answer = TargetEvidence.Holds
     settle()
     assertEquals(1, dispatches(host).size)
     rig.outbox.recheck()
     rig.outbox.awaitStatus(behind, ReceiptStatus.Accepted)
     assertEquals(listOf<String?>("elsewhere", "steer", "behind"), ledger.texts())
+    assertEquals(emptySet(), rig.outbox.awaited.value)
     assertEquals(1, host.connections.size)
   }
 
   @Test
-  fun aTargetedMessageWhoseRunEndedWhileItWaitedIsRefusedHereAndNeverSentEvenAfterARestart() = runTest {
+  fun aMessageIntoARunThatEndedBeforeItLeftIsWithheldKeepsItsCommandAndIsNeverSentEvenAfterARestart() = runTest {
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
-    val rig = rig(guard = { _, _ -> TargetRun.Ended })
+    val gone = DispatchGuard { _, _, _ -> TargetEvidence.Gone(Outbox.TARGET_RUN_ENDED) }
+    val rig = rig(guard = gone)
     val steer = rig.outbox.message("steer", 1, mode = SendMode.Restart(RunId("r1")))
+    val command = rig.storage.user.operations(env).first().commandId
     val plain = rig.outbox.message("plain", 2)
     val linked = link(host, rig)
     rig.outbox.awaitStatus(plain, ReceiptStatus.Accepted)
-    assertEquals(ReceiptStatus.Rejected(Outbox.TARGET_RUN_ENDED), rig.outbox.status(steer))
+    assertEquals(ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED), rig.outbox.status(steer))
+    assertFalse(rig.outbox.tap(steer), "nothing sends a message into a run that is gone")
     assertEquals(listOf<String?>("plain"), ledger.texts())
     linked.cancel()
     rig.outbox.close()
-    val again = rig(rig.storage)
-    assertEquals(ReceiptStatus.Rejected(Outbox.TARGET_RUN_ENDED), again.outbox.status(steer))
+    val again = rig(rig.storage, guard = gone)
+    assertEquals(ReceiptStatus.Saved, again.outbox.status(steer))
     link(host, again)
+    again.outbox.awaitStatus(steer, ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED))
     settle()
     assertEquals(listOf<String?>("plain"), ledger.texts())
+    assertEquals(command, rig.storage.user.operations(env).single().commandId)
+    assertEquals(emptySet(), again.outbox.awaited.value)
   }
 
   @Test
-  fun aTargetedMessageGoesWhenThisDeviceCannotTellAndTheHostDecides() = runTest {
+  fun aMessageIntoARunThatMayHaveReachedTheHostIsNeverSentAgainOrGivenANewCommandOnceItsRunIsGone() = runTest {
+    var answer: TargetEvidence = TargetEvidence.Holds
     val host = FakeHost(backgroundScope)
-    val ledger = CommandLedger(host)
-    val rig = rig()
+    val ledger = CommandLedger(host) { if (it.payload.string("text") == "steer") Reply.Silent else null }
+    val guard = DispatchGuard { _, _, _ -> answer }
+    val rig = rig(guard = guard)
+    val linked = link(host, rig)
     val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
-    link(host, rig)
-    rig.outbox.awaitStatus(steer, ReceiptStatus.Accepted)
-    assertEquals(listOf<String?>("steer"), ledger.texts())
+    settle()
+    assertEquals(1, dispatches(host).size)
+    val command = rig.storage.user.operations(env).single().commandId
+    answer = TargetEvidence.Gone(Outbox.TARGET_RUN_ENDED)
+    rig.outbox.awaitStatus(steer, ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED))
+    val after = rig.outbox.message("after", 2)
+    rig.outbox.awaitStatus(after, ReceiptStatus.Accepted)
+    assertFalse(rig.outbox.tap(steer))
+    linked.cancel()
+    rig.outbox.close()
+    val again = rig(rig.storage, guard = guard)
+    assertEquals(ReceiptStatus.Uncertain, again.outbox.status(steer))
+    link(host, again)
+    again.outbox.awaitStatus(steer, ReceiptStatus.Unconfirmed(Outbox.TARGET_RUN_ENDED))
+    assertFalse(again.outbox.tap(steer))
+    testScheduler.advanceTimeBy(30_000)
+    runCurrent()
+    assertEquals(listOf("steer", "after"), dispatches(host).map { it.payload.string("text") })
+    assertEquals(listOf(command), dispatches(host).filter { it.payload.string("text") == "steer" }.map { it.payload.string("commandId") })
+    assertEquals(command, rig.storage.user.operations(env).single().commandId)
+    val shown = (again.outbox.receipts.value.getValue(steer).kind as OperationKind.Message).messageId
+    again.outbox.echoed(t1, shown)
+    again.outbox.awaitStatus(steer, ReceiptStatus.Echoed)
+    assertEquals(emptyList(), rig.storage.user.operations(env))
+    assertEquals(listOf<String?>("after"), ledger.texts())
+  }
+
+  @Test
+  fun evidenceThatIsGoneByTheTimeStorageAnsweredTakesTheAttemptBackAndNothingLeaves() = runTest {
+    for (online in listOf(false, true)) {
+      var asks = 0
+      val host = FakeHost(backgroundScope)
+      CommandLedger(host)
+      val temp = TempStorage()
+      val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+      val rig = rig(storage, guard = { _, _, _ -> if (asks++ == 0) TargetEvidence.Holds else TargetEvidence.Gone(Outbox.TARGET_RUN_ENDED) })
+      if (online) {
+        link(host, rig)
+        settle()
+      }
+      val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
+      if (!online) link(host, rig)
+      rig.outbox.awaitStatus(steer, ReceiptStatus.Withheld(Outbox.TARGET_RUN_ENDED))
+      settle()
+      assertTrue(asks >= 2, "asked $asks times")
+      assertEquals(emptyList(), dispatches(host), "online=$online")
+      val stored = storage.user.operations(env).single()
+      assertEquals(Triple(0, null, ReceiptStatus.Saved), Triple(stored.attempts, stored.firstSentAtMs, stored.status), "online=$online")
+      assertTrue(rig.errors.isEmpty())
+    }
   }
 }

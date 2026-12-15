@@ -1,45 +1,60 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.domain.OptIn
-import kotlin.coroutines.cancellation.CancellationException
+import dev.deepu.fast.core.domain.Seq
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * One stream's owner: a mailbox drained by a single coroutine, the subscription machine, and the
- * effects the machine asks for. Everything that touches the stream's state arrives as a message and
- * runs here, so nothing in it is shared. A turn drains what is queued and then lets the subclass
- * publish once.
+ * One stream's owner: a mailbox, the subscription machine, and the effects the machine asks for.
+ * Everything that touches the stream's state arrives as a message and runs in the owner's turn, so
+ * nothing in it is shared. [M] is what the subclass adds to the stream's own messages. After the
+ * messages of a turn the subclass publishes once.
  */
-internal abstract class StreamActor<S : Any, V>(protected val spec: StreamSpec<S, V>, protected val parts: EngineParts) : SubscriptionHost {
-  private class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo?)
+internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: StreamSpec<S, V>, protected val parts: EngineParts) : SubscriptionHost {
+  private sealed interface Turn<out V, out M> {
+    class Own<M>(val message: M) : Turn<Nothing, M>
 
-  private data object Detach
+    class Decoded<V>(val attempt: Long, val values: List<V>, val chars: Int) : Turn<V, Nothing>
 
-  private class SessionLost(val epoch: Long)
+    class Attach(val session: SessionPort, val epoch: Long, val info: ServerInfo?, val durable: Seq) : Turn<Nothing, Nothing>
 
-  private class Info(val epoch: Long, val info: ServerInfo)
+    data object Detach : Turn<Nothing, Nothing>
 
-  private class Decoded<V>(val attempt: Long, val values: List<V>, val chars: Int)
+    class SessionLost(val epoch: Long) : Turn<Nothing, Nothing>
 
-  private class Undecodable(val attempt: Long, val detail: String, val form: OptIn?)
+    class Info(val epoch: Long, val info: ServerInfo) : Turn<Nothing, Nothing>
 
-  private class Overflowed(val attempt: Long, val pendingChars: Long)
+    class Undecodable(val attempt: Long, val detail: String, val form: OptIn?) : Turn<Nothing, Nothing>
 
-  private class Ended(val attempt: Long, val end: StreamEnd)
+    class Overflowed(val attempt: Long, val pendingChars: Long) : Turn<Nothing, Nothing>
 
-  private data object DeadlineTick
+    class Ended(val attempt: Long, val end: StreamEnd) : Turn<Nothing, Nothing>
 
-  private class Retry(val token: Long)
+    data object DeadlineTick : Turn<Nothing, Nothing>
+
+    class Retry(val token: Long) : Turn<Nothing, Nothing>
+  }
 
   private val job = SupervisorJob(parts.scope.coroutineContext[Job])
-  protected val scope = CoroutineScope(parts.scope.coroutineContext + job + parts.dispatchers.owners)
+  private val scope = CoroutineScope(parts.scope.coroutineContext + job + parts.dispatchers.owners)
+
+  /** For reads and fetches that mean nothing once the owner is gone. They end with it. */
+  protected val reads = CoroutineScope(scope.coroutineContext + parts.dispatchers.decode)
   protected val subscription = Subscription(spec, this, parts.owner, parts.forms, parts.ids, parts.limits)
-  private val mailbox = Channel<Any>(Channel.UNLIMITED)
+  private val mailbox =
+    object : Mailbox<Turn<V, M>>(scope, parts.onError) {
+      override fun handle(message: Turn<V, M>) = dispatch(message)
+
+      override fun turnEnded() = turnEnded(subscription.takeChanges())
+
+      override fun undelivered(message: Turn<V, M>, cause: Throwable?) {
+        if (message is Turn.Own) this@StreamActor.undelivered(message.message, cause)
+      }
+    }
   private var session: SessionPort? = null
   private var sessionEpoch = Subscription.NO_SESSION
   private var lane: DecodeLane<V>? = null
@@ -49,46 +64,55 @@ internal abstract class StreamActor<S : Any, V>(protected val spec: StreamSpec<S
   private var deadlineTimer: Job? = null
   private var retryTimer: Job? = null
 
-  fun start() {
-    scope.launch { run() }
-  }
-
-  /** For an owner that lost the race to exist and was never started. */
+  /** For an owner that lost the race to exist and never got a message. */
   fun discard() {
     job.cancel()
   }
 
-  fun attach(session: SessionPort, epoch: Long, info: ServerInfo?) {
-    post(Attach(session, epoch, info))
+  /**
+   * Asks for the stream on [session], on the calling thread when the owner is idle, so the subscribe
+   * is on the wire before this returns. Never call it from the main thread. [durable] is the cursor
+   * of the base on disk, or [Seq.None].
+   */
+  fun attach(session: SessionPort, epoch: Long, info: ServerInfo?, durable: Seq = Seq.None) {
+    mailbox.deliver(Turn.Attach(session, epoch, info, durable))
   }
 
   fun detach() {
-    post(Detach)
+    mailbox.post(Turn.Detach)
   }
 
   fun sessionLost(epoch: Long) {
-    post(SessionLost(epoch))
+    mailbox.post(Turn.SessionLost(epoch))
   }
 
   fun serverInfo(epoch: Long, info: ServerInfo) {
-    post(Info(epoch, info))
+    mailbox.post(Turn.Info(epoch, info))
   }
 
-  /** False once the owner has stopped. */
-  protected fun post(message: Any): Boolean = mailbox.trySend(message).isSuccess
+  /** False once the owner has stopped. The message then went to [undelivered]. */
+  protected fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
 
-  /** A message of the subclass. It runs inside the turn, alone. */
-  protected abstract suspend fun receive(message: Any)
+  /** Posts [message] after [afterMs], unless the owner stopped first or the returned job was cancelled. */
+  protected fun postLater(afterMs: Long, message: M): Job = later(afterMs, Turn.Own(message))
 
-  /** Called once per turn with the [Change] bits the subscription collected in it. */
-  protected abstract fun turnEnded(changes: Int)
+  /** A message of the subclass. It runs inside the turn, alone, and never waits. */
+  protected abstract fun receive(message: M)
+
+  /** Called once per turn with what the subscription collected in it. */
+  protected abstract fun turnEnded(changes: Changes)
+
+  /** [message] will never be handled. Whoever waits on it is answered here, on any thread. */
+  protected open fun undelivered(message: M, cause: Throwable?) = Unit
 
   /** [chars] of wire text reached the machine in this turn. */
   protected open fun received(chars: Int) = Unit
 
-  /** Ends the actor after the turn that called it. */
+  /** Ends the owner after the message being handled. Its timers, reads and fetches end with it. */
   protected fun stop() {
-    mailbox.close()
+    closeLane()
+    mailbox.stop()
+    job.cancel()
   }
 
   protected fun dropStream() {
@@ -96,67 +120,43 @@ internal abstract class StreamActor<S : Any, V>(protected val spec: StreamSpec<S
     closeLane()
   }
 
-  private suspend fun run() {
-    try {
-      for (first in mailbox) {
-        guarded(first)
-        var drained = 1
-        while (drained++ < MAX_TURN) guarded(mailbox.tryReceive().getOrNull() ?: break)
-        try {
-          turnEnded(subscription.takeChanges())
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          parts.onError(failure)
-        }
-      }
-    } finally {
-      closeLane()
-      job.cancel()
-    }
-  }
-
-  private suspend fun guarded(message: Any) {
-    try {
-      dispatch(message)
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      parts.onError(failure)
-    }
-  }
-
-  @Suppress("UNCHECKED_CAST")
-  private suspend fun dispatch(message: Any) {
+  private fun dispatch(message: Turn<V, M>) {
     when (message) {
-      is Decoded<*> -> {
+      is Turn.Decoded -> {
         received(message.chars)
-        subscription.values(message.attempt, message.values as List<V>)
+        subscription.values(message.attempt, message.values)
         if (message.attempt == laneAttempt) lane?.applied(message.chars)
       }
-      is Attach -> {
+      is Turn.Own -> receive(message.message)
+      is Turn.Attach -> {
         if (message.epoch != sessionEpoch) closeLane()
         session = message.session
         sessionEpoch = message.epoch
+        subscription.durable(message.durable)
         subscription.attach(message.epoch, message.info)
       }
-      Detach -> dropStream()
-      is SessionLost -> {
+      Turn.Detach -> dropStream()
+      is Turn.SessionLost -> {
         if (message.epoch == sessionEpoch) {
           session = null
           closeLane()
         }
         subscription.sessionLost(message.epoch)
       }
-      is Info -> subscription.serverInfo(message.epoch, message.info)
-      is Undecodable -> subscription.undecodable(message.attempt, message.detail, message.form)
-      is Overflowed -> subscription.overflow(message.attempt, message.pendingChars)
-      is Ended -> subscription.ended(message.attempt, message.end)
-      DeadlineTick -> deadlineTick()
-      is Retry -> subscription.retry(message.token)
-      else -> receive(message)
+      is Turn.Info -> subscription.serverInfo(message.epoch, message.info)
+      is Turn.Undecodable -> subscription.undecodable(message.attempt, message.detail, message.form)
+      is Turn.Overflowed -> subscription.overflow(message.attempt, message.pendingChars)
+      is Turn.Ended -> subscription.ended(message.attempt, message.end)
+      Turn.DeadlineTick -> deadlineTick()
+      is Turn.Retry -> subscription.retry(message.token)
     }
   }
+
+  private fun later(afterMs: Long, message: Turn<V, M>): Job =
+    scope.launch {
+      delay(afterMs)
+      mailbox.deliver(message)
+    }
 
   private fun closeLane() {
     lane?.close()
@@ -170,28 +170,29 @@ internal abstract class StreamActor<S : Any, V>(protected val spec: StreamSpec<S
     if (attempt == NO_ATTEMPT) return
     val left = deadlineAtMs - parts.nowMs()
     if (left > 0) {
-      deadlineTimer = scope.launch { delay(left); post(DeadlineTick) }
+      deadlineTimer = later(left, Turn.DeadlineTick)
     } else {
       deadlineAttempt = NO_ATTEMPT
       subscription.deadline(attempt)
     }
   }
 
+  /** The lane calls from the socket's reader or a decode worker, never from the main thread, so an idle owner takes the work where it stands. */
   private inner class Output(private val attempt: Long) : LaneOutput<V> {
     override fun decoded(values: List<V>, chars: Int) {
-      post(Decoded(attempt, values, chars))
+      mailbox.deliver(Turn.Decoded(attempt, values, chars))
     }
 
     override fun undecodable(detail: String, form: OptIn?) {
-      post(Undecodable(attempt, detail, form))
+      mailbox.deliver(Turn.Undecodable(attempt, detail, form))
     }
 
     override fun overflow(pendingChars: Long) {
-      post(Overflowed(attempt, pendingChars))
+      mailbox.deliver(Turn.Overflowed(attempt, pendingChars))
     }
 
     override fun ended(end: StreamEnd) {
-      post(Ended(attempt, end))
+      mailbox.deliver(Turn.Ended(attempt, end))
     }
   }
 
@@ -208,7 +209,7 @@ internal abstract class StreamActor<S : Any, V>(protected val spec: StreamSpec<S
   final override fun armDeadline(attempt: Long, afterMs: Long) {
     deadlineAttempt = attempt
     deadlineAtMs = parts.nowMs() + afterMs
-    if (deadlineTimer == null) deadlineTimer = scope.launch { delay(afterMs); post(DeadlineTick) }
+    if (deadlineTimer == null) deadlineTimer = later(afterMs, Turn.DeadlineTick)
   }
 
   final override fun disarmDeadline() {
@@ -217,7 +218,7 @@ internal abstract class StreamActor<S : Any, V>(protected val spec: StreamSpec<S
 
   final override fun retryLater(token: Long, afterMs: Long) {
     retryTimer?.cancel()
-    retryTimer = scope.launch { delay(afterMs); post(Retry(token)) }
+    retryTimer = later(afterMs, Turn.Retry(token))
   }
 
   final override fun report(fault: StreamFault) = parts.faults.report(spec.key, fault)
@@ -226,6 +227,5 @@ internal abstract class StreamActor<S : Any, V>(protected val spec: StreamSpec<S
 
   private companion object {
     const val NO_ATTEMPT = 0L
-    const val MAX_TURN = 64
   }
 }

@@ -1,0 +1,321 @@
+package dev.deepu.fast.core.engine
+
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.fakehost.CommandLedger
+import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.net.Liveness
+import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.outbox.SubmitResult
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.testing.T1
+import dev.deepu.fast.core.testing.replacing
+import java.io.IOException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertIsNot
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
+class EngineDispatchSafetyTest {
+  private val lifecycle = Trace("lifecycle")
+  private val t2 = ThreadId("t2")
+  private val rq1 = RuntimeRequestId("rq1")
+  private val r1 = RunId("r1")
+
+  private fun run(id: String, status: String, sequence: Long): JsonObject =
+    lifecycle.event(68).replacing("event", "payload", "id", value = id).replacing("event", "payload", "status", value = status).at(sequence)
+
+  private fun card(prompt: String, sequence: Long): JsonObject = lifecycle.event(52).replacing("event", "payload", "prompt", value = prompt).at(sequence)
+
+  private fun EngineRig.dispatches() = host.requestsFor(CommandLedger.DISPATCH)
+
+  private fun EngineRig.commandIds(): List<String?> = dispatches().map { it.payload.string("commandId") }.distinct()
+
+  private fun EngineRig.status(operation: OperationId): ReceiptStatus? = engine.receipts.value[operation]?.status
+
+  private suspend fun ThreadLease.send(text: String, mode: SendMode, revision: Long): OperationId =
+    assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(submit(ThreadIntent.Send(text, emptyList(), mode, revision))).result).operation.id
+
+  private suspend fun ThreadLease.approve(): IntentResult =
+    submit(ThreadIntent.Respond(RuntimeRequestId("rq1"), assertNotNull(RequestShown.of(view.value.live(), RuntimeRequestId("rq1"))), ApprovalDecision.Accept, null))
+
+  private suspend fun TestScope.steerWhoseReplyWasLostAndWhoseRunThenEnded(): Triple<EngineRig, ThreadLease, OperationId> {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.thread(lifecycle, through = 60, id = t2)
+    rig.host.faults.drop { it.connection == 0 && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    rig.pass(100)
+    assertEquals(1, rig.ledger.committed.size)
+    thread.happen(lifecycle.event(73))
+    rig.pass(100)
+    rig.host.killAll()
+    rig.pass(60_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    return Triple(rig, lease, steer)
+  }
+
+  @Test
+  fun aSteerThatMayHaveLandedIsNeverCalledRefusedBecauseItsRunEndedSince() = runTest {
+    val (rig, _, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
+    assertIsNot<ReceiptStatus.Rejected>(rig.status(steer))
+    assertEquals(1, rig.commandIds().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSteerThatMayHaveLandedKeepsItsOneCommandIdThroughARestartAndARetry() = runTest {
+    val (rig, _, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
+    rig.restart()
+    val again = rig.engine.open(T1)
+    again.submit(ThreadIntent.Retry(steer))
+    rig.pass(60_000)
+    assertEquals(1, rig.ledger.committed.size)
+    assertEquals(1, rig.commandIds().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSteerThatMayHaveLandedKeepsItsOneCommandIdWhenConfirmedAfterPairingAgain() = runTest {
+    val (rig, lease, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
+    lease.release()
+    rig.repair()
+    rig.pass(1_000)
+    rig.engine.confirm(steer)
+    rig.pass(60_000)
+    assertEquals(1, rig.ledger.committed.size)
+    assertEquals(1, rig.commandIds().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anOperationCannotBeRetriedThroughAnotherThread() = runTest {
+    val (rig, lease, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
+    lease.release()
+    rig.pass(200_000)
+    val other = rig.engine.open(t2)
+    rig.pass(1_000)
+    assertIs<IntentResult.Refused>(other.submit(ThreadIntent.Retry(steer)))
+    rig.pass(60_000)
+    assertEquals(1, rig.ledger.committed.size)
+    assertEquals(1, rig.commandIds().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSteerTappedWhileTheThreadCatchesUpWaitsAndNeverLeavesForARunThatEndedMeanwhile() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    rig.host.killAll()
+    thread.happen(lifecycle.event(73))
+    rig.host.faults.delay(2_000) { it.connection == 1 && it.tag == "Chunk" }
+    rig.pass(1_000)
+    assertEquals(Freshness.Syncing, lease.view.value.freshness)
+    lease.submit(ThreadIntent.Send("faster", emptyList(), SendMode.Steer(r1), 1))
+    rig.pass(10_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertTrue(rig.dispatches().isEmpty(), "${rig.dispatches()}")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSteerSavedOfflineIsNotSentAfterARestartForARunThatEndedEvenWithNoScreenOpen() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    rig.host.refuseUpgrades = 503
+    rig.host.killAll()
+    rig.pass(100)
+    lease.send("faster", SendMode.Steer(r1), 1)
+    thread.happen(lifecycle.event(73))
+    rig.host.refuseUpgrades = null
+    rig.restart()
+    rig.pass(60_000)
+    assertTrue(rig.dispatches().isEmpty(), "${rig.dispatches()}")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSteerSavedOfflineLeavesAfterARestartOnlyOnceItsThreadCaughtUpWithNoScreenOpen() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    rig.host.refuseUpgrades = 503
+    rig.host.killAll()
+    rig.pass(100)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    rig.host.refuseUpgrades = null
+    rig.restart()
+    val asksBefore = thread.asks.size
+    rig.pass(60_000)
+    assertEquals(ReceiptStatus.Accepted, rig.status(steer))
+    assertEquals(asksBefore + 1, thread.asks.size)
+    val order = rig.host.requests.filter { it.connection == rig.host.connections.last().index }.map { it.tag }
+    assertTrue(order.indexOf(SubscribeWire.THREAD) in 0 until order.indexOf(CommandLedger.DISPATCH), "$order")
+    assertEquals(listOf<String?>("faster"), rig.ledger.texts())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRefusedApprovalIsNotSentAgainOnceItsCardSaysSomethingElse() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 113)
+    var refusals = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && refusals-- > 0) CommandLedger.refusal(request) else null }
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
+    rig.pass(1_000)
+    assertIs<ReceiptStatus.Rejected>(rig.status(operation))
+    thread.happen(card("Delete the branch?", 125))
+    rig.pass(100)
+    assertEquals(IntentRefusal.RequestChanged, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
+    rig.pass(1_000)
+    assertTrue(rig.ledger.committed.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anUnansweredApprovalIsNotSentAgainOnceItsThreadLeftMemoryAndItsCardSaysSomethingElse() = runTest {
+    val rig = EngineRig(this)
+    rig.liveness = Liveness(replyTimeoutMs = 200)
+    val thread = rig.thread(lifecycle, through = 113)
+    var unanswered = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && unanswered-- > 0) Reply.Silent else null }
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
+    rig.pass(2_000)
+    assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[operation])
+    lease.release()
+    rig.pass(200_000)
+    thread.happen(card("Delete the branch?", 125))
+    val again = rig.engine.open(T1)
+    rig.pass(1_000)
+    assertEquals(IntentRefusal.RequestChanged, assertIs<IntentResult.Refused>(again.submit(ThreadIntent.Retry(operation))).reason)
+    rig.pass(1_000)
+    assertTrue(rig.ledger.committed.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun twoCardsThatHashAlikeAreStillDifferentCards() = runTest {
+    assertEquals("Delete Aa?".hashCode(), "Delete BB?".hashCode())
+    val rig = EngineRig(this)
+    rig.liveness = Liveness(replyTimeoutMs = 200)
+    val thread = rig.thread(lifecycle, through = 113)
+    thread.happened += card("Delete Aa?", 125)
+    var unanswered = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && unanswered-- > 0) Reply.Silent else null }
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
+    rig.pass(2_000)
+    assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[operation])
+    thread.happen(card("Delete BB?", 126))
+    rig.pass(100)
+    assertEquals(IntentRefusal.RequestChanged, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
+    rig.pass(1_000)
+    assertTrue(rig.ledger.committed.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anAnswerTheUserMayStillSendAgainOutlivesAnyNumberOfSettledMessages() = runTest {
+    val rig = EngineRig(this)
+    rig.liveness = Liveness(replyTimeoutMs = 200)
+    rig.thread(lifecycle, through = 113)
+    var unanswered = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && unanswered-- > 0) Reply.Silent else null }
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
+    rig.pass(2_000)
+    assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[operation])
+    repeat(70) { index ->
+      lease.send("message $index", SendMode.Auto, index + 1L)
+      rig.pass(20)
+    }
+    assertEquals(70, rig.ledger.texts().size)
+    assertEquals(ReceiptStatus.Uncertain, rig.status(operation))
+    assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[operation])
+    assertEquals(IntentResult.Retried(true), lease.submit(ThreadIntent.Retry(operation)))
+    rig.pass(1_000)
+    assertEquals(1, rig.ledger.committed.values.count { it.string("type") == "runtime-request.respond" })
+    assertEquals(null, lease.view.value.controls[operation])
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendThatCannotBeStoredAnswersItsCallerWithTheFailure() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    rig.driver.failNextWrite = IOException("disk full")
+    val answer = backgroundScope.async { runCatching { lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1)) } }
+    rig.pass(1_000)
+    assertTrue(answer.isCompleted, "the caller is still waiting")
+    assertIs<IOException>(answer.await().exceptionOrNull())
+    assertTrue(rig.dispatches().isEmpty())
+  }
+
+  @Test
+  fun aStopForARunThatIsOnlyQueuedIsRefused() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    thread.happen(run("r1", "queued", 71))
+    rig.pass(100)
+    assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Stop(r1)))
+    rig.pass(1_000)
+    assertTrue(rig.dispatches().isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendThroughAGrantThatWasPairedAgainMeanwhileIsNotStoredUnderTheNewGrant() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(1_000)
+    rig.host.refuseUpgrades = 503
+    rig.host.killAll()
+    rig.pass(100)
+    val paired = rig.storage.register(rig.owner.env, "Host e1", "https://e1.example", "{}", "secret-again", 2_000)
+    assertTrue(paired.owner.gen > rig.owner.gen)
+    assertEquals(SubmitResult.NotRegistered, assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1))).result)
+    assertTrue(rig.storage.user.operations(rig.owner.env).isEmpty())
+  }
+}

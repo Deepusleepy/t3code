@@ -3,14 +3,17 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.outbox.DispatchGuard
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.Receipt
-import dev.deepu.fast.core.outbox.TargetRun
+import dev.deepu.fast.core.outbox.TargetEvidence
+import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.CacheEvent
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.ThreadManifest
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -21,11 +24,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class EngineConfig(
@@ -67,23 +67,27 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
 }
 
 /**
- * The sync engine of one grant on one host. It owns the link, the session epoch, what the host said
- * about itself, which threads are wanted and resident, and the connection between the outbox and the
+ * The sync engine of one grant on one host. It owns the session epoch, what the host said about
+ * itself, which threads are wanted and resident, and the connection between the outbox and the
  * session. It never holds a thread's state: each resident thread has its own owner, and the engine
- * only decides which of them exist and which of them are subscribed. A grant that is paired again
- * gets a new engine; this one is closed.
+ * only decides which of them exist and which of them are subscribed.
+ *
+ * Everything that changes the engine arrives in its mailbox and runs in its turn: a lease, the
+ * link's news, what the host said, a timer, the cache's events, the outbox's receipts. Nothing else
+ * touches its state, and its turn never waits. A grant that is paired again gets a new engine; this
+ * one is closed.
  */
 @OptIn(ExperimentalAtomicApi::class)
-class EnvironmentEngine private constructor(private val config: EngineConfig, private val threads: AtomicReference<Map<ThreadId, ThreadOwner>>, private val outbox: Outbox, job: Job) {
+class EnvironmentEngine private constructor(private val config: EngineConfig, private val threads: AtomicReference<Map<ThreadId, ThreadOwner>>, private val outbox: Outbox, private val job: Job) {
   companion object {
     /** Loads the grant's stored operations, starts the link and reads the cache manifests once. */
     suspend fun open(config: EngineConfig): EnvironmentEngine {
       val job = SupervisorJob(config.scope.coroutineContext[Job])
       val threads = AtomicReference<Map<ThreadId, ThreadOwner>>(emptyMap())
-      val guard = DispatchGuard { thread, run -> targetRun(threads.load()[thread], run) }
+      val guard = DispatchGuard { thread, run, session -> evidence(threads.load()[thread]?.view?.value, run, session) }
       val outbox =
         try {
-          Outbox.open(config.owner.env, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, guard = guard)
+          Outbox.open(config.owner.env, config.owner.gen, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, guard)
         } catch (failure: Throwable) {
           job.cancel()
           throw failure
@@ -91,16 +95,19 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
       return EnvironmentEngine(config, threads, outbox, job).also { it.start() }
     }
 
-    private fun targetRun(owner: ThreadOwner?, run: RunId): TargetRun {
-      val view = owner?.view?.value ?: return TargetRun.Unknown
-      val freshness = view.freshness
-      if (freshness == Freshness.Deleted) return TargetRun.Ended
-      val active = if (view.source == ViewSource.Live) view.state?.runs?.get(run.value)?.status?.isActive else null
+    /**
+     * What one published view proves about [run] for a message that would leave on [session]. Only a
+     * view current on that very session lets it go. A run shown ended stays ended however old the
+     * view is. Anything else, a thread not in memory included, settles nothing yet.
+     */
+    internal fun evidence(view: ThreadView?, run: RunId, session: Long): TargetEvidence {
+      if (view == null) return TargetEvidence.Unsettled
+      if (view.freshness == Freshness.Deleted || view.freshness == Freshness.Forbidden) return TargetEvidence.Gone(Outbox.TARGET_THREAD_GONE)
+      val status = if (view.source == ViewSource.Live) view.state?.runs?.get(run.value)?.status else null
       return when {
-        active == false -> TargetRun.Ended
-        freshness == Freshness.Syncing || (freshness is Freshness.Stale && freshness.reason != StaleReason.Paused) -> TargetRun.Unsettled
-        active == true && freshness == Freshness.Current -> TargetRun.Active
-        else -> TargetRun.Unknown
+        view.currentOn == session && session != Subscription.NO_SESSION -> if (status?.isActive == true) TargetEvidence.Holds else TargetEvidence.Gone(Outbox.TARGET_RUN_ENDED)
+        status != null && !status.isActive -> TargetEvidence.Gone(Outbox.TARGET_RUN_ENDED)
+        else -> TargetEvidence.Unsettled
       }
     }
 
@@ -114,45 +121,86 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     var attachedEpoch = NO_EPOCH
   }
 
-  private sealed interface Call
+  private sealed interface Call {
+    class Leased(val owner: ThreadOwner) : Call
 
-  private class Leased(val owner: ThreadOwner) : Call
+    class Released(val owner: ThreadOwner) : Call
 
-  private class Released(val owner: ThreadOwner) : Call
+    class InFront(val inFront: Boolean) : Call
 
-  private class InFront(val inFront: Boolean) : Call
+    class FromOwner(val message: EngineMessage) : Call
 
-  private class FromOwner(val message: EngineMessage) : Call
+    class FromCache(val event: CacheEvent) : Call
 
-  private class FromCache(val event: CacheEvent) : Call
+    /** [manifests] is null when the read failed. */
+    class MirrorRead(val manifests: Map<ThreadId, ThreadManifest>?) : Call
 
-  private class Close(val done: CompletableDeferred<Unit>) : Call
+    class Receipts(val receipts: Map<OperationId, Receipt>) : Call
 
-  private class Closed(val done: CompletableDeferred<Unit>) : Call
+    class Awaited(val threads: Set<ThreadId>) : Call
+
+    class SessionUp(val session: SessionPort) : Call
+
+    class SessionDown(val session: SessionPort) : Call
+
+    class HostSaid(val session: SessionPort, val info: ServerInfo) : Call
+
+    class Probed(val session: SessionPort, val alive: Boolean) : Call
+
+    class GraceOver(val leftFrontAt: Long) : Call
+
+    class Expired(val atMs: Long) : Call
+
+    class Close(val done: CompletableDeferred<Unit>) : Call
+
+    class Closed(val done: CompletableDeferred<Unit>) : Call
+  }
 
   private val bounds = config.bounds
-  private val scope = CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine.limitedParallelism(1))
-  private val mailbox = Channel<Call>(Channel.UNLIMITED)
+  private val scope = CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine)
+  private val mailbox =
+    object : Mailbox<Call>(scope, config.onError) {
+      override fun handle(message: Call) = this@EnvironmentEngine.handle(message)
+
+      override fun undelivered(message: Call, cause: Throwable?) {
+        when (message) {
+          is Call.Close -> message.done.complete(Unit)
+          is Call.Closed -> message.done.complete(Unit)
+          else -> Unit
+        }
+      }
+    }
   private val forms = FormLedger()
   private val parts =
     EngineParts(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
       CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills,
-    ) { message -> mailbox.trySend(FromOwner(message)) }
+    ) { message -> mailbox.post(Call.FromOwner(message)) }
   private val shellOwner = ShellOwner(parts)
+  private val wire =
+    Link(
+      config.connector, bounds, config.nowMs, scope,
+      object : LinkEvents {
+        override fun up(session: SessionPort) {
+          mailbox.post(Call.SessionUp(session))
+        }
+
+        override fun down(session: SessionPort) {
+          mailbox.post(Call.SessionDown(session))
+        }
+      },
+    )
   private val residents = LinkedHashMap<ThreadId, Entry>()
   private val mirror = CacheMirror(config.owner)
-  private val linkState = MutableStateFlow<LinkState>(LinkState.Connecting)
-  private val engineJob = job
+  private val forbidden = HashSet<ThreadId>()
+  private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
-  private var epoch = 0L
+  private var epoch = NO_EPOCH
   private var info: ServerInfo? = null
-  private var ackWindow = config.ackWindow
+  private var probing: SessionPort? = null
   private var inFront = true
-  private var reconnectAtOnce = false
+  private var leftFrontCount = 0L
   private var closing = false
-  private var linkJob: Job? = null
-  private var grace: Job? = null
   private var expiry: Job? = null
   private var expiryAtMs = NO_EXPIRY
 
@@ -162,13 +210,17 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
   val shell: StateFlow<ShellView>
     get() = shellOwner.view
 
-  val link: StateFlow<LinkState> = linkState.asStateFlow()
+  val link: StateFlow<LinkState>
+    get() = wire.state
 
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>
     get() = outbox.receipts
 
-  /** Makes [thread] resident and puts its subscribe on the wire in the same breath when a session is up. */
+  /**
+   * Makes [thread] resident and, when a session is up, puts its subscribe on the wire after one
+   * hand-off to the engine's pool, before any read of storage. It may be called from the main thread.
+   */
   fun open(thread: ThreadId): ThreadLease {
     while (true) {
       val current = threads.load()
@@ -179,67 +231,56 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
           owner.discard()
           continue
         }
-        owner.start()
       }
       if (owner.tryLease()) {
-        mailbox.trySend(Leased(owner))
-        return ThreadLease(owner) { released -> released.unlease(); mailbox.trySend(Released(released)) }
+        mailbox.post(Call.Leased(owner))
+        return ThreadLease(owner) { released -> released.unlease(); mailbox.post(Call.Released(released)) }
       }
       threads.compareAndSet(current, current - thread)
     }
   }
 
-  /** The app came to the front. A socket kept through the background is probed before it is trusted. */
+  /** The app came to the front. A socket kept through the background is probed before it is trusted, and a wait before the next connect ends. */
   fun foreground() {
-    mailbox.trySend(InFront(true))
+    mailbox.post(Call.InFront(true))
   }
 
   /** The app left the front. Unwritten state is stored, recently viewed threads stop streaming, and the socket stays for a grace period. */
   fun background() {
-    mailbox.trySend(InFront(false))
+    mailbox.post(Call.InFront(false))
   }
 
   /** Saves only a revision newer than the one stored or sent, so a save that arrives late changes nothing. */
   suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(config.owner.env, thread, revision, text)
 
-  suspend fun confirm(operation: OperationId): Boolean = outbox.confirm(operation)
+  /** Releases a message held from an older grant or from the old app. A decision the old app queued is never released. */
+  suspend fun confirm(operation: OperationId): Boolean = outbox.confirm(operation).await()
 
-  suspend fun discard(operation: OperationId): Boolean = outbox.discard(operation)
+  suspend fun discard(operation: OperationId): Boolean = outbox.discard(operation).await()
 
   /** Stores what is unwritten, closes the socket and stops every owner. */
   suspend fun close() {
     val done = CompletableDeferred<Unit>()
-    if (mailbox.trySend(Close(done)).isSuccess) done.await()
+    mailbox.post(Call.Close(done))
+    done.await()
     outbox.close()
-    engineJob.cancelAndJoin()
+    job.cancelAndJoin()
   }
 
   private fun start() {
-    config.cacheFeed.listen(config.owner) { event -> mailbox.trySend(FromCache(event)) }
-    shellOwner.start()
+    wire.ackWindow = config.ackWindow
+    config.cacheFeed.listen(config.owner) { event -> mailbox.post(Call.FromCache(event)) }
     shellOwner.loadPaint()
-    scope.launch { run() }
-    scope.launch { loadMirror() }
-    scope.launch { outbox.receipts.collect { receipts -> for (entry in residents.values) entry.owner.receipts(receipts) } }
-    linkJob = scope.launch { runLink() }
-  }
-
-  private suspend fun run() {
-    for (call in mailbox) {
-      try {
-        handle(call)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        config.onError(failure)
-      }
-    }
+    readMirror()
+    scope.launch { outbox.receipts.collect { receipts -> mailbox.post(Call.Receipts(receipts)) } }
+    scope.launch { outbox.awaited.collect { threads -> mailbox.post(Call.Awaited(threads)) } }
+    wire.start()
   }
 
   private fun handle(call: Call) {
     when (call) {
-      is Leased -> leased(call.owner)
-      is Released -> {
+      is Call.Leased -> leased(call.owner)
+      is Call.Released -> {
         val entry = residents[call.owner.thread]
         if (entry != null && entry.owner === call.owner && !call.owner.isLeased) {
           entry.idleSinceMs = config.nowMs()
@@ -247,29 +288,72 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
         }
         reconcile(trim = false)
       }
-      is InFront -> if (call.inFront) cameToFront() else leftFront()
-      is FromOwner -> fromOwner(call.message)
-      is FromCache -> fromCache(call.event)
-      is Close -> close(call.done)
-      is Closed -> {
-        mailbox.close()
+      is Call.InFront -> if (call.inFront) cameToFront() else leftFront()
+      is Call.FromOwner -> fromOwner(call.message)
+      is Call.FromCache -> fromCache(call.event)
+      is Call.MirrorRead -> {
+        mirror.load(call.manifests ?: emptyMap())
+        reconcile(trim = false)
+      }
+      is Call.Receipts -> for (entry in residents.values) entry.owner.receipts(call.receipts)
+      is Call.Awaited -> awaited(call.threads)
+      is Call.SessionUp -> sessionUp(call.session)
+      is Call.SessionDown -> sessionDown(call.session)
+      is Call.HostSaid -> hostSaid(call.session, call.info)
+      is Call.Probed -> probed(call.session, call.alive)
+      is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) wire.pause()
+      is Call.Expired -> if (call.atMs == expiryAtMs) {
+        expiryAtMs = NO_EXPIRY
+        reconcile(trim = false)
+      }
+      is Call.Close -> close(call.done)
+      is Call.Closed -> {
         call.done.complete(Unit)
+        mailbox.stop()
       }
     }
   }
 
   private fun leased(owner: ThreadOwner) {
     if (closing) return
-    val thread = owner.thread
-    var entry = residents[thread]
-    if (entry == null || entry.owner !== owner) {
-      entry = Entry(owner)
-      residents[thread] = entry
-      owner.receipts(outbox.receipts.value)
-    }
-    config.storage.cache.opened(config.owner, thread, config.nowMs())
-    owner.opened()
+    val isNew = admit(owner)
+    config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
     reconcile(trim = false)
+    owner.opened()
+    if (isNew) owner.receipts(outbox.receipts.value)
+  }
+
+  /** Makes [owner] the resident of its thread. True when it was not. A thread this grant was refused is told so before anything can ask for it. */
+  private fun admit(owner: ThreadOwner): Boolean {
+    val thread = owner.thread
+    if (residents[thread]?.owner === owner) return false
+    residents[thread] = Entry(owner)
+    if (thread in forbidden) owner.refused()
+    return true
+  }
+
+  /** Threads a message waits on become resident and subscribed with no screen open; one that is no longer waited on stays for a while like any thread viewed a moment ago. */
+  private fun awaited(now: Set<ThreadId>) {
+    if (closing) return
+    for (thread in awaited) if (thread !in now) residents[thread]?.let { if (!it.owner.isLeased) it.idleSinceMs = config.nowMs() }
+    awaited = now
+    val admitted = ArrayList<ThreadOwner>()
+    for (thread in now) {
+      val owner = ownerOf(thread)
+      if (admit(owner)) admitted += owner
+    }
+    reconcile(trim = false)
+    for (owner in admitted) owner.receipts(outbox.receipts.value)
+  }
+
+  private fun ownerOf(thread: ThreadId): ThreadOwner {
+    while (true) {
+      val current = threads.load()
+      current[thread]?.let { return it }
+      val owner = ThreadOwner(thread, parts, outbox)
+      if (threads.compareAndSet(current, current + (thread to owner))) return owner
+      owner.discard()
+    }
   }
 
   private fun reconcile(trim: Boolean) {
@@ -284,7 +368,12 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     for (entry in residents.values) if (!entry.owner.isLeased) stream(entry, session)
   }
 
-  private fun level(entry: Entry): DemandLevel = if (entry.owner.isLeased) DemandLevel.Foreground else DemandLevel.Retained
+  private fun level(entry: Entry): DemandLevel =
+    when {
+      entry.owner.isLeased -> DemandLevel.Foreground
+      entry.owner.thread in awaited -> DemandLevel.Awaited
+      else -> DemandLevel.Retained
+    }
 
   private fun stream(entry: Entry, session: SessionPort) {
     val wanted = Demand.streams(level(entry), inFront)
@@ -322,85 +411,54 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     expiry =
       scope.launch {
         delay(atMs - config.nowMs())
-        expiryAtMs = NO_EXPIRY
-        reconcile(trim = false)
+        mailbox.post(Call.Expired(atMs))
       }
   }
 
   private fun fromOwner(message: EngineMessage) {
     when (message) {
-      is EngineMessage.Write -> {
-        mirror.submitted(message.change, message.seq)
-        config.storage.cache.submit(message.change)
-      }
+      is EngineMessage.Write -> write(message.change, message.seq)
       is EngineMessage.ModelBytes -> {
         val entry = residents[message.thread] ?: return
         val grew = message.bytes > entry.bytes
         entry.bytes = message.bytes
         reconcile(trim = grew)
       }
-      is EngineMessage.BaseUnreadable -> mirror.forget(message.thread)
+      is EngineMessage.BaseUnusable -> mirror.forget(message.thread)
+      is EngineMessage.Forbidden -> {
+        forbidden += message.thread
+        write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
+      }
     }
+  }
+
+  private fun write(change: CacheChange, seq: Seq) {
+    mirror.submitted(change, seq)
+    config.storage.cache.submit(change)
   }
 
   private fun fromCache(event: CacheEvent) {
     if (event == CacheEvent.Lagged) {
-      scope.launch { loadMirror() }
+      readMirror()
       return
     }
-    for (thread in mirror.event(event)) residents[thread]?.owner?.writeFailed()
-    if (event is CacheEvent.WriteFailed && event.keys.any { it.owner == config.owner && it.resource == CacheResource.Shell }) shellOwner.writeFailed()
+    for (thread in mirror.event(event)) residents[thread]?.owner?.writeLost()
+    if (event is CacheEvent.WriteFailed && event.keys.any { it.owner == config.owner && it.resource == CacheResource.Shell }) shellOwner.writeLost()
   }
 
-  private suspend fun loadMirror() {
-    try {
-      mirror.load(config.storage.cache.manifests(config.owner))
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      config.onError(failure)
-      mirror.load(emptyMap())
-    }
-    reconcile(trim = false)
-  }
-
-  private suspend fun runLink() {
-    var failures = 0
-    while (true) {
-      linkState.value = LinkState.Connecting
-      var reason = "unreachable"
-      val opened =
+  private fun readMirror() {
+    mirror.reading()
+    scope.launch {
+      val manifests =
         try {
-          config.connector.connect(ackWindow)
+          config.storage.cache.manifests(config.owner)
         } catch (cancelled: CancellationException) {
           throw cancelled
-        } catch (failure: ConnectFailure) {
-          if (failure.kind == ConnectFailureKind.Unauthorized) {
-            linkState.value = LinkState.Unauthorized
-            return
-          }
-          null
         } catch (failure: Exception) {
-          reason = failure.message ?: reason
+          config.onError(failure)
           null
         }
-      if (opened == null) {
-        failures++
-      } else {
-        val upAtMs = config.nowMs()
-        sessionUp(opened)
-        try {
-          reason = opened.ended.await().reason
-        } finally {
-          opened.close()
-          sessionDown(opened)
-        }
-        failures = if (config.nowMs() - upAtMs >= bounds.healthyMs) 0 else failures + 1
-      }
-      val waitMs = if (reconnectAtOnce || failures == 0) 0 else minOf(bounds.connectBaseMs shl minOf(failures - 1, 16), bounds.connectMaxMs)
-      reconnectAtOnce = false
-      linkState.value = LinkState.Offline(reason, waitMs)
-      delay(waitMs)
+      mailbox.post(Call.MirrorRead(manifests))
     }
   }
 
@@ -408,11 +466,9 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     epoch++
     session = opened
     info = null
-    linkState.value = LinkState.Online
-    outbox.connect(opened.commands, config.owner.gen)
+    outbox.connect(opened.commands, epoch)
     shellOwner.attach(opened, epoch, null)
     reconcile(trim = false)
-    val asked = epoch
     scope.launch {
       val known =
         try {
@@ -423,13 +479,17 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
           opened.close()
           return@launch
         }
-      if (asked != epoch) return@launch
-      info = known
-      ackWindow = known.ackWindow ?: 1
-      forms.host(known.build)
-      shellOwner.serverInfo(asked, known)
-      for (entry in residents.values) if (entry.attachedEpoch == asked) entry.owner.serverInfo(asked, known)
+      mailbox.post(Call.HostSaid(opened, known))
     }
+  }
+
+  private fun hostSaid(from: SessionPort, known: ServerInfo) {
+    if (session !== from) return
+    info = known
+    wire.ackWindow = known.ackWindow ?: 1
+    forms.host(known.build)
+    shellOwner.serverInfo(epoch, known)
+    for (entry in residents.values) if (entry.attachedEpoch == epoch) entry.owner.serverInfo(epoch, known)
   }
 
   private fun sessionDown(closed: SessionPort) {
@@ -450,45 +510,41 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     shellOwner.flush()
     for (entry in residents.values) entry.owner.flush()
     reconcile(trim = false)
-    grace =
-      scope.launch {
-        delay(bounds.backgroundGraceMs)
-        grace = null
-        pauseLink()
-      }
+    val left = ++leftFrontCount
+    scope.launch {
+      delay(bounds.backgroundGraceMs)
+      mailbox.post(Call.GraceOver(left))
+    }
   }
 
   private fun cameToFront() {
     if (inFront || closing) return
     inFront = true
-    grace?.cancel()
-    grace = null
     val held = session
-    if (linkJob?.isActive != true) {
-      linkJob = scope.launch { runLink() }
-    } else if (held != null) {
-      scope.launch {
-        if (!held.probe(bounds.probeMs) && session === held) {
-          reconnectAtOnce = true
-          held.close()
-        }
+    when {
+      !wire.isRunning -> wire.start()
+      held == null -> wire.hurry()
+      probing !== held -> {
+        probing = held
+        scope.launch { mailbox.post(Call.Probed(held, held.probe(bounds.probeMs))) }
       }
     }
     reconcile(trim = false)
   }
 
-  private fun pauseLink() {
-    linkJob?.cancel()
-    linkJob = null
-    linkState.value = LinkState.Offline("paused in the background", null)
+  /** One probe per session at a time: coming to the front again while it is out waits for the same answer. */
+  private fun probed(held: SessionPort, alive: Boolean) {
+    if (probing === held) probing = null
+    if (alive || session !== held) return
+    wire.hurry()
+    held.close()
   }
 
   private fun close(done: CompletableDeferred<Unit>) {
     closing = true
     config.cacheFeed.leave(config.owner)
-    grace?.cancel()
     expiry?.cancel()
-    pauseLink()
+    wire.pause()
     val stored = ArrayList<CompletableDeferred<Unit>>(residents.size + 1)
     for (entry in residents.values) {
       entry.owner.tryRetire()
@@ -499,7 +555,7 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     threads.store(emptyMap())
     scope.launch {
       stored.awaitAll()
-      mailbox.trySend(Closed(done))
+      mailbox.post(Call.Closed(done))
     }
   }
 }

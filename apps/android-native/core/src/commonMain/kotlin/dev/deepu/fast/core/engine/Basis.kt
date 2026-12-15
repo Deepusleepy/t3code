@@ -110,6 +110,9 @@ data class CacheBasis(
 enum class BaseMismatch {
   Absent,
   Unreadable,
+
+  /** The stored bytes are of another resource than the one asked for. */
+  Resource,
   Owner,
   Schema,
   Representation,

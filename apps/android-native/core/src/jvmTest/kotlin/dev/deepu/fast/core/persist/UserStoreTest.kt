@@ -18,8 +18,8 @@ class UserStoreTest {
   private val env = EnvironmentId("e1")
   private val thread = ThreadId("t1")
 
-  private fun submission(id: String, revision: Long, text: String = "hello") =
-    NewSubmission(OperationId(id), env, thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
+  private fun submission(id: String, revision: Long, text: String = "hello", gen: Long = 1) =
+    NewSubmission(OperationId(id), env, gen, thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
 
   @Test
   fun generationsAreNeverReusedAcrossRepairAndForget() = runTest {
@@ -78,13 +78,17 @@ class UserStoreTest {
   }
 
   @Test
-  fun submissionsNeedARegisteredHostAndCarryItsGeneration() = runTest {
+  fun submissionsAreStoredOnlyThroughTheGrantTheHostHasNow() = runTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     assertEquals(SubmitResult.NotRegistered, storage.user.submit(submission("a", 1)))
     val gen = storage.pair("e1").owner.gen
-    val created = storage.user.submit(submission("a", 1)) as SubmitResult.Submitted
+    val created = storage.user.submit(submission("a", 1, gen = gen)) as SubmitResult.Submitted
     assertEquals(gen, created.operation.gen)
     assertEquals("c-a", created.operation.commandId)
+    val pairedAgain = storage.pair("e1").owner.gen
+    assertEquals(SubmitResult.NotRegistered, storage.user.submit(submission("b", 2, gen = gen)))
+    assertEquals(listOf(OperationId("a")), storage.user.operations(env).map { it.id })
+    assertIs<SubmitResult.Submitted>(storage.user.submit(submission("b", 2, gen = pairedAgain)))
     storage.close()
   }
 

@@ -68,6 +68,15 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
   /** Sent once, ahead of the events, in answer to the next resume. */
   var poison: JsonObject? = null
   var refusal: JsonObject? = null
+
+  /** False for a host that never says a catch-up is complete. */
+  var marker = true
+
+  /** Answers a subscribe in place of the usual reply when it returns true. */
+  var script: ((HostStream) -> Boolean)? = null
+
+  /** What the host holds now as one snapshot, which is how a real host answers a fresh subscribe. */
+  var current: JsonObject? = null
   private val streams = ArrayList<HostStream>()
 
   val openStreams: Int
@@ -84,16 +93,19 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
     }
     streams.removeAll { !it.open }
     streams += stream
+    if (script?.invoke(stream) == true) return
     val values = ArrayList<JsonElement>()
     if (after == null || !replays) {
-      values += snapshot
-      values += happened
+      val base = current ?: snapshot
+      val from = base.long("snapshotSequence")!!
+      values += base
+      for (event in happened) if (event.long("sequence")!! > from) values += event
     } else {
       poison?.let { values += it }
       poison = null
       for (event in happened) if (event.long("sequence")!! > after) values += event
     }
-    values += HostWire.threadSynchronized
+    if (marker) values += HostWire.threadSynchronized
     send(stream, values)
   }
 
@@ -167,6 +179,9 @@ internal class HostShell(private val snapshot: JsonObject) {
 internal class Trace(name: String) {
   private val trace = Golden.json("trace/$name")
   val snapshot = trace.getValue("snapshot") as JsonObject
+
+  /** The snapshot a host holding the whole trace sends. */
+  val expected = trace.getValue("expected") as JsonObject
   private val steps = (trace.getValue("steps") as JsonArray).map { it as JsonObject }
 
   /** The stream values of the trace, without the steps that are history replies. */
@@ -226,6 +241,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   lateinit var fills: GatedFills
   private lateinit var feed: CacheFeed
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
+  val pool = CountedDispatcher(dispatcher)
   val decode = HeldDispatcher(dispatcher)
 
   init {
@@ -240,6 +256,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
     return HostThread(id, renamed(trace.snapshot), shaped).also { thread ->
       for (event in trace.through(through)) thread.happened += renamed(event)
+      if (thread.happened.size == trace.events.size) thread.current = renamed(trace.expected)
       threads[id.value] = thread
     }
   }
@@ -284,7 +301,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, now, liveness),
           fills = fills,
           scope = test.backgroundScope,
-          dispatchers = EngineDispatchers(dispatcher, dispatcher, decode),
+          dispatchers = EngineDispatchers(pool, pool, decode),
           nowMs = now,
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,
@@ -314,6 +331,18 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   fun assertQuiet() {
     assertEquals(emptyList(), errors.map { it.toString() })
   }
+}
+
+/** Counts the hand-offs to the engine's pools that have started running. */
+@kotlin.OptIn(InternalCoroutinesApi::class)
+internal class CountedDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (inner as Delay) {
+  var ran = 0
+
+  override fun dispatch(context: CoroutineContext, block: Runnable) =
+    inner.dispatch(context) {
+      ran++
+      block.run()
+    }
 }
 
 /**

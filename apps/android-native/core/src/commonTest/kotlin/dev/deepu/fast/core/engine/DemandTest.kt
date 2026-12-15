@@ -58,11 +58,20 @@ class DemandTest {
   }
 
   @Test
-  fun aThreadOnScreenAlwaysStreamsARecentlyViewedOneOnlyInFrontAndAGuessNever() {
+  fun aThreadOnScreenOrWaitedOnAlwaysStreamsAndARecentlyViewedOneOnlyInFront() {
     assertTrue(Demand.streams(DemandLevel.Foreground, appInFront = true))
     assertTrue(Demand.streams(DemandLevel.Foreground, appInFront = false))
     assertTrue(Demand.streams(DemandLevel.Retained, appInFront = true))
     assertFalse(Demand.streams(DemandLevel.Retained, appInFront = false))
-    assertFalse(Demand.streams(DemandLevel.Speculative, appInFront = true))
+    assertTrue(Demand.streams(DemandLevel.Awaited, appInFront = true))
+    assertTrue(Demand.streams(DemandLevel.Awaited, appInFront = false))
+  }
+
+  @Test
+  fun aThreadAMessageWaitsOnNeverLeavesToMakeRoom() {
+    val waitedOn = Resident(ThreadId("waited"), DemandLevel.Awaited, 0, 600)
+    val plan = Demand.plan(listOf(waitedOn, viewed("old", 100, 300), viewed("new", 900, 300)), 1_000, bounds)
+    assertEquals(listOf("old"), plan.evicted())
+    assertNull(plan.trim)
   }
 }

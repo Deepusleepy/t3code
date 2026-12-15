@@ -10,8 +10,11 @@ enum class DemandLevel {
   /** Viewed a moment ago. Resident for a few minutes and subscribed while the app is in front. */
   Retained,
 
-  /** Guessed. Never admitted until prefetch is measured. */
-  Speculative,
+  /**
+   * A message into one of its runs is waiting to learn whether that run is still active. Resident
+   * and subscribed with no screen open, for as long as the message waits.
+   */
+  Awaited,
 }
 
 internal class Resident(val thread: ThreadId, val level: DemandLevel, val idleSinceMs: Long, val bytes: Long)
@@ -26,16 +29,16 @@ internal class DemandPlan(
 )
 
 internal object Demand {
-  fun streams(level: DemandLevel, appInFront: Boolean): Boolean = level == DemandLevel.Foreground || (level == DemandLevel.Retained && appInFront)
+  fun streams(level: DemandLevel, appInFront: Boolean): Boolean = level != DemandLevel.Retained || appInFront
 
   /**
    * Recently viewed threads leave when their time is up, then least recently used first while there
-   * are too many residents or too much model. Threads on screen never leave: when they alone are
-   * over the budget, the largest is asked to shrink.
+   * are too many residents or too much model. Threads on screen and threads a message waits on
+   * never leave: when they alone are over the budget, the largest on screen is asked to shrink.
    */
   fun plan(residents: List<Resident>, nowMs: Long, bounds: EngineBounds): DemandPlan {
     val evict = ArrayList<ThreadId>()
-    val retained = residents.filter { it.level != DemandLevel.Foreground }.sortedBy { it.idleSinceMs }
+    val retained = residents.filter { it.level == DemandLevel.Retained }.sortedBy { it.idleSinceMs }
     var count = residents.size
     var bytes = residents.sumOf { it.bytes }
     var nextExpiry: Long? = null

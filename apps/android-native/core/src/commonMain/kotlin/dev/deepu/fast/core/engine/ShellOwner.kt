@@ -18,17 +18,19 @@ import kotlinx.coroutines.launch
  * is paint for the next cold start, written after the first catch-up on a new snapshot, when the app
  * goes to the background and when the engine closes. It never touches a thread.
  */
-internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStreamValue>(ShellSpec, parts) {
-  private data object LoadPaint
+internal sealed interface ShellMessage {
+  data object LoadPaint : ShellMessage
 
-  private class PaintLoaded(val paint: ShellState?)
+  class PaintLoaded(val paint: ShellState?) : ShellMessage
 
-  private data object Flush
+  data object Flush : ShellMessage
 
-  private data object WriteFailed
+  data object WriteLost : ShellMessage
 
-  private class Close(val stored: CompletableDeferred<Unit>)
+  class Close(val stored: CompletableDeferred<Unit>) : ShellMessage
+}
 
+internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
 
@@ -39,32 +41,32 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
   private var replaced = false
 
   fun loadPaint() {
-    post(LoadPaint)
+    post(ShellMessage.LoadPaint)
   }
 
   fun flush() {
-    post(Flush)
+    post(ShellMessage.Flush)
   }
 
-  fun writeFailed() {
-    post(WriteFailed)
+  fun writeLost() {
+    post(ShellMessage.WriteLost)
   }
 
   /** Stops the stream and ends the owner. [stored] completes once the last paint is on its way to the cache. */
   fun close(stored: CompletableDeferred<Unit>) {
-    if (!post(Close(stored))) stored.complete(Unit)
+    post(ShellMessage.Close(stored))
   }
 
-  override suspend fun receive(message: Any) {
+  override fun receive(message: ShellMessage) {
     when (message) {
-      LoadPaint -> readPaint()
-      is PaintLoaded -> if (message.paint != null && subscription.state == null) {
+      ShellMessage.LoadPaint -> readPaint()
+      is ShellMessage.PaintLoaded -> if (message.paint != null && subscription.state == null) {
         paint = message.paint
         changed = true
       }
-      Flush -> write(null)
-      WriteFailed -> unwritten = true
-      is Close -> {
+      ShellMessage.Flush -> write(null)
+      ShellMessage.WriteLost -> unwritten = true
+      is ShellMessage.Close -> {
         dropStream()
         write(message.stored)
         stop()
@@ -72,17 +74,21 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     }
   }
 
-  override fun turnEnded(changes: Int) {
-    if (changes and (Change.CONTENT or Change.REPLACED) != 0) {
+  override fun undelivered(message: ShellMessage, cause: Throwable?) {
+    if (message is ShellMessage.Close) message.stored.complete(Unit)
+  }
+
+  override fun turnEnded(changes: Changes) {
+    if (changes.any(Changes.Content)) {
       paint = null
       unwritten = true
-      if (changes and Change.REPLACED != 0) replaced = true
+      if (changes.any(Changes.Replaced)) replaced = true
     }
-    if (replaced && changes and Change.COMPLETED != 0) {
+    if (replaced && changes.any(Changes.Completed)) {
       replaced = false
       write(null)
     }
-    if (changes == 0 && !changed) return
+    if (changes.isEmpty && !changed) return
     changed = false
     val live = subscription.state
     published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
@@ -91,7 +97,7 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) = error("the shell has no stored base")
 
   private fun readPaint() {
-    parts.decodeScope.launch {
+    reads.launch {
       val stored =
         try {
           parts.storage.cache.shellPaint(parts.owner)?.let(ModelBlobs.shell::decode)
@@ -103,7 +109,7 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
           parts.onError(failed)
           null
         }
-      post(PaintLoaded(stored))
+      post(ShellMessage.PaintLoaded(stored))
     }
   }
 

@@ -56,8 +56,19 @@ enum class ControlOutcome {
   Superseded,
 }
 
-/** One published version of a thread. [revision] only grows; the same [state] instance means nothing in it changed. */
-class ThreadView(val revision: Long, val state: ThreadState?, val source: ViewSource, val freshness: Freshness, val controls: Map<OperationId, ControlOutcome>)
+/**
+ * One published version of a thread. [revision] only grows; the same [state] instance means nothing
+ * in it changed. [currentOn] is the session [state] is current on, published with it in one value
+ * so nothing can pair a state with a session it was not current on.
+ */
+class ThreadView internal constructor(
+  val revision: Long,
+  val state: ThreadState?,
+  val source: ViewSource,
+  val freshness: Freshness,
+  val controls: Map<OperationId, ControlOutcome>,
+  internal val currentOn: Long,
+)
 
 class ShellView(val revision: Long, val state: ShellState?, val source: ViewSource, val freshness: Freshness)
 
@@ -79,7 +90,11 @@ internal sealed interface EngineMessage {
 
   class ModelBytes(val thread: ThreadId, val bytes: Long) : EngineMessage
 
-  class BaseUnreadable(val thread: ThreadId) : EngineMessage
+  /** The stored base of [thread] cannot be used: unreadable, or not that thread's. */
+  class BaseUnusable(val thread: ThreadId) : EngineMessage
+
+  /** The host refused this grant [thread]. It is not asked for again under the grant. */
+  class Forbidden(val thread: ThreadId) : EngineMessage
 }
 
 /** What every owner of one engine shares. */

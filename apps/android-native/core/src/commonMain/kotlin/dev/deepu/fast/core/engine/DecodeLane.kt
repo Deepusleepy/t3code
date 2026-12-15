@@ -41,9 +41,13 @@ internal class DecodeLane<V>(
   private val hardChars: Long,
   private val inlineChars: Int = INLINE_CHARS,
 ) : StreamSink {
-  private class Chunk(val text: String, val start: Int, val end: Int)
+  private sealed interface Work
 
-  private val queue = Channel<Any>(Channel.UNLIMITED)
+  private class Chunk(val text: String, val start: Int, val end: Int) : Work
+
+  private class End(val end: StreamEnd) : Work
+
+  private val queue = Channel<Work>(Channel.UNLIMITED)
   private val queued = AtomicInt(0)
   private val pending = AtomicLong(0)
   private val owed = AtomicInt(0)
@@ -56,7 +60,7 @@ internal class DecodeLane<V>(
       for (work in queue) {
         when (work) {
           is Chunk -> decode(work.text, work.start, work.end)
-          is StreamEnd -> finish(work)
+          is End -> finish(work.end)
         }
         queued.fetchAndDecrement()
       }
@@ -96,7 +100,7 @@ internal class DecodeLane<V>(
       finish(end)
     } else {
       queued.incrementAndFetch()
-      queue.trySend(end)
+      queue.trySend(End(end))
     }
   }
 

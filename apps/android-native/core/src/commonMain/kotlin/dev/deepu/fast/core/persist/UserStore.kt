@@ -43,7 +43,7 @@ class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long
   fun floor(env: EnvironmentId): Long = live[env] ?: unallocated
 }
 
-/** An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new command id. */
+/** An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new command id. [firstSentAtMs] is null only while no send of that command id may have left this device. */
 data class StoredOperation(
   val id: OperationId,
   val env: EnvironmentId,
@@ -59,9 +59,13 @@ data class StoredOperation(
   val order: Long,
 )
 
+internal class AttemptRefund(val id: OperationId, val attempts: Int, val neverLeft: Boolean)
+
+/** [gen] is the grant the message was sent through. It is stored only while that is still the environment's grant. */
 class NewSubmission(
   val id: OperationId,
   val env: EnvironmentId,
+  val gen: Long,
   val thread: ThreadId,
   val messageId: String,
   val text: String,
@@ -192,7 +196,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   /**
    * Stores the submission and clears that draft revision in one transaction, with its first attempt
    * when [NewSubmission.firstAttemptAtMs] is set. Text typed after the tap has a newer revision and
-   * stays. A second submission of the same revision returns the first.
+   * stays. A second submission of the same revision returns the first. The grant is checked in the
+   * same transaction, so a send through a grant that was paired again meanwhile stores nothing.
    */
   suspend fun submit(submission: NewSubmission): SubmitResult =
     onStore {
@@ -205,7 +210,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           sent != null && revision == sent.revision -> return@transaction SubmitResult.Duplicate(sent.operation)
           sent != null && revision < sent.revision -> return@transaction SubmitResult.Stale
         }
-        val gen = queryOne("SELECT gen FROM registrations WHERE env = ?", env) { it.getLong(0) } ?: return@transaction SubmitResult.NotRegistered
+        val gen = queryOne("SELECT gen FROM registrations WHERE env = ?", env) { it.getLong(0) }
+        if (gen != submission.gen) return@transaction SubmitResult.NotRegistered
         exec(
           "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
           submission.id.value, env, thread, gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
@@ -228,16 +234,17 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  internal suspend fun refundAttempts(attempts: List<Pair<OperationId, Int>>) =
+  /** Gives back attempts proven never to have left this device. The first-send mark goes only when no send of the command id may have left at all. */
+  internal suspend fun refundAttempts(refunds: List<AttemptRefund>) =
     onStore {
       transaction {
-        for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? = 0 THEN NULL ELSE first_sent_at END WHERE op = ?", count, count, id.value)
+        for (refund in refunds) exec("UPDATE outbox SET attempts = ?, first_sent_at = CASE WHEN ? THEN NULL ELSE first_sent_at END WHERE op = ?", refund.attempts, refund.neverLeft, refund.id.value)
       }
     }
 
   internal suspend fun markFailed(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$FAILED', rejection = NULL WHERE op = ?", id.value) }
 
-  internal suspend fun markRejected(id: OperationId, reason: String?) = onStore { exec("UPDATE outbox SET status = '$REJECTED', rejection = ? WHERE op = ?", reason, id.value) }
+  internal suspend fun markRejected(id: OperationId, reason: String) = onStore { exec("UPDATE outbox SET status = '$REJECTED', rejection = ? WHERE op = ?", reason, id.value) }
 
   internal suspend fun reopen(id: OperationId) = onStore { exec("UPDATE outbox SET status = '$PENDING', rejection = NULL, attempts = 0 WHERE op = ?", id.value) }
 
@@ -315,14 +322,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       env = EnvironmentId(row.getText(1)),
       thread = ThreadId(row.getText(2)),
       gen = row.getLong(3),
-      kind = row.text(4)?.let { OperationKind.Message(it, row.getText(5), row.long(6)) } ?: OperationKind.Control,
+      kind = row.text(4)?.let { OperationKind.Message(it, row.getText(5), row.long(6)) } ?: OperationKind.ImportedControl,
       commandId = row.getText(7),
       payload = row.getText(8),
       status =
         when (row.getText(9)) {
           FAILED -> ReceiptStatus.Failed
-          REJECTED -> ReceiptStatus.Rejected(row.text(10))
-          else -> if (attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+          REJECTED -> row.text(10)?.let(ReceiptStatus::Rejected) ?: ReceiptStatus.Failed
+          else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else ReceiptStatus.Saved
         },
       attempts = attempts,
       firstSentAtMs = row.long(12),

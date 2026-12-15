@@ -31,27 +31,25 @@ sealed interface DispatchOutcome {
   data class Ambiguous(val reason: String) : DispatchOutcome
 }
 
-/** What this device knows about the run a targeted message names, at the moment the message is about to leave. */
-enum class TargetRun {
-  /** The thread is current here and shows the run active. */
-  Active,
+/** What this device can prove about the run a targeted message names, at the moment the message is about to leave. */
+sealed interface TargetEvidence {
+  /** The thread is current on the asked session and shows the run active. Nothing else lets the message go. */
+  data object Holds : TargetEvidence
 
-  /** The thread shows the run ended. A run only ever ends, so this holds even when the thread is behind. */
-  Ended,
+  /** The run can no longer take the message. A run only ever ends, so this stands even when the thread is behind. */
+  data class Gone(val reason: String) : TargetEvidence
 
-  /** The thread is held here and is catching up, so the answer is on its way. The message waits for [Outbox.recheck]. */
-  Unsettled,
-
-  /** This device cannot tell. The message goes and the host decides. */
-  Unknown,
+  /** Nothing current says either way. The message waits for [Outbox.recheck], and whoever answers arranges for the thread to catch up. */
+  data object Unsettled : TargetEvidence
 }
 
 /**
- * Asked before a targeted message leaves late: after waiting behind another message, for a session,
- * or for a second attempt. The run it names may have ended since the user chose it.
+ * Asked every time a message into a run is about to leave: on its first send, after a restart, after
+ * a confirmation and on every further attempt, and once more after any wait on storage. [session]
+ * is the session the message would leave on; evidence from another one proves nothing.
  */
 fun interface DispatchGuard {
-  fun target(thread: ThreadId, run: RunId): TargetRun
+  fun target(thread: ThreadId, run: RunId, session: Long): TargetEvidence
 }
 
 /** One session's way to the host. A lost reply is never a failure. */

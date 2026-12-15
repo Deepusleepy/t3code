@@ -7,6 +7,7 @@ import dev.deepu.fast.core.domain.Seq
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
+import kotlin.jvm.JvmInline
 
 internal enum class ValueKind {
   /** A whole new state. It is validated, then swapped in at once. */
@@ -65,6 +66,9 @@ internal interface StreamSpec<S : Any, V> {
 
   fun withCursor(state: S, cursor: Seq): S
 
+  /** False when [state] is of another resource than this stream, as stored bytes filed under the wrong key are. */
+  fun owns(state: S): Boolean
+
   /** True once nothing more can happen to the resource, as for a deleted thread. */
   fun terminal(state: S): Boolean
 
@@ -101,11 +105,51 @@ internal interface SubscriptionHost {
   fun nowMs(): Long
 }
 
+/** What moved inside a subscription since its owner last looked. */
+@JvmInline
+internal value class Changes(private val bits: Int) {
+  val isEmpty: Boolean
+    get() = bits == 0
+
+  operator fun plus(other: Changes): Changes = Changes(bits or other.bits)
+
+  /** True when any change of [other] is among these. */
+  fun any(other: Changes): Boolean = bits and other.bits != 0
+
+  companion object {
+    val None = Changes(0)
+
+    /** The stream moved the state. */
+    val Content = Changes(1)
+    val Replaced = Changes(2)
+
+    /** The state came from the store. It is shown but needs no write. */
+    val Restored = Changes(4)
+    val Freshness = Changes(8)
+
+    /** The resource is gone for good. */
+    val Terminal = Changes(16)
+    val Completed = Changes(32)
+
+    /** Whether the state may be stored changed, or its basis became known. */
+    val Basis = Changes(64)
+
+    /** The owner changed what is held, as a merged or dropped page. It needs a write. */
+    val Amended = Changes(128)
+
+    /** The owner changed only how the state is shown, as a load mark. */
+    val Marked = Changes(256)
+
+    /** What was held may no longer be shown at all. */
+    val Cleared = Changes(512)
+  }
+}
+
 /**
  * The subscription state machine, written once for shell and thread. It decides when to ask, from
- * where, what to hold and when held replay may touch state. It runs inside its owner: every input
- * names the attempt, base generation or session it was produced under and is dropped when that is
- * no longer current.
+ * where, what to hold and when held replay may touch state, and it is the only writer of that
+ * state. It runs inside its owner: every input names the attempt, base generation or session it was
+ * produced under and is dropped when that is no longer current.
  */
 internal class Subscription<S : Any, V>(
   private val spec: StreamSpec<S, V>,
@@ -115,82 +159,148 @@ internal class Subscription<S : Any, V>(
   private val ids: AttemptIds,
   private val limits: StreamLimits,
 ) {
-  private class Attempt<S, V>(val id: Long, val after: Seq, val requested: OptInSet, var direct: Boolean) {
+  /** The base a resume was asked from, on its way to being proven the exact one the host replays onto. */
+  private sealed interface ResumeBase<out S> {
+    data object Loading : ResumeBase<Nothing>
+
+    class Loaded<S>(val stored: StoredBase<S>) : ResumeBase<S>
+
+    /** The state in memory, waiting for the host to say which host it is. */
+    data object Resident : ResumeBase<Nothing>
+
+    data object Proven : ResumeBase<Nothing>
+  }
+
+  private sealed interface Phase<out S, out V> {
+    /** Asked without a cursor. Nothing applies and nothing completes until the host's own snapshot arrives. */
+    data object AwaitingReplacement : Phase<Nothing, Nothing>
+
+    /** This attempt's snapshot is the state. Events apply at once; the catch-up is not over yet. */
+    data object Replaced : Phase<Nothing, Nothing>
+
+    /** Asked from a cursor. Replay is held until the base is proven and the catch-up is over. */
+    class Resuming<S, V>(var base: ResumeBase<S>) : Phase<S, V> {
+      val held = ArrayList<V>()
+    }
+
+    data object Live : Phase<Nothing, Nothing>
+  }
+
+  private class Attempt<S, V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<S, V>) {
     lateinit var handle: StreamHandle
-    val held = ArrayList<V>()
-    var loading = false
-    var loaded: StoredBase<S>? = null
-    var proven = false
-    var marker = false
+    var marked = false
     var through = Seq.None
-    var live = false
+    var batches = 0
     var faulted = false
+  }
+
+  /** Why the stream asks for nothing more. None of these is left by a retry. */
+  private sealed interface Stop {
+    val shown: Freshness
+
+    data object Forbidden : Stop {
+      override val shown = Freshness.Forbidden
+    }
+
+    data object Deleted : Stop {
+      override val shown = Freshness.Deleted
+    }
+
+    class GaveUp(override val shown: Freshness.Failed) : Stop
+  }
+
+  /** Which host the held state came from. Only the session that delivered a snapshot can say. */
+  private sealed interface Identity {
+    class Known(val build: String, val migration: Int?) : Identity
+
+    class Awaiting(val epoch: Long) : Identity
+
+    data object Unknown : Identity
   }
 
   var state: S? = null
     private set
 
-  /** Bumps whenever the base is replaced, restored or dropped. Work started under an older one is stale. */
+  /** Bumps whenever the base is replaced, restored, dropped or ended. Work started under an older one is stale. */
   var baseGen = 0L
     private set
 
-  /** True while [state] is a complete, unfaulted base at its cursor: the only kind that is stored or resumed from. */
-  var baseValid = false
-    private set
-
-  var freshness: Freshness = Freshness.Stale(StaleReason.Paused)
-    private set
-
-  /** How many attempts reached their marker. A reader waiting for a refresh watches this move. */
+  /** How many attempts reached the end of their catch-up. A reader waiting for a refresh watches this move. */
   var completions = 0L
     private set
 
-  val isLive: Boolean
-    get() = attempt?.live == true
+  /** True while [state] is a complete, unfaulted base at its cursor from a known host: the only kind that is stored or resumed from. */
+  val isStorable: Boolean
+    get() = whole && identity is Identity.Known && stop == null
 
+  /** The session [state] is current on, or [NO_SESSION] while it is not known to be current. */
+  val currentOn: Long
+    get() = if (attempt?.phase === Phase.Live) epoch else NO_SESSION
+
+  val freshness: Freshness
+    get() {
+      stop?.let { return it.shown }
+      val current = attempt
+      return when {
+        current != null -> if (current.phase === Phase.Live) Freshness.Current else Freshness.Syncing
+        !wanted -> PAUSED
+        epoch == NO_SESSION -> OFFLINE
+        else -> RETRYING
+      }
+    }
+
+  private var whole = false
+  private var identity: Identity = Identity.Unknown
   private var representation = OptInSet.None
   private var receivedAtMs = 0L
-  private var identityBuild: String? = null
-  private var identityMigration: Int? = null
   private var epoch = NO_SESSION
   private var info: ServerInfo? = null
   private var wanted = false
   private var durable = Seq.None
   private var attempt: Attempt<S, V>? = null
+  private var stop: Stop? = null
   private var retryToken = NO_RETRY
-  private var changes = 0
-  private var gaveUp = false
+  private var changes = Changes.None
+  private var taken: Freshness = PAUSED
   private var rejections = 0
   private var resyncedForRejections = false
-  private var decodeFaultAt = Seq.None
-  private var decodeFaultPending = false
-  private var staleMessages = 0L
+  private var decodeFaultAt: Seq? = null
   private val ledger = FaultLedger(limits)
 
-  /** Inputs dropped because their attempt, generation or session was no longer current. */
-  val dropped: Long
-    get() = staleMessages
-
   fun basis(): CacheBasis? {
-    val build = identityBuild ?: return null
+    val known = identity as? Identity.Known ?: return null
     if (state == null) return null
-    return CacheBasis(owner, build, identityMigration, representation, spec.schema, receivedAtMs)
+    return CacheBasis(owner, known.build, known.migration, representation, spec.schema, receivedAtMs)
   }
 
-  /** The changes since the last call, as [Change] bits. */
-  fun takeChanges(): Int = changes.also { changes = 0 }
+  /** The changes since the last call. */
+  fun takeChanges(): Changes {
+    var moved = changes
+    changes = Changes.None
+    val now = freshness
+    if (now != taken) {
+      taken = now
+      moved += Changes.Freshness
+    }
+    return moved
+  }
 
   /** The cursor of the base on disk, used only while nothing is resident. */
   fun durable(seq: Seq) {
-    durable = seq
+    if (state == null) durable = seq
+  }
+
+  /** A resource this grant was already refused. It is never asked for. */
+  fun forbidden() {
+    if (stop == null) forbid()
   }
 
   fun attach(epoch: Long, info: ServerInfo?) {
     if (this.epoch != epoch) {
-      if (this.epoch != NO_SESSION) sessionLost(this.epoch)
+      if (this.epoch != NO_SESSION) sessionGone()
       this.epoch = epoch
     }
-    if (info != null) this.info = info
+    if (info != null) certify(info)
     wanted = true
     start()
   }
@@ -201,48 +311,35 @@ internal class Subscription<S : Any, V>(
     attempt?.handle?.cancel()
     attempt = null
     host.disarmDeadline()
-    settle(StaleReason.Paused)
   }
 
   fun sessionLost(epoch: Long) {
-    if (epoch != this.epoch) {
-      staleMessages++
-      return
-    }
-    this.epoch = NO_SESSION
-    info = null
-    attempt = null
-    retryToken = NO_RETRY
-    rejections = 0
-    resyncedForRejections = false
-    gaveUp = false
-    host.disarmDeadline()
-    if (wanted) settle(StaleReason.Offline)
+    if (epoch == this.epoch) sessionGone()
   }
 
   fun serverInfo(epoch: Long, info: ServerInfo) {
-    if (epoch != this.epoch) {
-      staleMessages++
+    if (epoch != this.epoch) return
+    certify(info)
+    val current = attempt ?: return
+    if (current.phase is Phase.Resuming && !spec.markerExpected(info) && current.batches == 0) {
+      current.handle.cancel()
+      attempt = null
+      start()
       return
     }
-    this.info = info
-    if (state != null && identityBuild == null) {
-      identityBuild = info.build
-      identityMigration = info.migration
-      changes = changes or Change.BASIS
-    }
-    val current = attempt ?: return
-    if (current.direct) tryComplete(current) else prove(current)
+    prove(current)
+    if (attempt === current) tryComplete(current)
   }
 
   fun values(attemptId: Long, values: List<V>) {
     val current = current(attemptId) ?: return
-    if (!current.live) host.armDeadline(current.id, limits.progressMs)
+    current.batches++
+    if (current.phase !== Phase.Live) host.armDeadline(current.id, limits.progressMs)
     for (index in values.indices) {
       accept(current, values[index])
       if (attempt !== current) return
     }
-    if (!current.live) tryComplete(current)
+    tryComplete(current)
   }
 
   /** Nothing of the chunk was applied, so the cursor still stands before it. */
@@ -252,10 +349,9 @@ internal class Subscription<S : Any, V>(
     noteForm(form)
     val held = state
     val at = if (held == null) Seq.None else spec.cursor(held)
-    val repeated = decodeFaultPending && decodeFaultAt == at
-    decodeFaultPending = true
+    val repeated = decodeFaultAt == at
     decodeFaultAt = at
-    if (held != null && baseValid && !repeated) retryAfterFault(current) else resync(current)
+    if (held != null && whole && !repeated) retryAfterFault(current) else resync(current)
   }
 
   fun overflow(attemptId: Long, pendingBytes: Long) {
@@ -267,11 +363,7 @@ internal class Subscription<S : Any, V>(
   fun ended(attemptId: Long, end: StreamEnd) {
     val current = current(attemptId) ?: return
     when (end) {
-      StreamEnd.Lost -> {
-        attempt = null
-        host.disarmDeadline()
-        settle(StaleReason.Offline)
-      }
+      StreamEnd.Lost -> sessionGone()
       StreamEnd.Completed -> {
         host.report(StreamFault.PrematureEnd)
         retryAfterFault(current)
@@ -279,12 +371,7 @@ internal class Subscription<S : Any, V>(
       is StreamEnd.Refused -> {
         host.report(StreamFault.Refused(end.kind, end.detail))
         when {
-          end.kind == RefusalKind.Forbidden -> {
-            attempt = null
-            host.disarmDeadline()
-            freshness = Freshness.Forbidden
-            changes = changes or Change.FRESHNESS
-          }
+          end.kind == RefusalKind.Forbidden -> forbid()
           end.kind == RefusalKind.Projection && ledger.projectionError() >= limits.projectionErrors -> giveUp(current, "the host could not build this ${spec.key}")
           else -> retryAfterFault(current)
         }
@@ -294,58 +381,56 @@ internal class Subscription<S : Any, V>(
 
   fun baseLoaded(attemptId: Long, gen: Long, base: StoredBase<S>?, failure: BaseMismatch?) {
     val current = current(attemptId) ?: return
-    if (!current.loading || gen != baseGen) {
-      staleMessages++
-      return
-    }
-    current.loading = false
+    val phase = current.phase as? Phase.Resuming ?: return
+    if (phase.base !== ResumeBase.Loading || gen != baseGen) return
     val mismatch =
       when {
         base == null -> failure ?: BaseMismatch.Absent
+        !spec.owns(base.state) -> BaseMismatch.Resource
         spec.cursor(base.state) != current.after -> BaseMismatch.Sequence
         else -> base.basis.mismatch(owner, current.requested, spec.schema, host.nowMs())
       }
-    if (mismatch != null) {
-      askFresh(current, mismatch)
+    if (mismatch != null || base == null) {
+      askFresh(current, mismatch ?: BaseMismatch.Absent)
       return
     }
-    current.loaded = base
+    phase.base = ResumeBase.Loaded(base)
     prove(current)
+    if (attempt === current) tryComplete(current)
   }
 
   fun deadline(attemptId: Long) {
     val current = current(attemptId) ?: return
-    if (current.live) return
+    if (current.phase === Phase.Live) return
     host.report(StreamFault.Stalled)
     retryAfterFault(current)
   }
 
   fun retry(token: Long) {
-    if (token != retryToken) {
-      staleMessages++
-      return
-    }
+    if (token != retryToken) return
     retryToken = NO_RETRY
     start()
   }
 
-  /**
-   * Asks again on the same session from the cursor, so the state is known current once the next
-   * marker arrives. False when no session is attached; the next one catches up anyway.
-   */
-  fun refresh(): Boolean {
-    val current = attempt ?: return false
-    if (!current.live) return true
+  /** Asks again on the same session from the cursor, so the state is known current once the catch-up ends. Without a live stream there is nothing to ask again: the next attempt catches up anyway. */
+  fun refresh() {
+    val current = attempt ?: return
+    if (current.phase !== Phase.Live) return
     current.handle.cancel()
     attempt = null
     start()
-    return attempt != null
   }
 
-  /** A change the owner made itself, as a merged fill. [rebase] says the state no longer covers what it did. The owner tracks what it changed. */
-  fun edit(next: S, rebase: Boolean) {
+  /**
+   * A change the owner worked out beside the stream, as a merged page, a dropped one or a load mark
+   * ([Changes.Amended] or [Changes.Marked]). It applies only to the base it was worked out from, so
+   * work that outlived a replacement, a deletion or a refusal changes nothing. False when it was dropped.
+   */
+  fun amend(gen: Long, next: S, kind: Changes): Boolean {
+    if (stop != null || gen != baseGen || state == null) return false
     state = next
-    if (rebase) baseGen++
+    changes += kind
+    return true
   }
 
   /** Gives up the base and asks for a fresh window. What is held stays shown until the replacement is adopted. */
@@ -360,67 +445,85 @@ internal class Subscription<S : Any, V>(
 
   /** A new lease on a stream that gave up starts it again. */
   fun renew() {
-    if (!gaveUp) return
-    gaveUp = false
+    if (stop !is Stop.GaveUp) return
+    stop = null
     start()
   }
 
-  private fun current(attemptId: Long): Attempt<S, V>? {
-    val current = attempt
-    if (current == null || current.id != attemptId) {
-      staleMessages++
-      return null
+  private fun current(attemptId: Long): Attempt<S, V>? = attempt?.takeIf { it.id == attemptId }
+
+  private fun certify(known: ServerInfo) {
+    info = known
+    val awaiting = identity as? Identity.Awaiting ?: return
+    if (awaiting.epoch != epoch) return
+    identity = Identity.Known(known.build, known.migration)
+    changes += Changes.Basis
+  }
+
+  private fun sessionGone() {
+    epoch = NO_SESSION
+    info = null
+    attempt = null
+    retryToken = NO_RETRY
+    rejections = 0
+    resyncedForRejections = false
+    if (stop is Stop.GaveUp) stop = null
+    if (identity is Identity.Awaiting) {
+      identity = Identity.Unknown
+      changes += Changes.Basis
     }
-    return current
+    host.disarmDeadline()
   }
 
   private fun start() {
-    if (!wanted || epoch == NO_SESSION || attempt != null || gaveUp || freshness == Freshness.Forbidden) return
+    if (!wanted || epoch == NO_SESSION || attempt != null || stop != null) return
     val held = state
-    if (held != null && spec.terminal(held)) return
     val requested = forms.requested(spec.stream)
     val known = info
-    var after = Seq.None
-    var loading = false
-    if (held != null) {
-      val basis = basis()
-      if (baseValid && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || basis.mismatch(known) == null)) after = spec.cursor(held)
-    } else if (spec.storesBase && durable.isKnown) {
-      after = durable
-      loading = true
-    }
-    val next = Attempt<S, V>(ids.next(), after, requested, direct = !after.isKnown)
-    next.loading = loading
-    next.proven = held != null && after.isKnown && known != null
+    val next = Attempt(ids.next(), resumeFrom(held, requested, known), requested, Phase.AwaitingReplacement as Phase<S, V>)
+    if (next.after.isKnown) next.phase = Phase.Resuming(if (held == null) ResumeBase.Loading else if (known == null) ResumeBase.Resident else ResumeBase.Proven)
     attempt = next
-    freshness = Freshness.Syncing
-    changes = changes or Change.FRESHNESS
-    next.handle = host.subscribe(next.id, spec.payload(after, requested))
+    next.handle = host.subscribe(next.id, spec.payload(next.after, requested))
+    if (attempt !== next) return
     host.armDeadline(next.id, limits.progressMs)
-    if (loading) host.loadBase(next.id, baseGen, after)
+    if (held == null && next.after.isKnown) host.loadBase(next.id, baseGen, next.after)
+  }
+
+  /** The cursor the next attempt may resume from, or [Seq.None] when it must ask for a fresh state. A host known to send no completion marker is always asked fresh: nothing else would say when its replay is over. */
+  private fun resumeFrom(held: S?, requested: OptInSet, known: ServerInfo?): Seq {
+    if (known != null && !spec.markerExpected(known)) return Seq.None
+    if (held == null) return if (spec.storesBase) durable else Seq.None
+    val basis = basis()
+    val resumable = whole && basis != null && basis.mismatch(owner, requested, spec.schema, host.nowMs()) == null && (known == null || basis.mismatch(known) == null)
+    return if (resumable) spec.cursor(held) else Seq.None
   }
 
   private fun accept(current: Attempt<S, V>, value: V) {
     when (spec.classify(value)) {
-      ValueKind.Delta -> if (current.live || current.direct) apply(current, value) else hold(current, value)
+      ValueKind.Delta ->
+        when (val phase = current.phase) {
+          Phase.Live, Phase.Replaced -> apply(current, value)
+          is Phase.Resuming -> hold(current, phase, value)
+          Phase.AwaitingReplacement -> reject(current, Reduced.Rejected("an event arrived before the snapshot of a fresh stream", null, resync = false))
+        }
       ValueKind.Marker -> {
-        current.marker = true
+        current.marked = true
         current.through = spec.through(value)
         tryComplete(current)
       }
       ValueKind.Replacement -> adopt(current, value)
-      ValueKind.Enrichment -> apply(current, value)
+      ValueKind.Enrichment -> if (state != null) apply(current, value)
       ValueKind.FreshRequired -> freshRequired(current)
     }
   }
 
-  private fun hold(current: Attempt<S, V>, value: V) {
-    if (current.held.size >= limits.maxHeld) {
-      host.report(StreamFault.Overflow(current.held.size.toLong()))
+  private fun hold(current: Attempt<S, V>, phase: Phase.Resuming<S, V>, value: V) {
+    if (phase.held.size >= limits.maxHeld) {
+      host.report(StreamFault.Overflow(phase.held.size.toLong()))
       resync(current)
       return
     }
-    current.held += value
+    phase.held += value
   }
 
   private fun adopt(current: Attempt<S, V>, value: V) {
@@ -428,17 +531,18 @@ internal class Subscription<S : Any, V>(
       is Reduced.Applied -> {
         state = reduced.state
         baseGen++
-        baseValid = false
         representation = current.requested
         receivedAtMs = host.nowMs()
-        identityBuild = info?.build
-        identityMigration = info?.migration
-        current.held.clear()
-        current.loaded = null
-        current.loading = false
-        current.direct = true
+        identity = info?.let { Identity.Known(it.build, it.migration) } ?: Identity.Awaiting(epoch)
+        decodeFaultAt = null
         current.faulted = false
-        changes = changes or Change.REPLACED or Change.CONTENT
+        if (current.phase === Phase.Live) {
+          whole = true
+        } else {
+          whole = false
+          current.phase = Phase.Replaced
+        }
+        changes += Changes.Replaced + Changes.Content
         endIfTerminal(current, reduced.state)
       }
       is Reduced.Rejected -> reject(current, reduced)
@@ -451,7 +555,8 @@ internal class Subscription<S : Any, V>(
     when (val reduced = spec.reduce(state, value)) {
       is Reduced.Applied -> {
         state = reduced.state
-        changes = changes or Change.CONTENT
+        progressed(reduced.state)
+        changes += Changes.Content
         endIfTerminal(current, reduced.state)
       }
       Reduced.Unchanged -> Unit
@@ -460,9 +565,14 @@ internal class Subscription<S : Any, V>(
     }
   }
 
+  private fun progressed(next: S) {
+    val faultAt = decodeFaultAt ?: return
+    if (spec.cursor(next) > faultAt) decodeFaultAt = null
+  }
+
   private fun freshRequired(current: Attempt<S, V>) {
-    if (current.direct) reject(current, Reduced.Rejected("the host asked a fresh stream to start again", null, resync = false))
-    else askFresh(current, BaseMismatch.Sequence)
+    if (current.phase is Phase.Resuming) askFresh(current, BaseMismatch.Sequence)
+    else reject(current, Reduced.Rejected("the host asked a fresh stream to start again", null, resync = false))
   }
 
   private fun endIfTerminal(current: Attempt<S, V>, next: S) {
@@ -470,71 +580,92 @@ internal class Subscription<S : Any, V>(
     current.handle.cancel()
     attempt = null
     host.disarmDeadline()
-    baseValid = false
-    freshness = Freshness.Deleted
-    changes = changes or Change.TERMINAL or Change.FRESHNESS
+    whole = false
+    baseGen++
+    stop = Stop.Deleted
+    changes += Changes.Terminal
+  }
+
+  private fun forbid() {
+    attempt?.handle?.cancel()
+    attempt = null
+    retryToken = NO_RETRY
+    host.disarmDeadline()
+    state = null
+    whole = false
+    identity = Identity.Unknown
+    durable = Seq.None
+    baseGen++
+    stop = Stop.Forbidden
+    changes += Changes.Cleared
   }
 
   private fun prove(current: Attempt<S, V>) {
-    if (current.direct || current.proven || current.loading) return
+    val phase = current.phase as? Phase.Resuming ?: return
     val known = info ?: return
-    val loaded = current.loaded
-    val basis = if (loaded != null) loaded.basis else basis()
+    val stored =
+      when (val base = phase.base) {
+        ResumeBase.Loading, ResumeBase.Proven -> return
+        ResumeBase.Resident -> null
+        is ResumeBase.Loaded -> base.stored
+      }
+    val basis = stored?.basis ?: basis()
     val mismatch = if (basis == null) BaseMismatch.Absent else basis.mismatch(known)
     if (mismatch != null) {
       askFresh(current, mismatch)
       return
     }
-    if (loaded != null) {
-      state = loaded.state
+    if (stored != null) {
+      state = stored.state
       baseGen++
-      baseValid = true
-      representation = loaded.basis.representation
-      receivedAtMs = loaded.basis.receivedAtMs
-      identityBuild = loaded.basis.serverBuild
-      identityMigration = loaded.basis.migration
-      current.loaded = null
-      changes = changes or Change.RESTORED
+      whole = true
+      representation = stored.basis.representation
+      receivedAtMs = stored.basis.receivedAtMs
+      identity = Identity.Known(stored.basis.serverBuild, stored.basis.migration)
+      changes += Changes.Restored
     }
-    current.proven = true
-    tryComplete(current)
+    phase.base = ResumeBase.Proven
   }
 
   private fun tryComplete(current: Attempt<S, V>) {
-    if (current.live) return
     val known = info
-    if (!current.marker && (known == null || spec.markerExpected(known))) return
-    if (!current.direct) {
-      if (!current.proven) return
-      val held = current.held
-      for (index in held.indices) {
-        apply(current, held[index])
-        if (attempt !== current) return
+    if (!current.marked && (known == null || spec.markerExpected(known) || current.batches == 0)) return
+    when (val phase = current.phase) {
+      Phase.Live -> return
+      Phase.Replaced -> Unit
+      Phase.AwaitingReplacement -> {
+        host.report(StreamFault.Rejected("the stream completed without a base", null))
+        resync(current)
+        return
       }
-      held.clear()
-      val caughtUp = state
-      if (caughtUp != null && !current.faulted && current.through > spec.cursor(caughtUp)) state = spec.withCursor(caughtUp, current.through)
+      is Phase.Resuming -> {
+        if (phase.base !== ResumeBase.Proven) return
+        val held = phase.held
+        for (index in held.indices) {
+          apply(current, held[index])
+          if (attempt !== current) return
+        }
+        val caughtUp = state
+        if (caughtUp != null && !current.faulted && current.through > spec.cursor(caughtUp)) {
+          val advanced = spec.withCursor(caughtUp, current.through)
+          state = advanced
+          progressed(advanced)
+        }
+      }
     }
-    if (state == null) {
-      host.report(StreamFault.Rejected("the stream completed without a base", null))
-      resync(current)
-      return
-    }
-    current.live = true
-    if (!current.faulted) baseValid = true
-    decodeFaultPending = false
+    current.phase = Phase.Live
+    if (!current.faulted) whole = true
     completions++
-    freshness = Freshness.Current
-    changes = changes or Change.FRESHNESS or Change.COMPLETED
+    changes += Changes.Completed
     host.disarmDeadline()
     ledger.completed(host.nowMs())
   }
 
   private fun reject(current: Attempt<S, V>, rejected: Reduced.Rejected) {
     current.faulted = true
-    if (baseValid) {
-      baseValid = false
-      changes = changes or Change.BASIS
+    if (whole) {
+      whole = false
+      changes += Changes.Basis
     }
     host.report(StreamFault.Rejected(rejected.detail, rejected.form))
     noteForm(rejected.form)
@@ -572,9 +703,9 @@ internal class Subscription<S : Any, V>(
   private fun dropBase() {
     durable = Seq.None
     baseGen++
-    if (baseValid) {
-      baseValid = false
-      changes = changes or Change.BASIS
+    if (whole) {
+      whole = false
+      changes += Changes.Basis
     }
   }
 
@@ -587,7 +718,6 @@ internal class Subscription<S : Any, V>(
       giveUp(null, "the stream keeps failing")
       return
     }
-    settle(StaleReason.Retrying)
     if (delayMs == 0L) {
       start()
     } else {
@@ -600,39 +730,16 @@ internal class Subscription<S : Any, V>(
     current?.handle?.cancel()
     attempt = null
     retryToken = NO_RETRY
-    gaveUp = true
+    stop = Stop.GaveUp(Freshness.Failed(reason))
     host.disarmDeadline()
     host.report(StreamFault.GaveUp(reason))
-    freshness = Freshness.Failed(reason)
-    changes = changes or Change.FRESHNESS
-  }
-
-  private fun settle(reason: StaleReason) {
-    val current = freshness
-    if (current == Freshness.Deleted || current == Freshness.Forbidden || current is Freshness.Failed) return
-    val next = Freshness.Stale(reason)
-    if (current == next) return
-    freshness = next
-    changes = changes or Change.FRESHNESS
   }
 
   companion object {
     const val NO_SESSION = -1L
     private const val NO_RETRY = 0L
+    private val PAUSED = Freshness.Stale(StaleReason.Paused)
+    private val OFFLINE = Freshness.Stale(StaleReason.Offline)
+    private val RETRYING = Freshness.Stale(StaleReason.Retrying)
   }
-}
-
-/** What moved inside a subscription since its owner last looked. */
-internal object Change {
-  const val CONTENT = 1
-  const val REPLACED = 2
-
-  /** The state came from the store. It is shown but needs no write. */
-  const val RESTORED = 4
-  const val FRESHNESS = 8
-  const val TERMINAL = 16
-  const val COMPLETED = 32
-
-  /** Whether the state may be stored changed, or its basis became known. */
-  const val BASIS = 64
 }

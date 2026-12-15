@@ -5,6 +5,7 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1
@@ -39,18 +40,18 @@ class ThreadIntentsTest {
 
   private fun ThreadState.then(event: JsonObject): ThreadState = reduced(decodeThread(event.toString()))
 
-  private fun respond(version: RequestVersion, request: RuntimeRequestId = rq1) = ThreadIntent.Respond(request, version, ApprovalDecision.Accept, null)
+  private fun respond(shown: RequestShown, request: RuntimeRequestId = rq1) = ThreadIntent.Respond(request, shown, ApprovalDecision.Accept, null)
 
   @Test
   fun aDecisionGoesOnlyWhileTheThreadIsCurrentAndTheRequestStillWaitsAsItWasShown() {
     val pending = through(113)
-    val shown = assertNotNull(ThreadIntents.version(pending, rq1))
+    val shown = assertNotNull(RequestShown.of(pending, rq1))
     assertNull(ThreadIntents.refusal(respond(shown), pending, Freshness.Current))
     assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(respond(shown), pending, Freshness.Syncing))
     assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(respond(shown), pending, Freshness.Stale(StaleReason.Offline)))
     assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(respond(shown), null, Freshness.Current))
     assertEquals(IntentRefusal.UnknownRequest, ThreadIntents.refusal(respond(shown, RuntimeRequestId("rq9")), pending, Freshness.Current))
-    assertNull(ThreadIntents.version(pending, RuntimeRequestId("rq9")))
+    assertNull(RequestShown.of(pending, RuntimeRequestId("rq9")))
     val resolved = pending.then(event(113).replacing("event", "payload", "status", value = "resolved").at(125))
     assertEquals(IntentRefusal.RequestClosed, ThreadIntents.refusal(respond(shown), resolved, Freshness.Current))
     assertEquals(IntentRefusal.RequestClosed, ThreadIntents.refusal(ThreadIntent.Dismiss(rq1, shown), resolved, Freshness.Current))
@@ -59,19 +60,37 @@ class ThreadIntentsTest {
   @Test
   fun aCardThatSaysSomethingElseRefusesTheDecisionMadeOnTheOldOneButAStatusTickDoesNot() {
     val pending = through(113)
-    val shown = assertNotNull(ThreadIntents.version(pending, rq1))
+    val shown = assertNotNull(RequestShown.of(pending, rq1))
     val ticked = pending.then(event(52).replacing("event", "payload", "updatedAt", value = "2026-12-15T10:00:00.000Z").at(125))
-    assertEquals(shown, ThreadIntents.version(ticked, rq1))
+    assertEquals(shown, RequestShown.of(ticked, rq1))
     assertNull(ThreadIntents.refusal(respond(shown), ticked, Freshness.Current))
     val reworded = pending.then(event(52).replacing("event", "payload", "prompt", value = "Delete the branch?").at(125))
-    assertNotEquals(shown, ThreadIntents.version(reworded, rq1))
+    assertNotEquals(shown, RequestShown.of(reworded, rq1))
     assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(respond(shown), reworded, Freshness.Current))
     assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), shown, reworded, Freshness.Current))
-    assertNull(ThreadIntents.refusal(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), null, reworded, Freshness.Current))
   }
 
   @Test
-  fun aStopGoesOnlyToTheRunItWasDrawnForWhileThatRunIsStillActive() {
+  fun aDecisionWithNoRecordOfWhatWasShownNeverGoes() {
+    val pending = through(113)
+    for (command in listOf(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), ControlCommand.Answer(T1, rq1, emptyMap()), ControlCommand.Dismiss(T1, rq1))) {
+      assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(command, null, pending, Freshness.Current), "$command")
+    }
+  }
+
+  @Test
+  fun twoCardsWhoseTextHashesAlikeAreStillDifferentCards() {
+    assertEquals("Delete Aa?".hashCode(), "Delete BB?".hashCode())
+    val pending = through(113)
+    val one = pending.then(event(52).replacing("event", "payload", "prompt", value = "Delete Aa?").at(125))
+    val other = pending.then(event(52).replacing("event", "payload", "prompt", value = "Delete BB?").at(125))
+    val shown = assertNotNull(RequestShown.of(one, rq1))
+    assertNotEquals(shown, RequestShown.of(other, rq1))
+    assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(respond(shown), other, Freshness.Current))
+  }
+
+  @Test
+  fun aStopGoesOnlyToTheRunItWasDrawnForWhileThatRunIsExecuting() {
     val running = through(72)
     assertNull(ThreadIntents.refusal(ThreadIntent.Stop(r1), running, Freshness.Current))
     assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(ThreadIntent.Stop(r1), running, Freshness.Syncing))
@@ -79,10 +98,13 @@ class ThreadIntentsTest {
     val ended = through(73)
     assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(ThreadIntent.Stop(r1), ended, Freshness.Current))
     assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(ControlCommand.Stop(T1, r1), null, ended, Freshness.Current))
+    val queued = through(70).then(event(68).replacing("event", "payload", "status", value = "queued").at(71))
+    assertEquals(IntentRefusal.RunNotExecuting, ThreadIntents.refusal(ThreadIntent.Stop(r1), queued, Freshness.Current))
+    assertNull(ThreadIntents.refusal(ThreadIntent.Send("hello", emptyList(), SendMode.Steer(r1), 1), queued, Freshness.Current))
   }
 
   @Test
-  fun aMessageIsAlwaysTakenUnlessItTargetsARunTheThreadNoLongerShowsAsActive() {
+  fun aMessageIsAlwaysTakenUnlessItTargetsARunTheThreadDoesNotShowAsActive() {
     val running = through(72)
     val ended = through(73)
     fun send(mode: SendMode) = ThreadIntent.Send("hello", emptyList(), mode, 1)
@@ -92,7 +114,7 @@ class ThreadIntentsTest {
       assertNull(ThreadIntents.refusal(send(SendMode.Steer(r1)), running, freshness))
       assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(send(SendMode.Steer(r1)), ended, freshness))
       assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(send(SendMode.Restart(r1)), ended, freshness))
-      assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(send(SendMode.Steer(r1)), null, freshness))
+      assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(send(SendMode.Steer(r1)), null, freshness))
     }
   }
 
@@ -100,7 +122,8 @@ class ThreadIntentsTest {
   fun nothingGoesToADeletedThreadOrOneTheGrantMayNotRead() {
     val deleted = through(123)
     val live = through(72)
-    val intents = listOf(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1), ThreadIntent.Stop(r1), respond(RequestVersion(0)), ThreadIntent.Retry(dev.deepu.fast.core.persist.OperationId("op")))
+    val shown = assertNotNull(RequestShown.of(through(113), rq1))
+    val intents = listOf(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1), ThreadIntent.Stop(r1), respond(shown), ThreadIntent.Retry(dev.deepu.fast.core.persist.OperationId("op")))
     for (intent in intents) {
       assertEquals(IntentRefusal.ThreadDeleted, ThreadIntents.refusal(intent, deleted, Freshness.Current), "$intent")
       assertEquals(IntentRefusal.ThreadDeleted, ThreadIntents.refusal(intent, live, Freshness.Deleted), "$intent")
@@ -111,10 +134,11 @@ class ThreadIntentsTest {
   @Test
   fun eachControlNamesTheThreadAndWhatTheUserActedOn() {
     assertEquals(ControlCommand.Stop(T1, r1), ThreadIntents.command(ThreadIntent.Stop(r1), T1))
-    assertEquals(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, "ok"), ThreadIntents.command(ThreadIntent.Respond(rq1, RequestVersion(1), ApprovalDecision.Accept, "ok"), T1))
-    assertEquals(ControlCommand.Dismiss(T1, rq1), ThreadIntents.command(ThreadIntent.Dismiss(rq1, RequestVersion(1)), T1))
+    val shown = assertNotNull(RequestShown.of(through(113), rq1))
+    assertEquals(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, "ok"), ThreadIntents.command(ThreadIntent.Respond(rq1, shown, ApprovalDecision.Accept, "ok"), T1))
+    assertEquals(ControlCommand.Dismiss(T1, rq1), ThreadIntents.command(ThreadIntent.Dismiss(rq1, shown), T1))
     assertNull(ThreadIntents.command(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1), T1))
-    assertEquals(RequestVersion(7), ThreadIntents.version(ThreadIntent.Dismiss(rq1, RequestVersion(7))))
-    assertNull(ThreadIntents.version(ThreadIntent.Stop(r1)))
+    assertEquals(shown, ThreadIntents.shown(ThreadIntent.Dismiss(rq1, shown)))
+    assertNull(ThreadIntents.shown(ThreadIntent.Stop(r1)))
   }
 }

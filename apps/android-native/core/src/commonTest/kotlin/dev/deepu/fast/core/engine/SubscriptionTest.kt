@@ -13,7 +13,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SubscriptionTest {
-  private data class Sum(val cursor: Seq, val total: Int, val gone: Boolean = false)
+  private data class Sum(val cursor: Seq, val total: Int, val gone: Boolean = false, val foreign: Boolean = false)
 
   private sealed interface Value {
     data class Snapshot(val seq: Long, val total: Int, val valid: Boolean = true) : Value
@@ -71,6 +71,8 @@ class SubscriptionTest {
     override fun cursor(state: Sum): Seq = state.cursor
 
     override fun withCursor(state: Sum, cursor: Seq): Sum = state.copy(cursor = cursor)
+
+    override fun owns(state: Sum): Boolean = !state.foreign
 
     override fun terminal(state: Sum): Boolean = state.gone
 
@@ -152,10 +154,10 @@ class SubscriptionTest {
     assertEquals(Freshness.Syncing, machine.freshness)
     machine.values(host.attempt, listOf(Value.Snapshot(5, 10)))
     assertEquals(Sum(Seq(5), 10), machine.state)
-    assertFalse(machine.baseValid)
+    assertFalse(machine.isStorable)
     machine.values(host.attempt, listOf(Value.Add(6, 1), Value.Marker()))
     assertEquals(Sum(Seq(6), 11), machine.state)
-    assertTrue(machine.baseValid)
+    assertTrue(machine.isStorable)
     assertEquals(Freshness.Current, machine.freshness)
     assertEquals(basis(receivedAtMs = 1_000), machine.basis())
     assertNull(host.deadlineFor)
@@ -174,7 +176,7 @@ class SubscriptionTest {
     machine.serverInfo(2, info)
     assertEquals(Sum(Seq(6), 11), machine.state)
     assertEquals(Freshness.Current, machine.freshness)
-    assertTrue(machine.baseValid)
+    assertTrue(machine.isStorable)
     assertTrue(host.faults.isEmpty())
   }
 
@@ -190,7 +192,7 @@ class SubscriptionTest {
     assertEquals(listOf(resumed), host.cancelled.takeLast(1))
     assertEquals("after=-1 forms=${shipped.bits}", host.payloads.last())
     assertEquals(Sum(Seq(5), 10), machine.state)
-    assertFalse(machine.baseValid)
+    assertFalse(machine.isStorable)
     machine.values(host.attempt, listOf(Value.Snapshot(9, 40), Value.Marker()))
     assertEquals(Sum(Seq(9), 40), machine.state)
     assertEquals("2.0.0", machine.basis()?.serverBuild)
@@ -209,7 +211,7 @@ class SubscriptionTest {
     machine.baseLoaded(load.first, load.second, StoredBase(basis(), Sum(Seq(5), 10)), null)
     assertEquals(Sum(Seq(6), 11), machine.state)
     assertEquals(Freshness.Current, machine.freshness)
-    assertTrue(machine.takeChanges() and Change.RESTORED != 0)
+    assertTrue(machine.takeChanges().any(Changes.Restored))
     assertEquals(500, machine.basis()?.receivedAtMs)
   }
 
@@ -222,8 +224,8 @@ class SubscriptionTest {
     machine.baseLoaded(host.loads.single().first, host.loads.single().second, StoredBase(basis(), Sum(Seq(5), 10)), null)
     assertEquals(Freshness.Current, machine.freshness)
     val changes = machine.takeChanges()
-    assertEquals(0, changes and (Change.CONTENT or Change.REPLACED))
-    assertTrue(changes and Change.COMPLETED != 0)
+    assertFalse(changes.any(Changes.Content))
+    assertTrue(changes.any(Changes.Completed))
   }
 
   @Test
@@ -249,6 +251,7 @@ class SubscriptionTest {
     val cases =
       listOf(
         StoredBase(basis(), Sum(Seq(4), 10)) to BaseMismatch.Sequence,
+        StoredBase(basis(), Sum(Seq(5), 10, foreign = true)) to BaseMismatch.Resource,
         StoredBase(basis(representation = shipped - OptIn.TextDeltas), Sum(Seq(5), 10)) to BaseMismatch.Representation,
         StoredBase(basis(schema = 2), Sum(Seq(5), 10)) to BaseMismatch.Schema,
         StoredBase(basis(of = Owner(owner.env, 2)), Sum(Seq(5), 10)) to BaseMismatch.Owner,
@@ -281,16 +284,29 @@ class SubscriptionTest {
   }
 
   @Test
-  fun aSnapshotThatIsRejectedLeavesTheStateItWouldHaveReplaced() {
+  fun aSnapshotThatIsRejectedLeavesTheStateItWouldHaveReplacedAndTheWorkBegunOnIt() {
     val machine = live()
-    val gen = machine.baseGen
+    val begunOn = machine.baseGen
     machine.values(host.attempt, listOf(Value.Snapshot(9, 99, valid = false)))
     assertEquals(Sum(Seq(5), 10), machine.state)
-    assertEquals(gen, machine.baseGen)
     assertIs<StreamFault.Rejected>(host.faults.single())
+    assertTrue(machine.amend(begunOn, Sum(Seq(5), 11), Changes.Amended))
     machine.values(host.attempt, listOf(Value.Snapshot(9, 99)))
     assertEquals(Sum(Seq(9), 99), machine.state)
-    assertEquals(gen + 1, machine.baseGen)
+    assertFalse(machine.amend(begunOn, Sum(Seq(5), 12), Changes.Amended))
+    assertEquals(Sum(Seq(9), 99), machine.state)
+  }
+
+  @Test
+  fun anOwnersEditIsReportedAsItsOwnKindOfChange() {
+    val machine = live()
+    assertTrue(machine.amend(machine.baseGen, Sum(Seq(5), 11), Changes.Amended))
+    assertTrue(machine.amend(machine.baseGen, Sum(Seq(5), 12), Changes.Marked))
+    val changes = machine.takeChanges()
+    assertTrue(changes.any(Changes.Amended) && changes.any(Changes.Marked))
+    assertFalse(changes.any(Changes.Content))
+    assertEquals(Sum(Seq(5), 12), machine.state)
+    assertTrue(machine.takeChanges().isEmpty)
   }
 
   @Test
@@ -299,9 +315,9 @@ class SubscriptionTest {
     machine.undecodable(host.attempt, "truncated", null)
     assertEquals("after=5 forms=${shipped.bits}", host.payloads.last())
     assertEquals(Freshness.Syncing, machine.freshness)
-    assertTrue(machine.baseValid)
+    assertTrue(machine.isStorable)
     machine.undecodable(host.attempt, "truncated", null)
-    assertFalse(machine.baseValid)
+    assertFalse(machine.isStorable)
     assertEquals(250L, host.retries.single().second)
     machine.retry(host.retries.single().first)
     assertEquals("after=-1 forms=${shipped.bits}", host.payloads.last())
@@ -317,14 +333,14 @@ class SubscriptionTest {
     machine.undecodable(host.attempt, "truncated", null)
     machine.retry(host.retries.single().first)
     assertTrue(host.payloads.last().startsWith("after=7"))
-    assertTrue(machine.baseValid)
+    assertTrue(machine.isStorable)
   }
 
   @Test
   fun anUnreadableChunkOnATaintedBaseAsksFreshAtOnce() {
     val machine = live()
     machine.values(host.attempt, listOf(Value.Bad()))
-    assertFalse(machine.baseValid)
+    assertFalse(machine.isStorable)
     machine.undecodable(host.attempt, "truncated", null)
     assertTrue(host.payloads.last().startsWith("after=-1"))
   }
@@ -334,13 +350,13 @@ class SubscriptionTest {
     val machine = live()
     machine.values(host.attempt, listOf(Value.Bad(), Value.Add(6, 1)))
     assertEquals(Sum(Seq(6), 11), machine.state)
-    assertFalse(machine.baseValid)
+    assertFalse(machine.isStorable)
     assertEquals(Freshness.Current, machine.freshness)
     machine.sessionLost(1)
     machine.attach(2, info)
     assertTrue(host.payloads.last().startsWith("after=-1"))
     machine.values(host.attempt, listOf(Value.Snapshot(8, 20), Value.Marker()))
-    assertTrue(machine.baseValid)
+    assertTrue(machine.isStorable)
   }
 
   @Test
@@ -441,6 +457,9 @@ class SubscriptionTest {
     val refused = live()
     refused.ended(host.attempt, StreamEnd.Refused(RefusalKind.Forbidden, "EnvironmentAuthorizationError"))
     assertEquals(Freshness.Forbidden, refused.freshness)
+    assertNull(refused.state)
+    assertFalse(refused.isStorable)
+    assertTrue(refused.takeChanges().any(Changes.Cleared))
     val asked = host.payloads.size
     refused.sessionLost(1)
     refused.attach(2, info)
@@ -457,26 +476,111 @@ class SubscriptionTest {
   }
 
   @Test
-  fun aHostWithoutMarkersCompletesAfterTheFirstBatchOnceTheBaseIsProven() {
+  fun aHostWithoutMarkersIsCurrentAfterItsFirstBatchAndIsAlwaysAskedFresh() {
+    val machine = machine(Spec(marker = false))
+    machine.attach(1, null)
+    machine.serverInfo(1, info)
+    assertEquals(Freshness.Syncing, machine.freshness)
+    assertEquals(host.attempt, host.deadlineFor)
+    assertEquals(1, host.payloads.size)
+    machine.values(host.attempt, listOf(Value.Snapshot(5, 10)))
+    assertEquals(Freshness.Current, machine.freshness)
+    machine.sessionLost(1)
+    machine.attach(2, info)
+    assertTrue(host.payloads.last().startsWith("after=-1"))
+    assertEquals(Freshness.Syncing, machine.freshness)
+    machine.values(host.attempt, listOf(Value.Snapshot(6, 11)))
+    assertEquals(Sum(Seq(6), 11), machine.state)
+    assertEquals(Freshness.Current, machine.freshness)
+  }
+
+  @Test
+  fun aFirstBatchThatArrivesBeforeTheHostSaidItSendsNoMarkersStillCompletesOnce() {
     val machine = machine(Spec(marker = false))
     machine.attach(1, null)
     machine.values(host.attempt, listOf(Value.Snapshot(5, 10)))
     assertEquals(Freshness.Syncing, machine.freshness)
     machine.serverInfo(1, info)
     assertEquals(Freshness.Current, machine.freshness)
-    machine.sessionLost(1)
-    machine.attach(2, info)
-    assertEquals(Freshness.Syncing, machine.freshness)
-    machine.values(host.attempt, listOf(Value.Add(6, 1)))
-    assertEquals(Sum(Seq(6), 11), machine.state)
-    assertEquals(Freshness.Current, machine.freshness)
+    assertEquals(1, machine.completions)
   }
 
   @Test
-  fun inputsFromAnEarlierAttemptGenerationOrSessionAreCountedAndDropped() {
+  fun aResumeBegunBeforeTheHostSaidItSendsNoMarkersIsAskedAgainFresh() {
+    val machine = live(Spec(marker = false))
+    machine.sessionLost(1)
+    machine.attach(2, null)
+    assertTrue(host.payloads.last().startsWith("after=5"))
+    machine.serverInfo(2, info)
+    assertTrue(host.payloads.last().startsWith("after=-1"))
+    assertEquals(Freshness.Syncing, machine.freshness)
+    assertTrue(host.faults.isEmpty())
+  }
+
+  @Test
+  fun aFreshAttemptTakesNoEventAndNoMarkerBeforeItsOwnSnapshot() {
+    val machine = live()
+    machine.rewindow()
+    machine.takeChanges()
+    machine.values(host.attempt, listOf(Value.Add(6, 1)))
+    assertEquals(Sum(Seq(5), 10), machine.state)
+    assertIs<StreamFault.Rejected>(host.faults.single())
+    assertEquals(Freshness.Syncing, machine.freshness)
+    val asked = host.payloads.size
+    machine.values(host.attempt, listOf(Value.Marker()))
+    assertEquals(Sum(Seq(5), 10), machine.state)
+    assertEquals(1L, machine.completions)
+    assertEquals(asked + 1, host.payloads.size)
+    assertTrue(host.payloads.last().startsWith("after=-1"))
+    assertFalse(machine.isStorable)
+  }
+
+  @Test
+  fun aSnapshotIsABaseOnlyOnceItsOwnSessionSaidWhichHostItCameFrom() {
+    val machine = machine()
+    machine.attach(1, null)
+    machine.values(host.attempt, listOf(Value.Snapshot(5, 10), Value.Marker()))
+    assertEquals(Freshness.Current, machine.freshness)
+    assertFalse(machine.isStorable)
+    assertNull(machine.basis())
+    machine.sessionLost(1)
+    machine.attach(2, info.copy(build = "2.0.0"))
+    assertFalse(machine.isStorable)
+    assertNull(machine.basis())
+    assertTrue(host.payloads.last().startsWith("after=-1"))
+
+    val host = Host()
+    val told = Subscription(Spec(), host, owner, forms, AttemptIds(), StreamLimits())
+    told.attach(1, null)
+    told.values(host.attempt, listOf(Value.Snapshot(5, 10), Value.Marker()))
+    told.takeChanges()
+    told.serverInfo(1, info)
+    assertTrue(told.isStorable)
+    assertEquals("1.0.0", told.basis()?.serverBuild)
+    assertTrue(told.takeChanges().any(Changes.Basis))
+  }
+
+  @Test
+  fun theSessionAStateIsCurrentOnIsNamedOnlyWhileItIsCurrent() {
+    val machine = machine()
+    machine.attach(4, info)
+    assertEquals(Subscription.NO_SESSION, machine.currentOn)
+    machine.values(host.attempt, listOf(Value.Snapshot(5, 10), Value.Marker()))
+    assertEquals(4, machine.currentOn)
+    machine.refresh()
+    assertEquals(Subscription.NO_SESSION, machine.currentOn)
+    machine.values(host.attempt, listOf(Value.Marker()))
+    assertEquals(4, machine.currentOn)
+    machine.sessionLost(4)
+    assertEquals(Subscription.NO_SESSION, machine.currentOn)
+  }
+
+  @Test
+  fun inputsFromAnEarlierAttemptGenerationOrSessionChangeNothing() {
     val machine = live()
     val old = host.attempt
     machine.refresh()
+    machine.takeChanges()
     machine.values(old, listOf(Value.Add(6, 5)))
     machine.undecodable(old, "late", null)
     machine.ended(old, StreamEnd.Completed)
@@ -485,7 +589,7 @@ class SubscriptionTest {
     machine.sessionLost(7)
     machine.serverInfo(7, info.copy(build = "9"))
     machine.baseLoaded(host.attempt, machine.baseGen, null, BaseMismatch.Absent)
-    assertEquals(8, machine.dropped)
+    assertTrue(machine.takeChanges().isEmpty)
     assertEquals(Sum(Seq(5), 10), machine.state)
     assertTrue(host.faults.isEmpty())
   }
@@ -495,26 +599,31 @@ class SubscriptionTest {
     val machine = live()
     val completions = machine.completions
     val first = host.attempt
-    assertTrue(machine.refresh())
+    machine.refresh()
     assertEquals(listOf(first), host.cancelled)
     assertTrue(host.payloads.last().startsWith("after=5"))
     assertEquals(Freshness.Syncing, machine.freshness)
     machine.takeChanges()
     machine.values(host.attempt, listOf(Value.Marker()))
     assertEquals(completions + 1, machine.completions)
-    assertEquals(0, machine.takeChanges() and Change.CONTENT)
+    assertFalse(machine.takeChanges().any(Changes.Content))
     machine.sessionLost(1)
-    assertFalse(machine.refresh())
+    val asked = host.payloads.size
+    machine.refresh()
+    assertEquals(asked, host.payloads.size)
   }
 
   @Test
-  fun aTerminalStateEndsTheStreamForGood() {
+  fun aTerminalStateEndsTheStreamForGoodAndRefusesWorkBegunBeforeIt() {
     val machine = live()
+    val begunOn = machine.baseGen
     machine.values(host.attempt, listOf(Value.Gone(6), Value.Add(7, 1)))
+    assertFalse(machine.amend(begunOn, Sum(Seq(6), 99), Changes.Amended))
+    assertFalse(machine.amend(machine.baseGen, Sum(Seq(6), 99), Changes.Amended))
     assertEquals(Freshness.Deleted, machine.freshness)
     assertEquals(Sum(Seq(6), 10, gone = true), machine.state)
-    assertFalse(machine.baseValid)
-    assertTrue(machine.takeChanges() and Change.TERMINAL != 0)
+    assertFalse(machine.isStorable)
+    assertTrue(machine.takeChanges().any(Changes.Terminal))
     val asked = host.payloads.size
     machine.sessionLost(1)
     machine.attach(2, info)
@@ -530,7 +639,7 @@ class SubscriptionTest {
     machine.attach(2, info)
     machine.values(host.attempt, listOf(Value.Detail, Value.Add(6, 1), Value.Marker(through = 9)))
     assertEquals(Sum(Seq(9), 1011), machine.state)
-    assertTrue(machine.baseValid)
+    assertTrue(machine.isStorable)
   }
 
   @Test
@@ -564,7 +673,30 @@ class SubscriptionTest {
     machine.values(host.attempt, listOf(Value.Add(6, 1), Value.Add(7, 1), Value.Add(8, 1)))
     assertIs<StreamFault.Overflow>(host.faults.single())
     assertEquals(Sum(Seq(5), 10), machine.state)
-    assertFalse(machine.baseValid)
+    assertFalse(machine.isStorable)
+  }
+
+  @Test
+  fun aResourceTheGrantWasRefusedEarlierIsNeverAskedFor() {
+    val machine = machine()
+    machine.durable(Seq(5))
+    machine.forbidden()
+    machine.attach(1, info)
+    assertTrue(host.payloads.isEmpty())
+    assertTrue(host.loads.isEmpty())
+    assertEquals(Freshness.Forbidden, machine.freshness)
+    machine.renew()
+    assertTrue(host.payloads.isEmpty())
+  }
+
+  @Test
+  fun aSessionThatWentAwayUnderTheStreamIsNotAFaultOfTheStream() {
+    val machine = live()
+    machine.ended(host.attempt, StreamEnd.Lost)
+    assertTrue(host.faults.isEmpty())
+    assertEquals(Freshness.Stale(StaleReason.Offline), machine.freshness)
+    machine.attach(2, info)
+    assertTrue(host.payloads.last().startsWith("after=5"))
   }
 
   @Test
@@ -583,7 +715,7 @@ class SubscriptionTest {
     machine.rewindow()
     assertTrue(host.payloads.last().startsWith("after=-1"))
     assertEquals(Sum(Seq(5), 10), machine.state)
-    assertFalse(machine.baseValid)
+    assertFalse(machine.isStorable)
   }
 
   @Test

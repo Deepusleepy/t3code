@@ -172,12 +172,19 @@ private constructor(
     }
   }
 
+  /** One ping is out at a time. A caller that arrives while it is waits for the same answer. */
   override suspend fun probe(timeoutMs: Long): Boolean {
-    if (loss.isCompleted) return false
-    val waiter = CompletableDeferred<Boolean>()
-    probe.store(waiter)
-    if (!socket.send(RpcFrames.PING)) return false
-    return withTimeoutOrNull(timeoutMs) { waiter.await() } == true
+    while (true) {
+      if (loss.isCompleted) return false
+      val shared = probe.load()
+      if (shared != null) return withTimeoutOrNull(timeoutMs) { shared.await() } == true
+      val mine = CompletableDeferred<Boolean>()
+      if (!probe.compareAndSet(null, mine)) continue
+      val alive = socket.send(RpcFrames.PING) && withTimeoutOrNull(timeoutMs) { mine.await() } == true
+      probe.compareAndSet(mine, null)
+      mine.complete(alive)
+      return alive
+    }
   }
 
   override fun close() {

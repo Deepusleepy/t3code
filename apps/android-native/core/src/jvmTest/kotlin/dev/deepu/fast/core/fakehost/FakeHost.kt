@@ -130,6 +130,9 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   private var clientFrames = 0
   var refuseUpgrades: Int? = null
 
+  /** Runs inside the client's own write of each frame, before the host has taken it. */
+  var onClientWrite: ((String) -> Unit)? = null
+
   val requests: List<ClientRequest>
     get() = synchronized(this) { requestLog.toList() }
 
@@ -219,6 +222,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
 
     override fun send(text: String): Boolean {
       if (!open) return false
+      onClientWrite?.invoke(text)
       scope.launch {
         delay(latencyMs)
         if (open) receive(text)

@@ -50,6 +50,8 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
 
   override fun withCursor(state: ThreadState, cursor: Seq): ThreadState = state.copy(cursor = cursor)
 
+  override fun owns(state: ThreadState): Boolean = state.meta.id == thread
+
   override fun terminal(state: ThreadState): Boolean = state.isDeleted
 
   override fun markerExpected(info: ServerInfo): Boolean = info.threadMarker
@@ -102,6 +104,8 @@ internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override fun cursor(state: ShellState): Seq = state.cursor
 
   override fun withCursor(state: ShellState, cursor: Seq): ShellState = state.copy(cursor = cursor)
+
+  override fun owns(state: ShellState): Boolean = true
 
   override fun terminal(state: ShellState): Boolean = false
 
