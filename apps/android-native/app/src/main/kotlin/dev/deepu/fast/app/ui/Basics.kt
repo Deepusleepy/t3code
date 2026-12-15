@@ -19,7 +19,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.KeyInputModifierNode
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -75,28 +82,69 @@ private class PressFadeNode(
   var fadeWhenDisabled: Boolean,
   var pressedAlpha: Float,
   var disabledAlpha: Float,
-) : Modifier.Node(), LayoutModifierNode, PointerInputModifierNode {
-  private var pressed = false
+) : Modifier.Node(), LayoutModifierNode, PointerInputModifierNode, KeyInputModifierNode {
+  var pressed: Boolean = false
+    private set
 
-  override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
-    if (pass != PointerEventPass.Initial || !enabled) return
-    val next =
-      when (pointerEvent.type) {
-        PointerEventType.Press -> true
-        PointerEventType.Release -> pointerEvent.changes.any { it.pressed }
-        else -> return
-      }
+  private fun setPressed(next: Boolean) {
     if (next != pressed) {
       pressed = next
       invalidatePlacement()
     }
   }
 
-  override fun onCancelPointerInput() {
-    if (pressed) {
-      pressed = false
-      invalidatePlacement()
+  fun resetPressed(): Boolean {
+    if (!pressed) return false
+    pressed = false
+    return true
+  }
+
+  private fun inBounds(position: Offset, bounds: IntSize): Boolean =
+    position.x >= 0f && position.y >= 0f && position.x <= bounds.width && position.y <= bounds.height
+
+  private fun targetAlpha(): Float =
+    when {
+      !enabled -> if (fadeWhenDisabled) disabledAlpha else 1f
+      pressed -> pressedAlpha
+      else -> 1f
     }
+
+  override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+    if (!enabled) {
+      setPressed(false)
+      return
+    }
+    if (pass == PointerEventPass.Initial) {
+      when (pointerEvent.type) {
+        PointerEventType.Press -> {
+          if (pointerEvent.changes.any { it.pressed && !it.isConsumed }) setPressed(true)
+        }
+        PointerEventType.Release -> {
+          setPressed(pointerEvent.changes.any { it.pressed && !it.isConsumed && inBounds(it.position, bounds) })
+        }
+        PointerEventType.Exit -> setPressed(false)
+      }
+    } else if (pass == PointerEventPass.Final && pointerEvent.type == PointerEventType.Move && pressed) {
+      if (pointerEvent.changes.none { it.pressed && !it.isConsumed && inBounds(it.position, bounds) }) {
+        setPressed(false)
+      }
+    }
+  }
+
+  override fun onKeyEvent(event: KeyEvent): Boolean {
+    val key = event.key
+    if (key != Key.Enter && key != Key.NumPadEnter && key != Key.DirectionCenter && key != Key.Spacebar) return false
+    when (event.type) {
+      KeyEventType.KeyDown -> if (enabled) setPressed(true)
+      KeyEventType.KeyUp -> setPressed(false)
+    }
+    return false
+  }
+
+  override fun onPreKeyEvent(event: KeyEvent): Boolean = false
+
+  override fun onCancelPointerInput() {
+    setPressed(false)
   }
 
   override fun onDetach() {
@@ -105,13 +153,8 @@ private class PressFadeNode(
 
   override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
     val placeable = measurable.measure(constraints)
-    val a =
-      when {
-        !enabled -> if (fadeWhenDisabled) disabledAlpha else 1f
-        pressed -> pressedAlpha
-        else -> 1f
-      }
     return layout(placeable.width, placeable.height) {
+      val a = targetAlpha()
       if (a >= 1f) placeable.place(0, 0)
       else placeable.placeWithLayer(0, 0) { alpha = a }
     }
@@ -136,7 +179,8 @@ private data class PressFadeElement(
     node.fadeWhenDisabled = fadeWhenDisabled
     node.pressedAlpha = pressedAlpha
     node.disabledAlpha = disabledAlpha
-    if (changed) node.invalidatePlacement()
+    val cleared = if (!enabled) node.resetPressed() else false
+    if (changed || cleared) node.invalidatePlacement()
   }
 
   override fun InspectorInfo.inspectableProperties() {
@@ -258,5 +302,5 @@ fun ProvideTicker(periodMs: Long, content: @Composable () -> Unit) {
 
 @Composable
 fun ShimmerText(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = 1) {
-  Txt(text, style, Fast.colors.foreground, modifier, maxLines = maxLines)
+  Txt(text, style, Fast.colors.foregroundMuted, modifier, maxLines = maxLines)
 }

@@ -22,7 +22,7 @@ object CodeHighlighter {
       for (w in words) {
         if (w.length < minL) minL = w.length
         if (w.length > maxL) maxL = w.length
-        var slot = hash(w, 0, w.length) and mask
+        var slot = hash(w, 0, w.length, ignoreCase = false) and mask
         while (keys[slot] != null) slot = (slot + 1) and mask
         keys[slot] = w
       }
@@ -30,59 +30,32 @@ object CodeHighlighter {
       maxLen = maxL
     }
 
-    fun contains(source: String, start: Int, end: Int): Boolean {
+    fun contains(source: String, start: Int, end: Int, ignoreCase: Boolean = false): Boolean {
       val len = end - start
       if (len < minLen || len > maxLen) return false
-      var slot = hash(source, start, end) and mask
+      var slot = hash(source, start, end, ignoreCase) and mask
       while (true) {
         val candidate = keys[slot] ?: return false
-        if (candidate.length == len && matchesExact(source, start, candidate)) return true
+        if (candidate.length == len && matches(source, start, candidate, ignoreCase)) return true
         slot = (slot + 1) and mask
       }
     }
 
-    fun containsLower(source: String, start: Int, end: Int): Boolean {
-      val len = end - start
-      if (len < minLen || len > maxLen) return false
-      var slot = hashLower(source, start, end) and mask
-      while (true) {
-        val candidate = keys[slot] ?: return false
-        if (candidate.length == len && matchesLower(source, start, candidate)) return true
-        slot = (slot + 1) and mask
-      }
-    }
-
-    private fun hash(s: String, start: Int, end: Int): Int {
+    private fun hash(source: String, start: Int, end: Int, ignoreCase: Boolean): Int {
       var h = 0
-      for (i in start until end) h = 31 * h + s[i].code
+      for (i in start until end) h = 31 * h + normalizeChar(source[i], ignoreCase).code
       return h xor (h ushr 16)
     }
 
-    private fun hashLower(s: String, start: Int, end: Int): Int {
-      var h = 0
-      for (i in start until end) {
-        val c = s[i]
-        val lc = if (c in 'A'..'Z') (c.code + 32) else c.code
-        h = 31 * h + lc
-      }
-      return h xor (h ushr 16)
-    }
-
-    private fun matchesExact(source: String, start: Int, candidate: String): Boolean {
+    private fun matches(source: String, start: Int, candidate: String, ignoreCase: Boolean): Boolean {
       for (i in 0 until candidate.length) {
-        if (source[start + i] != candidate[i]) return false
+        if (normalizeChar(source[start + i], ignoreCase) != candidate[i]) return false
       }
       return true
     }
 
-    private fun matchesLower(source: String, start: Int, candidate: String): Boolean {
-      for (i in 0 until candidate.length) {
-        val c = source[start + i]
-        val lc = if (c in 'A'..'Z') (c.code + 32).toChar() else c
-        if (lc != candidate[i]) return false
-      }
-      return true
-    }
+    private fun normalizeChar(c: Char, ignoreCase: Boolean): Char =
+      if (ignoreCase && c in 'A'..'Z') (c.code + 32).toChar() else c
 
     companion object {
       val EMPTY = WordTable(emptyArray())
@@ -121,7 +94,7 @@ object CodeHighlighter {
     "auto break case char const continue default do double else enum extern float for goto if inline int long " +
       "register return short signed sizeof static struct switch typedef union unsigned void volatile while"
 
-  private val kotlin by lazy(LazyThreadSafetyMode.NONE) {
+  private val kotlin by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "abstract annotation as break by catch class companion const constructor continue crossinline data do else enum " +
@@ -132,7 +105,7 @@ object CodeHighlighter {
       tripleQuotes = true,
     )
   }
-  private val java by lazy(LazyThreadSafetyMode.NONE) {
+  private val java by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "abstract assert boolean break byte case catch char class const continue default do double else enum extends " +
@@ -142,7 +115,7 @@ object CodeHighlighter {
       ),
     )
   }
-  private val javascript by lazy(LazyThreadSafetyMode.NONE) {
+  private val javascript by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "abstract as async await break case catch class const continue debugger declare default delete do else enum " +
@@ -154,7 +127,7 @@ object CodeHighlighter {
       backtickQuote = true,
     )
   }
-  private val python by lazy(LazyThreadSafetyMode.NONE) {
+  private val python by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "and as assert async await break class continue def del elif else except finally for from global if import in " +
@@ -167,7 +140,7 @@ object CodeHighlighter {
       tripleQuotes = true,
     )
   }
-  private val go by lazy(LazyThreadSafetyMode.NONE) {
+  private val go by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "break case chan const continue default defer else fallthrough for func go goto if import interface map package " +
@@ -177,7 +150,7 @@ object CodeHighlighter {
       backtickQuote = true,
     )
   }
-  private val rust by lazy(LazyThreadSafetyMode.NONE) {
+  private val rust by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut " +
@@ -186,7 +159,7 @@ object CodeHighlighter {
       constants = WordTable.of("true", "false", "None", "Some", "Ok", "Err"),
     )
   }
-  private val swift by lazy(LazyThreadSafetyMode.NONE) {
+  private val swift by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "actor associatedtype async await break case catch class continue default defer deinit do else enum extension " +
@@ -197,13 +170,13 @@ object CodeHighlighter {
       tripleQuotes = true,
     )
   }
-  private val c by lazy(LazyThreadSafetyMode.NONE) {
+  private val c by lazy {
     Language(
       WordTable.fromSpaceSeparated("$C_FAMILY #include #define #ifdef #ifndef #endif #pragma"),
       constants = WordTable.of("true", "false", "NULL", "nullptr"),
     )
   }
-  private val cpp by lazy(LazyThreadSafetyMode.NONE) {
+  private val cpp by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "$C_FAMILY bool catch class constexpr delete explicit friend mutable namespace new noexcept operator private " +
@@ -212,7 +185,7 @@ object CodeHighlighter {
       constants = WordTable.of("true", "false", "NULL", "nullptr"),
     )
   }
-  private val csharp by lazy(LazyThreadSafetyMode.NONE) {
+  private val csharp by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "abstract as async await base bool break byte case catch char class const continue decimal default delegate do " +
@@ -223,7 +196,7 @@ object CodeHighlighter {
       ),
     )
   }
-  private val ruby by lazy(LazyThreadSafetyMode.NONE) {
+  private val ruby by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "alias and begin break case class def defined? do else elsif end ensure for if in module next not or redo " +
@@ -236,7 +209,7 @@ object CodeHighlighter {
       rubyQuestionIdent = true,
     )
   }
-  private val php by lazy(LazyThreadSafetyMode.NONE) {
+  private val php by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "abstract and as break case catch class clone const continue declare default do echo else elseif empty extends " +
@@ -248,7 +221,7 @@ object CodeHighlighter {
       variables = true,
     )
   }
-  private val shell by lazy(LazyThreadSafetyMode.NONE) {
+  private val shell by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "if then else elif fi case esac for while until do done in function return exit local export readonly unset " +
@@ -262,7 +235,7 @@ object CodeHighlighter {
       variables = true,
     )
   }
-  private val sql by lazy(LazyThreadSafetyMode.NONE) {
+  private val sql by lazy {
     Language(
       WordTable.fromSpaceSeparated(
         "select from where insert into values update set delete create table index view drop alter add column primary " +
@@ -275,10 +248,10 @@ object CodeHighlighter {
       caseInsensitiveKeywords = true,
     )
   }
-  private val json by lazy(LazyThreadSafetyMode.NONE) {
+  private val json by lazy {
     Language(WordTable.EMPTY, singleQuote = false, capitalizedTypes = false)
   }
-  private val yaml by lazy(LazyThreadSafetyMode.NONE) {
+  private val yaml by lazy {
     Language(
       WordTable.EMPTY,
       constants = WordTable.of("true", "false", "null", "yes", "no", "on", "off"),
@@ -288,10 +261,10 @@ object CodeHighlighter {
       capitalizedTypes = false,
     )
   }
-  private val toml by lazy(LazyThreadSafetyMode.NONE) {
+  private val toml by lazy {
     Language(WordTable.EMPTY, lineComment1 = "#", blockStart = null, blockEnd = null, capitalizedTypes = false)
   }
-  private val css by lazy(LazyThreadSafetyMode.NONE) {
+  private val css by lazy {
     Language(
       WordTable.fromSpaceSeparated("@media @import @keyframes @font-face !important"),
       constants = WordTable.EMPTY,
@@ -448,13 +421,13 @@ object CodeHighlighter {
     val length = code.length
     val spans = ArrayList<CodeSpan>(minOf(256, (length ushr 4) + 8))
     val dollarAllowed = !spec.variables
-    val l1 = spec.lineComment1
-    val l1c = spec.line1First
-    val l2 = spec.lineComment2
-    val l2c = spec.line2First
-    val bs = spec.blockStart
-    val bsc = spec.blockFirst
-    val be = spec.blockEnd
+    val lineComment1 = spec.lineComment1
+    val line1First = spec.line1First
+    val lineComment2 = spec.lineComment2
+    val line2First = spec.line2First
+    val blockStart = spec.blockStart
+    val blockFirst = spec.blockFirst
+    val blockEnd = spec.blockEnd
     val keywords = spec.keywords
     val constants = spec.constants
     var index = 0
@@ -464,23 +437,19 @@ object CodeHighlighter {
         index++
         continue
       }
-      if (char == l1c && l1 != null && code.startsWith(l1, index) && (l1 != "#" || index == 0 || !isIdentPartOrDigit(code[index - 1]))) {
+      if (
+        startsLineComment(code, index, char, lineComment1, line1First) ||
+          startsLineComment(code, index, char, lineComment2, line2First)
+      ) {
         val nl = code.indexOf('\n', index)
         val end = if (nl < 0) length else nl
         if (end > index) spans.add(CodeSpan(index, end, CodeToken.Comment))
         index = end
         continue
       }
-      if (char == l2c && l2 != null && code.startsWith(l2, index) && (l2 != "#" || index == 0 || !isIdentPartOrDigit(code[index - 1]))) {
-        val nl = code.indexOf('\n', index)
-        val end = if (nl < 0) length else nl
-        if (end > index) spans.add(CodeSpan(index, end, CodeToken.Comment))
-        index = end
-        continue
-      }
-      if (char == bsc && bs != null && code.startsWith(bs, index)) {
-        val close = code.indexOf(be!!, index + bs.length)
-        val end = if (close < 0) length else close + be.length
+      if (char == blockFirst && blockStart != null && code.startsWith(blockStart, index)) {
+        val close = code.indexOf(blockEnd!!, index + blockStart.length)
+        val end = if (close < 0) length else close + blockEnd.length
         if (end > index) spans.add(CodeSpan(index, end, CodeToken.Comment))
         index = end
         continue
@@ -523,7 +492,7 @@ object CodeHighlighter {
         }
         val token =
           when {
-            keywords.contains(code, index, end) || (spec.caseInsensitiveKeywords && keywords.containsLower(code, index, end)) -> CodeToken.Keyword
+            keywords.contains(code, index, end, ignoreCase = spec.caseInsensitiveKeywords) -> CodeToken.Keyword
             constants.contains(code, index, end) -> CodeToken.Constant
             char == '@' -> CodeToken.Type
             nextNonSpaceIsParen(code, end, length) -> CodeToken.Function
@@ -538,6 +507,9 @@ object CodeHighlighter {
     }
     return spans
   }
+
+  private fun startsLineComment(code: String, index: Int, char: Char, prefix: String?, first: Char): Boolean =
+    char == first && prefix != null && code.startsWith(prefix, index) && (prefix != "#" || index == 0 || !isIdentPartOrDigit(code[index - 1]))
 
   private fun isIdentPartOrDigit(c: Char): Boolean {
     val code = c.code

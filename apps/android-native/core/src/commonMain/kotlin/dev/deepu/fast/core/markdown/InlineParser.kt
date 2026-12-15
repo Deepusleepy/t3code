@@ -98,16 +98,13 @@ object InlineParser {
     }
 
     fun materializeBuf(): StringBuilder {
-      val existing = buf
-      if (existing != null) return existing
-      val created = StringBuilder(32)
+      val target = buf ?: StringBuilder(32).also { buf = it }
       if (sliceStart >= 0 && sliceEnd > sliceStart) {
-        created.append(source, sliceStart, sliceEnd)
+        target.append(source, sliceStart, sliceEnd)
         sliceStart = -1
         sliceEnd = -1
       }
-      buf = created
-      return created
+      return target
     }
 
     fun appendRaw(start: Int, end: Int) {

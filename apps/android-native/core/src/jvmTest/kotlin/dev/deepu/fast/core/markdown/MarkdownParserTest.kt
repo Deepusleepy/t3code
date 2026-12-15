@@ -126,6 +126,60 @@ class MarkdownParserTest {
   }
 
   @Test
+  fun escapesAndEntitiesKeepInterveningTextAcrossFlushesAndStreaming() {
+    val multiline = "A &amp; B\nC &amp; D"
+    val parsedMultiline = inline(multiline)
+    assertEquals(MdInline("A & B\nC & D", emptyList()), parsedMultiline)
+
+    val mixed = "Use \\* for **bold** and \\_ for emphasis."
+    val parsedMixed = inline(mixed)
+    assertEquals("Use * for bold and _ for emphasis.", parsedMixed.text)
+    assertEquals(listOf(InlineSpan(10, 14, InlineStyle.Bold)), parsedMixed.spans)
+
+    for (sample in listOf(multiline, mixed)) {
+      var doc = MarkdownParser.parse(sample.substring(0, 1), null)
+      for (end in 2..sample.length) {
+        val prefix = sample.substring(0, end)
+        doc = MarkdownParser.parse(prefix, doc)
+        assertEquals(MarkdownParser.parse(prefix), doc.blocks, "prefix=$prefix")
+      }
+    }
+  }
+
+  @Test
+  fun wideEscapedPipeTableParsesAllCells() {
+    val cols = 200
+    val header = "|a\\|b".repeat(cols) + "|"
+    val delim = "|---".repeat(cols) + "|"
+    val table = assertIs<MdTable>(MarkdownParser.parse("$header\n$delim").single())
+    assertEquals(cols, table.header.size)
+    assertTrue(table.header.all { it.text == "a|b" })
+  }
+
+  @Test
+  fun codeHighlighterHandlesConcurrentCallsSafely() {
+    val sample = "fun run(x: Int): String = if (x > 0) \"ok\" else \"no\""
+    val expected = CodeHighlighter.highlight("kotlin", sample)
+    val languages = listOf("kotlin", "java", "ts", "python", "go", "rust", "sql", "bash", "json", "css")
+    val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+    val threads =
+      List(8) { threadIdx ->
+        Thread {
+          runCatching {
+            repeat(50) { i ->
+              val lang = languages[(threadIdx + i) % languages.size]
+              val spans = CodeHighlighter.highlight(lang, sample)
+              if (lang == "kotlin") assertEquals(expected, spans)
+            }
+          }.onFailure(errors::add)
+        }
+      }
+    threads.forEach(Thread::start)
+    threads.forEach(Thread::join)
+    assertTrue(errors.isEmpty(), "Unexpected concurrent highlight errors: $errors")
+  }
+
+  @Test
   fun spansNestInsideLinks() {
     val parsed = inline("[**bold link**](https://x.dev)")
     assertEquals("bold link", parsed.text)

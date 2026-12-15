@@ -226,31 +226,25 @@ private class BlockParser(private val lines: List<String>, private val blockStar
 
   private class Fence(val char: Char, val length: Int, val indent: Int, val language: String?)
 
-  private fun fence(line: String, indent: Int = indentOf(line)): Fence? {
-    if (indent > 3 || indent >= line.length) return null
+  private fun fenceEnd(line: String, indent: Int): Int {
+    if (indent > 3 || indent >= line.length) return -1
     val char = line[indent]
-    if (char != '`' && char != '~') return null
+    if (char != '`' && char != '~') return -1
     var end = indent
     while (end < line.length && line[end] == char) end++
-    val length = end - indent
-    if (length < 3) return null
-    val info = line.substring(end).trim()
-    if (char == '`' && info.indexOf('`') >= 0) return null
-    val language = info.substringBefore(' ').substringBefore('{').trim().ifEmpty { null }
-    return Fence(char, length, indent, language)
+    if (end - indent < 3) return -1
+    if (char == '`') {
+      for (i in end until line.length) if (line[i] == '`') return -1
+    }
+    return end
   }
 
-  private fun isFenceStart(line: String, indent: Int): Boolean {
-    if (indent > 3 || indent >= line.length) return false
-    val char = line[indent]
-    if (char != '`' && char != '~') return false
-    var end = indent
-    while (end < line.length && line[end] == char) end++
-    if (end - indent < 3) return false
-    if (char == '`') {
-      for (i in end until line.length) if (line[i] == '`') return false
-    }
-    return true
+  private fun fence(line: String, indent: Int = indentOf(line)): Fence? {
+    val end = fenceEnd(line, indent)
+    if (end < 0) return null
+    val info = line.substring(end).trim()
+    val language = info.substringBefore(' ').substringBefore('{').trim().ifEmpty { null }
+    return Fence(line[indent], end - indent, indent, language)
   }
 
   private fun parseFence(start: Int, fence: Fence, out: MutableList<MdBlock>): Int {
@@ -285,29 +279,23 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     return true
   }
 
+  private fun atxLevel(line: String, indent: Int): Int {
+    if (indent > 3 || indent >= line.length || line[indent] != '#') return 0
+    var end = indent
+    while (end < line.length && line[end] == '#') end++
+    val level = end - indent
+    if (level == 0 || level > 6) return 0
+    if (end < line.length && line[end] != ' ' && line[end] != '\t') return 0
+    return level
+  }
+
   private fun atxHeading(line: String, indent: Int = indentOf(line)): MdHeading? {
-    if (indent > 3 || indent >= line.length || line[indent] != '#') return null
-    var level = 0
-    var index = indent
-    while (index < line.length && line[index] == '#') {
-      level++
-      index++
-    }
-    if (level == 0 || level > 6) return null
-    if (index < line.length && line[index] != ' ' && line[index] != '\t') return null
-    var content = line.substring(index).trim()
+    val level = atxLevel(line, indent)
+    if (level == 0) return null
+    var content = line.substring(indent + level).trim()
     val closing = content.trimEnd('#')
     if (closing.length < content.length && (closing.isEmpty() || closing.endsWith(' '))) content = closing.trim()
     return MdHeading(level, InlineParser.parse(content))
-  }
-
-  private fun isAtxHeading(line: String, indent: Int): Boolean {
-    if (indent > 3 || indent >= line.length || line[indent] != '#') return false
-    var index = indent
-    while (index < line.length && line[index] == '#') index++
-    val level = index - indent
-    if (level == 0 || level > 6) return false
-    return index >= line.length || line[index] == ' ' || line[index] == '\t'
   }
 
   private fun isThematicBreak(line: String, indent: Int = indentOf(line)): Boolean {
@@ -351,31 +339,36 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     return index
   }
 
-  private fun listMarker(line: String, indent: Int = indentOf(line)): ListMarker? {
-    if (indent > 3 || indent >= line.length) return null
+  private fun listMarkerEnd(line: String, indent: Int): Int {
+    if (indent > 3 || indent >= line.length) return -1
     val first = line[indent]
-    val ordered: Boolean
-    val symbol: Char
-    var number = 0
-    val markerEnd: Int
-    if (first == '-' || first == '*' || first == '+') {
-      ordered = false
-      symbol = first
-      markerEnd = indent + 1
-    } else if (first in '0'..'9') {
-      var index = indent
-      while (index < line.length && line[index] in '0'..'9' && index - indent < 9) {
-        number = number * 10 + (line[index] - '0')
-        index++
+    val markerEnd =
+      when {
+        first == '-' || first == '*' || first == '+' -> indent + 1
+        first in '0'..'9' -> {
+          var index = indent
+          while (index < line.length && line[index] in '0'..'9' && index - indent < 9) index++
+          if (index >= line.length || (line[index] != '.' && line[index] != ')')) return -1
+          index + 1
+        }
+        else -> return -1
       }
-      if (index >= line.length || (line[index] != '.' && line[index] != ')')) return null
-      ordered = true
-      symbol = line[index]
-      markerEnd = index + 1
-    } else {
-      return null
-    }
-    if (markerEnd < line.length && line[markerEnd] != ' ') return null
+    if (markerEnd < line.length && line[markerEnd] != ' ') return -1
+    return markerEnd
+  }
+
+  private fun listMarkerNumber(line: String, indent: Int, symbolIndex: Int): Int {
+    var number = 0
+    for (i in indent until symbolIndex) number = number * 10 + (line[i] - '0')
+    return number
+  }
+
+  private fun listMarker(line: String, indent: Int = indentOf(line)): ListMarker? {
+    val markerEnd = listMarkerEnd(line, indent)
+    if (markerEnd < 0) return null
+    val ordered = line[indent] in '0'..'9'
+    val symbol = line[markerEnd - 1]
+    val number = if (ordered) listMarkerNumber(line, indent, markerEnd - 1) else 0
     var spaces = 0
     while (markerEnd + spaces < line.length && line[markerEnd + spaces] == ' ') spaces++
     val rest = line.substring(markerEnd + spaces)
@@ -385,29 +378,10 @@ private class BlockParser(private val lines: List<String>, private val blockStar
   }
 
   private fun isListMarker(line: String, indent: Int, paragraphInterrupt: Boolean): Boolean {
-    if (indent > 3 || indent >= line.length) return false
-    val first = line[indent]
-    val ordered: Boolean
-    var number = 0
-    val markerEnd: Int
-    if (first == '-' || first == '*' || first == '+') {
-      ordered = false
-      markerEnd = indent + 1
-    } else if (first in '0'..'9') {
-      var index = indent
-      while (index < line.length && line[index] in '0'..'9' && index - indent < 9) {
-        number = number * 10 + (line[index] - '0')
-        index++
-      }
-      if (index >= line.length || (line[index] != '.' && line[index] != ')')) return false
-      ordered = true
-      markerEnd = index + 1
-    } else {
-      return false
-    }
-    if (markerEnd < line.length && line[markerEnd] != ' ') return false
+    val markerEnd = listMarkerEnd(line, indent)
+    if (markerEnd < 0) return false
     if (!paragraphInterrupt) return true
-    if (ordered && number != 1) return false
+    if (line[indent] in '0'..'9' && listMarkerNumber(line, indent, markerEnd - 1) != 1) return false
     for (i in markerEnd until line.length) if (!line[i].isWhitespace()) return true
     return false
   }
@@ -523,6 +497,7 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     if (e > s && line[e - 1] == '|' && !(e - 2 >= s && line[e - 2] == '\\')) e--
     val cells = ArrayList<String>(4)
     var cellBuf: StringBuilder? = null
+    var usingBuf = false
     var sliceStart = s
     var inCode = false
     var index = s
@@ -530,33 +505,43 @@ private class BlockParser(private val lines: List<String>, private val blockStar
       val char = line[index]
       when {
         char == '\\' && index + 1 < e && line[index + 1] == '|' -> {
-          val b = cellBuf ?: StringBuilder(e - sliceStart).also { it.append(line, sliceStart, index); cellBuf = it }
+          val b = cellBuf ?: StringBuilder(32).also { cellBuf = it }
+          if (!usingBuf) {
+            b.setLength(0)
+            b.append(line, sliceStart, index)
+            usingBuf = true
+          }
           b.append('|')
           index += 2
           continue
         }
         char == '`' -> {
           inCode = !inCode
-          cellBuf?.append(char)
+          if (usingBuf) cellBuf!!.append(char)
         }
         char == '|' && !inCode -> {
-          val b = cellBuf
-          if (b != null) {
-            cells.add(b.toString().trim())
-            b.setLength(0)
-            cellBuf = null
+          if (usingBuf) {
+            cells.add(trimmedString(cellBuf!!))
+            usingBuf = false
           } else {
             cells.add(trimmedSlice(line, sliceStart, index))
           }
           sliceStart = index + 1
         }
-        else -> cellBuf?.append(char)
+        else -> if (usingBuf) cellBuf!!.append(char)
       }
       index++
     }
-    val b = cellBuf
-    cells.add(if (b != null) b.toString().trim() else trimmedSlice(line, sliceStart, e))
+    cells.add(if (usingBuf) trimmedString(cellBuf!!) else trimmedSlice(line, sliceStart, e))
     return cells
+  }
+
+  private fun trimmedString(buf: StringBuilder): String {
+    var s = 0
+    var e = buf.length
+    while (s < e && buf[s].isWhitespace()) s++
+    while (e > s && buf[e - 1].isWhitespace()) e--
+    return if (s == e) "" else buf.substring(s, e)
   }
 
   private fun trimmedSlice(line: String, start: Int, end: Int): String {
@@ -585,7 +570,7 @@ private class BlockParser(private val lines: List<String>, private val blockStar
         val delim = delimiterRowCells(lines[index + 1])
         if (delim != null && delim.size == splitRow(line).size) break
       }
-      if (interruptsParagraph(line)) break
+      if (startsBlock(line, paragraphInterrupt = true)) break
       val sb = multi ?: StringBuilder(firstTrimmed.length + line.length + 1).also { it.append(firstTrimmed); multi = it }
       sb.append('\n').append(line.trim())
       index++
@@ -619,32 +604,16 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     return MdImage(url, content.substring(2, labelEnd))
   }
 
-  private fun interruptsParagraph(line: String): Boolean {
+  private fun startsBlock(line: String, paragraphInterrupt: Boolean = false): Boolean {
     val indent = indentOf(line)
     if (indent > 3 || indent >= line.length) return false
     return when (line[indent]) {
-      '`', '~' -> isFenceStart(line, indent)
-      '#' -> isAtxHeading(line, indent)
+      '`', '~' -> fenceEnd(line, indent) >= 0
+      '#' -> atxLevel(line, indent) > 0
       '>' -> true
-      '*', '-' -> isThematicBreak(line, indent) || isListMarker(line, indent, paragraphInterrupt = true)
+      '*', '-' -> isThematicBreak(line, indent) || isListMarker(line, indent, paragraphInterrupt)
       '_' -> isThematicBreak(line, indent)
-      '+' -> isListMarker(line, indent, paragraphInterrupt = true)
-      in '0'..'9' -> isListMarker(line, indent, paragraphInterrupt = true)
-      else -> false
-    }
-  }
-
-  private fun startsBlock(line: String): Boolean {
-    val indent = indentOf(line)
-    if (indent > 3 || indent >= line.length) return false
-    return when (line[indent]) {
-      '`', '~' -> isFenceStart(line, indent)
-      '#' -> isAtxHeading(line, indent)
-      '>' -> true
-      '*', '-' -> isThematicBreak(line, indent) || isListMarker(line, indent, paragraphInterrupt = false)
-      '_' -> isThematicBreak(line, indent)
-      '+' -> isListMarker(line, indent, paragraphInterrupt = false)
-      in '0'..'9' -> isListMarker(line, indent, paragraphInterrupt = false)
+      '+', in '0'..'9' -> isListMarker(line, indent, paragraphInterrupt)
       else -> false
     }
   }
