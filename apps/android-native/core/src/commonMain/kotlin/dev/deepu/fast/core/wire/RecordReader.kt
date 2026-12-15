@@ -178,6 +178,7 @@ internal object RunKeys : KeyTable("run") {
   val status = required("status")
   val userMessageId = required("userMessageId")
   val providerInstanceId = required("providerInstanceId")
+  val threadId = required("threadId")
   val requestedAt = time("requestedAt")
   val startedAt = time("startedAt")
   val completedAt = time("completedAt")
@@ -187,7 +188,7 @@ internal object RunKeys : KeyTable("run") {
       "activeAttemptId", "checkpointId", "contextHandoffId", "delegatedCompletion", "delegatedTaskId", "explicitQueue",
       "freshContext", "manualContinuationOfRunId", "modelSelection", "output", "outputSchema", "providerThreadId", "queueHeld",
       "queuePosition", "restartCancelledBackgroundWork", "restartContinuationOfRunId", "rootNodeId", "sourcePlanRef",
-      "steerWhenReadyRunId", "threadId", "usageLimitContinuationOfRunId", "workStartedAt", "workspacePreparation",
+      "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt", "workspacePreparation",
     )
   }
 }
@@ -213,13 +214,14 @@ internal object MessageKeys : KeyTable("message") {
   val text = required("text")
   val streaming = required("streaming")
   val attachments = required("attachments")
+  val threadId = required("threadId")
   val createdAt = time("createdAt")
   val updatedAt = time("updatedAt")
 
   init {
     skip(
       "context", "createdBy", "creationSource", "delegatedCompletion", "followsThreadSelection", "idleCompaction", "linkedSender",
-      "nodeId", "notification", "scheduledTaskId", "senderThreadId", "threadId", "workflowScript",
+      "nodeId", "notification", "scheduledTaskId", "senderThreadId", "workflowScript",
     )
   }
 }
@@ -266,12 +268,13 @@ internal object SubagentKeys : KeyTable("subagent") {
   val promptOmitted = key("promptOmitted")
   val result = required("result")
   val resultOmitted = key("resultOmitted")
+  val threadId = required("threadId")
 
   init {
     skip(
       "cancelledRunId", "completedAt", "completionDelivery", "completionWake", "createdBy", "driver", "executedModel", "model",
       "modelSelection", "nativeTaskRef", "origin", "parentNodeId", "parked", "progress", "providerInstanceId", "providerThreadId",
-      "remoteChild", "runId", "startedAt", "threadId", "updatedAt", "workflow",
+      "remoteChild", "runId", "startedAt", "updatedAt", "workflow",
     )
   }
 }
@@ -281,9 +284,10 @@ internal object PlanKeys : KeyTable("plan") {
   val kind = required("kind")
   val status = required("status")
   val markdown = key("markdown")
+  val threadId = required("threadId")
 
   init {
-    skip("detailInTurnItem", "explanation", "nodeId", "reportedByRunId", "runId", "steps", "threadId")
+    skip("detailInTurnItem", "explanation", "nodeId", "reportedByRunId", "runId", "steps")
   }
 }
 
@@ -291,11 +295,12 @@ internal object CheckpointKeys : KeyTable("checkpoint") {
   val id = required("id")
   val files = required("files")
   val filesTotal = key("filesTotal")
+  val threadId = required("threadId")
 
   init {
     skip(
       "appRunOrdinal", "capturedAt", "conversationOnly", "nodeId", "ordinalWithinScope", "parentCheckpointId", "ref", "runId",
-      "scopeId", "status", "threadId",
+      "scopeId", "status",
     )
   }
 }
@@ -339,6 +344,12 @@ internal class LineageRead(private val parent: ThreadId?, private val relationsh
  * compact-id form is in use: at record level a number under an id key is an index into it.
  */
 internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
+  /**
+   * The thread that owns the record read last, as the record's own `threadId` names it. A codec clears it
+   * before an event payload and compares it with the event's thread afterwards.
+   */
+  var owner: String? = null
+
   fun missing(what: String): Nothing = throw WireFault("missing $what")
 
   /** An entity id: a non-blank string, or under the compact-id form an index into the envelope's table. */
@@ -488,6 +499,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.status -> status = WireTokens.runStatus.readFrom(r)
         RunKeys.userMessageId -> userMessageId = id()
         RunKeys.providerInstanceId -> providerInstanceId = id()
+        RunKeys.threadId -> owner = id()
         RunKeys.requestedAt -> requestedAt = r.readTimestamp()
         RunKeys.startedAt -> startedAt = r.readTimestamp()
         RunKeys.completedAt -> completedAt = r.readTimestamp()
@@ -531,6 +543,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         MessageKeys.text -> text = r.readString()
         MessageKeys.streaming -> streaming = r.readBoolean()
         MessageKeys.attachments -> attachments = attachments()
+        MessageKeys.threadId -> owner = id()
         MessageKeys.createdAt -> createdAt = r.readTimestamp()
         MessageKeys.updatedAt -> updatedAt = r.readTimestamp()
       }
@@ -619,6 +632,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         SubagentKeys.promptOmitted -> promptOmitted = r.readBoolean()
         SubagentKeys.result -> result = r.readStringOrNull()
         SubagentKeys.resultOmitted -> resultOmitted = r.readBoolean()
+        SubagentKeys.threadId -> owner = id()
       }
     }
     return Subagent(id, title, status, childThreadId?.let(::ThreadId), prompt, clipped(promptOmitted), result, clipped(resultOmitted))
@@ -636,6 +650,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         PlanKeys.kind -> kind = WireTokens.planKind.readFrom(r)
         PlanKeys.status -> status = WireTokens.planStatus.readFrom(r)
         PlanKeys.markdown -> markdown = r.readString()
+        PlanKeys.threadId -> owner = id()
       }
     }
     return Plan(id, kind, status, TextChunks.of(markdown))
@@ -650,6 +665,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         CheckpointKeys.id -> id = id()
         CheckpointKeys.files -> files = checkpointFiles()
         CheckpointKeys.filesTotal -> total = fileTotals()
+        CheckpointKeys.threadId -> owner = id()
       }
     }
     return Checkpoint(id, files, total)

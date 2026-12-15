@@ -48,6 +48,7 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     time("completedAt")
     key("toolNonExecutionKind")
     key("deferredWork")
+    required("threadId")
     required("type")
     skip(*SKIPPED_HEADER)
   }
@@ -66,9 +67,10 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     const val COMPLETED_AT = 10
     const val TOOL_NON_EXECUTION_KIND = 11
     const val DEFERRED_WORK = 12
-    const val TYPE = 13
-    const val HEADER_KEYS = 14
-    val SKIPPED_HEADER = arrayOf("nativeItemRef", "providerThreadId", "threadId", "toolIcon", "toolSource", "toolSurface")
+    const val THREAD_ID = 13
+    const val TYPE = 14
+    const val HEADER_KEYS = 15
+    val SKIPPED_HEADER = arrayOf("nativeItemRef", "providerThreadId", "toolIcon", "toolSource", "toolSurface")
   }
 }
 
@@ -576,6 +578,7 @@ internal class TurnItemReader(private val records: RecordReader) {
         ItemFields.COMPLETED_AT -> completedAt = r.readTimestamp()
         ItemFields.TOOL_NON_EXECUTION_KIND -> declined = ItemTokens.declined.readOrNull(r) == true
         ItemFields.DEFERRED_WORK -> deferred = deferredWork()
+        ItemFields.THREAD_ID -> records.owner = records.id()
         else -> r.skipValue()
       }
     }
@@ -615,6 +618,7 @@ internal class TurnItemReader(private val records: RecordReader) {
         JsonReader.END -> break
         ItemFields.ID -> id = records.idIfUsable()
         ItemFields.RUN_ID -> runId = records.idIfUsable()
+        ItemFields.THREAD_ID -> records.owner = records.idIfUsable()
         ItemFields.ORDINAL -> ordinal = r.readWholeOrNull() ?: -1L
         ItemFields.STATUS -> status = if (r.isString()) WireTokens.itemStatus.readFrom(r) else ItemStatus.Unknown.also { r.skipValue() }
         ItemFields.TITLE -> title = if (r.isString()) r.readString().trim().ifEmpty { null } else null.also { r.skipValue() }

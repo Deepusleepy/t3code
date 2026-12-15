@@ -104,6 +104,11 @@ internal object EventKeys : KeyTable("event") {
   }
 }
 
+/** A touch payload is read only for its owner: the thread its own record names, when it names one. */
+internal object TouchKeys : KeyTable("touch") {
+  val threadId = key("threadId")
+}
+
 internal object VisitKeys : KeyTable("visit") {
   val lastVisitedAt = key("lastVisitedAt")
 
@@ -440,14 +445,14 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     return when (event) {
       null -> throw WireFault("stream value without event")
       is EventRead.Known -> ThreadStreamValue.Event(sequence, event.event)
-      is EventRead.Future -> ThreadStreamValue.UnknownEvent(sequence, event.type)
+      is EventRead.SequenceOnly -> ThreadStreamValue.UnknownEvent(sequence, event.type)
     }
   }
 
   private sealed interface EventRead {
     class Known(val event: ThreadEvent) : EventRead
 
-    class Future(val type: String) : EventRead
+    class SequenceOnly(val type: String) : EventRead
   }
 
   private data object HeadlessItem
@@ -469,7 +474,8 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       EventRule.Plan -> records.plan()
       EventRule.Checkpoint -> records.checkpoint()
       EventRule.Item -> plain.items.read() ?: HeadlessItem
-      EventRule.Touch, EventRule.Ignore -> IgnoredPayload.also { reader.skipValue() }
+      EventRule.Touch -> IgnoredPayload.also { reader.readMembers(TouchKeys) { key -> if (key == TouchKeys.threadId) records.owner = records.id() } }
+      EventRule.Ignore -> IgnoredPayload.also { reader.skipValue() }
     }
 
   private fun readProviderThreadPayload(records: RecordReader): ProviderThreadPayload {
@@ -490,6 +496,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
           }
       }
     }
+    records.owner = appThreadId
     return ProviderThreadPayload(id, appThreadId?.let(::ThreadId), notLoaded && !bound)
   }
 
@@ -519,7 +526,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     }
     futureType?.let { name ->
       r.skipValue()
-      return EventRead.Future(name)
+      return EventRead.SequenceOnly(name)
     }
     if (type == ABSENT) throw WireFault("missing event.type")
     val rule = EventTypes.ruleOf(type)
@@ -531,6 +538,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     var cleanup = false
     var cleanupShape = Shape.Absent
     var payload: Any? = null
+    plain.records.owner = null
     r.beginObject()
     while (true) {
       val key = r.nextKey(EventKeys)
@@ -571,7 +579,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     }
     val futureItem = payload === HeadlessItem || (payload is ItemRead && payload.item is TurnItem.Unknown)
     if (futureItem && (payload === HeadlessItem || threadShape != Shape.Usable || timeShape != Shape.Usable || cleanupShape == Shape.Invalid)) {
-      return EventRead.Future(EventTypes.nameOf(type))
+      return EventRead.SequenceOnly(EventTypes.nameOf(type))
     }
     EventKeys.checkRequired(seen)
     when (threadShape) {
@@ -581,6 +589,8 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     }
     if (timeShape == Shape.Invalid) throw WireFault("event.occurredAt is not a timestamp")
     if (cleanupShape == Shape.Invalid) throw WireFault("event.cleanup is not a boolean")
+    val owner = plain.records.owner
+    if (owner != null && owner != thread) return EventRead.SequenceOnly(EventTypes.nameOf(type))
     val meta = EventMeta(ThreadId(thread), occurredAt, cleanup)
     val event =
       when (rule) {

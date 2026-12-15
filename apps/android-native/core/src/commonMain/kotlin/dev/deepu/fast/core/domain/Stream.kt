@@ -62,7 +62,10 @@ sealed interface ThreadStreamValue {
 
   data class Event(val sequence: Seq, val event: ThreadEvent) : ThreadStreamValue
 
-  /** An event this build cannot read: a type it does not know, or an item of one without a usable header. It only consumes its sequence. */
+  /**
+   * An event that only consumes its sequence: a type this build does not know, an item of one without a
+   * usable header, or a record another thread owns.
+   */
   data class UnknownEvent(val sequence: Seq, val type: String) : ThreadStreamValue
 
   data class TextDelta(
