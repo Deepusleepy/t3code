@@ -575,7 +575,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         EventKeys.occurredAt ->
           timeShape =
             when {
-              r.readNull() -> Shape.Usable
               r.isString() -> Shape.Usable.also { occurredAt = r.readTimestamp() }
               else -> Shape.Invalid.also { r.skipValue() }
             }

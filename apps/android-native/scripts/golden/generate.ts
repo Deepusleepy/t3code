@@ -491,6 +491,7 @@ const edges = [
   futureCase("item/blank-event-thread", futureItem(identified, { ...usableMeta, threadId: " " })),
   futureCase("item/numeric-time", futureItem(identified, { ...usableMeta, occurredAt: 5 })),
   futureCase("item/no-time", futureItem(identified, { id: "e91", threadId: "t1" })),
+  futureCase("item/null-time", futureItem(identified, { ...usableMeta, occurredAt: null })),
   futureCase("item/string-cleanup", futureItem(identified, { ...usableMeta, cleanup: "yes" })),
   futureCase("item/null-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: { ...identified, type: null } })),
   futureCase("item/numeric-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: { ...identified, type: 5 } })),
