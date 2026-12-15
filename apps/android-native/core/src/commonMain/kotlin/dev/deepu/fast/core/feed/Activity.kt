@@ -82,7 +82,7 @@ internal class Activity(
         .also { settledCopy = it }
   }
 
-  val rowLabel: String by lazy { computeRowLabel() }
+  val rowLabel: String by lazy(LazyThreadSafetyMode.NONE) { computeRowLabel() }
 
   private fun computeRowLabel(): String {
     if (item is TurnItem.Fork) return summary
@@ -227,6 +227,10 @@ internal class Activity(
 internal class QuestionAnswerView(val heading: String, val answerText: String)
 
 internal object ActivityFactory {
+  private val TOOL_NAME_SEPARATORS = Regex("[_\\s-]")
+  private val GREP_WORD = Regex("\\bgrep\\b", RegexOption.IGNORE_CASE)
+  private val CODE_SEARCH_TOOLS = setOf("find", "grep", "glob", "rg", "ls")
+
   fun create(key: String, itemId: ItemId, item: TurnItem): Activity {
     val header = item.header
     val toolLike = isToolLike(item)
@@ -324,11 +328,11 @@ internal object ActivityFactory {
   private fun classifyDynamic(item: TurnItem.DynamicTool): ToolAction {
     val kind = (item.input as? JsonObject)?.str("kind")?.lowercase()
     val name = item.toolName?.trim()?.takeIf { it.isNotEmpty() && !it.contains("__") && !it.contains('.') && !it.contains('/') }
-      ?.replace(Regex("[_\\s-]"), "")?.lowercase()
+      ?.replace(TOOL_NAME_SEPARATORS, "")?.lowercase()
     return when {
       kind == "execute" -> ToolAction.Command
       kind == "edit" || kind == "move" || kind == "delete" || kind == "write" -> ToolAction.Edit
-      kind == "search" || name in setOf("find", "grep", "glob", "rg", "ls") -> ToolAction.CodeSearch
+      kind == "search" || name in CODE_SEARCH_TOOLS -> ToolAction.CodeSearch
       kind == "read" -> ToolAction.Read
       name == "terminal" || name == "bash" || name == "shell" -> ToolAction.Command
       name == "read" || name == "readfile" -> ToolAction.Read
@@ -344,7 +348,7 @@ internal object ActivityFactory {
       is TurnItem.UserInputRequest -> ToolAction.Other
       is TurnItem.CommandExecution -> ToolAction.Command
       is TurnItem.FileChange -> ToolAction.Edit
-      is TurnItem.WebSearch -> if (item.header.title?.contains(Regex("\\bgrep\\b", RegexOption.IGNORE_CASE)) == true) ToolAction.CodeSearch else ToolAction.Search
+      is TurnItem.WebSearch -> if (item.header.title?.contains(GREP_WORD) == true) ToolAction.CodeSearch else ToolAction.Search
       is TurnItem.FileSearch -> ToolAction.CodeSearch
       is TurnItem.DynamicTool -> dynamicClass ?: ToolAction.Other
       is TurnItem.Reasoning, is TurnItem.Subagent -> ToolAction.Other
@@ -401,7 +405,7 @@ internal object ActivityFactory {
       is TurnItem.Fork -> "Thread forked"
       is TurnItem.ThreadCreated -> "Thread created"
       is TurnItem.SecretRequest -> item.label
-      is TurnItem.FeedbackRequest -> "Feedback for the T3 team"
+      is TurnItem.FeedbackRequest -> "Feedback request"
       is TurnItem.HandoffRequest -> "Move this thread"
       is TurnItem.LinkRequest -> "Link account"
       is TurnItem.DynamicTool ->

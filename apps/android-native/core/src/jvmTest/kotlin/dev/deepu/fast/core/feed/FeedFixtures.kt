@@ -62,6 +62,11 @@ object FeedFixtures {
       runtimeRequests = requests,
       subagents = emptyMap(),
       hasOlderHistory = false,
+      retainedRequests =
+        root["retained"]?.jsonArray.orEmpty().mapIndexed { index, element ->
+          val retained = item(element.jsonObject, index)
+          VisibleItem(THREAD, ItemId(retained.string("id")!!), "visible", retained)
+        },
     )
   }
 

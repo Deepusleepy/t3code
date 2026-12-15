@@ -209,4 +209,38 @@ class FeedDeriverTest {
     assertEquals("Fix the flaky scroll test", user.text)
     assertEquals(FeedFixtures.BASE_MS, user.sentAtEpochMs)
   }
+
+  private fun inline(json: String) = DefaultFeedDeriver().derive(FeedFixtures.input(kotlinx.serialization.json.Json.parseToJsonElement(json).let { it as kotlinx.serialization.json.JsonObject }), null).rows
+
+  @Test
+  fun reasoningRowsCarryTheSummaryTheUiShows() {
+    val settled =
+      inline(
+        """
+        {"runs": [{"id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 20}],
+         "items": [
+          {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+          {"id": "i2", "runId": "r1", "type": "reasoning", "text": "First thought"},
+          {"id": "i3", "runId": "r1", "type": "reasoning", "text": "Second thought"},
+          {"id": "i4", "runId": "r1", "type": "assistant_message", "messageId": "m2", "text": "Done"},
+          {"id": "i5", "runId": "r1", "type": "reasoning", "text": "  Afterthought   with   spaces "}
+         ]}
+        """,
+      )
+    assertEquals(listOf("Thought (×2)", "Afterthought with spaces"), settled.filterIsInstance<ReasoningRow>().map { it.summary }, settled.describe())
+
+    val live =
+      inline(
+        """
+        {"runs": [{"id": "r1", "ordinal": 1, "status": "running", "startedAt": 0}],
+         "items": [
+          {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+          {"id": "i2", "runId": "r1", "type": "reasoning", "status": "running", "text": "**Planning the fix**\n\nLooking at files."}
+         ]}
+        """,
+      )
+    val reasoning = live.filterIsInstance<ReasoningRow>()
+    assertEquals(listOf("Planning the fix"), reasoning.filter { it.key != DefaultFeedDeriver.LIVE_ACTIVITY_ROW_KEY }.map { it.summary }, live.describe())
+    assertTrue(reasoning.first().streaming)
+  }
 }

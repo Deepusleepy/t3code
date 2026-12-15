@@ -65,11 +65,13 @@ data class QuestionSpec(
   val minSelections: Int,
   val required: Boolean,
   val allowCustomAnswer: Boolean,
+  val initialAnswer: String?,
+  val optional: Boolean,
 )
 
 data class QuestionOptionSpec(val label: String, val description: String?, val value: String?)
 
-data class ApprovalOptionSpec(val decision: String, val label: String)
+data class ApprovalOptionSpec(val decision: String, val label: String, val warning: String?)
 
 sealed interface TurnItem {
   val header: ItemHeader
@@ -291,7 +293,7 @@ object TurnItemDecoder {
             (item["options"] as? JsonArray)?.mapNotNull { element ->
               val option = element as? JsonObject ?: return@mapNotNull null
               val decision = option.str("decision") ?: return@mapNotNull null
-              ApprovalOptionSpec(decision, option.str("label") ?: decision)
+              ApprovalOptionSpec(decision, option.str("label")?.trim()?.ifEmpty { null } ?: decision, option.str("warning")?.trim()?.ifEmpty { null })
             },
         )
       "checkpoint" ->
@@ -368,6 +370,8 @@ object TurnItemDecoder {
       minSelections = question.int("minSelections") ?: 0,
       required = question.bool("required") == true,
       allowCustomAnswer = question.bool("allowCustomAnswer") != false,
+      initialAnswer = question.str("initialAnswer"),
+      optional = question.bool("required") == false,
     )
 }
 

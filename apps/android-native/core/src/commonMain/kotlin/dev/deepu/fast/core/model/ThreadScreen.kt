@@ -62,10 +62,11 @@ data class ApprovalCard(
   val options: List<ApprovalOption>,
   val supportsFeedback: Boolean,
   val inFlight: Boolean,
+  val answerable: Boolean = true,
 ) : PendingCard
 
 @Serializable
-data class ApprovalOption(val decision: ApprovalDecision, val label: String)
+data class ApprovalOption(val decision: ApprovalDecision, val label: String, val warning: String? = null)
 
 @Serializable
 enum class ApprovalDecision(val wire: String) {
@@ -82,6 +83,7 @@ data class QuestionCard(
   val questions: List<Question>,
   val dismissible: Boolean,
   val inFlight: Boolean,
+  val answerable: Boolean = true,
 ) : PendingCard
 
 @Serializable
@@ -94,6 +96,8 @@ data class Question(
   val minSelections: Int,
   val required: Boolean,
   val allowCustomAnswer: Boolean,
+  val initialAnswer: String? = null,
+  val optional: Boolean = false,
 )
 
 @Serializable

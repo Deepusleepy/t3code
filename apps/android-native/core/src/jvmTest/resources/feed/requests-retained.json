@@ -1,0 +1,20 @@
+{
+  "comment": "Pending requests whose items scrolled out of the visible window, a request with no item at all, a not-resumable approval and a question needing a live session.",
+  "runs": [{ "id": "r1", "ordinal": 1, "status": "waiting", "startedAt": 0 }],
+  "items": [
+    { "id": "i9", "runId": "r1", "type": "command_execution", "input": "ls", "exitCode": 0, "at": 50 }
+  ],
+  "retained": [
+    { "id": "i1", "runId": "r1", "type": "approval_request", "status": "waiting", "requestId": "rq1", "requestKind": "command", "prompt": "Delete build cache?", "options": [{ "decision": "accept", "label": " Delete ", "warning": " Removes 2 GB " }, { "decision": "decline", "label": "Keep" }], "at": 1 },
+    { "id": "i2", "runId": "r1", "type": "user_input_request", "status": "waiting", "requestId": "rq2", "questions": [{ "id": "q1", "header": "Name", "question": "Branch name?", "options": [], "initialAnswer": "feature/x", "required": false }], "at": 2 },
+    { "id": "i3", "runId": "r1", "type": "approval_request", "status": "waiting", "requestId": "rq4", "requestKind": "permission", "prompt": "Use the network?", "options": [{ "decision": "accept", "label": "Allow" }], "at": 3 },
+    { "id": "i4", "runId": "r1", "type": "user_input_request", "status": "waiting", "requestId": "rq5", "questions": [{ "id": "q1", "header": "Pick", "question": "Which?", "options": [{ "label": "A", "description": "a" }] }], "at": 4 }
+  ],
+  "runtimeRequests": [
+    { "id": "rq1", "kind": "command", "status": "pending", "responseCapability": { "type": "live", "providerSessionId": "ps1" }, "createdAt": 1 },
+    { "id": "rq2", "kind": "user_input", "status": "pending", "responseCapability": { "type": "live", "providerSessionId": "ps1" }, "createdAt": 2 },
+    { "id": "rq3", "kind": "file-change", "status": "pending", "responseCapability": { "type": "live", "providerSessionId": "ps1" }, "createdAt": 3 },
+    { "id": "rq4", "kind": "permission", "status": "pending", "responseCapability": { "type": "not_resumable", "reason": "Session ended" }, "createdAt": 4 },
+    { "id": "rq5", "kind": "user_input", "status": "pending", "responseCapability": { "type": "not_resumable", "reason": "Session ended" }, "createdAt": 5 }
+  ]
+}
