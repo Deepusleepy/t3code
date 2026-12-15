@@ -1,0 +1,75 @@
+package dev.deepu.fast.core.present.derive
+
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.AttachmentChip
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.DividerKind
+import dev.deepu.fast.core.present.DividerRow
+import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.FoldKind
+import dev.deepu.fast.core.present.NoticeLevel
+import dev.deepu.fast.core.present.NoticeRow
+import dev.deepu.fast.core.present.PlanRow
+import dev.deepu.fast.core.present.ReasoningRow
+import dev.deepu.fast.core.present.RunFoldRow
+import dev.deepu.fast.core.present.SubagentRow
+import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.UnsupportedRow
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.WorkEntry
+import dev.deepu.fast.core.present.WorkGroupRow
+
+internal class RowFactory {
+  val previous = HashMap<String, FeedRow>()
+
+  fun user(key: String, id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery) =
+    UserMessageRow(key, null, id, text, attachments, sentAt, delivery, null)
+
+  fun assistant(key: String, id: MessageId, text: TextChunks, streaming: Boolean) =
+    AssistantMessageRow(key, null, id, text, null, streaming)
+
+  fun reasoning(key: String, itemId: ItemId, text: TextChunks, streaming: Boolean, summary: String): ReasoningRow {
+    val prior = previous[key] as? ReasoningRow
+    val preview = if (prior != null && prior.text === text) prior.preview else preview(text)
+    return ReasoningRow(key, null, itemId, text, preview, streaming, summary)
+  }
+
+  fun runFold(key: String, runId: RunId, kind: FoldKind, start: Long?, end: Long?, hidden: Int, agents: Int) =
+    RunFoldRow(key, null, runId, kind, start, end, hidden, agents)
+
+  fun work(key: String, summary: String, live: Boolean, failed: Boolean, entries: List<WorkEntry>) =
+    WorkGroupRow(key, null, summary, live, failed, entries)
+
+  fun subagent(key: String, itemId: ItemId, title: String, provider: String?, status: SubagentStatus, start: Long?, end: Long?) =
+    SubagentRow(key, null, itemId, title, provider, status, start, end)
+
+  fun plan(key: String, itemId: ItemId, markdown: TextChunks, streaming: Boolean) = PlanRow(key, null, itemId, markdown, null, streaming)
+
+  fun error(key: String, itemId: ItemId, failureClass: String, message: String, at: Long?) = ErrorRow(key, null, itemId, failureClass, message, at)
+
+  fun notice(key: String, itemId: ItemId, level: NoticeLevel, text: String) = NoticeRow(key, null, itemId, level, text)
+
+  fun divider(key: String, kind: DividerKind, label: String, active: Boolean, failed: Boolean) = DividerRow(key, null, kind, label, active, failed)
+
+  fun unsupported(key: String, itemId: ItemId, type: String, title: String) = UnsupportedRow(key, null, itemId, type, title)
+
+  fun finalize(draft: FeedRow, foldKey: String? = draft.foldKey, hiddenCount: Int? = null): FeedRow {
+    val placed = SameRow.placed(draft, foldKey, hiddenCount)
+    val prior = previous[draft.key]
+    return if (prior != null && SameRow.same(prior, placed)) prior else placed
+  }
+
+  companion object {
+    fun preview(text: TextChunks): String {
+      if (text.length <= ReasoningRow.PREVIEW_CHARS) return text.toString()
+      val head = text.slice(0, ReasoningRow.PREVIEW_CHARS)
+      val cut = maxOf(head.lastIndexOf('\n'), head.lastIndexOf(' '))
+      return if (cut > 0) head.substring(0, cut) else head
+    }
+  }
+}

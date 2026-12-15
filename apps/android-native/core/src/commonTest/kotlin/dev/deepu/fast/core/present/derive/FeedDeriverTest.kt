@@ -1,0 +1,329 @@
+package dev.deepu.fast.core.present.derive
+
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.domain.ItemRef
+import dev.deepu.fast.core.domain.RecordMap
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.domain.Visibility
+import dev.deepu.fast.core.feed.FeedFixtures
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.DividerKind
+import dev.deepu.fast.core.present.DividerRow
+import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FeedLabels
+import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.FoldKind
+import dev.deepu.fast.core.present.NoticeLevel
+import dev.deepu.fast.core.present.NoticeRow
+import dev.deepu.fast.core.present.PlanRow
+import dev.deepu.fast.core.present.ReasoningRow
+import dev.deepu.fast.core.present.RunFoldRow
+import dev.deepu.fast.core.present.SubagentRow
+import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.UnsupportedRow
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.WorkGroupRow
+import dev.deepu.fast.core.present.WorkKind
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+
+class FeedDeriverTest {
+  private fun derive(name: String) = FeedDeriver().derive(TypedFeed.load(name))
+
+  private fun List<FeedRow>.keyed(key: String): FeedRow = assertNotNull(firstOrNull { it.key == key }, "no row $key in\n${describe()}")
+
+  private fun item(id: String) = "item:local:t1:$id"
+
+  private fun work(id: String) = "work:local:t1:$id"
+
+  private fun fixture(name: String): JsonObject = Json.parseToJsonElement(FeedFixtures.resource(name)).jsonObject
+
+  @Test
+  fun settledTurnFoldsWorkUnderWorkedAndKeepsTheFinalAnswer() {
+    val rows = derive("settled-turn.json")
+    val visible = rows.visibleRows()
+    assertEquals(listOf("user:m1", "run-fold:r1", "assistant:m3"), visible.map { it.key }, rows.describe())
+
+    val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
+    assertEquals(FoldKind.Worked, fold.kind)
+    assertNull(fold.foldKey)
+    assertEquals("Worked for 2m 5s", FeedLabels.runFold(fold, 0))
+    val hidden = rows.filter { it.foldKey == fold.key }
+    assertEquals(fold.hiddenRowCount, hidden.size)
+    assertTrue(hidden.any { it.key == "assistant:m2" }, "interim narration folds away\n${rows.describe()}")
+    val commands = hidden.filterIsInstance<WorkGroupRow>().flatMap { it.entries }.filter { it.kind == WorkKind.Command }
+    assertEquals(3, commands.size)
+    assertTrue(commands.any { it.failed && it.exitCode == 1 })
+    assertTrue(rows.none { it.key.contains(":i8") || it.key.contains(":i9") }, "todo lists and checkpoints are suppressed")
+
+    val answer = assertIs<AssistantMessageRow>(rows.keyed("assistant:m3"))
+    assertFalse(answer.streaming)
+    assertNull(answer.blocks, "the deriver leaves parsing to the presenter's window")
+    assertTrue(answer.text.toString().startsWith("#"))
+  }
+
+  @Test
+  fun liveTurnShowsWorkingFoldLiveWorkAndThinkingRow() {
+    val rows = derive("live-turn.json")
+    val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
+    assertEquals(FoldKind.Working, fold.kind)
+    assertEquals("Working for 1m 30s", FeedLabels.runFold(fold, FeedFixtures.BASE_MS + 90_000))
+    val group = rows.filterIsInstance<WorkGroupRow>().single()
+    assertTrue(group.live)
+    assertEquals("Running vp", group.summary)
+    assertTrue(group.entries.last().live)
+    val thinking = assertIs<ReasoningRow>(rows.last())
+    assertEquals(FeedDeriver.LIVE_ACTIVITY_ROW_KEY, thinking.key)
+    assertEquals("Thinking", thinking.summary)
+    assertTrue(rows.indexOf(fold) < rows.indexOf(group))
+    assertTrue(rows.none { it.foldKey != null }, "nothing of a live run hides yet\n${rows.describe()}")
+  }
+
+  @Test
+  fun streamingAssistantReplacesTheThinkingRow() {
+    val root = fixture("live-turn.json")
+    val streaming = buildJsonObject {
+      put("id", JsonPrimitive("i4"))
+      put("runId", JsonPrimitive("r1"))
+      put("type", JsonPrimitive("assistant_message"))
+      put("messageId", JsonPrimitive("m2"))
+      put("text", JsonPrimitive("Checks are"))
+      put("streaming", JsonPrimitive(true))
+      put("status", JsonPrimitive("running"))
+    }
+    val rows = FeedDeriver().derive(TypedFeed.state(JsonObject(root + ("items" to JsonArray(root.getValue("items").jsonArray + streaming)))))
+    val last = assertIs<AssistantMessageRow>(rows.last())
+    assertTrue(last.streaming)
+    assertTrue(rows.none { it.key == FeedDeriver.LIVE_ACTIVITY_ROW_KEY })
+  }
+
+  @Test
+  fun stoppedRunStaysItemizedUntilANewerRunThenFoldsAsStopped() {
+    val rows = derive("stopped-then-new.json")
+    val stopped = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
+    assertEquals(FoldKind.Stopped, stopped.kind)
+    assertEquals("You stopped after 30s", FeedLabels.runFold(stopped, 0))
+    assertEquals(work("i2"), rows.single { it.foldKey == stopped.key && it is WorkGroupRow }.key)
+    val worked = assertIs<RunFoldRow>(rows.keyed("run-fold:r2"))
+    assertEquals(FoldKind.Worked, worked.kind)
+    assertEquals(listOf("user:m1", "run-fold:r1", "user:m2", "run-fold:r2", "assistant:m3"), rows.visibleRows().map { it.key }, rows.describe())
+
+    val root = fixture("stopped-then-new.json")
+    val onlyFirst =
+      JsonObject(
+        root +
+          mapOf(
+            "items" to JsonArray(root.getValue("items").jsonArray.filter { (it.jsonObject["runId"] as? JsonPrimitive)?.content == "r1" }),
+            "runs" to JsonArray(root.getValue("runs").jsonArray.filter { (it.jsonObject["id"] as JsonPrimitive).content == "r1" }),
+          ),
+      )
+    val itemized = FeedDeriver().derive(TypedFeed.state(onlyFirst))
+    assertTrue(itemized.none { it is RunFoldRow }, itemized.describe())
+    assertTrue(itemized.any { it.key == work("i2") && it.foldKey == null })
+  }
+
+  @Test
+  fun steerSplitsTheRunIntoWorkedAndContinuedFolds() {
+    val rows = derive("steer.json")
+    val folds = rows.filterIsInstance<RunFoldRow>()
+    assertEquals(listOf(FoldKind.Worked, FoldKind.Continued), folds.map { it.kind }, rows.describe())
+    val continued = folds[1]
+    assertTrue(continued.key.startsWith("run-fold:r1:steer:"))
+    assertEquals("Continued for 1m 30s", FeedLabels.runFold(continued, 0))
+    assertEquals(listOf(work("i2")), rows.filter { it.foldKey == folds[0].key }.map { it.key })
+    assertEquals(listOf(work("i4")), rows.filter { it.foldKey == continued.key }.map { it.key })
+    assertEquals(listOf("user:m1", folds[0].key, "user:m2", continued.key, "assistant:m3"), rows.visibleRows().map { it.key })
+  }
+
+  @Test
+  fun neverFoldingItemsStayVisibleAndSuppressedItemsVanish() {
+    val rows = derive("never-folds.json")
+    val visible = rows.visibleRows()
+    val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
+    assertEquals(listOf(work("i2")), rows.filter { it.foldKey == fold.key }.map { it.key }, rows.describe())
+
+    val notice = assertIs<NoticeRow>(visible.keyed(item("i3")))
+    assertEquals("MCP server restarted", notice.text)
+    assertEquals(NoticeLevel.Info, notice.level)
+    val notification = assertIs<NoticeRow>(visible.keyed(item("i4")))
+    assertEquals(NoticeLevel.Error, notification.level)
+    assertEquals("Background task failed", notification.text)
+    assertIs<PlanRow>(visible.keyed(item("i5")))
+    val answer = assertIs<WorkGroupRow>(visible.keyed("answer:local:t1:i6"))
+    assertEquals("Which modules?\nAll", answer.entries.single().detail)
+    val error = assertIs<ErrorRow>(visible.keyed(item("i8")))
+    assertEquals("Connection lost", error.message)
+    val compaction = assertIs<DividerRow>(visible.keyed("divider:local:t1:i9"))
+    assertEquals(DividerKind.Compaction, compaction.kind)
+    assertEquals("Context compacted 549K → 16.8K tokens", compaction.label)
+    val unknown = assertIs<UnsupportedRow>(visible.keyed(item("i11")))
+    assertEquals("mystery_future_item", unknown.itemType)
+    assertTrue(visible.any { it.key == "assistant:m2" })
+
+    val keys = rows.map { it.key }.toSet()
+    assertFalse("user:async-answer:rq9" in keys, "folded question answers do not repeat as bubbles")
+    assertFalse("user:m10" in keys, "pending queued turns are suppressed")
+    assertFalse("assistant:m9" in keys, "blank replies are suppressed")
+    assertTrue(rows.filterIsInstance<WorkGroupRow>().flatMap { it.entries }.none { it.label.contains("Preparing workspace") })
+  }
+
+  @Test
+  fun subagentsRenderAsRowsAndTheThinkingRowWaitsOnThem() {
+    val rows = derive("subagents.json")
+    val agents = rows.filterIsInstance<SubagentRow>()
+    assertEquals(listOf("Code Reviewer" to SubagentStatus.Working, "tester" to SubagentStatus.Done), agents.map { it.title to it.status }, rows.describe())
+    val thinking = assertIs<ReasoningRow>(rows.last())
+    assertEquals("Waiting on 1 agent", thinking.summary)
+  }
+
+  @Test
+  fun userRowsCarryTextAndSendTime() {
+    val user = assertIs<UserMessageRow>(derive("settled-turn.json").first())
+    assertEquals("Fix the flaky scroll test", user.text)
+    assertEquals(FeedFixtures.BASE_MS, user.sentAtEpochMs)
+  }
+
+  @Test
+  fun reasoningRowsCarryTheSummaryTheUiShows() {
+    val settled =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 20}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+              {"id": "i2", "runId": "r1", "type": "reasoning", "text": "First thought"},
+              {"id": "i3", "runId": "r1", "type": "reasoning", "text": "Second thought"},
+              {"id": "i4", "runId": "r1", "type": "assistant_message", "messageId": "m2", "text": "Done"},
+              {"id": "i5", "runId": "r1", "type": "reasoning", "text": "  Afterthought   with   spaces "}
+             ]}
+            """,
+          ),
+        )
+    assertEquals(listOf("Thought (×2)", "Afterthought with spaces"), settled.filterIsInstance<ReasoningRow>().map { it.summary }, settled.describe())
+
+    val live =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "running", "startedAt": 0}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+              {"id": "i2", "runId": "r1", "type": "reasoning", "status": "running", "text": "**Planning the fix**\n\nLooking at files."}
+             ]}
+            """,
+          ),
+        )
+    val reasoning = live.filterIsInstance<ReasoningRow>()
+    assertEquals(listOf("Planning the fix"), reasoning.filter { it.key != FeedDeriver.LIVE_ACTIVITY_ROW_KEY }.map { it.summary }, live.describe())
+    assertTrue(reasoning.first().streaming)
+  }
+
+  @Test
+  fun aLongReasoningRowPreviewsItsFirst600Characters() {
+    val text = "a".repeat(1_000)
+    val rows =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 20}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+              {"id": "i2", "runId": "r1", "type": "reasoning", "text": "$text"},
+              {"id": "i3", "runId": "r1", "type": "assistant_message", "messageId": "m2", "text": "Done"}
+             ]}
+            """,
+          ),
+        )
+    val reasoning = rows.filterIsInstance<ReasoningRow>().single()
+    assertEquals(ReasoningRow.PREVIEW_CHARS, reasoning.preview.length)
+    assertEquals(1_000, reasoning.text.length)
+  }
+
+  @Test
+  fun derivingTheSameStateTwiceReturnsTheSameRowInstances() {
+    for (name in FIXTURES) {
+      val state = TypedFeed.load(name)
+      val deriver = FeedDeriver()
+      val first = deriver.derive(state)
+      val second = deriver.derive(state)
+      assertEquals(first.size, second.size, name)
+      for (i in first.indices) assertSame(first[i], second[i], "$name row ${first[i].key}")
+    }
+  }
+
+  @Test
+  fun aChangedItemReplacesOnlyItsOwnRowsAndKeepsEveryOtherInstance() {
+    val root = fixture("steer.json")
+    val deriver = FeedDeriver()
+    val base = TypedFeed.state(root)
+    val before = deriver.derive(base)
+    val items = root.getValue("items").jsonArray
+    val edited = JsonObject(items.last().jsonObject + ("text" to JsonPrimitive("A different final answer")))
+    val after = deriver.derive(reusing(base, TypedFeed.state(JsonObject(root + ("items" to JsonArray(items.dropLast(1) + edited))))))
+    val changed = after.indices.filter { after[it] !== before[it] }.map { after[it].key }
+    assertEquals(listOf("assistant:m3"), changed, after.describe())
+  }
+
+  @Test
+  fun appendsAndEditsDerivedOneAtATimeMatchAWholeDerive() {
+    var state = TypedFeed.load("live-turn.json")
+    val deriver = FeedDeriver()
+    deriver.derive(state)
+    val command = state.items.toMap().values.filterIsInstance<TurnItem.CommandExecution>().first()
+    val firstId = state.timeline.refs().first().item.value
+    repeat(80) { n ->
+      val id = "x$n"
+      val ordinal = 1_000L + n
+      val item = command.copy(header = command.header.copy(id = ItemId(id), ordinal = ordinal), input = "echo $n")
+      val ref = ItemRef(state.meta.id, ItemId(id), Visibility.Local, ordinal)
+      val pages = state.timeline.pages
+      state = state.copy(items = state.items.put(id, item), timeline = state.timeline.copy(pages = pages.dropLast(1) + pages.last().appending(ref)))
+      if (n % 7 == 3) {
+        val first = state.items[firstId]!!
+        state = state.copy(items = state.items.put(firstId, first.withHeader(first.header.copy(title = "edit $n"))))
+      }
+      if (n % 11 == 5) {
+        val edited = state.items[command.header.id.value]!! as TurnItem.CommandExecution
+        state = state.copy(items = state.items.put(command.header.id.value, edited.copy(exitCode = n)))
+      }
+      assertEquals(FeedDeriver().derive(state).describeFully(), deriver.derive(state).describeFully(), "after append $n")
+    }
+  }
+
+  private fun List<FeedRow>.describeFully(): String =
+    joinToString("\n") { row ->
+      when (row) {
+        is WorkGroupRow -> "${row.key} ${row.foldKey} ${row.summary} ${row.entries}"
+        is UserMessageRow -> "${row.key} ${row.foldKey} ${row.text}"
+        is RunFoldRow -> "${row.key} ${row.foldKey} ${row.kind} ${row.hiddenRowCount}"
+        else -> "${row::class.simpleName} ${row.key} ${row.foldKey}"
+      }
+    }
+
+  private fun reusing(base: ThreadState, next: ThreadState): ThreadState {
+    val items = next.items.toMap().mapValues { (id, item) -> base.items[id]?.takeIf { it == item } ?: item }
+    return next.copy(items = RecordMap.owning(items))
+  }
+
+  private companion object {
+    val FIXTURES = listOf("live-turn.json", "never-folds.json", "requests-retained.json", "requests.json", "settled-turn.json", "steer.json", "stopped-then-new.json", "subagents.json")
+  }
+}

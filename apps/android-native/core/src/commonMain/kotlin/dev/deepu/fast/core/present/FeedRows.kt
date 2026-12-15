@@ -1,0 +1,161 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.model.MdBlock
+
+/**
+ * One render-ready transcript row. [key] is stable across updates and is the list item key.
+ * [foldKey] names the run fold that hides this row while collapsed; null means always visible.
+ * Rows compare by identity: a row that did not change is the same instance in the next model.
+ */
+sealed interface FeedRow {
+  val key: String
+  val foldKey: String?
+}
+
+/** [blocks] null means the row renders [text] plain. */
+class AssistantMessageRow(
+  override val key: String,
+  override val foldKey: String?,
+  val messageId: MessageId,
+  val text: TextChunks,
+  val blocks: List<MdBlock>?,
+  val streaming: Boolean,
+) : FeedRow
+
+class UserMessageRow(
+  override val key: String,
+  override val foldKey: String?,
+  val messageId: MessageId,
+  val text: String,
+  val attachments: List<AttachmentChip>,
+  val sentAtEpochMs: Long,
+  val delivery: Delivery,
+  val pending: PendingMessage?,
+) : FeedRow
+
+/** How the host holds a message it shows. A message still on this device carries [UserMessageRow.pending] instead. */
+enum class Delivery { Sent, Failed }
+
+data class AttachmentChip(val id: String, val name: String, val mimeType: String, val isImage: Boolean)
+
+/** What a stored message will do, and to which reply. */
+@ConsistentCopyVisibility
+data class PendingMessage internal constructor(val operation: OperationModel, val target: SendTarget, val targetLabel: String?)
+
+sealed interface SendTarget {
+  data object Auto : SendTarget
+
+  data object Queue : SendTarget
+
+  data class Steer(val run: RunId) : SendTarget
+
+  data class Restart(val run: RunId) : SendTarget
+}
+
+/** [preview] is what a collapsed row shows: the first [PREVIEW_CHARS] of the text, cut back to a break. */
+class ReasoningRow(
+  override val key: String,
+  override val foldKey: String?,
+  val itemId: ItemId,
+  val text: TextChunks,
+  val preview: String,
+  val streaming: Boolean,
+  val summary: String,
+) : FeedRow {
+  companion object {
+    const val PREVIEW_CHARS = 600
+  }
+}
+
+class RunFoldRow(
+  override val key: String,
+  override val foldKey: String?,
+  val runId: RunId,
+  val kind: FoldKind,
+  val startedAtEpochMs: Long?,
+  val endedAtEpochMs: Long?,
+  val hiddenRowCount: Int,
+  val agentCount: Int,
+) : FeedRow
+
+enum class FoldKind { Working, Worked, Stopped, Continued, Pending }
+
+class WorkGroupRow(
+  override val key: String,
+  override val foldKey: String?,
+  val summary: String,
+  val live: Boolean,
+  val failed: Boolean,
+  val entries: List<WorkEntry>,
+) : FeedRow
+
+data class WorkEntry(
+  val itemId: ItemId,
+  val kind: WorkKind,
+  val label: String,
+  val detail: String?,
+  val live: Boolean,
+  val failed: Boolean,
+  val exitCode: Int?,
+)
+
+enum class WorkKind { Command, Edit, Read, Search, Web, Agent, Tool, Warning, Alert, Message, Reasoning }
+
+class SubagentRow(
+  override val key: String,
+  override val foldKey: String?,
+  val itemId: ItemId,
+  val title: String,
+  val providerInstanceId: String?,
+  val status: SubagentStatus,
+  val startedAtEpochMs: Long?,
+  val endedAtEpochMs: Long?,
+) : FeedRow
+
+enum class SubagentStatus { Working, Done, Failed, Stopped }
+
+class PlanRow(
+  override val key: String,
+  override val foldKey: String?,
+  val itemId: ItemId,
+  val text: TextChunks,
+  val blocks: List<MdBlock>?,
+  val streaming: Boolean,
+) : FeedRow
+
+class ErrorRow(
+  override val key: String,
+  override val foldKey: String?,
+  val itemId: ItemId,
+  val failureClass: String,
+  val message: String,
+  val atEpochMs: Long?,
+) : FeedRow
+
+class NoticeRow(override val key: String, override val foldKey: String?, val itemId: ItemId, val level: NoticeLevel, val text: String) : FeedRow
+
+enum class NoticeLevel { Info, Warning, Error }
+
+class DividerRow(
+  override val key: String,
+  override val foldKey: String?,
+  val kind: DividerKind,
+  val label: String,
+  val active: Boolean,
+  val failed: Boolean,
+) : FeedRow
+
+enum class DividerKind { NewSession, Compaction, ModelSwitch, Handoff, Fork, Other }
+
+/** An item this build cannot draw yet. The UI shows a generic row that names it. */
+class UnsupportedRow(
+  override val key: String,
+  override val foldKey: String?,
+  val itemId: ItemId,
+  val itemType: String,
+  val title: String,
+) : FeedRow

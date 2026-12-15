@@ -1,0 +1,103 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.engine.ControlOutcome
+import dev.deepu.fast.core.engine.Freshness
+import dev.deepu.fast.core.engine.StaleReason
+import dev.deepu.fast.core.engine.ThreadView
+import dev.deepu.fast.core.engine.ViewSource
+import dev.deepu.fast.core.model.MdHeading
+import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.derive.TypedFeed
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class ThreadPresenterTest {
+  private fun view(state: ThreadState?, freshness: Freshness = Freshness.Current, controls: Map<OperationId, ControlOutcome> = emptyMap()) =
+    ThreadView(1, state, ViewSource.Live, freshness, controls, 7)
+
+  private fun turns(count: Int, liveLast: Boolean = false): ThreadState {
+    val runs = StringBuilder()
+    val items = StringBuilder()
+    for (turn in 0 until count) {
+      val live = liveLast && turn == count - 1
+      val base = turn * 60
+      if (turn > 0) {
+        runs.append(',')
+        items.append(',')
+      }
+      runs.append("""{"id": "r$turn", "ordinal": ${turn + 1}, "status": "${if (live) "running" else "completed"}", "startedAt": $base${if (live) "" else ", \"completedAt\": ${base + 50}"}}""")
+      items.append("""{"id": "u$turn", "runId": "r$turn", "type": "user_message", "messageId": "mu$turn", "text": "Turn $turn", "at": $base},""")
+      items.append("""{"id": "c$turn", "runId": "r$turn", "type": "command_execution", "input": "ls $turn", "exitCode": 0, "at": ${base + 1}},""")
+      items.append("""{"id": "a$turn", "runId": "r$turn", "type": "assistant_message", "messageId": "ma$turn", "text": "# Answer $turn\n\nDone with **$turn**.", "at": ${base + 2}}""")
+    }
+    return TypedFeed.inline("""{"runs": [$runs], "items": [$items]}""")
+  }
+
+  @Test
+  fun theSameViewTwiceIsTheSameModel() {
+    val presenter = ThreadPresenter()
+    val state = turns(3)
+    val first = presenter.present(view(state), emptyList(), "Proj", emptyList())
+    assertSame(first, presenter.present(view(state), emptyList(), "Proj", emptyList()))
+    assertEquals(ThreadStatus.Current, first.status)
+    assertNotNull(first.proof)
+  }
+
+  @Test
+  fun onlyMarkdownRowsAmongTheLast16AreParsed() {
+    val presenter = ThreadPresenter()
+    val model = presenter.present(view(turns(40)), emptyList(), null, emptyList())
+    val window = model.rows.takeLast(ThreadPresenter.DEFAULT_WINDOW_ROWS)
+    val markdown = window.filterIsInstance<AssistantMessageRow>()
+    assertTrue(markdown.isNotEmpty())
+    for (row in markdown) assertIs<MdHeading>(assertNotNull(row.blocks, row.key).first())
+    assertEquals(markdown.size, presenter.parsedRows)
+    val older = model.rows.dropLast(ThreadPresenter.DEFAULT_WINDOW_ROWS).filterIsInstance<AssistantMessageRow>()
+    assertTrue(older.isNotEmpty())
+    assertTrue(older.all { it.blocks == null })
+  }
+
+  @Test
+  fun aForbiddenThreadShowsNothing() {
+    val model = ThreadPresenter().present(view(turns(2), Freshness.Forbidden), emptyList(), null, emptyList())
+    assertEquals(ThreadStatus.Forbidden, model.status)
+    assertTrue(model.rows.isEmpty())
+    assertTrue(model.requests.isEmpty())
+    assertNull(model.stop)
+    assertEquals(SendOffer.Unavailable, model.composer.offer)
+  }
+
+  @Test
+  fun aStaleThreadNamesWhyAndOffersNoProof() {
+    val model = ThreadPresenter().present(view(turns(2), Freshness.Stale(StaleReason.Offline)), emptyList(), null, emptyList())
+    assertEquals(ThreadStatus.Offline, model.status)
+    assertNull(model.proof)
+    assertEquals(ThreadStatus.Opening, ThreadPresenter.status(Freshness.Syncing, null))
+  }
+
+  @Test
+  fun aStopOfTheRunningRunRidesTheStopControlNotTheOperationList() {
+    val state = turns(2, liveLast = true)
+    val stop = Receipt(OperationId("s1"), ThreadId("t1"), OperationKind.Control(ControlCommand.Stop(ThreadId("t1"), RunId("r1")), null), ReceiptStatus.Uncertain)
+    val other = Receipt(OperationId("s0"), ThreadId("t1"), OperationKind.Control(ControlCommand.Stop(ThreadId("t1"), RunId("r0")), null), ReceiptStatus.NotSent)
+    val model = ThreadPresenter().present(view(state, controls = mapOf(OperationId("s0") to ControlOutcome.Superseded)), listOf(stop, other), null, emptyList())
+    val control = assertNotNull(model.stop)
+    assertEquals(RunId("r1"), control.run)
+    assertEquals(OperationPhase.Checking, control.operation?.phase)
+    assertEquals(listOf(OperationId("s0")), model.operations.map { it.id })
+    assertEquals(OperationPhase.Over, model.operations.single().phase)
+    assertEquals(SendOffer.Queue, model.composer.offer)
+  }
+}

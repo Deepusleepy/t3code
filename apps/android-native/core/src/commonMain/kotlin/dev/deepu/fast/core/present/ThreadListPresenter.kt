@@ -1,0 +1,223 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.RequestKind
+import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.domain.SettledOverride
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.present.derive.msOrNull
+
+internal class ThreadListPresenter(private val environment: EnvironmentId, private val environmentLabel: String?) {
+  private class Held(val summary: ThreadSummary?, val projectTitle: String, val unsent: Boolean, val woke: Boolean, val row: ThreadListRow)
+
+  private var held = HashMap<String, Held>()
+  private var rows: List<ThreadListRow> = emptyList()
+
+  var nextFlipAtMs: Long? = null
+    private set
+
+  fun present(state: ShellState?, receipts: Collection<Receipt>, nowMs: Long): List<ThreadListRow> {
+    val unsent = HashSet<String>()
+    for (receipt in receipts) if (isUnsent(receipt)) unsent.add(receipt.thread.value)
+    val next = HashMap<String, Held>(maxOf(16, (state?.threads?.size ?: 0) * 2))
+    var changed = false
+    var flip: Long? = null
+    state?.threads?.forEach { summary ->
+      if (!isListed(summary)) return@forEach
+      val id = summary.id.value
+      val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
+      val snoozedUntil = summary.snoozedUntil.msOrNull()
+      if (snoozedUntil != null && snoozedUntil > nowMs && (flip == null || snoozedUntil < flip!!)) flip = snoozedUntil
+      val woke = snoozedUntil != null && snoozedUntil <= nowMs
+      val isUnsent = id in unsent
+      val prior = held[id]
+      val keep = prior != null && prior.summary === summary && prior.projectTitle == projectTitle && prior.unsent == isUnsent && prior.woke == woke
+      next[id] = if (keep) prior!! else Held(summary, projectTitle, isUnsent, woke, row(summary, projectTitle, isUnsent, nowMs)).also { changed = true }
+    }
+    for (id in unsent) {
+      if (id in next) continue
+      val prior = held[id]
+      next[id] = if (prior != null && prior.summary == null) prior else Held(null, "", true, false, unsentOnly(ThreadId(id))).also { changed = true }
+    }
+    nextFlipAtMs = flip
+    if (!changed && next.size == held.size && next.keys.all { held[it] === next[it] }) return rows
+    val prior = held
+    held = next
+    val sorted = next.values.map { it.row }.sortedWith(ORDER)
+    if (sorted.size == rows.size && sorted.indices.all { sorted[it] == rows[it] } && prior.size == next.size) return rows
+    rows = sorted
+    return sorted
+  }
+
+  private fun isUnsent(receipt: Receipt): Boolean =
+    receipt.kind is OperationKind.Message && receipt.status != ReceiptStatus.Echoed && receipt.status != ReceiptStatus.Accepted
+
+  private fun unsentOnly(thread: ThreadId): ThreadListRow =
+    ThreadListRow(
+      ref = ThreadRef(environment, thread),
+      section = ThreadListSection.Unsent,
+      sortKey = ascending(0) + "\u0000" + thread.value,
+      title = "Unsent message",
+      projectId = ProjectId(""),
+      projectTitle = "",
+      environmentLabel = environmentLabel,
+      providerInstanceId = null,
+      providerLabel = null,
+      status = RowStatus.Idle,
+      statusSinceEpochMs = null,
+      updatedAtEpochMs = 0,
+      settledAtEpochMs = null,
+      snoozedUntilEpochMs = null,
+      pinned = false,
+      unread = false,
+      errorText = null,
+      groupName = null,
+      previewText = null,
+    )
+
+  private fun row(thread: ThreadSummary, projectTitle: String, unsent: Boolean, nowMs: Long): ThreadListRow {
+    val status = status(thread, nowMs)
+    val pinned = thread.pinnedAt.epochMs != Timestamp.ABSENT
+    val snoozedUntil = thread.snoozedUntil.msOrNull()
+    val snoozed = snoozedUntil != null && snoozedUntil > nowMs && !raisedHand(thread)
+    val settledAt = thread.settledAt.msOrNull()
+    val settled =
+      when (thread.settledOverride) {
+        SettledOverride.Settled -> true
+        SettledOverride.Active -> false
+        else -> settledAt != null
+      }
+    val working = status == RowStatus.Working || status == RowStatus.Preparing || status == RowStatus.Waiting
+    val section =
+      when {
+        unsent -> ThreadListSection.Unsent
+        snoozed -> ThreadListSection.Snoozed
+        settled -> ThreadListSection.Settled
+        pinned -> ThreadListSection.Pinned
+        working -> ThreadListSection.Working
+        else -> ThreadListSection.Active
+      }
+    val createdAt = thread.createdAt.msOrNull() ?: 0L
+    val updatedAt = thread.updatedAt.msOrNull() ?: createdAt
+    val unsettledAt = thread.unsettledAt.msOrNull() ?: 0L
+    val sortKey =
+      when (section) {
+        ThreadListSection.Pinned -> "0" + (thread.pinOrderKey ?: descending(thread.pinnedAt.msOrNull() ?: 0L))
+        ThreadListSection.Active -> thread.activeOrderKey?.let { "0$it" } ?: ("1" + descending(maxOf(createdAt, unsettledAt)))
+        ThreadListSection.Working -> descending(thread.latestUserMessageAt.msOrNull() ?: updatedAt)
+        ThreadListSection.Snoozed -> ascending(snoozedUntil ?: 0L)
+        ThreadListSection.Settled -> descending(settledAt ?: updatedAt)
+        ThreadListSection.Unsent -> ascending(createdAt)
+      } + "\u0000" + thread.id.value
+    val unread = status == RowStatus.Done || status == RowStatus.Woke || (status == RowStatus.Failed && unseenFailure(thread))
+    return ThreadListRow(
+      ref = ThreadRef(environment, thread.id),
+      section = section,
+      sortKey = sortKey,
+      title = thread.title,
+      projectId = thread.projectId,
+      projectTitle = projectTitle,
+      environmentLabel = environmentLabel,
+      providerInstanceId = thread.providerInstanceId,
+      providerLabel = thread.model,
+      status = status,
+      statusSinceEpochMs = statusSince(thread, status),
+      updatedAtEpochMs = updatedAt,
+      settledAtEpochMs = settledAt,
+      snoozedUntilEpochMs = snoozedUntil?.takeIf { snoozed },
+      pinned = pinned,
+      unread = unread,
+      errorText = if (status == RowStatus.Failed || status == RowStatus.Limited) thread.lastError else null,
+      groupName = thread.group?.name,
+      previewText = thread.preview?.let { if (it.length > ThreadSummary.PREVIEW_LIMIT) it.substring(0, ThreadSummary.PREVIEW_LIMIT) else it },
+    )
+  }
+
+  companion object {
+    private val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
+    private val APPROVAL_KINDS = setOf(RequestKind.Command, RequestKind.FileRead, RequestKind.FileChange, RequestKind.McpElicitation, RequestKind.Permission)
+
+    fun isListed(thread: ThreadSummary): Boolean =
+      thread.archivedAt.epochMs == Timestamp.ABSENT && thread.deletedAt.epochMs == Timestamp.ABSENT && thread.lineage.relationship != "subagent"
+
+    fun status(thread: ThreadSummary, nowMs: Long): RowStatus {
+      val kind = thread.pendingRequest?.kind
+      if (kind in APPROVAL_KINDS) return RowStatus.Approval
+      if (kind == RequestKind.UserInput) return RowStatus.Input
+      if (thread.backgroundTaskNeedsUser) return RowStatus.NeedsYou
+      if (thread.pendingGuestMessageCount > 0) return RowStatus.Request
+      val run = thread.status
+      if (run == RunStatus.Running && thread.blockedOnThreadWait) return RowStatus.Waiting
+      if (run == RunStatus.Preparing) return RowStatus.Preparing
+      if (run == RunStatus.Queued || run == RunStatus.Starting || run == RunStatus.Running || run == RunStatus.Waiting) return RowStatus.Working
+      if (thread.backgroundTaskCount > 0) return RowStatus.Waiting
+      if (run == RunStatus.Failed) {
+        if (thread.lastErrorClass == "usage_limit") return RowStatus.Limited
+        return if (unseenFailure(thread)) RowStatus.Failed else RowStatus.Idle
+      }
+      if (woke(thread, nowMs)) return RowStatus.Woke
+      if (unseenCompletion(thread)) return RowStatus.Done
+      return RowStatus.Idle
+    }
+
+    private fun raisedHand(thread: ThreadSummary): Boolean {
+      val kind = thread.pendingRequest?.kind
+      return kind in APPROVAL_KINDS || kind == RequestKind.UserInput || (thread.status == RunStatus.Failed && unseenFailure(thread))
+    }
+
+    private fun woke(thread: ThreadSummary, nowMs: Long): Boolean {
+      val wakeAt = thread.snoozedUntil.msOrNull() ?: return false
+      if (wakeAt > nowMs) return false
+      val visited = thread.lastVisitedAt.msOrNull() ?: return true
+      return visited < wakeAt
+    }
+
+    fun unseenCompletion(thread: ThreadSummary): Boolean {
+      if (thread.latestRunId == null) return false
+      val run = thread.status
+      val completed =
+        when {
+          thread.latestRunCompletedAtKnown -> thread.latestRunCompletedAt
+          run == RunStatus.Idle || run.isTerminal -> thread.updatedAt
+          else -> Timestamp.None
+        }
+      val completedAt = completed.msOrNull() ?: return false
+      if (run == RunStatus.Interrupted || run == RunStatus.Cancelled) return false
+      if (thread.latestRunQuiet) return false
+      val visit = thread.lastVisitedAt
+      if (visit.epochMs == Timestamp.ABSENT) return false
+      val visited = visit.msOrNull() ?: return true
+      return completedAt > visited
+    }
+
+    private fun unseenFailure(thread: ThreadSummary): Boolean {
+      val visit = thread.lastVisitedAt
+      if (visit.epochMs == Timestamp.ABSENT) return true
+      val failedAt =
+        thread.latestRunCompletedAt.msOrNull() ?: thread.latestRunStartedAt.msOrNull() ?: thread.latestRunRequestedAt.msOrNull() ?: return true
+      val visited = visit.msOrNull() ?: return true
+      return failedAt > visited
+    }
+
+    private fun statusSince(thread: ThreadSummary, status: RowStatus): Long? =
+      when (status) {
+        RowStatus.Working, RowStatus.Preparing ->
+          thread.activityRunStartedAt.msOrNull() ?: thread.latestRunStartedAt.msOrNull() ?: thread.latestRunRequestedAt.msOrNull()
+        RowStatus.Waiting -> thread.latestRunCompletedAt.msOrNull() ?: thread.latestRunStartedAt.msOrNull()
+        RowStatus.Approval, RowStatus.Input -> thread.pendingRequest?.createdAt?.msOrNull()
+        else -> null
+      }
+
+    private fun descending(epochMs: Long): String = (Long.MAX_VALUE - epochMs).toString().padStart(19, '0')
+
+    private fun ascending(epochMs: Long): String = epochMs.coerceAtLeast(0).toString().padStart(19, '0')
+  }
+}

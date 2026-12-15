@@ -1,0 +1,161 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.reduce.ShellReducer
+import dev.deepu.fast.core.reduce.ShellReduction
+import dev.deepu.fast.core.testing.shellValues
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
+
+@OptIn(ExperimentalTime::class)
+class ThreadListPresenterTest {
+  private val env = EnvironmentId("env1")
+  private val shell = applied("shell/two-projects-same-titles")
+  private val now = ms("2026-12-15T09:00:00.000Z")
+
+  private fun ms(iso: String): Long = Instant.parse(iso).toEpochMilliseconds()
+
+  private fun at(iso: String) = Timestamp(ms(iso))
+
+  private fun applied(name: String): ShellState {
+    var state: ShellState? = null
+    for (value in shellValues(name)) {
+      val result = ShellReducer.reduce(state, value)
+      if (result is ShellReduction.Applied) state = result.state
+    }
+    return state!!
+  }
+
+  private fun presenter() = ThreadListPresenter(env, "Dev")
+
+  private fun List<ThreadListRow>.row(id: String): ThreadListRow = single { it.ref.threadId.value == id }
+
+  private fun ShellState.with(id: String, change: (ThreadSummary) -> ThreadSummary): ShellState = copy(threads = threads.put(id, change(threads[id]!!)))
+
+  private fun message(thread: String, status: ReceiptStatus) = Receipt(OperationId("op-$thread-$status"), ThreadId(thread), OperationKind.Message("m-$thread", "hi", 1), status)
+
+  @Test
+  fun listRowsKeepSameTitledThreadsApartAndSection() {
+    val rows = presenter().present(shell, emptyList(), now)
+    assertEquals(3, rows.size)
+    assertEquals(RowStatus.Working, rows.row("t1").status)
+    assertEquals(ThreadListSection.Working, rows.row("t1").section)
+    assertEquals(RowStatus.Approval, rows.row("t2").status)
+    assertEquals(ThreadListSection.Active, rows.row("t2").section)
+    assertEquals("Site", rows.row("t2").projectTitle)
+    assertEquals(ThreadListSection.Settled, rows.row("t3").section)
+    assertEquals(rows.row("t1").title, rows.row("t2").title)
+    assertEquals("Android", rows.row("t1").groupName)
+    assertEquals("Dev", rows.row("t1").environmentLabel)
+    assertEquals(rows.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey })), rows)
+  }
+
+  @Test
+  fun unseenCompletionFollowsTheReferenceHelper() {
+    val base = shell.threads["t3"]!!
+    fun thread(status: RunStatus, completed: String?, visited: Timestamp, quiet: Boolean = false, run: String? = "r1", updated: String? = null) =
+      base.copy(
+        latestRunId = run?.let(::RunId),
+        status = status,
+        latestRunCompletedAt = completed?.let(::at) ?: Timestamp.None,
+        latestRunCompletedAtKnown = completed != null,
+        updatedAt = updated?.let(::at) ?: base.updatedAt,
+        lastVisitedAt = visited,
+        latestRunQuiet = quiet,
+      )
+    val completedAt = "2026-12-15T08:00:00.000Z"
+    assertFalse(ThreadListPresenter.unseenCompletion(thread(RunStatus.Completed, completedAt, Timestamp.None)))
+    assertTrue(ThreadListPresenter.unseenCompletion(thread(RunStatus.Completed, completedAt, at("2026-12-15T07:00:00.000Z"))))
+    assertFalse(ThreadListPresenter.unseenCompletion(thread(RunStatus.Completed, completedAt, at("2026-12-15T09:00:00.000Z"))))
+    assertTrue(ThreadListPresenter.unseenCompletion(thread(RunStatus.Completed, completedAt, Timestamp(Timestamp.MALFORMED))))
+    assertFalse(ThreadListPresenter.unseenCompletion(thread(RunStatus.Completed, completedAt, at("2026-12-15T07:00:00.000Z"), quiet = true)))
+    assertFalse(ThreadListPresenter.unseenCompletion(thread(RunStatus.Completed, completedAt, at("2026-12-15T07:00:00.000Z"), run = null)))
+    assertFalse(ThreadListPresenter.unseenCompletion(thread(RunStatus.Interrupted, completedAt, at("2026-12-15T07:00:00.000Z"))))
+    assertTrue(ThreadListPresenter.unseenCompletion(thread(RunStatus.Idle, null, at("2026-12-15T07:00:00.000Z"), updated = completedAt)))
+  }
+
+  @Test
+  fun aSnoozedThreadWakesWithNoShellEvent() {
+    val wakeAt = now + 60_000
+    val snoozed = shell.with("t3") { it.copy(snoozedUntil = Timestamp(wakeAt), settledAt = Timestamp.None, settledOverride = null, lastVisitedAt = at("2026-12-15T08:59:00.000Z")) }
+    val presenter = presenter()
+    val before = presenter.present(snoozed, emptyList(), now)
+    assertEquals(ThreadListSection.Snoozed, before.row("t3").section)
+    assertEquals(wakeAt, before.row("t3").snoozedUntilEpochMs)
+    assertEquals(wakeAt, presenter.nextFlipAtMs)
+    assertSame(before, presenter.present(snoozed, emptyList(), now + 1_000))
+
+    val after = presenter.present(snoozed, emptyList(), wakeAt)
+    assertNotSame(before, after)
+    assertEquals(RowStatus.Woke, after.row("t3").status)
+    assertTrue(after.row("t3").unread)
+    assertEquals(ThreadListSection.Active, after.row("t3").section)
+    assertNull(after.row("t3").snoozedUntilEpochMs)
+    assertNull(presenter.nextFlipAtMs)
+    assertSame(before.row("t1"), after.row("t1"))
+  }
+
+  @Test
+  fun aProjectRenameReachesItsRowsAndLeavesTheOthers() {
+    val presenter = presenter()
+    val before = presenter.present(shell, emptyList(), now)
+    val projectId = before.row("t2").projectId.value
+    val renamed = shell.copy(projects = shell.projects.put(projectId, shell.projects[projectId]!!.copy(title = "Website")))
+    val after = presenter.present(renamed, emptyList(), now)
+    assertEquals("Website", after.row("t2").projectTitle)
+    for (row in before) if (row.projectId.value != projectId) assertSame(row, after.row(row.ref.threadId.value))
+  }
+
+  @Test
+  fun aThreadWithAnUnsentMessageIsListedUnderUnsentEvenWhenTheShellDoesNotHoldIt() {
+    val presenter = presenter()
+    val rows = presenter.present(shell, listOf(message("t1", ReceiptStatus.Failed), message("gone", ReceiptStatus.Saved), message("t2", ReceiptStatus.Accepted)), now)
+    assertEquals(ThreadListSection.Unsent, rows.row("t1").section)
+    assertEquals(ThreadListSection.Active, rows.row("t2").section)
+    val orphan = rows.row("gone")
+    assertEquals(ThreadListSection.Unsent, orphan.section)
+    assertEquals("Unsent message", orphan.title)
+    assertEquals(env, orphan.ref.environmentId)
+    assertEquals(4, rows.size)
+
+    val sent = presenter.present(shell, listOf(message("t1", ReceiptStatus.Echoed)), now)
+    assertEquals(3, sent.size)
+    assertEquals(ThreadListSection.Working, sent.row("t1").section)
+  }
+
+  @Test
+  fun anUnchangedListIsTheSameInstanceAndAChangedSummaryRebuildsOnlyItsRow() {
+    val presenter = presenter()
+    val first = presenter.present(shell, emptyList(), now)
+    assertSame(first, presenter.present(shell, emptyList(), now))
+    val retitled = shell.with("t3") { it.copy(title = "Renamed") }
+    val second = presenter.present(retitled, emptyList(), now)
+    assertEquals("Renamed", second.row("t3").title)
+    assertSame(first.row("t1"), second.row("t1"))
+    assertSame(first.row("t2"), second.row("t2"))
+  }
+
+  @Test
+  fun archivedDeletedAndSubagentThreadsAreNotListed() {
+    val archived = shell.with("t1") { it.copy(archivedAt = Timestamp(now)) }.with("t2") { it.copy(deletedAt = Timestamp(now)) }
+    assertEquals(listOf("t3"), presenter().present(archived, emptyList(), now).map { it.ref.threadId.value })
+    assertTrue(presenter().present(null, emptyList(), now).isEmpty())
+  }
+}

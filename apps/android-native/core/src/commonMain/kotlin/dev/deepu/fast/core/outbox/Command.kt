@@ -91,9 +91,13 @@ sealed interface ShownCard {
 data class RequestShown(val request: RuntimeRequest, val card: ShownCard?) {
   companion object {
     /** [request] as [state] shows it now, or null when the thread does not hold it. */
-    fun of(state: ThreadState, request: RuntimeRequestId): RequestShown? {
+    fun of(state: ThreadState, request: RuntimeRequestId): RequestShown? = find(state, request)?.shown
+
+    /** [request] as [state] shows it now, with the item its card was read from, or null when the thread does not hold it. */
+    fun find(state: ThreadState, request: RuntimeRequestId): RequestRecord? {
       val record = state.requests[request.value] ?: return null
       var card: ShownCard? = null
+      var source: TurnItem? = null
       state.items.any { item ->
         card =
           when (item) {
@@ -101,12 +105,16 @@ data class RequestShown(val request: RuntimeRequest, val card: ShownCard?) {
             is TurnItem.UserInputRequest -> if (item.requestId == request) ShownCard.Input(item.questions, item.messageResponseMode, item.answer) else null
             else -> null
           }
+        if (card != null) source = item
         card != null
       }
-      return RequestShown(record, card)
+      return RequestRecord(RequestShown(record, card), source)
     }
   }
 }
+
+/** A request as shown, and the item its card came from. The card's title is read from [item]; everything a decision depends on is in [shown]. */
+data class RequestRecord(val shown: RequestShown, val item: TurnItem?)
 
 /** `orchestration.dispatchCommand` payloads, byte-stable for a given command and ids. */
 object CommandWire {

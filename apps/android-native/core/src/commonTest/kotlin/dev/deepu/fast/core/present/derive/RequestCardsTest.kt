@@ -1,0 +1,154 @@
+package dev.deepu.fast.core.present.derive
+
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.engine.ControlOutcome
+import dev.deepu.fast.core.feed.FeedFixtures
+import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.RequestCard
+import dev.deepu.fast.core.present.WaitingCard
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+class RequestCardsTest {
+  private val retained = TypedFeed.load("requests-retained.json")
+
+  private fun cards(state: ThreadState, current: Boolean = true, operations: (RuntimeRequestId) -> OperationModel? = { null }) = RequestCards().derive(state, current, operations)
+
+  private fun List<RequestCard>.of(id: String): RequestCard = single { it.request.value == id }
+
+  @Test
+  fun aRequestWithNoContextOrNoLiveCapabilityIsShownAndNotAnswerable() {
+    val cards = cards(retained)
+    assertEquals(listOf("rq1", "rq2", "rq3", "rq4", "rq5", "rq6"), cards.map { it.request.value })
+
+    val noContext = assertIs<ApprovalCard>(cards.of("rq6"))
+    assertTrue(noContext.choices.isEmpty())
+    assertFalse(noContext.answerable)
+    assertFalse(noContext.takesFeedback)
+
+    val notResumable = assertIs<ApprovalCard>(cards.of("rq4"))
+    assertEquals(listOf("Allow"), notResumable.choices.map { it.label })
+    assertFalse(notResumable.answerable)
+    assertFalse(notResumable.takesFeedback)
+
+    assertFalse(assertIs<QuestionCard>(cards.of("rq5")).answerable)
+    assertFalse(assertIs<WaitingCard>(cards.of("rq3")).answerable)
+
+    assertTrue(cards.of("rq1").answerable)
+    assertTrue(cards.of("rq2").answerable)
+    for (card in cards) assertEquals(card.answerable, RequestCards.answerable(RequestShown.find(retained, card.request)!!), card.request.value)
+  }
+
+  @Test
+  fun requestsOutsideTheVisibleWindowKeepTheirContextAndWarnings() {
+    val cards = cards(retained)
+    val approval = assertIs<ApprovalCard>(cards.of("rq1"))
+    assertEquals("Delete build cache?", approval.prompt)
+    assertEquals(listOf(Triple("Delete", "Removes 2 GB", ApprovalDecision.Accept), Triple("Keep", null, ApprovalDecision.Decline)), approval.choices.map { Triple(it.label, it.warning, it.decision) })
+
+    val question = assertIs<QuestionCard>(cards.of("rq2"))
+    val prompt = question.prompts.single()
+    assertEquals("Branch name?", prompt.prompt)
+    assertEquals(AnswerValue.Single("feature/x"), prompt.initial)
+    assertTrue(prompt.optional)
+  }
+
+  @Test
+  fun pendingRequestsBecomeApprovalAndQuestionCards() {
+    val cards = cards(TypedFeed.load("requests.json"))
+    assertEquals(listOf("rq1", "rq2", "rq3", "rq5"), cards.map { it.request.value })
+
+    val command = assertIs<ApprovalCard>(cards[0])
+    assertEquals("command", command.title)
+    assertEquals("Run tests?", command.prompt)
+    assertEquals("Touches the network", command.reason)
+    assertEquals(listOf(ApprovalDecision.Accept to "Allow", ApprovalDecision.Decline to "Decline"), command.choices.map { it.decision to it.label })
+    assertTrue(command.takesFeedback)
+
+    val question = assertIs<QuestionCard>(cards[1])
+    assertTrue(question.dismissible)
+    assertEquals(listOf("Which OS?", "Which checks?"), question.prompts.map { it.prompt })
+    assertEquals("android", question.prompts[0].choices.single().value)
+    assertTrue(question.prompts[1].multiple)
+    assertEquals(1, question.prompts[1].minSelections)
+    assertEquals(listOf("Unit", "UI"), question.prompts[1].choices.map { it.value })
+
+    val edit = assertIs<ApprovalCard>(cards[2])
+    assertEquals(listOf("Allow once", "Allow session", "Decline"), edit.choices.map { it.label })
+    assertFalse(edit.takesFeedback)
+
+    assertIs<WaitingCard>(cards[3])
+  }
+
+  @Test
+  fun aCardIsNotAnswerableWhileTheThreadIsNotCurrentOrADecisionIsInFlight() {
+    assertTrue(cards(retained, current = false).none { it.answerable })
+    val sending = operation(ReceiptStatus.Sending)
+    val failed = operation(ReceiptStatus.Rejected("nope"), ControlOutcome.RetryOffered)
+    assertEquals(OperationPhase.Failed, failed.phase)
+    val cards = cards(retained) { if (it.value == "rq1") sending else if (it.value == "rq2") failed else null }
+    assertFalse(cards.of("rq1").answerable)
+    assertSame(sending, cards.of("rq1").operation)
+    assertTrue(cards.of("rq2").answerable)
+  }
+
+  @Test
+  fun aCardKeepsItsKeyUntilWhatItShowsChanges() {
+    val requests = RequestCards()
+    val first = requests.derive(retained, true) { null }
+    assertSame(first, requests.derive(retained, true) { null })
+    assertEquals("rq1#0", first.of("rq1").key)
+
+    val changed = TypedFeed.state(edited("requests-retained.json", "i1", "prompt", "Delete everything?"))
+    val second = requests.derive(changed, true) { null }
+    assertEquals("rq1#1", second.of("rq1").key)
+    assertEquals(first.of("rq2").key, second.of("rq2").key)
+    assertNotEquals(first, second)
+  }
+
+  @Test
+  fun noPendingRequestShowsNoCards() {
+    val settled = TypedFeed.load("settled-turn.json")
+    assertTrue(cards(settled).isEmpty())
+    assertNull(RequestShown.find(settled, RuntimeRequestId("rq1")))
+  }
+
+  private fun operation(status: ReceiptStatus, outcome: ControlOutcome? = null): OperationModel {
+    val command = ControlCommand.Respond(ThreadId("t1"), RuntimeRequestId("rq1"), ApprovalDecision.Accept, null)
+    return Operations.describe(Receipt(OperationId("op"), ThreadId("t1"), OperationKind.Control(command, null), status), outcome)!!
+  }
+
+  private fun edited(name: String, itemId: String, key: String, value: String): JsonObject {
+    val root = Json.parseToJsonElement(FeedFixtures.resource(name)) as JsonObject
+    val retained =
+      (root["retained"] as JsonArray).map {
+        val item = it as JsonObject
+        if ((item["id"] as JsonPrimitive).content == itemId) JsonObject(item + (key to JsonPrimitive(value))) else item
+      }
+    return JsonObject(root + ("retained" to JsonArray(retained)))
+  }
+}

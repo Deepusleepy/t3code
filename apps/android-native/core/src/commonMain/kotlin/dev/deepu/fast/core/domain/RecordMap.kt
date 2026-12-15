@@ -114,6 +114,18 @@ class RecordMap<V : Any> private constructor(
     return false
   }
 
+  /**
+   * Calls [action] with every id whose value may differ between [previous] and this map, and returns
+   * true; returns false, calling nothing, when the two do not share the records they were folded from.
+   */
+  fun forEachPutSince(previous: RecordMap<V>, action: (String) -> Unit): Boolean {
+    if (previous === this) return true
+    if (previous.base !== base) return false
+    for (id in recentKeys) action(id)
+    for (id in previous.recentKeys) if (recentIndexOf(id) < 0) action(id)
+    return true
+  }
+
   fun toMap(): Map<String, V> = if (recentKeys.isEmpty()) base else merged(size)
 
   override fun equals(other: Any?): Boolean = this === other || (other is RecordMap<*> && size == other.size && toMap() == other.toMap())
