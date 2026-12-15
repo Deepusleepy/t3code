@@ -81,7 +81,7 @@ internal class RowFactory {
   fun unsupported(key: String, itemId: ItemId, type: String, title: String) = UnsupportedRow(key, null, 0, itemId, type, title)
 
   fun finalize(draft: FeedRow, foldKey: String? = draft.foldKey, hiddenCount: Int? = null): FeedRow {
-    val prior = if (previous.isEmpty()) null else previous[draft.key]
+    val prior = previous[draft.key]
     if (prior != null && stamp(draft, foldKey, prior.revision, hiddenCount) == prior) return prior
     val hashes =
       when (draft) {

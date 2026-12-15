@@ -903,44 +903,46 @@ internal object ToolGroupSummary {
     if (all.isNotEmpty() && nonReasoningCount == 0) return if (all.size == 1) "Thought" else "Thought (×${all.size})"
     val includeApprovals = nonApprovalCount == 0
     val stepCount = if (includeApprovals) nonReasoningCount else nonApprovalCount
-    val buckets = arrayOfNulls<ArrayList<Activity>>(ACTIONS.size)
-    val order = IntArray(ACTIONS.size)
-    var orderCount = 0
+    val slotByAction = IntArray(ACTIONS.size) { -1 }
+    val bucketActions = ArrayList<ToolAction>(4)
+    val bucketItems = ArrayList<ArrayList<Activity>>(4)
     for (i in all.indices) {
       val a = all[i]
       if (a.isReasoning) continue
       if (!includeApprovals && a.item is TurnItem.ApprovalRequest) continue
       val ord = a.action.ordinal
-      var list = buckets[ord]
-      if (list == null) {
-        list = ArrayList(4)
-        buckets[ord] = list
-        order[orderCount++] = ord
+      val slot = slotByAction[ord]
+      if (slot < 0) {
+        slotByAction[ord] = bucketItems.size
+        bucketActions.add(a.action)
+        bucketItems.add(ArrayList<Activity>(4).apply { add(a) })
+      } else {
+        bucketItems[slot].add(a)
       }
-      list.add(a)
     }
+    val orderCount = bucketItems.size
     if (orderCount == 0) return ""
     if (orderCount == 1) {
-      val action = ACTIONS[order[0]]
-      return label(action, count(action, buckets[order[0]]!!))
+      val action = bucketActions[0]
+      return label(action, count(action, bucketItems[0]))
     }
     var best1 = -1
     var best2 = -1
     for (i in 0 until orderCount) {
-      val prio = priority(ACTIONS[order[i]])
-      if (best1 < 0 || prio < priority(ACTIONS[order[best1]])) {
+      val prio = priority(bucketActions[i])
+      if (best1 < 0 || prio < priority(bucketActions[best1])) {
         best2 = best1
         best1 = i
-      } else if (best2 < 0 || prio < priority(ACTIONS[order[best2]])) {
+      } else if (best2 < 0 || prio < priority(bucketActions[best2])) {
         best2 = i
       }
     }
     val firstIdx = if (best1 < best2) best1 else best2
     val secondIdx = if (best1 < best2) best2 else best1
-    val a1 = ACTIONS[order[firstIdx]]
-    val m1 = buckets[order[firstIdx]]!!
-    val a2 = ACTIONS[order[secondIdx]]
-    val m2 = buckets[order[secondIdx]]!!
+    val a1 = bucketActions[firstIdx]
+    val m1 = bucketItems[firstIdx]
+    val a2 = bucketActions[secondIdx]
+    val m2 = bucketItems[secondIdx]
     val l1 = label(a1, count(a1, m1))
     val l2 = label(a2, count(a2, m2)).replaceFirstChar { it.lowercaseChar() }
     val remaining = stepCount - m1.size - m2.size

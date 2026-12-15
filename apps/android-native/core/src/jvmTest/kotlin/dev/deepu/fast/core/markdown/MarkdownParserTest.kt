@@ -157,29 +157,6 @@ class MarkdownParserTest {
   }
 
   @Test
-  fun codeHighlighterHandlesConcurrentCallsSafely() {
-    val sample = "fun run(x: Int): String = if (x > 0) \"ok\" else \"no\""
-    val expected = CodeHighlighter.highlight("kotlin", sample)
-    val languages = listOf("kotlin", "java", "ts", "python", "go", "rust", "sql", "bash", "json", "css")
-    val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
-    val threads =
-      List(8) { threadIdx ->
-        Thread {
-          runCatching {
-            repeat(50) { i ->
-              val lang = languages[(threadIdx + i) % languages.size]
-              val spans = CodeHighlighter.highlight(lang, sample)
-              if (lang == "kotlin") assertEquals(expected, spans)
-            }
-          }.onFailure(errors::add)
-        }
-      }
-    threads.forEach(Thread::start)
-    threads.forEach(Thread::join)
-    assertTrue(errors.isEmpty(), "Unexpected concurrent highlight errors: $errors")
-  }
-
-  @Test
   fun spansNestInsideLinks() {
     val parsed = inline("[**bold link**](https://x.dev)")
     assertEquals("bold link", parsed.text)

@@ -19,6 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusEventModifierNode
+import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -82,22 +84,35 @@ private class PressFadeNode(
   var fadeWhenDisabled: Boolean,
   var pressedAlpha: Float,
   var disabledAlpha: Float,
-) : Modifier.Node(), LayoutModifierNode, PointerInputModifierNode, KeyInputModifierNode {
-  var pressed: Boolean = false
-    private set
+) : Modifier.Node(), LayoutModifierNode, PointerInputModifierNode, KeyInputModifierNode, FocusEventModifierNode {
+  private var pointerPressed = false
+  private var keyPressedMask = 0
 
-  private fun setPressed(next: Boolean) {
-    if (next != pressed) {
-      pressed = next
-      invalidatePlacement()
-    }
+  val pressed: Boolean
+    get() = pointerPressed || keyPressedMask != 0
+
+  private fun updatePressed(pointer: Boolean = pointerPressed, keyMask: Int = keyPressedMask) {
+    val wasPressed = pressed
+    pointerPressed = pointer
+    keyPressedMask = keyMask
+    if (pressed != wasPressed && isAttached) invalidatePlacement()
   }
 
   fun resetPressed(): Boolean {
     if (!pressed) return false
-    pressed = false
+    pointerPressed = false
+    keyPressedMask = 0
     return true
   }
+
+  private fun clickKeyBit(key: Key): Int =
+    when (key) {
+      Key.Enter -> 1
+      Key.NumPadEnter -> 2
+      Key.DirectionCenter -> 4
+      Key.Spacebar -> 8
+      else -> 0
+    }
 
   private fun inBounds(position: Offset, bounds: IntSize): Boolean =
     position.x >= 0f && position.y >= 0f && position.x <= bounds.width && position.y <= bounds.height
@@ -111,44 +126,49 @@ private class PressFadeNode(
 
   override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
     if (!enabled) {
-      setPressed(false)
+      updatePressed(pointer = false)
       return
     }
     if (pass == PointerEventPass.Initial) {
       when (pointerEvent.type) {
         PointerEventType.Press -> {
-          if (pointerEvent.changes.any { it.pressed && !it.isConsumed }) setPressed(true)
+          if (pointerEvent.changes.any { it.pressed && !it.isConsumed }) updatePressed(pointer = true)
         }
         PointerEventType.Release -> {
-          setPressed(pointerEvent.changes.any { it.pressed && !it.isConsumed && inBounds(it.position, bounds) })
+          updatePressed(pointer = pointerEvent.changes.any { it.pressed && !it.isConsumed && inBounds(it.position, bounds) })
         }
-        PointerEventType.Exit -> setPressed(false)
+        PointerEventType.Exit -> updatePressed(pointer = false)
       }
-    } else if (pass == PointerEventPass.Final && pointerEvent.type == PointerEventType.Move && pressed) {
+    } else if (pass == PointerEventPass.Final && pointerEvent.type == PointerEventType.Move && pointerPressed) {
       if (pointerEvent.changes.none { it.pressed && !it.isConsumed && inBounds(it.position, bounds) }) {
-        setPressed(false)
+        updatePressed(pointer = false)
       }
     }
   }
 
-  override fun onKeyEvent(event: KeyEvent): Boolean {
-    val key = event.key
-    if (key != Key.Enter && key != Key.NumPadEnter && key != Key.DirectionCenter && key != Key.Spacebar) return false
+  override fun onPreKeyEvent(event: KeyEvent): Boolean {
+    val bit = clickKeyBit(event.key)
+    if (bit == 0) return false
     when (event.type) {
-      KeyEventType.KeyDown -> if (enabled) setPressed(true)
-      KeyEventType.KeyUp -> setPressed(false)
+      KeyEventType.KeyDown -> if (enabled) updatePressed(keyMask = keyPressedMask or bit)
+      KeyEventType.KeyUp -> updatePressed(keyMask = keyPressedMask and bit.inv())
     }
     return false
   }
 
-  override fun onPreKeyEvent(event: KeyEvent): Boolean = false
+  override fun onKeyEvent(event: KeyEvent): Boolean = false
+
+  override fun onFocusEvent(focusState: FocusState) {
+    if (!focusState.isFocused && keyPressedMask != 0) updatePressed(keyMask = 0)
+  }
 
   override fun onCancelPointerInput() {
-    setPressed(false)
+    updatePressed(pointer = false)
   }
 
   override fun onDetach() {
-    pressed = false
+    pointerPressed = false
+    keyPressedMask = 0
   }
 
   override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
@@ -180,7 +200,7 @@ private data class PressFadeElement(
     node.pressedAlpha = pressedAlpha
     node.disabledAlpha = disabledAlpha
     val cleared = if (!enabled) node.resetPressed() else false
-    if (changed || cleared) node.invalidatePlacement()
+    if ((changed || cleared) && node.isAttached) node.invalidatePlacement()
   }
 
   override fun InspectorInfo.inspectableProperties() {

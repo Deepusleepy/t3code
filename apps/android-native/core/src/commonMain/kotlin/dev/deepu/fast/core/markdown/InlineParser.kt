@@ -28,15 +28,8 @@ object InlineParser {
     val out = StringBuilder(source.length)
     val spans = ArrayList<InlineSpan>(8)
     render(tokenize(source, 0, source.length), out, spans)
-    if (spans.size > 1 && !isSorted(spans)) spans.sortWith(SPAN_COMPARATOR)
+    if (spans.size > 1) spans.sortWith(SPAN_COMPARATOR)
     return MdInline(out.toString(), if (spans.isEmpty()) emptyList() else spans)
-  }
-
-  private fun isSorted(spans: ArrayList<InlineSpan>): Boolean {
-    for (i in 1 until spans.size) {
-      if (SPAN_COMPARATOR.compare(spans[i - 1], spans[i]) > 0) return false
-    }
-    return true
   }
 
   private fun isPlain(source: String): Boolean {

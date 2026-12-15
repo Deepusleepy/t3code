@@ -2,6 +2,8 @@ pluginManagement {
   repositories { google(); mavenCentral(); gradlePluginPortal() }
   plugins {
     id("com.android.application") version "8.13.2"
+    id("com.android.test") version "8.13.2"
+    id("androidx.baselineprofile") version "1.4.1"
     id("org.jetbrains.kotlin.android") version "2.2.0"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.0"
     id("org.jetbrains.kotlin.multiplatform") version "2.2.0"
@@ -14,4 +16,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "FastAndroid"
 include(":core")
-if (!providers.gradleProperty("coreOnly").isPresent) include(":app")
+if (!providers.gradleProperty("coreOnly").isPresent) {
+  include(":app")
+  include(":baselineprofile")
+}

@@ -85,7 +85,7 @@ private class ThreadFeedState {
     }
     val current = decode(input)
     val latest = latestRunOf(input)
-    val latestRun = latest?.let { LatestRun(it.id, it.status, it.startedAtEpochMs, it.completedAtEpochMs) }
+    val latestRun = latestRunFrom(latest)
     val workingSince = workingSinceOf(latest, latestRun)
     val segmentStarts = boundsFor(current, latestRun?.runId)
 
@@ -109,26 +109,19 @@ private class ThreadFeedState {
           byKey = map
           map[firstSlotKey]
         }
-      val sameCtx =
-        cached != null &&
-          cached.context.isLast == isLast &&
-          cached.context.latestRunElsewhere == (latestRun != null && !contains) &&
-          cached.context.workingSinceMs == (if (contains) workingSince else null) &&
-          cached.context.latestRun == (if (contains) latestRun else null)
+      val context =
+        SegmentContext(
+          latestRun = if (contains) latestRun else null,
+          latestRunElsewhere = latestRun != null && !contains,
+          workingSinceMs = if (contains) workingSince else null,
+          isLast = isLast,
+        )
       val result =
-        when {
-          sameCtx && sameSlotRange(cached!!.slots, current, start, end) -> cached
-          sameCtx -> patchStreaming(cached!!, current, start, end) ?: rederive(current, start, end, cached.context)
-          else -> {
-            val context =
-              SegmentContext(
-                latestRun = if (contains) latestRun else null,
-                latestRunElsewhere = latestRun != null && !contains,
-                workingSinceMs = if (contains) workingSince else null,
-                isLast = isLast,
-              )
-            rederive(current, start, end, context)
-          }
+        if (cached != null && cached.context == context) {
+          if (sameSlotRange(cached.slots, current, start, end)) cached
+          else patchStreaming(cached, current, start, end) ?: rederive(current, start, end, context)
+        } else {
+          rederive(current, start, end, context)
         }
       next.add(result)
       output.addAll(result.rows)
@@ -151,22 +144,15 @@ private class ThreadFeedState {
     return result
   }
 
+  private fun latestRunFrom(latest: RunInfo?): LatestRun? =
+    latest?.let { LatestRun(it.id, it.status, it.startedAtEpochMs, it.completedAtEpochMs) }
+
   private fun workingSinceOf(latest: RunInfo?, latestRun: LatestRun?): Long? =
     if (latest != null && latestRun?.unsettled == true) latest.startedAtEpochMs ?: latest.requestedAtEpochMs else null
 
   private fun runContextMatches(latest: RunInfo?): Boolean {
-    val prevLatest = lastLatestRun
-    if (latest == null) return prevLatest == null && lastWorkingSince == null
-    if (
-      prevLatest == null ||
-        latest.id != prevLatest.runId ||
-        latest.status != prevLatest.status ||
-        latest.startedAtEpochMs != prevLatest.startedAtMs ||
-        latest.completedAtEpochMs != prevLatest.completedAtMs
-    ) {
-      return false
-    }
-    return workingSinceOf(latest, prevLatest) == lastWorkingSince
+    val current = latestRunFrom(latest)
+    return current == lastLatestRun && workingSinceOf(latest, current) == lastWorkingSince
   }
 
   private fun patchAssistantRow(key: String, assistant: TurnItem.AssistantMessage, foldKey: String?): FeedRow {
