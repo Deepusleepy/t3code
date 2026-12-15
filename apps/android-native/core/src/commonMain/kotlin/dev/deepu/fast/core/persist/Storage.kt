@@ -8,8 +8,10 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** The platform's encrypted secret storage, addressed by the references user.db keeps. */
 interface SecretVault {
@@ -28,9 +30,10 @@ fun interface DatabaseFiles {
 class StorageDispatchers(val user: CoroutineDispatcher, val cacheReader: CoroutineDispatcher, val cacheWriter: CoroutineDispatcher)
 
 /**
- * A hold on one grant by whatever sends through it. [isCurrent] turns false the moment the
- * environment is paired again or forgotten, before the new registration exists, and what was given
- * to [onRevoked] has finished by the time it does.
+ * A hold on one grant by whatever sends through it. [isCurrent] turns false for good when the hold
+ * is released, or the moment the environment is paired again or forgotten, before the new
+ * registration exists; what was given to [onRevoked] has then finished, even if the caller that
+ * revoked it was cancelled. Every write through the grant checks [isCurrent] in its transaction.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class GrantLease internal constructor(val owner: Owner, current: Boolean, private val released: (GrantLease) -> Unit) {
@@ -43,10 +46,13 @@ class GrantLease internal constructor(val owner: Owner, current: Boolean, privat
   /** [stop] ends everything that sends through the grant. It runs once: when the grant is revoked, or at once when it already was. */
   suspend fun onRevoked(stop: suspend () -> Unit) {
     this.stop.store(stop)
-    if (!isCurrent) this.stop.exchange(null)?.invoke()
+    if (!isCurrent) this.stop.exchange(null)?.let { withContext(NonCancellable) { it() } }
   }
 
-  fun release() = released(this)
+  fun release() {
+    current.store(false)
+    released(this)
+  }
 
   internal suspend fun revoke() {
     current.store(false)
@@ -193,13 +199,14 @@ private constructor(
       user.close()
     }
 
-  private suspend fun revoke(env: EnvironmentId) {
-    for (lease in leases.load()) {
-      if (lease.owner.env != env) continue
-      drop(lease)
-      lease.revoke()
+  private suspend fun revoke(env: EnvironmentId) =
+    withContext(NonCancellable) {
+      for (lease in leases.load()) {
+        if (lease.owner.env != env) continue
+        drop(lease)
+        lease.revoke()
+      }
     }
-  }
 
   private fun drop(lease: GrantLease) {
     while (true) {

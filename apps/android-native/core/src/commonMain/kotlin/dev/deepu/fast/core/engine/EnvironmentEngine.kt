@@ -22,14 +22,14 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class EngineConfig(
   val owner: Owner,
@@ -97,16 +97,16 @@ private constructor(
     suspend fun open(config: EngineConfig): EnvironmentEngine {
       val grant = config.storage.hold(config.owner)
       val job = SupervisorJob(config.scope.coroutineContext[Job])
+      job.invokeOnCompletion { grant.release() }
       val threads = AtomicReference<Map<ThreadId, ThreadOwner>>(emptyMap())
       val gate = DispatchGate { departure, session ->
         if (grant.isCurrent) ThreadGate.answer(threads.load()[departure.thread]?.view?.value, departure, session) else GRANT_REPLACED
       }
       val outbox =
         try {
-          Outbox.open(config.owner, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate)
+          Outbox.open(grant, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate)
         } catch (failure: Throwable) {
           job.cancel()
-          grant.release()
           throw failure
         }
       val engine = EnvironmentEngine(config, threads, outbox, job, grant)
@@ -207,8 +207,6 @@ private constructor(
   private var inFront = true
   private var leftFrontCount = 0L
   private var closing = false
-  private val drafts = Mutex()
-  private var takesDrafts = true
   private var grace: Job? = null
   private var expiry: Job? = null
   private var expiryAtMs = NO_EXPIRY
@@ -263,30 +261,31 @@ private constructor(
   }
 
   /**
-   * Saves only a revision newer than the one stored or sent, only while this engine is open and only
-   * while its grant is the environment's, so a save that arrives late changes nothing. A save admitted
-   * before [close] is stored before [close] returns.
+   * Saves only a revision newer than the one stored or sent, and only while this engine runs and its
+   * grant is the environment's, so a save that arrives late, from this engine or one that ended,
+   * changes nothing.
    */
-  suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean =
-    drafts.withLock { takesDrafts && config.storage.user.saveDraft(config.owner, thread, revision, text) }
+  suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(grant, thread, revision, text)
 
   /** Releases a message held from an older grant or from the old app. A decision the old app queued is never released. */
   suspend fun confirm(operation: OperationId): Boolean = outbox.confirm(operation).await()
 
   suspend fun discard(operation: OperationId): Boolean = outbox.discard(operation).await()
 
-  /** Stores what is unwritten, closes the socket and stops every owner. Closing twice is the same as closing once. */
+  /**
+   * Stores what is unwritten, closes the socket and stops every owner. Closing twice is the same as
+   * closing once, and a close whose caller is cancelled still finishes.
+   */
   suspend fun close() = stop(Unwritten.Store)
 
-  private suspend fun stop(unwritten: Unwritten) {
-    drafts.withLock { takesDrafts = false }
-    val done = CompletableDeferred<Unit>()
-    mailbox.post(Call.Close(done, unwritten))
-    done.await()
-    outbox.close()
-    job.cancelAndJoin()
-    grant.release()
-  }
+  private suspend fun stop(unwritten: Unwritten) =
+    withContext(NonCancellable) {
+      val done = CompletableDeferred<Unit>()
+      mailbox.post(Call.Close(done, unwritten))
+      done.await()
+      outbox.close()
+      job.cancelAndJoin()
+    }
 
   private fun start() {
     wire.ackWindow = config.ackWindow

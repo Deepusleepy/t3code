@@ -62,7 +62,7 @@ class OutboxTest {
     val opened = storage ?: temp!!.open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
     val gen = opened.user.registration(env)?.owner?.gen ?: opened.pair("e1").owner.gen
     val errors = ArrayList<Throwable>()
-    val outbox = Outbox.open(Owner(env, gen), opened.user, backgroundScope, { testScheduler.currentTime }, errors::add, gate)
+    val outbox = Outbox.open(opened.hold(Owner(env, gen)), opened.user, backgroundScope, { testScheduler.currentTime }, errors::add, gate)
     return Rig(opened, outbox, gen, temp, errors)
   }
 
@@ -902,7 +902,7 @@ class OutboxTest {
     var answeredAt = -1
     val writes = ArrayList<Pair<Int, Int>>()
     val errors = ArrayList<Throwable>()
-    val outbox = Outbox.open(Owner(env, gen), storage.user, backgroundScope + counted, { testScheduler.currentTime }, errors::add, { _, _ -> GateAnswer.Go.also { answeredAt = counted.ran } })
+    val outbox = Outbox.open(storage.hold(Owner(env, gen)), storage.user, backgroundScope + counted, { testScheduler.currentTime }, errors::add, { _, _ -> GateAnswer.Go.also { answeredAt = counted.ran } })
     val replies = ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted, DispatchOutcome.Refused("OrchestratorCommandRejectedError"), DispatchOutcome.Accepted, DispatchOutcome.Accepted))
     val port = CommandPort {
       writes += answeredAt to counted.ran

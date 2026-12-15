@@ -241,6 +241,9 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
+
+  /** Where the next engine opened runs. */
+  var scope: CoroutineScope = test.backgroundScope
   lateinit var fills: GatedFills
   private lateinit var feed: CacheFeed
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
@@ -299,7 +302,8 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     return start()
   }
 
-  private suspend fun open(): EngineRig {
+  /** Opens another engine for the grant without closing the current one. */
+  suspend fun open(): EngineRig {
     val now = { test.testScheduler.currentTime }
     val origin = Origin("http", "host", null)
     fills = GatedFills(HttpFillPort(host, origin) { _, _ -> emptyList() })
@@ -311,7 +315,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           cacheFeed = feed,
           connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, now, liveness),
           fills = fills,
-          scope = test.backgroundScope,
+          scope = scope,
           dispatchers = EngineDispatchers(pool, pool, decode),
           nowMs = now,
           faults = { stream, fault -> faults += stream to fault },

@@ -3,6 +3,7 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
@@ -25,7 +26,13 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -253,6 +260,53 @@ class EngineIntentTest {
     assertTrue(rig.engine.saveDraft(T1, 3, "newest edit"))
     rig.restart()
     assertEquals("newest edit", rig.storage.user.draft(env, T1)?.text)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDraftSaveThatArrivesLateFromAnEngineWhoseScopeEndedChangesNothing() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    val parent = Job(backgroundScope.coroutineContext[Job])
+    rig.scope = backgroundScope + parent
+    rig.start()
+    val env = EnvironmentId("e1")
+    val old = rig.engine
+    assertTrue(old.saveDraft(T1, 1, "base"))
+    parent.cancelAndJoin()
+    rig.scope = backgroundScope
+    rig.open()
+    assertTrue(rig.engine.saveDraft(T1, 2, "typed in the new editor"))
+    assertFalse(old.saveDraft(T1, 3, "typed in the ended editor, saved late"))
+    rig.restart()
+    assertEquals("typed in the new editor", rig.storage.user.draft(env, T1)?.text)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aForgetCancelledWhileItStopsTheEngineStillStopsIt() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val env = EnvironmentId("e1")
+    val old = rig.engine
+    val lease = old.open(T1)
+    rig.pass(2_000)
+    rig.disk.holding = true
+    val saving = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { old.saveDraft(T1, 1, "typed while forgetting") }
+    val forget = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { rig.storage.forgetHost(env) }
+    forget.cancel()
+    testScheduler.runCurrent()
+    rig.disk.release()
+    forget.join()
+    saving.await()
+    rig.storage.forgetHost(env)
+    assertNull(rig.storage.user.registration(env))
+    assertNull(rig.storage.user.draft(env, T1))
+    thread.happen(lifecycle.event(73))
+    rig.pass(200)
+    assertEquals(0, thread.openStreams)
+    assertEquals(Seq(70), lease.view.value.state?.cursor)
     rig.assertQuiet()
   }
 

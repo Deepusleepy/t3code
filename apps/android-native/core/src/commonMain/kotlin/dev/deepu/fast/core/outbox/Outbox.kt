@@ -4,6 +4,7 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.persist.AttemptRefund
+import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.NewSubmission
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredOperation
@@ -52,7 +53,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalUuidApi::class)
 class Outbox
 private constructor(
-  private val owner: Owner,
+  private val grant: GrantLease,
   private val store: UserStore,
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
@@ -62,14 +63,15 @@ private constructor(
   private val gate: DispatchGate,
   stored: List<StoredOperation>,
 ) {
+  private val owner = grant.owner
   companion object {
     /**
      * Loads the environment's stored operations before the outbox exists, so no call can see it half
-     * loaded. [owner] is the grant this outbox sends through: messages stored under an older one stay
+     * loaded. [grant] is the grant this outbox sends through: messages stored under an older one stay
      * held, and nothing is stored once the environment was paired again.
      */
     suspend fun open(
-      owner: Owner,
+      grant: GrantLease,
       store: UserStore,
       scope: CoroutineScope,
       nowMs: () -> Long,
@@ -77,7 +79,7 @@ private constructor(
       gate: DispatchGate,
       newId: () -> String = { Uuid.random().toString() },
       maxAttempts: Int = 3,
-    ): Outbox = Outbox(owner, store, scope, nowMs, newId, maxAttempts, onError, gate, store.operations(owner.env))
+    ): Outbox = Outbox(grant, store, scope, nowMs, newId, maxAttempts, onError, gate, store.operations(grant.owner.env))
 
     private const val MAX_SETTLED = 64
     private const val NO_SESSION = -1L
@@ -167,7 +169,7 @@ private constructor(
       val target = command.mode.targetRun
       val isFree = ops.values.none { op -> op.thread == command.thread && blocksThread(op) }
       val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target), session) == GateAnswer.Go
-      val result = store.submit(NewSubmission(OperationId(newId()), owner, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null))
+      val result = store.submit(NewSubmission(OperationId(newId()), grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null))
       if (result is SubmitResult.Submitted) {
         val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), target, mayHaveLeft = false)
         ops[op.id] = op
@@ -238,7 +240,7 @@ private constructor(
     ask {
       val op = ops[id] as? Message ?: return@ask false
       if (!isHeld(op)) return@ask false
-      op.order = store.confirmMessage(owner, op.id) ?: return@ask false
+      op.order = store.confirmMessage(grant, op.id) ?: return@ask false
       op.gen = owner.gen
       if (awaitsTap(op)) reopen(op)
       true
@@ -249,7 +251,7 @@ private constructor(
     ask {
       val op = ops[id] ?: return@ask false
       if (op.phase == ReceiptStatus.Sending) return@ask false
-      if (op !is Control) store.delete(owner, id)
+      if (op !is Control) store.delete(grant, id)
       ops.remove(id)
       true
     }
@@ -259,7 +261,7 @@ private constructor(
     post {
       val op = ops.values.firstOrNull { it is Message && it.thread == thread && it.kind.messageId == messageId } ?: return@post
       if (op.phase == ReceiptStatus.Echoed) return@post
-      if (op.phase != ReceiptStatus.Accepted) store.delete(owner, op.id)
+      if (op.phase != ReceiptStatus.Accepted) store.delete(grant, op.id)
       op.phase = ReceiptStatus.Echoed
     }
 
@@ -369,7 +371,7 @@ private constructor(
         val refused = op.phase is ReceiptStatus.Rejected
         val told = if (!refused && (op.mayHaveLeft || op.unresolvedSends.isNotEmpty())) ReceiptStatus.Unconfirmed(reason) else ReceiptStatus.Withheld(reason)
         try {
-          if (told is ReceiptStatus.Unconfirmed) store.markUnconfirmed(owner, op.id, reason) else store.markWithheld(owner, op.id, reason)
+          if (told is ReceiptStatus.Unconfirmed) store.markUnconfirmed(grant, op.id, reason) else store.markWithheld(grant, op.id, reason)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (failure: Exception) {
@@ -401,7 +403,7 @@ private constructor(
           }
         }
       }
-      ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(owner, op.id)
+      ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(grant, op.id)
       else -> return false
     }
     op.resetAttempts()
@@ -427,7 +429,7 @@ private constructor(
   private suspend fun rekeyRefused(op: Message) {
     val commandId = newId()
     val payload = CommandWire.rekey(op.payload, commandId)
-    op.order = store.requeue(owner, op.id, commandId, payload)
+    op.order = store.requeue(grant, op.id, commandId, payload)
     op.resetAttempts()
     op.mayHaveLeft = false
     op.commandId = commandId
@@ -449,7 +451,7 @@ private constructor(
               op.attempts < maxAttempts -> starting += op
               op.unresolvedSends.isEmpty() -> {
                 op.phase = ReceiptStatus.Failed
-                store.markFailed(owner, op.id)
+                store.markFailed(grant, op.id)
               }
             }
           is GateAnswer.Wait -> Unit
@@ -460,7 +462,7 @@ private constructor(
     }
     if (starting.isEmpty()) return
     try {
-      store.recordAttempts(owner, starting.map { it.id to it.attempts + 1 }, nowMs())
+      store.recordAttempts(grant, starting.map { it.id to it.attempts + 1 }, nowMs())
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
@@ -478,7 +480,7 @@ private constructor(
         if (answer is GateAnswer.Over) over(op, answer.reason)
       }
     }
-    if (returned.isNotEmpty()) store.refundAttempts(owner, returned)
+    if (returned.isNotEmpty()) store.refundAttempts(grant, returned)
   }
 
   private fun forgetOldSettled() {
@@ -505,14 +507,14 @@ private constructor(
     val refunding = ops.values.filterIsInstance<Message>().filter { it.refunds > 0 }
     if (refunding.isEmpty()) return
     try {
-      store.refundAttempts(owner, refunding.map { AttemptRefund(it.id, it.attempts - it.refunds, neverLeft = !it.mayHaveLeft && it.attempts == it.refunds) })
+      store.refundAttempts(grant, refunding.map { AttemptRefund(it.id, it.attempts - it.refunds, neverLeft = !it.mayHaveLeft && it.attempts == it.refunds) })
       for (op in refunding) {
         op.attempts -= op.refunds
         if (op.attempts > 0 || op.mayHaveLeft) continue
         when (val phase = op.phase) {
           ReceiptStatus.Uncertain -> op.phase = ReceiptStatus.Saved
           is ReceiptStatus.Unconfirmed -> {
-            store.markWithheld(owner, op.id, phase.reason)
+            store.markWithheld(grant, op.id, phase.reason)
             op.phase = ReceiptStatus.Withheld(phase.reason)
           }
           else -> Unit
@@ -541,15 +543,15 @@ private constructor(
     when (outcome) {
       DispatchOutcome.Accepted -> {
         op.phase = ReceiptStatus.Accepted
-        if (op !is Control) store.delete(owner, id)
+        if (op !is Control) store.delete(grant, id)
       }
       is DispatchOutcome.Refused -> {
         op.phase = ReceiptStatus.Rejected(outcome.reason)
-        if (op !is Control) store.markRejected(owner, id, outcome.reason)
+        if (op !is Control) store.markRejected(grant, id, outcome.reason)
       }
       is DispatchOutcome.Ambiguous -> {
         op.phase = ReceiptStatus.Failed
-        if (op !is Control) store.markFailed(owner, id)
+        if (op !is Control) store.markFailed(grant, id)
       }
       DispatchOutcome.NotSent -> op.phase = if (op is Message) ReceiptStatus.Uncertain else ReceiptStatus.NotSent
       DispatchOutcome.SessionLost, DispatchOutcome.NoReply -> op.phase = ReceiptStatus.Uncertain
