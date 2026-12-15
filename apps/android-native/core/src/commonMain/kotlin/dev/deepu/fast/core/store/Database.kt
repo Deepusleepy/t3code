@@ -18,12 +18,22 @@ import kotlinx.coroutines.withContext
  */
 class Database private constructor(
   private val writeConnection: SQLiteConnection,
-  private val readConnection: SQLiteConnection,
+  private val openReadConnection: () -> SQLiteConnection,
   val writer: CoroutineDispatcher,
   val reader: CoroutineDispatcher,
 ) {
   private val writeStatements = Statements(writeConnection)
-  private val readStatements = Statements(readConnection)
+  private var readConnection: SQLiteConnection? = null
+  private var readStatements: Statements? = null
+
+  private fun ensureReadStatements(): Statements {
+    readStatements?.let { return it }
+    val connection = openReadConnection()
+    val statements = Statements(connection)
+    readConnection = connection
+    readStatements = statements
+    return statements
+  }
 
   companion object {
     const val SCHEMA_VERSION = 2
@@ -41,17 +51,22 @@ class Database private constructor(
         write.execSQL("PRAGMA journal_mode=WAL")
         write.execSQL("PRAGMA synchronous=NORMAL")
         write.execSQL("PRAGMA foreign_keys=OFF")
+        write.execSQL("PRAGMA temp_store=MEMORY")
         val version = write.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0) else 0L }
         if (version != SCHEMA_VERSION.toLong()) Schema.migrate(write)
-        val read = driver.open(path)
-        try {
-          read.execSQL("PRAGMA busy_timeout=$BUSY_TIMEOUT_MS")
-          read.execSQL("PRAGMA query_only=1")
-        } catch (failure: Throwable) {
-          runCatching { read.close() }
-          throw failure
+        val openRead = {
+          val read = driver.open(path)
+          try {
+            read.execSQL("PRAGMA busy_timeout=$BUSY_TIMEOUT_MS")
+            read.execSQL("PRAGMA query_only=1")
+            read.execSQL("PRAGMA temp_store=MEMORY")
+            read
+          } catch (failure: Throwable) {
+            runCatching { read.close() }
+            throw failure
+          }
         }
-        return Database(write, read, writer, reader)
+        return Database(write, openRead, writer, reader)
       } catch (failure: Throwable) {
         runCatching { write.close() }
         throw failure
@@ -74,7 +89,7 @@ class Database private constructor(
     }
   }
 
-  suspend fun <T> read(block: ReadScope.() -> T): T = withContext(reader) { ReadScope(readStatements).block() }
+  suspend fun <T> read(block: ReadScope.() -> T): T = withContext(reader) { ReadScope(ensureReadStatements()).block() }
 
   /** Reads with the writer connection, for state the writer is about to mutate. Call on [writer]. */
   fun <T> readOnWriter(block: ReadScope.() -> T): T = ReadScope(writeStatements).block()
@@ -86,8 +101,10 @@ class Database private constructor(
       writeConnection.close()
     }
     withContext(reader + NonCancellable) {
-      readStatements.close()
-      readConnection.close()
+      readStatements?.close()
+      readStatements = null
+      readConnection?.close()
+      readConnection = null
     }
   }
 }
@@ -112,6 +129,8 @@ internal class Statements(private val connection: SQLiteConnection) {
 }
 
 open class ReadScope internal constructor(internal val statements: Statements) {
+  fun <T> prepare(sql: String, block: (SQLiteStatement) -> T): T = statements.use(sql, block)
+
   fun <T> query(sql: String, vararg args: Any?, row: (SQLiteStatement) -> T): List<T> =
     statements.use(sql) { statement ->
       bindAll(statement, args)
@@ -137,15 +156,16 @@ class WriteScope internal constructor(statements: Statements) : ReadScope(statem
 }
 
 internal fun bindAll(statement: SQLiteStatement, args: Array<out Any?>) {
-  for ((index, value) in args.withIndex()) {
+  for (index in args.indices) {
     val position = index + 1
-    when (value) {
+    when (val value = args[index]) {
       null -> statement.bindNull(position)
       is String -> statement.bindText(position, value)
       is Long -> statement.bindLong(position, value)
       is Int -> statement.bindLong(position, value.toLong())
       is Boolean -> statement.bindLong(position, if (value) 1 else 0)
       is Double -> statement.bindDouble(position, value)
+      is ByteArray -> statement.bindBlob(position, value)
       else -> throw IllegalArgumentException("cannot bind ${value::class}")
     }
   }
@@ -185,14 +205,14 @@ internal object Schema {
       for (statement in create) connection.execSQL(statement)
       connection.prepare("INSERT INTO environments(id, label, origin, descriptor, added_at) VALUES (?, ?, ?, ?, ?)").use { insert ->
         for (kept in environments) {
-          bindAll(insert, arrayOf(kept.id, kept.label, kept.origin, kept.descriptor, kept.addedAt))
+          bindAll(insert, arrayOf<Any?>(kept.id, kept.label, kept.origin, kept.descriptor, kept.addedAt))
           insert.step()
           insert.reset()
         }
       }
       connection.prepare("INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").use { insert ->
         for (kept in commands) {
-          bindAll(insert, arrayOf(kept.commandId, kept.env, kept.thread, kept.kind, kept.messageId, kept.payload, kept.state, kept.createdAt, kept.attempts))
+          bindAll(insert, arrayOf<Any?>(kept.commandId, kept.env, kept.thread, kept.kind, kept.messageId, kept.payload, kept.state, kept.createdAt, kept.attempts))
           insert.step()
           insert.reset()
         }

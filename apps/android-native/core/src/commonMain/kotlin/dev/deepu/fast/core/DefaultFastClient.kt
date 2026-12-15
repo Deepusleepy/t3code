@@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -49,7 +50,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -91,7 +91,6 @@ class DefaultFastClient(
   private val started = CompletableDeferred<Unit>()
   private val _startup = MutableStateFlow<Startup>(Startup.Loading)
   override val startup: StateFlow<Startup> = _startup.asStateFlow()
-  private val listPublished = MutableStateFlow(false)
 
   /** Loads cached environments and list rows, then connects. Safe to call from the main thread. */
   fun start() {
@@ -112,27 +111,53 @@ class DefaultFastClient(
     db = openDatabase()
     threadStore = ThreadStore(db)
     opened.complete(db)
-    val stored = db.read {
-      query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
-        StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), readDescriptor(it.getText(3)))
-      }
-    }
-    val rows = db.read {
-      query("SELECT env, row FROM list_rows") { it.getText(0) to readListRow(it.getText(1)) }
-    }.mapNotNull { (env, row) -> row?.let { env to it } }
     withContext(db.writer) {
-      for (environment in stored) {
-        val runtime = runtimeFor(environment)
-        runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey })))
+      val stored = db.readOnWriter {
+        query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
+          StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), readDescriptor(it.getText(3)))
+        }
       }
+      if (stored.isNotEmpty()) {
+        val byEnv = HashMap<String, ArrayList<ThreadListRow>>(stored.size * 2)
+        db.readOnWriter {
+          prepare("SELECT env, row FROM list_rows") { stmt ->
+            while (stmt.step()) {
+              val row = readListRow(stmt.getText(1)) ?: continue
+              byEnv.getOrPut(stmt.getText(0)) { ArrayList() }.add(row)
+            }
+          }
+        }
+        val summaries = ArrayList<EnvironmentSummary>(stored.size)
+        val allRows = ArrayList<ThreadListRow>()
+        for (environment in stored) {
+          val runtime = runtimeFor(environment, startObserve = false)
+          val envRows = byEnv[environment.id.value]
+          if (envRows != null) {
+            envRows.sortWith(LIST_ROW_ORDER)
+            runtime.shell.seed(envRows)
+            allRows.addAll(envRows)
+          } else {
+            runtime.shell.seed(emptyList())
+          }
+          summaries.add(EnvironmentSummary(runtime.environmentId, runtime.label, runtime.origin, runtime.link.status.value))
+        }
+        if (stored.size > 1) allRows.sortWith(LIST_ROW_ORDER)
+        _environments.value = summaries
+        _threadList.value = threadListState(allRows, SyncState.Cached)
+        observe()
+      }
+      _startup.value = Startup.Ready
+      started.complete(Unit)
+      for (runtime in runtimes.value.values) runtime.start()
     }
-    if (stored.isNotEmpty()) {
-      _environments.first { it.size == stored.size }
-      listPublished.first { it }
-    }
-    _startup.value = Startup.Ready
-    started.complete(Unit)
-    for (runtime in runtimes.value.values) runtime.start()
+  }
+
+  private fun threadListState(rows: List<ThreadListRow>, sync: SyncState): ThreadListState {
+    val counts = IntArray(ThreadListSection.entries.size)
+    for (row in rows) counts[row.section.ordinal]++
+    val countMap = HashMap<ThreadListSection, Int>(ThreadListSection.entries.size * 2)
+    for (section in ThreadListSection.entries) countMap[section] = counts[section.ordinal]
+    return ThreadListState(rows, countMap, sync)
   }
 
   private fun readDescriptor(text: String): JsonObject =
@@ -151,7 +176,7 @@ class DefaultFastClient(
 
   private data class StoredEnvironment(val id: EnvironmentId, val label: String, val origin: String, val descriptor: JsonObject)
 
-  private fun runtimeFor(environment: StoredEnvironment): EnvironmentRuntime {
+  private fun runtimeFor(environment: StoredEnvironment, startObserve: Boolean = true): EnvironmentRuntime {
     runtimes.value[environment.id]?.let { return it }
     val runtime =
       EnvironmentRuntime(
@@ -174,7 +199,7 @@ class DefaultFastClient(
         reportError = reportError,
       )
     runtimes.value = runtimes.value + (environment.id to runtime)
-    observe()
+    if (startObserve) observe()
     return runtime
   }
 
@@ -194,14 +219,10 @@ class DefaultFastClient(
     val lists = all.map { runtime -> combine(runtime.shell.rows, runtime.shell.sync) { rows, sync -> rows to sync } }
     val listJob =
       combine(lists) { parts ->
-          val rows = if (parts.size == 1) parts[0].first else parts.flatMap { it.first }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey }))
-          val counts = rows.groupingBy { it.section }.eachCount()
-          ThreadListState(rows, ThreadListSection.entries.associateWith { counts[it] ?: 0 }, combinedSync(parts.map { it.second }))
+          val rows = if (parts.size == 1) parts[0].first else parts.flatMap { it.first }.sortedWith(LIST_ROW_ORDER)
+          threadListState(rows, combinedSync(parts.map { it.second }))
         }
-        .onEach {
-          _threadList.value = it
-          listPublished.value = true
-        }
+        .onEach { _threadList.value = it }
         .launchIn(scope)
     observers = listOf(environmentsJob, listJob)
   }
@@ -281,6 +302,7 @@ class DefaultFastClient(
     if (prefetched.value[ref] === read) read.start() else read.cancel()
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   override fun openThread(ref: ThreadRef): ThreadSession {
     var cached: Deferred<CachedThread>? = null
     prefetched.update { current ->
@@ -309,7 +331,7 @@ class DefaultFastClient(
     }
     val initial =
       ready ?: try {
-        (cached ?: scope.async(db.reader) { threadStore.readTail(ref, cachedRowLimit) }).await()
+        cached?.await() ?: threadStore.readTail(ref, cachedRowLimit)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (error: Exception) {
@@ -480,6 +502,7 @@ class DefaultFastClient(
       submitDurable(ref, "thread.user-input.dismiss", null) { CommandPayloads.dismissQuestion(it, ref.threadId, requestId) }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun close() {
       if (closed) return
       closed = true
@@ -497,6 +520,8 @@ class DefaultFastClient(
     }
   }
 }
+
+private val LIST_ROW_ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
 
 private const val PREFETCH_LIMIT = 4
 private const val BACKGROUND_GRACE_MS = 5_000L

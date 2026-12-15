@@ -6,6 +6,7 @@ import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -46,6 +47,7 @@ private val transcriptRenderer = ComposeTranscript
 @Composable
 fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>, onResetLocalData: () -> Unit) {
   val startup by client.startup.collectAsState()
+  ReportDrawnWhen { startup !is Startup.Loading }
   when (val current = startup) {
     Startup.Ready -> {}
     Startup.Loading -> {
