@@ -7,6 +7,7 @@ import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
 import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
@@ -96,6 +97,40 @@ class ThreadReducerRulesTest {
     assertSameThread(window.copy(cursor = Seq(97)), next)
     assertSame(window.items, next.items)
     assertSame(window.timeline, next.timeline)
+  }
+
+  @Test
+  fun futureEventInAnyKeyOrderConsumesItsSequenceAndNothingElse() {
+    for (wire in listOf("""{"kind":"event","sequence":91,"event":{"type":"future","threadId":7}}""", """{"kind":"event","sequence":91,"event":{"threadId":7,"type":"future"}}""")) {
+      val next = window.reduced(decodeThread(wire))
+      assertEquals(Seq(91), next.cursor)
+      assertSame(window.items, next.items)
+      assertSame(window.timeline, next.timeline)
+    }
+  }
+
+  @Test
+  fun streamingItemHeldOutsideTheRowsShowsOnItsFirstDelta() {
+    val snapshot = Golden.json("dialect/thread-plain")
+    val records = (snapshot.getValue("projection") as JsonObject).getValue("turnItems") as JsonArray
+    val reasoning = records.map { it as JsonObject }.first { it.string("id") == "i-reasoning" }
+    val live =
+      reasoning
+        .replacing("id", value = "i-live")
+        .replacing("ordinal", value = 30L)
+        .replacing("runId", value = "r2")
+        .replacing("status", value = "running")
+        .replacing("streaming", value = true)
+        .replacing("text", value = "")
+    val held = decodeSnapshot(snapshot.replacing("projection", "turnItems", value = JsonArray(records + live)).replacing("latestLocalTurnOrdinal", value = 30L).toString())
+    val rows = held.timeline.refs().size
+    val delta = """{"kind":"text-delta","sequence":91,"target":"turn-item","id":"i-live","offset":0,"chunk":"new","occurredAt":"2026-12-15T08:00:00.000Z"}"""
+    val next = held.reduced(decodeThread(delta))
+    assertEquals("new", assertIs<TurnItem.Reasoning>(next.items["i-live"]).text.toString())
+    assertEquals(rows + 1, next.timeline.refs().size)
+    assertEquals(ItemId("i-live"), next.timeline.refs().last().item)
+    val again = """{"kind":"text-delta","sequence":92,"target":"turn-item","id":"i-live","offset":3,"chunk":"er","occurredAt":"2026-12-15T08:00:00.000Z"}"""
+    assertSame(next.timeline, next.reduced(decodeThread(again)).timeline)
   }
 
   @Test

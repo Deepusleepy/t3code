@@ -20,6 +20,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 
 class ShellDialectTest {
   private fun decode(name: String): ShellStreamValue = ShellStreamCodec().decode(Golden.wire(name))
@@ -83,6 +84,20 @@ class ShellDialectTest {
     assertEquals(ShellStreamValue.SnapshotRequired, shellValues("shell/snapshot-required").single())
     assertEquals(2, shellValues("shell/empty-baseline").size)
     assertEquals(3, assertIs<ShellStreamValue.Snapshot>(shellValues("shell/two-projects-same-titles").first()).threads.size)
+  }
+
+  @Test
+  fun everyShellValueDecodesTheSameWithKindLast() {
+    val names = listOf("snapshot", "refresh-only", "project-updated", "thread-updated", "thread-patched", "thread-removed", "project-removed", "cursor", "synchronized-through", "synchronized", "snapshot-required")
+    val base = assertIs<ShellStreamValue.Snapshot>(shellValues("shell/snapshot").single()).threads["t1"]!!
+    fun comparable(value: ShellStreamValue): Any = if (value is ShellStreamValue.ThreadPatched) listOf(value.sequence, value.location, value.threadId, value.patch.applyTo(base)) else value
+    for (name in names) {
+      for (value in Golden.values("shell/$name")) {
+        val kindLast = JsonObject(value.entries.reversed().associate { it.key to it.value })
+        assertEquals("kind", kindLast.keys.last(), name)
+        assertEquals(comparable(ShellStreamCodec().decode(value.toString())), comparable(ShellStreamCodec().decode(kindLast.toString())), name)
+      }
+    }
   }
 
   @Test

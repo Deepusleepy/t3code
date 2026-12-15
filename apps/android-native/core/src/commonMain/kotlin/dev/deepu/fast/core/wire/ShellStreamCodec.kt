@@ -230,84 +230,40 @@ class ShellStreamCodec {
     r.peek()
     val start = r.pos
     r.beginObject()
-    val first = r.nextKey(ShellItemKeys)
-    if (first == ShellItemKeys.kind) {
-      return when (r.readToken(ShellItemKinds)) {
-        ShellItemKinds.snapshot -> snapshotAfterKind()
-        ShellItemKinds.threadUpdated -> threadUpdatedStream()
-        ShellItemKinds.threadPatched -> threadPatchedStream()
-        ShellItemKinds.threadRemoved -> threadRemovedStream()
-        ShellItemKinds.projectUpdated -> projectUpdatedStream()
-        ShellItemKinds.projectRemoved -> projectRemovedStream()
-        ShellItemKinds.cursor -> cursorStream()
-        ShellItemKinds.synchronized -> synchronizedStream()
-        ShellItemKinds.snapshotRequired -> snapshotRequiredStream()
-        else -> throw WireFault("unknown shell stream kind")
+    val kind = if (r.nextKey(ShellItemKeys) == ShellItemKeys.kind) r.readToken(ShellItemKinds) else kindFurtherIn(start)
+    return when (kind) {
+      ShellItemKinds.snapshot -> snapshot()
+      ShellItemKinds.threadUpdated -> threadUpdated()
+      ShellItemKinds.threadPatched -> threadPatched()
+      ShellItemKinds.threadRemoved -> threadRemoved()
+      ShellItemKinds.projectUpdated -> projectUpdated()
+      ShellItemKinds.projectRemoved -> projectRemoved()
+      ShellItemKinds.cursor -> cursor()
+      ShellItemKinds.synchronized -> synchronized()
+      ShellItemKinds.snapshotRequired -> snapshotRequired()
+      else -> throw WireFault("unknown shell stream kind")
+    }
+  }
+
+  private fun kindFurtherIn(start: Int): Int {
+    val r = reader
+    r.pos = start
+    r.beginObject()
+    while (true) {
+      when (r.nextKey(ShellItemKeys)) {
+        JsonReader.END -> throw WireFault("shell value without kind")
+        ShellItemKeys.kind -> {
+          val kind = r.readToken(ShellItemKinds)
+          r.pos = start
+          r.beginObject()
+          return kind
+        }
+        else -> r.skipValue()
       }
     }
-    r.pos = start
-    return indexedValue()
   }
 
-  private fun indexedValue(): ShellStreamValue {
-    val r = reader
-    r.indexMembers(ShellItemKeys, members)
-    val resume = r.pos
-    if (!seek(ShellItemKeys.kind)) throw WireFault("shell value without kind")
-    val value =
-      when (r.readToken(ShellItemKinds)) {
-        ShellItemKinds.snapshot -> snapshot()
-        ShellItemKinds.threadUpdated -> {
-          val sequence = sequence()
-          val location = location()
-          val compact = seek(ShellItemKeys.compactShell) && r.readBoolean()
-          require(ShellItemKeys.thread)
-          ShellStreamValue.ThreadUpdated(sequence, location, thread(null, compact).summary(compact))
-        }
-        ShellItemKinds.threadPatched -> {
-          val sequence = sequence()
-          val location = location()
-          require(ShellItemKeys.threadId)
-          val threadId = ThreadId(r.readString())
-          require(ShellItemKeys.patch)
-          ShellStreamValue.ThreadPatched(sequence, location, threadId, thread(threadId, compact = false))
-        }
-        ShellItemKinds.threadRemoved -> {
-          val sequence = sequence()
-          val location = location()
-          require(ShellItemKeys.threadId)
-          ShellStreamValue.ThreadRemoved(sequence, location, ThreadId(r.readString()))
-        }
-        ShellItemKinds.projectUpdated -> {
-          val sequence = sequence()
-          require(ShellItemKeys.project)
-          ShellStreamValue.ProjectUpdated(sequence, project())
-        }
-        ShellItemKinds.projectRemoved -> {
-          val sequence = sequence()
-          require(ShellItemKeys.projectId)
-          ShellStreamValue.ProjectRemoved(sequence, ProjectId(r.readString()))
-        }
-        ShellItemKinds.cursor -> ShellStreamValue.Cursor(sequence())
-        ShellItemKinds.synchronized -> ShellStreamValue.Synchronized(if (seek(ShellItemKeys.throughSequence) && !r.readNull()) Seq(r.readCount()) else Seq.None)
-        ShellItemKinds.snapshotRequired -> ShellStreamValue.SnapshotRequired
-        else -> throw WireFault("unknown shell stream kind")
-      }
-    r.pos = resume
-    return value
-  }
-
-  private fun snapshotAfterKind(): ShellStreamValue {
-    val r = reader
-    members.fill(ABSENT)
-    r.indexRemainingMembers(ShellItemKeys, members)
-    val resume = r.pos
-    val value = snapshot()
-    r.pos = resume
-    return value
-  }
-
-  private fun threadUpdatedStream(): ShellStreamValue.ThreadUpdated {
+  private fun threadUpdated(): ShellStreamValue.ThreadUpdated {
     val r = reader
     var sequence = Seq.None
     var location: ShellLocation? = null
@@ -340,7 +296,7 @@ class ShellStreamCodec {
     return ShellStreamValue.ThreadUpdated(sequence, loc, parsed.summary(compact))
   }
 
-  private fun threadPatchedStream(): ShellStreamValue.ThreadPatched {
+  private fun threadPatched(): ShellStreamValue.ThreadPatched {
     val r = reader
     var sequence = Seq.None
     var location: ShellLocation? = null
@@ -375,7 +331,7 @@ class ShellStreamCodec {
     return ShellStreamValue.ThreadPatched(sequence, loc, id, parsed)
   }
 
-  private fun threadRemovedStream(): ShellStreamValue.ThreadRemoved {
+  private fun threadRemoved(): ShellStreamValue.ThreadRemoved {
     val r = reader
     var sequence = Seq.None
     var location: ShellLocation? = null
@@ -395,7 +351,7 @@ class ShellStreamCodec {
     return ShellStreamValue.ThreadRemoved(sequence, loc, id)
   }
 
-  private fun projectUpdatedStream(): ShellStreamValue.ProjectUpdated {
+  private fun projectUpdated(): ShellStreamValue.ProjectUpdated {
     val r = reader
     var sequence = Seq.None
     var project: Project? = null
@@ -411,7 +367,7 @@ class ShellStreamCodec {
     return ShellStreamValue.ProjectUpdated(sequence, project ?: throw WireFault("shell value without project"))
   }
 
-  private fun projectRemovedStream(): ShellStreamValue.ProjectRemoved {
+  private fun projectRemoved(): ShellStreamValue.ProjectRemoved {
     val r = reader
     var sequence = Seq.None
     var projectId: ProjectId? = null
@@ -427,7 +383,7 @@ class ShellStreamCodec {
     return ShellStreamValue.ProjectRemoved(sequence, projectId ?: throw WireFault("shell value without projectId"))
   }
 
-  private fun cursorStream(): ShellStreamValue.Cursor {
+  private fun cursor(): ShellStreamValue.Cursor {
     val r = reader
     var sequence = Seq.None
     while (true) {
@@ -441,7 +397,7 @@ class ShellStreamCodec {
     return ShellStreamValue.Cursor(sequence)
   }
 
-  private fun synchronizedStream(): ShellStreamValue.Synchronized {
+  private fun synchronized(): ShellStreamValue.Synchronized {
     val r = reader
     var through = Seq.None
     while (true) {
@@ -454,7 +410,7 @@ class ShellStreamCodec {
     return ShellStreamValue.Synchronized(through)
   }
 
-  private fun snapshotRequiredStream(): ShellStreamValue.SnapshotRequired {
+  private fun snapshotRequired(): ShellStreamValue.SnapshotRequired {
     val r = reader
     while (r.nextKey(ShellItemKeys) != JsonReader.END) r.skipValue()
     return ShellStreamValue.SnapshotRequired
@@ -471,16 +427,6 @@ class ShellStreamCodec {
     if (!seek(key)) throw WireFault("shell value without ${ShellItemKeys.nameOf(key)}")
   }
 
-  private fun sequence(): Seq {
-    require(ShellItemKeys.sequence)
-    return Seq(reader.readCount())
-  }
-
-  private fun location(): ShellLocation {
-    require(ShellItemKeys.location)
-    return locations.readFrom(reader)
-  }
-
   private fun interned(): String? {
     val r = reader
     if (r.readNull()) return null
@@ -492,6 +438,16 @@ class ShellStreamCodec {
   }
 
   private fun snapshot(): ShellStreamValue {
+    val r = reader
+    members.fill(ABSENT)
+    r.indexRemainingMembers(ShellItemKeys, members)
+    val end = r.pos
+    val value = snapshotFromMembers()
+    r.pos = end
+    return value
+  }
+
+  private fun snapshotFromMembers(): ShellStreamValue {
     val r = reader
     val compact = seek(ShellItemKeys.compactShell) && r.readBoolean()
     ids = if (seek(ShellItemKeys.ids) && r.isArray()) RecordReader.idTable(r) else null

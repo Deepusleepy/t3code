@@ -17,7 +17,18 @@ data class ItemRef(val source: ThreadId, val item: ItemId, val visibility: Visib
 }
 
 /** Rows one server reply delivered. [cursor] is the cursor that fetched them, or null for the live window. */
-data class Page(val cursor: String?, val refs: List<ItemRef>)
+data class Page(val cursor: String?, val refs: List<ItemRef>) {
+  val maxLocalOrdinal: Long = refs.maxLocalOrdinal()
+}
+
+private fun List<ItemRef>.maxLocalOrdinal(): Long {
+  var max = Long.MIN_VALUE
+  for (index in indices) {
+    val ref = this[index]
+    if (ref.isLocal && ref.ordinal > max) max = ref.ordinal
+  }
+  return max
+}
 
 /**
  * A known hole inside the window. It closes when a page returns a row at or below [after]'s ordinal.

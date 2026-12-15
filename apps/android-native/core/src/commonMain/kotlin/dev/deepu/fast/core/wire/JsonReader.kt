@@ -59,6 +59,8 @@ abstract class KeyTable(private val label: String = "") {
     checkRequired(seen)
   }
 
+  internal fun hasRequired(seen: Long): Boolean = requiredKeys and seen.inv() == 0L
+
   internal fun checkRequired(seen: Long) {
     val missing = requiredKeys and seen.inv()
     if (missing != 0L) throw WireFault("missing $label.${names[missing.countTrailingZeroBits()]}")
@@ -349,29 +351,6 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     val value = readLong()
     if (value < 0) fail("expected a non-negative integer")
     return value
-  }
-
-  /** A non-negative integer, or -1 (leaving [pos] unchanged) when the value is not a plain non-negative whole number. */
-  internal fun readCountOrInvalid(): Long {
-    val first = skipWhitespace()
-    if (first < '0'.code || first > '9'.code) return -1L
-    val text = text
-    val limit = limit
-    var index = pos
-    var accumulated = 0L
-    while (index < limit) {
-      val digit = text[index] - '0'
-      if (digit < 0 || digit > 9) break
-      if (accumulated > (Long.MAX_VALUE - digit) / 10L) return -1L
-      accumulated = accumulated * 10L + digit
-      index++
-    }
-    if (index < limit) {
-      val next = text[index]
-      if (next == '.' || next == 'e' || next == 'E') return -1L
-    }
-    pos = index
-    return accumulated
   }
 
   fun readIndex(): Int {

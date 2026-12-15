@@ -199,6 +199,33 @@ class ThreadCodecTest {
   }
 
   @Test
+  fun futureEventConsumesItsSequenceWhateverItsKeyOrder() {
+    val forms =
+      listOf(
+        """{"kind":"event","sequence":41,"event":{"type":"future","threadId":7}}""",
+        """{"kind":"event","sequence":41,"event":{"threadId":7,"type":"future"}}""",
+        """{"event":{"payload":{"x":[1]},"occurredAt":5,"threadId":7,"type":"future"},"sequence":41,"kind":"event"}""",
+      )
+    for (wire in forms) assertEquals(ThreadStreamValue.UnknownEvent(Seq(41), "future"), decodeThread(wire), wire)
+  }
+
+  @Test
+  fun futureItemWithoutItsEventHeaderConsumesOnlyItsSequence() {
+    val value = decodeThread("""{"kind":"event","sequence":41,"event":{"type":"turn-item.updated","payload":{"type":"next"}}}""")
+    assertEquals(ThreadStreamValue.UnknownEvent(Seq(41), "turn-item.updated"), value)
+    val known = """{"kind":"event","sequence":41,"event":{"type":"turn-item.updated","payload":{"type":"notification"}}}"""
+    assertFailsWith<WireFault> { decodeThread(known) }
+  }
+
+  @Test
+  fun eventWithInternedIdsFaultsAndNamesCompactIds() {
+    val interned = event("events/A-run.created").replacing("ids", value = JsonArray(listOf(JsonPrimitive("t1")))).replacing("event", "threadId", value = 0L)
+    assertEquals(OptIn.ThreadCompactIds, assertFailsWith<WireFault> { decodeThread(interned.toString()) }.form)
+    val typeLast = JsonObject((interned.getValue("event") as JsonObject).let { (it - "type") + ("type" to it.getValue("type")) })
+    assertEquals(OptIn.ThreadCompactIds, assertFailsWith<WireFault> { decodeThread(interned.replacing("event", value = typeLast).toString()) }.form)
+  }
+
+  @Test
   fun futureItemReadsOnlyItsStableHeader() {
     val future = event("events/B-system_notice").replacing("event", "payload", "type", value = "future_item").replacing("event", "payload", "messageId", value = 7L)
     val item = assertIs<ThreadEvent.ItemUpdated>(assertIs<ThreadStreamValue.Event>(decodeThread(future.toString())).event).item
