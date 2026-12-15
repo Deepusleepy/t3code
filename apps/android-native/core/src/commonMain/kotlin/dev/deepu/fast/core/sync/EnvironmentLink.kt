@@ -14,6 +14,7 @@ import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
@@ -60,7 +61,7 @@ class EnvironmentLink(
 
   fun start() {
     if (job?.isActive == true) return
-    job = scope.launch { run(coroutineContext.job) }
+    launchOwner { owner -> run(owner) }
   }
 
   /**
@@ -71,11 +72,16 @@ class EnvironmentLink(
     val old = job
     val oldSession = _session.value
     _status.value = ConnectionStatus.Connecting
-    job =
-      scope.launch {
-        retire(old, oldSession)
-        run(coroutineContext.job)
-      }
+    launchOwner { owner ->
+      retire(old, oldSession)
+      run(owner)
+    }
+  }
+
+  private fun launchOwner(body: suspend (Job) -> Unit) {
+    val owner = scope.launch(start = CoroutineStart.LAZY) { body(coroutineContext.job) }
+    job = owner
+    owner.start()
   }
 
   private suspend fun retire(old: Job?, session: RpcSession?) {
