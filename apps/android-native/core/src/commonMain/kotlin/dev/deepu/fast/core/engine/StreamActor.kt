@@ -34,7 +34,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
     class Ended(val attempt: Long, val end: StreamEnd) : Turn<Nothing, Nothing>
 
-    data object DeadlineTick : Turn<Nothing, Nothing>
+    class DeadlineTick(val token: Long) : Turn<Nothing, Nothing>
 
     class Retry(val token: Long) : Turn<Nothing, Nothing>
   }
@@ -61,6 +61,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private var laneAttempt = NO_ATTEMPT
   private var deadlineAttempt = NO_ATTEMPT
   private var deadlineAtMs = 0L
+  private var deadlineToken = 0L
   private var deadlineTimer: Job? = null
   private var retryTimer: Job? = null
 
@@ -147,7 +148,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
       is Turn.Undecodable -> subscription.undecodable(message.attempt, message.detail, message.form)
       is Turn.Overflowed -> subscription.overflow(message.attempt, message.pendingChars)
       is Turn.Ended -> subscription.ended(message.attempt, message.end)
-      Turn.DeadlineTick -> deadlineTick()
+      is Turn.DeadlineTick -> deadlineTick(message.token)
       is Turn.Retry -> subscription.retry(message.token)
     }
   }
@@ -164,13 +165,15 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     laneAttempt = NO_ATTEMPT
   }
 
-  private fun deadlineTick() {
+  private fun deadlineTick(token: Long) {
+    if (token != deadlineToken) return
     deadlineTimer = null
     val attempt = deadlineAttempt
     if (attempt == NO_ATTEMPT) return
     val left = deadlineAtMs - parts.nowMs()
     if (left > 0) {
-      deadlineTimer = later(left, Turn.DeadlineTick)
+      val next = ++deadlineToken
+      deadlineTimer = later(left, Turn.DeadlineTick(next))
     } else {
       deadlineAttempt = NO_ATTEMPT
       subscription.deadline(attempt)
@@ -208,11 +211,17 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   final override fun armDeadline(attempt: Long, afterMs: Long) {
     deadlineAttempt = attempt
     deadlineAtMs = parts.nowMs() + afterMs
-    if (deadlineTimer == null) deadlineTimer = later(afterMs, Turn.DeadlineTick)
+    if (deadlineTimer == null) {
+      val token = ++deadlineToken
+      deadlineTimer = later(afterMs, Turn.DeadlineTick(token))
+    }
   }
 
   final override fun disarmDeadline() {
     deadlineAttempt = NO_ATTEMPT
+    deadlineToken++
+    deadlineTimer?.cancel()
+    deadlineTimer = null
   }
 
   final override fun retryLater(token: Long, afterMs: Long) {

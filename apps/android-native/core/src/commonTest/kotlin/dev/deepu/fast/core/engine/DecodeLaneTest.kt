@@ -7,6 +7,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -58,10 +60,13 @@ class DecodeLaneTest {
   @Test
   fun aSmallChunkWithNothingAheadOfItIsDecodedWhereItArrives() = runTest {
     val out = Out()
-    val lane = lane(out)
+    val laneJob = SupervisorJob(backgroundScope.coroutineContext[Job])
+    val lane = DecodeLane(decoder, CoroutineScope(backgroundScope.coroutineContext + laneJob + StandardTestDispatcher(testScheduler)), out, 1_000, 10_000, 4)
     lane.bind(Handle())
     lane.send("a")
     assertEquals(listOf("decoded a"), out.log)
+    assertEquals(0, laneJob.children.count())
+    lane.close()
   }
 
   @Test

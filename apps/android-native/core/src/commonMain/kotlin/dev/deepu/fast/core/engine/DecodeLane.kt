@@ -5,10 +5,12 @@ import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.fetchAndDecrement
 import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -35,7 +37,7 @@ internal interface LaneOutput<V> {
 @kotlin.OptIn(ExperimentalAtomicApi::class)
 internal class DecodeLane<V>(
   private val decoder: ChunkDecoder<V>,
-  scope: CoroutineScope,
+  private val scope: CoroutineScope,
   private val out: LaneOutput<V>,
   private val softChars: Long,
   private val hardChars: Long,
@@ -47,24 +49,15 @@ internal class DecodeLane<V>(
 
   private class End(val end: StreamEnd) : Work
 
-  private val queue = Channel<Work>(Channel.UNLIMITED)
+  private class Offload(val queue: Channel<Work>, val worker: Job)
+
+  private val offload = AtomicReference<Any?>(null)
   private val queued = AtomicInt(0)
   private val pending = AtomicLong(0)
   private val owed = AtomicInt(0)
 
   @Volatile private var handle: StreamHandle? = null
   @Volatile private var stopped = false
-
-  private val worker: Job =
-    scope.launch {
-      for (work in queue) {
-        when (work) {
-          is Chunk -> decode(work.text, work.start, work.end)
-          is End -> finish(work.end)
-        }
-        queued.fetchAndDecrement()
-      }
-    }
 
   /** The handle arrives after the subscribe returns, which may be after the first chunk. */
   fun bind(handle: StreamHandle) {
@@ -90,8 +83,7 @@ internal class DecodeLane<V>(
     if (size <= inlineChars && queued.load() == 0) {
       decode(text, start, end)
     } else {
-      queued.incrementAndFetch()
-      queue.trySend(Chunk(text, start, end))
+      enqueue(Chunk(text, start, end))
     }
   }
 
@@ -99,8 +91,7 @@ internal class DecodeLane<V>(
     if (queued.load() == 0) {
       finish(end)
     } else {
-      queued.incrementAndFetch()
-      queue.trySend(End(end))
+      enqueue(End(end))
     }
   }
 
@@ -113,8 +104,46 @@ internal class DecodeLane<V>(
   /** Stops decoding and delivering. The attempt's handle is cancelled by whoever replaces the attempt. */
   fun close() {
     stopped = true
-    queue.close()
-    worker.cancel()
+    val prior = offload.exchange(CLOSED)
+    if (prior is Offload) {
+      prior.queue.close()
+      prior.worker.cancel()
+    }
+  }
+
+  private fun enqueue(work: Work) {
+    val target = ensureOffload() ?: return
+    queued.incrementAndFetch()
+    if (target.queue.trySend(work).isFailure) queued.fetchAndDecrement()
+  }
+
+  private fun ensureOffload(): Offload? {
+    while (true) {
+      when (val current = offload.load()) {
+        is Offload -> return current
+        CLOSED -> return null
+        null -> {
+          val queue = Channel<Work>(Channel.UNLIMITED)
+          val worker =
+            scope.launch(start = CoroutineStart.LAZY) {
+              for (work in queue) {
+                when (work) {
+                  is Chunk -> decode(work.text, work.start, work.end)
+                  is End -> finish(work.end)
+                }
+                queued.fetchAndDecrement()
+              }
+            }
+          val created = Offload(queue, worker)
+          if (offload.compareAndSet(null, created)) {
+            worker.start()
+            return created
+          }
+          queue.close()
+          worker.cancel()
+        }
+      }
+    }
   }
 
   private fun decode(text: String, start: Int, end: Int) {
@@ -152,5 +181,6 @@ internal class DecodeLane<V>(
 
   companion object {
     const val INLINE_CHARS = 16 * 1024
+    private val CLOSED = Any()
   }
 }

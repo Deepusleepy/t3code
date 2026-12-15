@@ -423,9 +423,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private companion object {
     const val RETIRED = -1
     const val REPORT_GROWTH_BYTES = 64L * 1024
-
-    /** A blob byte is roughly two bytes of heap once it is records and strings again; wire text is a little heavier than its blob. */
-    const val HEAP_PER_BLOB_BYTE = 2L
-    const val HEAP_PER_WIRE_CHAR = 2L
+    const val HEAP_PER_BLOB_BYTE = 4L
+    const val HEAP_PER_WIRE_CHAR = 1L
   }
 }

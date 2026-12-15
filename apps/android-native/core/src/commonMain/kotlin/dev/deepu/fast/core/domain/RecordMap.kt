@@ -57,6 +57,33 @@ class RecordMap<V : Any> private constructor(
   }
 
   @Suppress("UNCHECKED_CAST")
+  fun removeAll(ids: Set<String>): RecordMap<V> {
+    if (ids.isEmpty() || isEmpty) return this
+    var present = 0
+    for (id in ids) if (get(id) != null) present++
+    if (present == 0) return this
+    if (present == size) return empty()
+    val folded = LinkedHashMap<String, V>((size - present) * 4 / 3 + 1)
+    if (recentInBase == 0) {
+      for ((id, value) in base) if (id !in ids) folded[id] = value
+    } else {
+      for ((id, value) in base) {
+        if (id !in ids) {
+          val at = recentIndexOf(id)
+          folded[id] = if (at >= 0) recentValues[at] as V else value
+        }
+      }
+    }
+    if (recentKeys.size > recentInBase) {
+      for (at in recentKeys.indices) {
+        val id = recentKeys[at]
+        if (id !in ids && !base.containsKey(id)) folded[id] = recentValues[at] as V
+      }
+    }
+    return owning(folded)
+  }
+
+  @Suppress("UNCHECKED_CAST")
   fun forEach(action: (V) -> Unit) {
     if (recentInBase == 0) {
       for (value in base.values) action(value)

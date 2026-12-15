@@ -60,6 +60,7 @@ private constructor(
   private val ackWindow: Int,
 ) : SessionPort, WireListener {
   private class Stream(val id: String, val sink: StreamSink) {
+    val ackFrame = RpcFrames.ack(id)
     val received = AtomicInt(0)
   }
 
@@ -164,7 +165,7 @@ private constructor(
 
   private inner class Handle(private val stream: Stream) : StreamHandle {
     override fun ack() {
-      if (stream.received.incrementAndFetch() % ackWindow == 0 && !loss.isCompleted) socket.send(RpcFrames.ack(stream.id))
+      if ((ackWindow == 1 || stream.received.incrementAndFetch() % ackWindow == 0) && !loss.isCompleted) socket.send(stream.ackFrame)
     }
 
     override fun cancel() {
@@ -211,9 +212,9 @@ private constructor(
 
   override fun onMessage(text: String) {
     lastInboundMs = nowMs()
-    firstPingMs = NO_PING
-    lastPingMs = NO_PING
-    probe.exchange(null)?.complete(true)
+    if (firstPingMs != NO_PING) firstPingMs = NO_PING
+    if (lastPingMs != NO_PING) lastPingMs = NO_PING
+    if (probe.load() != null) probe.exchange(null)?.complete(true)
     try {
       slicer.slice(text, router)
     } catch (fault: RuntimeException) {

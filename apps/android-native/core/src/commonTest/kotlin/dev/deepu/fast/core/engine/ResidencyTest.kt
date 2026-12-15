@@ -1,7 +1,27 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.Attempt
+import dev.deepu.fast.core.domain.AttemptStatus
+import dev.deepu.fast.core.domain.Checkpoint
+import dev.deepu.fast.core.domain.CheckpointFile
+import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.HistoryPage
+import dev.deepu.fast.core.domain.ItemHeader
+import dev.deepu.fast.core.domain.ItemRef
+import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.Page
+import dev.deepu.fast.core.domain.Plan
+import dev.deepu.fast.core.domain.PlanKind
+import dev.deepu.fast.core.domain.PlanStatus
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.Timeline
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
 import dev.deepu.fast.core.testing.Golden
@@ -127,6 +147,45 @@ class ResidencyTest {
     assertEquals(whole.cursor, tail.cursor)
     val short = decodeSnapshot(Golden.json("trace/lifecycle").getValue("snapshot").toString())
     assertSame(short, Residency.paintTail(short))
+  }
+
+  @Test
+  fun droppingAFarPagePrunesOrphanedPlansCheckpointsAndAttemptsWhileKeepingReferencedOnes() {
+    val oldRun = RunId("r-old-only")
+    val liveRun = window.runs.toMap().values.first().id
+    val sharedPlanId = window.deps.plans.toMap().keys.first()
+    val sharedCheckpointId = window.deps.checkpoints.toMap().keys.first()
+    val header = ItemHeader(ItemId("i-far-plan"), oldRun, "n-old", null, null, 1L, ItemStatus.Completed, null, Timestamp(1), Timestamp(1), Timestamp(1), false, null)
+    val orphanPlanItem = TurnItem.ProposedPlan(header, "plan-orphan", TextChunks.of("# Orphan"), false)
+    val sharedPlanItem = TurnItem.TodoList(header.copy(id = ItemId("i-far-shared-plan"), ordinal = 2L), sharedPlanId, emptyList())
+    val orphanCpItem = TurnItem.Checkpoint(header.copy(id = ItemId("i-far-cp"), ordinal = 3L), "cp-orphan", listOf(CheckpointFile("a.kt", "edit", 1, 0)), null, Detail.Full)
+    val sharedCpItem = TurnItem.Checkpoint(header.copy(id = ItemId("i-far-shared-cp"), ordinal = 4L), sharedCheckpointId, emptyList(), null, Detail.Full)
+    val liveRunItem = TurnItem.FileSearch(header.copy(id = ItemId("i-far-live-run"), runId = liveRun, ordinal = 5L), "*.kt")
+    val farRefs =
+      listOf(orphanPlanItem, sharedPlanItem, orphanCpItem, sharedCpItem, liveRunItem).map {
+        ItemRef(window.meta.id, it.header.id, Visibility.Local, it.header.ordinal)
+      }
+    var items = window.items
+    for (item in listOf(orphanPlanItem, sharedPlanItem, orphanCpItem, sharedCpItem, liveRunItem)) items = items.put(item.header.id.value, item)
+    val state =
+      window.copy(
+        items = items,
+        deps =
+          window.deps.copy(
+            plans = window.deps.plans.put("plan-orphan", Plan("plan-orphan", PlanKind.ProposedPlan, PlanStatus.Completed, TextChunks.of("# Orphan"))),
+            checkpoints = window.deps.checkpoints.put("cp-orphan", Checkpoint("cp-orphan", listOf(CheckpointFile("a.kt", "edit", 1, 0)), null)),
+            attempts = window.deps.attempts.put("att-orphan", Attempt("att-orphan", oldRun, "n-old", AttemptStatus.Superseded)),
+          ),
+        timeline = Timeline("c-earlier", LoadState.Idle, listOf(Page("c-far", farRefs)) + window.timeline.pages, null),
+      )
+
+    val dropped = assertNotNull(Residency.dropFarPage(state))
+    assertNull(dropped.deps.plans["plan-orphan"])
+    assertNull(dropped.deps.checkpoints["cp-orphan"])
+    assertNull(dropped.deps.attempts["att-orphan"])
+    assertNotNull(dropped.deps.plans[sharedPlanId])
+    assertNotNull(dropped.deps.checkpoints[sharedCheckpointId])
+    assertEquals(window.deps.attempts, dropped.deps.attempts)
   }
 
   private fun WireJsonObject(text: String): JsonObject = dev.deepu.fast.core.net.WireJson.parseToJsonElement(text) as JsonObject

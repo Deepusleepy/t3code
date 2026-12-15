@@ -31,13 +31,13 @@ object ModelBlobs {
   val thread: BlobCodec<ThreadState> =
     object : BlobCodec<ThreadState> {
       override fun encode(value: ThreadState): Blob {
-        val out = Out(THREAD_BYTES_PER_ITEM * (value.items.size + 1))
+        val out = Out(THREAD_BYTES_PER_ITEM * (value.items.size + 1), maxOf((value.items.size + 16) * 2, 64))
         ThreadBlob.write(out, value)
         return out.w.toBlob()
       }
 
       override fun decode(blob: Blob): ThreadState {
-        val input = In(BlobReader(blob, FORMAT))
+        val input = In(BlobReader(blob, FORMAT), maxOf(blob.size / 64, 16))
         return ThreadBlob.read(input).also { input.r.end() }
       }
     }
@@ -45,13 +45,13 @@ object ModelBlobs {
   val shell: BlobCodec<ShellState> =
     object : BlobCodec<ShellState> {
       override fun encode(value: ShellState): Blob {
-        val out = Out(SHELL_BYTES_PER_THREAD * (value.threads.size + 1))
+        val out = Out(SHELL_BYTES_PER_THREAD * (value.threads.size + 1), maxOf((value.threads.size + 16) * 2, 64))
         ShellBlob.write(out, value)
         return out.w.toBlob()
       }
 
       override fun decode(blob: Blob): ShellState {
-        val input = In(BlobReader(blob, FORMAT))
+        val input = In(BlobReader(blob, FORMAT), maxOf(blob.size / 64, 16))
         return ShellBlob.read(input).also { input.r.end() }
       }
     }
@@ -59,7 +59,7 @@ object ModelBlobs {
   val basis: BlobCodec<CacheBasis> =
     object : BlobCodec<CacheBasis> {
       override fun encode(value: CacheBasis): Blob {
-        val out = Out(96)
+        val out = Out(96, 16)
         out.str(value.owner.env.value)
         out.long(value.owner.gen)
         out.str(value.serverBuild)
@@ -73,7 +73,7 @@ object ModelBlobs {
       }
 
       override fun decode(blob: Blob): CacheBasis {
-        val input = In(BlobReader(blob, FORMAT))
+        val input = In(BlobReader(blob, FORMAT), 16)
         val owner = Owner(EnvironmentId(input.str()), input.long())
         val build = input.str()
         val migration = input.optInt()
@@ -90,7 +90,7 @@ object ModelBlobs {
       OptIn.ShellDeltas, OptIn.CompactShell, OptIn.ShellCompactIds, OptIn.OmitOlderSettled, OptIn.OmitIdleSubagents,
     )
 
-  private const val THREAD_BYTES_PER_ITEM = 256
+  private const val THREAD_BYTES_PER_ITEM = 112
   private const val SHELL_BYTES_PER_THREAD = 256
 }
 
