@@ -3,13 +3,13 @@ package dev.deepu.fast.app.data
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.CredentialStore
+import dev.deepu.fast.core.net.WireJson
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.Json
 
 class UnusableCredentials(cause: Throwable) : Exception(cause)
 
@@ -60,14 +60,14 @@ class SealedCredentialStore(
 
   private fun decode(plain: ByteArray): Map<EnvironmentId, Credential> =
     try {
-      Json.decodeFromString(serializer, plain.decodeToString()).associateBy { it.environmentId }
+      WireJson.decodeFromString(serializer, plain.decodeToString()).associateBy { it.environmentId }
     } catch (unreadable: IllegalArgumentException) {
       throw UnusableCredentials(unreadable)
     }
 
   private suspend fun write(next: Map<EnvironmentId, Credential>) {
     withContext(Dispatchers.IO) {
-      val sealed = sealer.seal(Json.encodeToString(serializer, next.values.toList()).encodeToByteArray())
+      val sealed = sealer.seal(WireJson.encodeToString(serializer, next.values.toList()).encodeToByteArray())
       val temp = File(file.parentFile, file.name + ".tmp")
       temp.writeBytes(sealed)
       check(temp.renameTo(file)) { "Could not replace ${file.name}" }

@@ -340,8 +340,20 @@ object TurnItemDecoder {
     }
   }
 
-  private fun header(item: JsonObject) =
-    ItemHeader(
+  private fun header(item: JsonObject): ItemHeader {
+    val startedStr = item.str("startedAt")
+    val updatedStr = item.str("updatedAt")
+    val completedStr = item.str("completedAt")
+    val startedAtMs = IsoInstant.parseEpochMs(startedStr)
+    val updatedAtMs = if (updatedStr == startedStr) startedAtMs else IsoInstant.parseEpochMs(updatedStr)
+    val completedAtMs =
+      when {
+        completedStr == null -> null
+        completedStr == updatedStr -> updatedAtMs
+        completedStr == startedStr -> startedAtMs
+        else -> IsoInstant.parseEpochMs(completedStr)
+      }
+    return ItemHeader(
       id = item.str("id") ?: "",
       type = item.str("type") ?: "",
       runId = item.str("runId")?.let(::RunId),
@@ -351,11 +363,12 @@ object TurnItemDecoder {
       ordinal = item.long("ordinal") ?: 0L,
       status = ItemStatus.parse(item.str("status")),
       title = item.str("title")?.trim()?.takeIf { it.isNotEmpty() },
-      startedAtMs = IsoInstant.parseEpochMs(item.str("startedAt")),
-      updatedAtMs = IsoInstant.parseEpochMs(item.str("updatedAt")),
-      completedAtMs = IsoInstant.parseEpochMs(item.str("completedAt")),
+      startedAtMs = startedAtMs,
+      updatedAtMs = updatedAtMs,
+      completedAtMs = completedAtMs,
       declined = item.str("toolNonExecutionKind") == "declined",
     )
+  }
 
   private fun question(question: JsonObject) =
     QuestionSpec(
@@ -375,22 +388,70 @@ object TurnItemDecoder {
     )
 }
 
-internal fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun JsonObject.str(key: String): String? {
+  val p = this[key] as? JsonPrimitive ?: return null
+  return if (p.isString) p.content else null
+}
 
 internal fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
-internal fun JsonObject.bool(key: String): Boolean? =
-  (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toBooleanStrictOrNull()
-
-internal fun JsonObject.long(key: String): Long? =
-  (this[key] as? JsonPrimitive)?.takeUnless { it.isString || it is JsonNull }?.content?.let {
-    it.toLongOrNull() ?: it.toDoubleOrNull()?.toLong()
+internal fun JsonObject.bool(key: String): Boolean? {
+  val p = this[key] as? JsonPrimitive ?: return null
+  if (p.isString) return null
+  return when (p.content) {
+    "true" -> true
+    "false" -> false
+    else -> null
   }
+}
+
+internal fun JsonObject.long(key: String): Long? {
+  val p = this[key] as? JsonPrimitive ?: return null
+  if (p.isString || p is JsonNull) return null
+  val content = p.content
+  return parseFastLong(content) ?: content.toDoubleOrNull()?.toLong()
+}
+
+private fun parseFastLong(s: String): Long? {
+  val len = s.length
+  if (len == 0) return null
+  if (len >= 19) return s.toLongOrNull()
+  var i = 0
+  val neg = s[0] == '-'
+  if (neg) {
+    if (len == 1) return null
+    i = 1
+  }
+  var value = 0L
+  while (i < len) {
+    val d = s[i] - '0'
+    if (d < 0 || d > 9) return null
+    value = value * 10L + d
+    i++
+  }
+  return if (neg) -value else value
+}
 
 internal fun JsonObject.int(key: String): Int? = long(key)?.toInt()
 
-internal fun JsonObject.objects(key: String): List<JsonObject> =
-  (this[key] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+internal fun JsonObject.objects(key: String): List<JsonObject> {
+  val arr = this[key] as? JsonArray ?: return emptyList()
+  if (arr.isEmpty()) return emptyList()
+  val out = ArrayList<JsonObject>(arr.size)
+  for (index in arr.indices) {
+    val el = arr[index]
+    if (el is JsonObject) out.add(el)
+  }
+  return out
+}
 
-internal fun JsonObject.strings(key: String): List<String> =
-  (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content } ?: emptyList()
+internal fun JsonObject.strings(key: String): List<String> {
+  val arr = this[key] as? JsonArray ?: return emptyList()
+  if (arr.isEmpty()) return emptyList()
+  val out = ArrayList<String>(arr.size)
+  for (index in arr.indices) {
+    val p = arr[index] as? JsonPrimitive
+    if (p != null && p.isString) out.add(p.content)
+  }
+  return out
+}

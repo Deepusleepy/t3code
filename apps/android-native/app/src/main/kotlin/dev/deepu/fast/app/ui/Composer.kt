@@ -90,8 +90,8 @@ fun Composer(
         BasicTextField(
           state = text,
           modifier = Modifier.weight(1f).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
-          textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
-          cursorBrush = SolidColor(colors.primary),
+          textStyle = theme.composerTextStyle,
+          cursorBrush = theme.cursorBrush,
           lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
           keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
           decorator = { field ->

@@ -3,45 +3,51 @@ package dev.deepu.fast.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusEventModifierNode
+import androidx.compose.ui.focus.FocusState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.KeyInputModifierNode
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.drawWithContent
-import android.graphics.Matrix
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.LinearGradientShader
-import androidx.compose.ui.graphics.Shader
-import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -73,6 +79,135 @@ fun Txt(
 fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
   clickable(interactionSource = null, indication = null, enabled = enabled, onClick = onClick)
 
+private class PressFadeNode(
+  var enabled: Boolean,
+  var fadeWhenDisabled: Boolean,
+  var pressedAlpha: Float,
+  var disabledAlpha: Float,
+) : Modifier.Node(), LayoutModifierNode, PointerInputModifierNode, KeyInputModifierNode, FocusEventModifierNode {
+  private var pointerPressed = false
+  private var keyPressedMask = 0
+
+  val pressed: Boolean
+    get() = pointerPressed || keyPressedMask != 0
+
+  private fun updatePressed(pointer: Boolean = pointerPressed, keyMask: Int = keyPressedMask) {
+    val wasPressed = pressed
+    pointerPressed = pointer
+    keyPressedMask = keyMask
+    if (pressed != wasPressed && isAttached) invalidatePlacement()
+  }
+
+  fun resetPressed(): Boolean {
+    if (!pressed) return false
+    pointerPressed = false
+    keyPressedMask = 0
+    return true
+  }
+
+  private fun clickKeyBit(key: Key): Int =
+    when (key) {
+      Key.Enter -> 1
+      Key.NumPadEnter -> 2
+      Key.DirectionCenter -> 4
+      Key.Spacebar -> 8
+      else -> 0
+    }
+
+  private fun inBounds(position: Offset, bounds: IntSize): Boolean =
+    position.x >= 0f && position.y >= 0f && position.x <= bounds.width && position.y <= bounds.height
+
+  private fun targetAlpha(): Float =
+    when {
+      !enabled -> if (fadeWhenDisabled) disabledAlpha else 1f
+      pressed -> pressedAlpha
+      else -> 1f
+    }
+
+  override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+    if (!enabled) {
+      updatePressed(pointer = false)
+      return
+    }
+    if (pass == PointerEventPass.Initial) {
+      when (pointerEvent.type) {
+        PointerEventType.Press -> {
+          if (pointerEvent.changes.any { it.pressed && !it.isConsumed }) updatePressed(pointer = true)
+        }
+        PointerEventType.Release -> {
+          updatePressed(pointer = pointerEvent.changes.any { it.pressed && !it.isConsumed && inBounds(it.position, bounds) })
+        }
+        PointerEventType.Exit -> updatePressed(pointer = false)
+      }
+    } else if (pass == PointerEventPass.Final && pointerEvent.type == PointerEventType.Move && pointerPressed) {
+      if (pointerEvent.changes.none { it.pressed && !it.isConsumed && inBounds(it.position, bounds) }) {
+        updatePressed(pointer = false)
+      }
+    }
+  }
+
+  override fun onPreKeyEvent(event: KeyEvent): Boolean {
+    val bit = clickKeyBit(event.key)
+    if (bit == 0) return false
+    when (event.type) {
+      KeyEventType.KeyDown -> if (enabled) updatePressed(keyMask = keyPressedMask or bit)
+      KeyEventType.KeyUp -> updatePressed(keyMask = keyPressedMask and bit.inv())
+    }
+    return false
+  }
+
+  override fun onKeyEvent(event: KeyEvent): Boolean = false
+
+  override fun onFocusEvent(focusState: FocusState) {
+    if (!focusState.isFocused && keyPressedMask != 0) updatePressed(keyMask = 0)
+  }
+
+  override fun onCancelPointerInput() {
+    updatePressed(pointer = false)
+  }
+
+  override fun onDetach() {
+    pointerPressed = false
+    keyPressedMask = 0
+  }
+
+  override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+    val placeable = measurable.measure(constraints)
+    return layout(placeable.width, placeable.height) {
+      val a = targetAlpha()
+      if (a >= 1f) placeable.place(0, 0)
+      else placeable.placeWithLayer(0, 0) { alpha = a }
+    }
+  }
+}
+
+private data class PressFadeElement(
+  val enabled: Boolean,
+  val fadeWhenDisabled: Boolean,
+  val pressedAlpha: Float,
+  val disabledAlpha: Float,
+) : ModifierNodeElement<PressFadeNode>() {
+  override fun create(): PressFadeNode = PressFadeNode(enabled, fadeWhenDisabled, pressedAlpha, disabledAlpha)
+
+  override fun update(node: PressFadeNode) {
+    val changed =
+      node.enabled != enabled ||
+        node.fadeWhenDisabled != fadeWhenDisabled ||
+        node.pressedAlpha != pressedAlpha ||
+        node.disabledAlpha != disabledAlpha
+    node.enabled = enabled
+    node.fadeWhenDisabled = fadeWhenDisabled
+    node.pressedAlpha = pressedAlpha
+    node.disabledAlpha = disabledAlpha
+    val cleared = if (!enabled) node.resetPressed() else false
+    if ((changed || cleared) && node.isAttached) node.invalidatePlacement()
+  }
+
+  override fun InspectorInfo.inspectableProperties() {
+    name = "pressFade"
+  }
+}
+
 @Composable
 fun PressFade(
   onClick: () -> Unit,
@@ -82,20 +217,11 @@ fun PressFade(
   label: String? = null,
   content: @Composable () -> Unit,
 ) {
-  val interaction = remember { MutableInteractionSource() }
-  val pressed = interaction.collectIsPressedAsState()
   val motion = Fast.motion
   Box(
     modifier
-      .graphicsLayer {
-        alpha =
-          when {
-            !enabled -> if (fadeWhenDisabled) motion.disabledAlpha else 1f
-            pressed.value -> motion.pressedAlpha
-            else -> 1f
-          }
-      }
-      .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+      .then(PressFadeElement(enabled, fadeWhenDisabled, motion.pressedAlpha, motion.disabledAlpha))
+      .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
       .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
     contentAlignment = Alignment.Center,
   ) {
@@ -196,77 +322,5 @@ fun ProvideTicker(periodMs: Long, content: @Composable () -> Unit) {
 
 @Composable
 fun ShimmerText(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = 1) {
-  val colors = Fast.colors
-  val motion = Fast.motion
-  val step = remember { mutableIntStateOf(-1) }
-  val lifecycle = LocalLifecycleOwner.current.lifecycle
-  LaunchedEffect(lifecycle, motion) {
-    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      try {
-        while (true) {
-          for (i in 0 until motion.shimmerSteps) {
-            step.intValue = i
-            delay(motion.shimmerStepMs)
-          }
-          step.intValue = -1
-          delay(motion.shimmerPauseMs)
-        }
-      } finally {
-        step.intValue = -1
-      }
-    }
-  }
-  val bandPx = with(LocalDensity.current) { Fast.size.shimmerBand.toPx() }
-  val base = colors.foregroundMuted
-  val sweep = remember(colors.foreground, bandPx) { SweepBrush(colors.foreground, bandPx) }
-  val layout = remember { TextLayoutHolder() }
-  BasicText(
-    text = text,
-    modifier =
-      modifier.drawWithContent {
-        drawContent()
-        val current = step.intValue
-        val laidOut = layout.result
-        if (current >= 0 && laidOut != null) {
-          val travel = size.width + bandPx
-          sweep.moveTo(-bandPx + travel * current / (motion.shimmerSteps - 1))
-          drawText(laidOut, sweep)
-        }
-      },
-    style = style,
-    color = { base },
-    maxLines = maxLines,
-    overflow = TextOverflow.Ellipsis,
-    onTextLayout = layout::update,
-  )
+  Txt(text, style, Fast.colors.foregroundMuted, modifier, maxLines = maxLines)
 }
-
-private class TextLayoutHolder {
-  var result: TextLayoutResult? = null
-    private set
-
-  fun update(laidOut: TextLayoutResult) {
-    result = laidOut
-  }
-}
-
-private class SweepBrush(highlight: Color, private val bandPx: Float) : ShaderBrush() {
-  private val colors = SWEEP_ALPHAS.map { highlight.copy(alpha = highlight.alpha * it) }
-  private val position = Matrix()
-  private var shader: Shader? = null
-
-  fun moveTo(x: Float) {
-    position.setTranslate(x, 0f)
-    shader?.setLocalMatrix(position)
-  }
-
-  override fun createShader(size: Size): Shader =
-    shader ?: LinearGradientShader(Offset.Zero, Offset(bandPx, 0f), colors, SWEEP_STOPS).also {
-      it.setLocalMatrix(position)
-      shader = it
-    }
-}
-
-private val SWEEP_STOPS = listOf(0f, 0.15f, 0.35f, 0.5f, 0.65f, 0.85f, 1f)
-private val SWEEP_ALPHAS = listOf(0f, 0.12f, 0.55f, 1f, 0.55f, 0.12f, 0f)
-

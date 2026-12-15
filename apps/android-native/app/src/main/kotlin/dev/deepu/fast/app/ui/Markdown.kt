@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,25 +25,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.theme.FastColors
-import dev.deepu.fast.app.theme.FastTheme
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.theme.MdPalette
 import dev.deepu.fast.app.theme.SyntaxColors
 import dev.deepu.fast.core.model.CodeSpan
 import dev.deepu.fast.core.model.InlineStyle
@@ -60,66 +49,31 @@ import dev.deepu.fast.core.model.MdQuote
 import dev.deepu.fast.core.model.MdRule
 import dev.deepu.fast.core.model.MdTable
 
-@Immutable
-data class MdPalette(
-  val body: Color,
-  val strong: Color,
-  val link: Color,
-  val inlineCode: Color,
-  val codeBg: Color,
-  val codeText: Color,
-  val rule: Color,
-  val quoteBar: Color,
-) {
-  val codeHeaderRule = codeText.copy(alpha = 0.2f)
-  val codeLabel = codeText.copy(alpha = 0.6f)
-  val tableHeader: MdPalette by lazy(LazyThreadSafetyMode.NONE) { copy(body = strong) }
-}
-
-fun FastColors.assistantMarkdown() =
-  MdPalette(mdBody, mdStrong, mdLink, foregroundMuted, mdCodeBg, mdCodeText, mdRule, mdRule)
-
-fun FastColors.userMarkdown() =
-  MdPalette(
-    userBubbleForeground,
-    userBubbleForeground,
-    mdLink,
-    userBubbleForegroundMuted,
-    mdUserFenceBg,
-    userBubbleForeground,
-    userBubbleForeground,
-    userBubbleForeground,
-  )
-
-fun MdInline.toAnnotated(palette: MdPalette, theme: FastTheme): AnnotatedString {
+fun MdInline.toAnnotated(palette: MdPalette): AnnotatedString {
   if (spans.isEmpty()) return AnnotatedString(text)
-  val type = theme.type
-  return buildAnnotatedString {
-    append(text)
-    for (span in spans) {
-      val start = span.start.coerceIn(0, text.length)
-      val end = span.end.coerceIn(start, text.length)
-      when (span.style) {
-        InlineStyle.Bold -> addStyle(SpanStyle(fontWeight = type.bold, color = palette.strong), start, end)
-        InlineStyle.Italic -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, end)
-        InlineStyle.Strike -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), start, end)
-        InlineStyle.Code ->
-          addStyle(
-            SpanStyle(fontFamily = type.mono, fontSize = type.codeScale.em, color = palette.inlineCode),
-            start,
-            end,
-          )
-        InlineStyle.Link -> {
-          val url = span.url
-          if (url != null) {
-            addLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = palette.link))), start, end)
-          } else {
-            addStyle(SpanStyle(color = palette.link), start, end)
-          }
+  val builder = AnnotatedString.Builder(text.length)
+  builder.append(text)
+  val textLen = text.length
+  for (index in spans.indices) {
+    val span = spans[index]
+    val start = span.start.coerceIn(0, textLen)
+    val end = span.end.coerceIn(start, textLen)
+    when (span.style) {
+      InlineStyle.Bold -> builder.addStyle(palette.boldSpan, start, end)
+      InlineStyle.Italic -> builder.addStyle(palette.italicSpan, start, end)
+      InlineStyle.Strike -> builder.addStyle(palette.strikeSpan, start, end)
+      InlineStyle.Code -> builder.addStyle(palette.codeSpan, start, end)
+      InlineStyle.Link -> {
+        val url = span.url
+        if (url != null) {
+          builder.addLink(LinkAnnotation.Url(url, palette.linkStyles), start, end)
+        } else {
+          builder.addStyle(palette.linkSpan, start, end)
         }
       }
     }
   }
+  return builder.toAnnotatedString()
 }
 
 @Composable
@@ -138,16 +92,18 @@ fun MarkdownBlock(block: MdBlock, palette: MdPalette) {
     is MdList -> MdListView(block, palette)
     is MdQuote -> Quote(block, palette)
     is MdTable -> Table(block, palette)
-    MdRule ->
-      Box(Modifier.fillMaxWidth().height(Fast.size.hairline).background(palette.rule))
+    MdRule -> Box(Modifier.fillMaxWidth().height(Fast.size.hairline).background(palette.rule))
     is MdImage -> ImagePlaceholder(block, palette)
   }
 }
 
 @Composable
 private fun InlineText(inline: MdInline, palette: MdPalette, style: TextStyle, modifier: Modifier = Modifier) {
-  val theme = Fast.theme
-  val annotated = remember(inline, palette, theme) { inline.toAnnotated(palette, theme) }
+  if (inline.spans.isEmpty()) {
+    BasicText(inline.text, modifier, style = style, color = { palette.body })
+    return
+  }
+  val annotated = remember(inline, palette) { inline.toAnnotated(palette) }
   BasicText(annotated, modifier, style = style, color = { palette.body })
 }
 
@@ -155,44 +111,44 @@ private fun InlineText(inline: MdInline, palette: MdPalette, style: TextStyle, m
 private fun Heading(block: MdHeading, palette: MdPalette) {
   val type = Fast.type
   val style = type.headings[(block.level - 1).coerceIn(0, type.headings.lastIndex)]
-  val theme = Fast.theme
-  val annotated = remember(block.text, palette, theme) { block.text.toAnnotated(palette, theme) }
+  if (block.text.spans.isEmpty()) {
+    BasicText(block.text.text, style = style, color = { palette.strong })
+    return
+  }
+  val annotated = remember(block.text, palette) { block.text.toAnnotated(palette) }
   BasicText(annotated, style = style, color = { palette.strong })
 }
 
-private val languageLabels =
-  mapOf(
-    "cpp" to "C++",
-    "c++" to "C++",
-    "cs" to "C#",
-    "csharp" to "C#",
-    "sql" to "SQL",
-    "js" to "JavaScript",
-    "ts" to "TypeScript",
-    "tsx" to "TSX",
-    "jsx" to "JSX",
-    "json" to "JSON",
-    "html" to "HTML",
-    "css" to "CSS",
-    "sh" to "Shell",
-    "bash" to "Bash",
-    "kt" to "Kotlin",
-    "yaml" to "YAML",
-    "yml" to "YAML",
-  )
-
 private fun languageLabel(language: String?): String {
-  val raw = language?.trim().orEmpty()
-  if (raw.isEmpty()) return "Text"
-  return languageLabels[raw.lowercase()] ?: raw.replaceFirstChar { it.uppercase() }
+  val raw = language?.trim()
+  if (raw.isNullOrEmpty()) return "Text"
+  return when (raw.lowercase()) {
+    "cpp", "c++" -> "C++"
+    "cs", "csharp" -> "C#"
+    "sql" -> "SQL"
+    "js" -> "JavaScript"
+    "ts" -> "TypeScript"
+    "tsx" -> "TSX"
+    "jsx" -> "JSX"
+    "json" -> "JSON"
+    "html" -> "HTML"
+    "css" -> "CSS"
+    "sh" -> "Shell"
+    "bash" -> "Bash"
+    "kt", "kotlin" -> "Kotlin"
+    "yaml", "yml" -> "YAML"
+    else -> raw.replaceFirstChar { it.uppercase() }
+  }
 }
 
 fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): AnnotatedString {
   if (spans.isEmpty()) return AnnotatedString(code)
   val builder = AnnotatedString.Builder(code)
-  for (span in spans) {
-    val start = span.start.coerceIn(0, code.length)
-    val end = span.end.coerceIn(start, code.length)
+  val len = code.length
+  for (index in spans.indices) {
+    val span = spans[index]
+    val start = span.start.coerceIn(0, len)
+    val end = span.end.coerceIn(start, len)
     builder.addStyle(syntax.span(span.token), start, end)
   }
   return builder.toAnnotatedString()
@@ -208,7 +164,6 @@ fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) 
   val theme = Fast.theme
   val type = theme.type
   val shape = theme.radius.codeShape
-  val text = remember(block, theme.syntax) { highlighted(block.code, block.highlights, theme.syntax) }
   val context = LocalContext.current
   Column(
     modifier
@@ -243,13 +198,13 @@ fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) 
       )
     }
     Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-      BasicText(
-        text,
-        Modifier.padding(theme.space.codePad),
-        style = type.code,
-        color = { palette.codeText },
-        softWrap = false,
-      )
+      val codeModifier = Modifier.padding(theme.space.codePad)
+      if (block.highlights.isEmpty()) {
+        BasicText(block.code, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
+      } else {
+        val text = remember(block, theme.syntax) { highlighted(block.code, block.highlights, theme.syntax) }
+        BasicText(text, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
+      }
     }
   }
 }
@@ -305,11 +260,7 @@ private fun Table(block: MdTable, palette: MdPalette) {
   val cellPadV = theme.space.tableCellPadV
   val maxCell = theme.size.tableCellMaxWidth
   val headerHeight = remember { IntArray(1) }
-  Box(
-    Modifier
-      .fillMaxWidth()
-      .horizontalScroll(rememberScrollState())
-  ) {
+  Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
     Layout(
       modifier =
         Modifier
@@ -369,8 +320,6 @@ private fun ImagePlaceholder(block: MdImage, palette: MdPalette) {
     if (block.alt.isBlank()) block.url else "${block.alt} (${block.url})",
     type.label,
     palette.link,
-    Modifier
-      .background(palette.codeBg, Fast.radius.smallShape)
-      .padding(Fast.space.codePad),
+    Modifier.background(palette.codeBg, Fast.radius.smallShape).padding(Fast.space.codePad),
   )
 }

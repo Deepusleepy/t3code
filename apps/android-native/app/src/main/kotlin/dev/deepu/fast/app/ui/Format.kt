@@ -2,7 +2,6 @@ package dev.deepu.fast.app.ui
 
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 object Format {
   fun relative(fromEpochMs: Long, nowMs: Long): String {
@@ -27,20 +26,22 @@ object Format {
     }
   }
 
-  private val time12 = DateTimeFormatter.ofPattern("h:mm")
-  private val time24 = DateTimeFormatter.ofPattern("H:mm")
-  private val dayMonth = DateTimeFormatter.ofPattern("M/d")
-  private val dayMonthYear = DateTimeFormatter.ofPattern("M/d/yyyy")
-
   fun messageTime(epochMs: Long, nowMs: Long, is24Hour: Boolean): String {
     val zone = ZoneId.systemDefault()
     val at = Instant.ofEpochMilli(epochMs).atZone(zone)
-    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-    val clock = at.format(if (is24Hour) time24 else time12)
-    return when {
-      at.toLocalDate() == today -> clock
-      at.year == today.year -> "${at.format(dayMonth)} $clock"
-      else -> "${at.format(dayMonthYear)} $clock"
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone)
+    val hour = if (is24Hour) at.hour else ((at.hour % 12).let { if (it == 0) 12 else it })
+    val min = at.minute
+    val sb = StringBuilder(16)
+    val sameDay = at.year == today.year && at.dayOfYear == today.dayOfYear
+    if (!sameDay) {
+      sb.append(at.monthValue).append('/').append(at.dayOfMonth)
+      if (at.year != today.year) sb.append('/').append(at.year)
+      sb.append(' ')
     }
+    sb.append(hour).append(':')
+    if (min < 10) sb.append('0')
+    sb.append(min)
+    return sb.toString()
   }
 }

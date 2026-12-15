@@ -126,6 +126,37 @@ class MarkdownParserTest {
   }
 
   @Test
+  fun escapesAndEntitiesKeepInterveningTextAcrossFlushesAndStreaming() {
+    val multiline = "A &amp; B\nC &amp; D"
+    val parsedMultiline = inline(multiline)
+    assertEquals(MdInline("A & B\nC & D", emptyList()), parsedMultiline)
+
+    val mixed = "Use \\* for **bold** and \\_ for emphasis."
+    val parsedMixed = inline(mixed)
+    assertEquals("Use * for bold and _ for emphasis.", parsedMixed.text)
+    assertEquals(listOf(InlineSpan(10, 14, InlineStyle.Bold)), parsedMixed.spans)
+
+    for (sample in listOf(multiline, mixed)) {
+      var doc = MarkdownParser.parse(sample.substring(0, 1), null)
+      for (end in 2..sample.length) {
+        val prefix = sample.substring(0, end)
+        doc = MarkdownParser.parse(prefix, doc)
+        assertEquals(MarkdownParser.parse(prefix), doc.blocks, "prefix=$prefix")
+      }
+    }
+  }
+
+  @Test
+  fun wideEscapedPipeTableParsesAllCells() {
+    val cols = 200
+    val header = "|a\\|b".repeat(cols) + "|"
+    val delim = "|---".repeat(cols) + "|"
+    val table = assertIs<MdTable>(MarkdownParser.parse("$header\n$delim").single())
+    assertEquals(cols, table.header.size)
+    assertTrue(table.header.all { it.text == "a|b" })
+  }
+
+  @Test
   fun spansNestInsideLinks() {
     val parsed = inline("[**bold link**](https://x.dev)")
     assertEquals("bold link", parsed.text)
