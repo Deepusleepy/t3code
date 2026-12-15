@@ -462,7 +462,7 @@ fun Unsupported(row: UnsupportedRow) {
     Icon(Glyphs.AlertCircle, colors.iconMuted, theme.size.iconSmall)
     Column(Modifier.weight(1f)) {
       Txt(row.title, theme.type.footnoteMedium, colors.foreground, maxLines = 1)
-      Txt("Not shown in this app yet", theme.type.label, colors.foregroundMuted, maxLines = 1)
+      Txt("Not in this app yet", theme.type.label, colors.foregroundMuted, maxLines = 1)
     }
   }
 }

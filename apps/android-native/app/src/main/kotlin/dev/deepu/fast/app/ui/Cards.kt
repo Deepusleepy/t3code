@@ -138,7 +138,7 @@ private fun DeclineWithFeedback(card: ApprovalCard, onDecline: (String) -> Unit)
 
 @Composable
 private fun AnswerOnHost() {
-  Txt("This request can't be answered in the app yet. Answer it in T3 Code on the host.", Fast.type.footnote, Fast.colors.foregroundMuted)
+  Txt("Answering this is not in this app yet. Use T3 Code on the host.", Fast.type.footnote, Fast.colors.foregroundMuted)
 }
 
 @Composable

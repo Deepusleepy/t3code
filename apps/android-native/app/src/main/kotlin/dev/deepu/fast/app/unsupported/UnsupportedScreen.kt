@@ -27,7 +27,7 @@ fun UnsupportedScreen(title: String, onBack: () -> Unit) {
         .background(theme.colors.screen)
         .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
-      EmptyState("Not in this app yet", "$title is not built into the app yet. Use T3 Code on the host for now.", Modifier.align(Alignment.Center))
+      EmptyState("Not in this app yet", "$title is not in this app yet. Use T3 Code on the host.", Modifier.align(Alignment.Center))
     }
   }
 }
