@@ -6,11 +6,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -67,7 +71,13 @@ data class FastColors(
   val statusRose: Color,
   val statusAmber: Color,
   val selection: Color,
-)
+) {
+  val sendDisabledFill = foreground.copy(alpha = 0.12f)
+  val sendDisabledIcon = foreground.copy(alpha = 0.38f)
+  val failedIcon = dangerForeground.copy(alpha = 0.4f)
+  val navContainer = headerForeground.copy(alpha = 0.05f).compositeOver(header)
+  val scrim = Color.Black.copy(alpha = if (isDark) 0.6f else 0.32f)
+}
 
 @Immutable
 data class SyntaxColors(
@@ -91,6 +101,10 @@ data class SyntaxColors(
       CodeToken.Punctuation -> punctuation
       CodeToken.Constant -> constant
     }
+
+  private val spans = CodeToken.entries.map { SpanStyle(color = of(it)) }
+
+  fun span(token: CodeToken): SpanStyle = spans[token.ordinal]
 }
 
 @Immutable
@@ -112,7 +126,30 @@ data class FastType(
   val medium: FontWeight,
   val semibold: FontWeight,
   val bold: FontWeight,
-)
+) {
+  val captionMedium = caption.copy(fontWeight = medium)
+  val captionMono = caption.copy(fontFamily = mono)
+  val eyebrow = caption.copy(fontWeight = bold, letterSpacing = eyebrowTracking)
+  val microBadge = micro.copy(fontWeight = bold, textAlign = TextAlign.Center)
+  val labelMedium = label.copy(fontWeight = medium)
+  val labelTnum = label.copy(fontFeatureSettings = TABULAR)
+  val labelBoldTnum = label.copy(fontWeight = bold, fontFeatureSettings = TABULAR)
+  val labelMediumTnum = labelMedium.copy(fontFeatureSettings = TABULAR)
+  val footnoteMedium = footnote.copy(fontWeight = medium)
+  val footnoteBold = footnote.copy(fontWeight = bold)
+  val footnoteMono = footnote.copy(fontFamily = mono)
+  val footnoteMonoTnum = footnote.copy(fontFamily = mono, fontFeatureSettings = TABULAR)
+  val bodyMedium = body.copy(fontWeight = medium)
+  val bodyBold = body.copy(fontWeight = bold)
+  val bodyCentered = body.copy(textAlign = TextAlign.Center)
+  val headlineBold = headline.copy(fontWeight = bold)
+  val titleCentered = title.copy(fontWeight = bold, textAlign = TextAlign.Center)
+  val code = body.copy(fontFamily = mono, fontSize = body.fontSize * codeScale, lineHeight = body.lineHeight * codeScale)
+  val headings: List<TextStyle> =
+    headingSizes.map { size -> body.copy(fontSize = size, lineHeight = (size.value * headingLineHeightScale).sp, fontWeight = bold) }
+}
+
+private const val TABULAR = "tnum"
 
 @Immutable
 data class FastSpace(
@@ -165,7 +202,18 @@ data class FastRadius(
   val small: Dp,
   val fab: Dp,
   val field: Dp,
-)
+) {
+  val rowShape = RoundedCornerShape(row)
+  val bubbleShape = RoundedCornerShape(bubble)
+  val cardShape = RoundedCornerShape(card)
+  val codeShape = RoundedCornerShape(code)
+  val composerShape = RoundedCornerShape(composer)
+  val buttonShape = RoundedCornerShape(button)
+  val optionGroupShape = RoundedCornerShape(optionGroup)
+  val smallShape = RoundedCornerShape(small)
+  val fabShape = RoundedCornerShape(fab)
+  val fieldShape = RoundedCornerShape(field)
+}
 
 @Immutable
 data class FastSizes(
@@ -508,8 +556,10 @@ private val motion =
     slimIconAlpha = 0.4f,
   )
 
-val LightTheme = FastTheme(lightColors, lightSyntax, type(), space, radius, sizes, motion)
-val DarkTheme = FastTheme(darkColors, darkSyntax, type(), space, radius, sizes, motion)
+private val sharedType = type()
+
+val LightTheme = FastTheme(lightColors, lightSyntax, sharedType, space, radius, sizes, motion)
+val DarkTheme = FastTheme(darkColors, darkSyntax, sharedType, space, radius, sizes, motion)
 
 val LocalFastTheme = staticCompositionLocalOf { LightTheme }
 

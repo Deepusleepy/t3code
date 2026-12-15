@@ -20,7 +20,14 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.text.input.clearText
+import dev.deepu.fast.core.feed.QuestionAnswers
+import dev.deepu.fast.core.feed.QuestionDraft
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -36,7 +43,7 @@ import dev.deepu.fast.core.model.QuestionCard
 @Composable
 private fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
   val theme = Fast.theme
-  val shape = RoundedCornerShape(theme.radius.card)
+  val shape = theme.radius.cardShape
   Column(
     modifier
       .fillMaxWidth()
@@ -57,23 +64,27 @@ fun ApprovalDecision.tone(): ButtonTone =
   }
 
 @Composable
-fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit) {
+fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit, onOpenWeb: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   CardFrame {
     Txt(
       "APPROVAL NEEDED",
-      type.caption.copy(fontWeight = type.bold, letterSpacing = type.eyebrowTracking),
+      type.eyebrow,
       colors.foregroundMuted,
       maxLines = 1,
     )
-    Txt(card.title, type.headline.copy(fontWeight = type.bold), colors.foreground)
+    Txt(card.title, type.headlineBold, colors.foreground)
     Box(Modifier.heightIn(max = theme.size.approvalDetailMaxHeight).verticalScroll(rememberScrollState())) {
-      Txt(card.detail, type.footnote.copy(fontFamily = type.mono), colors.foregroundMuted)
+      Txt(card.detail, type.footnoteMono, colors.foregroundMuted)
     }
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
+    if (!card.answerable) {
+      AnswerInWeb(onOpenWeb)
+      return@CardFrame
+    }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
       for (option in card.options) {
         FastButton(
@@ -83,9 +94,17 @@ fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit)
           modifier = Modifier.fillMaxWidth(),
           enabled = !card.inFlight,
         )
+        val warning = option.warning
+        if (warning != null) Txt(warning, type.label, colors.warningForeground)
       }
     }
   }
+}
+
+@Composable
+private fun AnswerInWeb(onOpenWeb: () -> Unit) {
+  Txt("This request can't be answered here.", Fast.type.footnote, Fast.colors.foregroundMuted)
+  FastButton("Answer this in the web view", ButtonTone.Secondary, onClick = onOpenWeb, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -94,46 +113,56 @@ fun QuestionCardView(
   customAnswers: Map<String, TextFieldState>,
   onSubmit: (Map<String, Answer>) -> Unit,
   onDismiss: () -> Unit,
+  onOpenWeb: () -> Unit,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val selections = remember(card.requestId) { mutableStateMapOf<String, Set<String>>() }
+  val selections = remember(card.requestId) { mutableStateMapOf<String, List<String>>() }
+  for (question in card.questions) {
+    val custom = customAnswers[question.id] ?: continue
+    LaunchedEffect(card.requestId, question.id) {
+      snapshotFlow { custom.text.toString() }.drop(1).filter { it.isNotEmpty() }.collect { text ->
+        selections[question.id] = QuestionAnswers.setCustom(question, draftOf(question, selections, customAnswers), text).selected
+      }
+    }
+  }
   CardFrame {
     Column(
       Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(theme.space.cardPad),
     ) {
       for (question in card.questions) {
+        val custom = customAnswers[question.id]
         QuestionBlock(
           question,
-          selected = selections[question.id].orEmpty(),
-          custom = customAnswers[question.id],
+          draft = draftOf(question, selections, customAnswers),
+          custom = custom,
+          enabled = card.answerable,
           onSelect = { value ->
-            val current = selections[question.id].orEmpty()
-            selections[question.id] =
-              when {
-                !question.multiSelect -> setOf(value)
-                value in current -> current - value
-                else -> current + value
-              }
+            val next = QuestionAnswers.toggle(question, draftOf(question, selections, customAnswers), value)
+            selections[question.id] = next.selected
+            if (next.custom?.isEmpty() == true) custom?.clearText()
           },
         )
       }
     }
-    val answers = collectAnswers(card.questions, selections, customAnswers)
-    val complete = card.questions.all { q -> !q.required || answers.containsKey(q.id) }
+    if (!card.answerable) {
+      AnswerInWeb(onOpenWeb)
+      return@CardFrame
+    }
+    val answers = QuestionAnswers.build(card.questions, card.questions.associate { it.id to draftOf(it, selections, customAnswers) })
     FastButton(
       "Submit answers",
-      if (complete) ButtonTone.Primary else ButtonTone.Secondary,
-      onClick = { onSubmit(answers) },
+      if (answers != null) ButtonTone.Primary else ButtonTone.Secondary,
+      onClick = { if (answers != null) onSubmit(answers) },
       modifier = Modifier.fillMaxWidth(),
-      enabled = complete && !card.inFlight,
+      enabled = answers != null && !card.inFlight,
     )
     if (card.dismissible) {
       Txt(
         "Dismiss without answering",
-        type.footnote.copy(fontWeight = type.medium),
+        type.footnoteMedium,
         colors.primaryText,
         Modifier.align(Alignment.CenterHorizontally).padding(vertical = theme.space.unit * 2).tap(onClick = onDismiss),
       )
@@ -141,46 +170,39 @@ fun QuestionCardView(
   }
 }
 
-private fun collectAnswers(
-  questions: List<Question>,
-  selections: Map<String, Set<String>>,
-  custom: Map<String, TextFieldState>,
-): Map<String, Answer> {
-  val result = LinkedHashMap<String, Answer>()
-  for (q in questions) {
-    val typed = custom[q.id]?.text?.toString()?.trim().orEmpty()
-    val picked = selections[q.id].orEmpty()
-    when {
-      q.multiSelect && (picked.isNotEmpty() || typed.isNotEmpty()) ->
-        result[q.id] = Answer.Multi(picked.toList() + listOfNotNull(typed.ifEmpty { null }))
-      typed.isNotEmpty() -> result[q.id] = Answer.Single(typed)
-      picked.isNotEmpty() -> result[q.id] = Answer.Single(picked.first())
-    }
-  }
-  return result
-}
+fun customAnswerFields(card: QuestionCard): Map<String, TextFieldState> =
+  card.questions.filter { it.allowCustomAnswer }.associate { it.id to TextFieldState(it.initialAnswer.orEmpty()) }
+
+private fun draftOf(question: Question, selections: Map<String, List<String>>, custom: Map<String, TextFieldState>): QuestionDraft =
+  QuestionDraft(selected = selections[question.id].orEmpty(), custom = custom[question.id]?.text?.toString())
 
 @Composable
-private fun QuestionBlock(question: Question, selected: Set<String>, custom: TextFieldState?, onSelect: (String) -> Unit) {
+private fun QuestionBlock(question: Question, draft: QuestionDraft, custom: TextFieldState?, enabled: Boolean, onSelect: (String) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
     val header = question.header
-    if (header != null) Txt(header, type.footnote.copy(fontWeight = type.medium), colors.foregroundMuted)
+    if (header != null) Txt(header, type.footnoteMedium, colors.foregroundMuted)
     Txt(question.prompt, type.body, colors.foreground)
-    if (question.multiSelect) Txt("Select all that apply", type.label, colors.foregroundMuted)
-    val shape = RoundedCornerShape(theme.radius.optionGroup)
+    if (question.multiSelect) {
+      Txt(
+        if (question.minSelections > 1) "Select at least ${question.minSelections}" else "Select all that apply",
+        type.label,
+        colors.foregroundMuted,
+      )
+    }
+    val shape = theme.radius.optionGroupShape
     Column(Modifier.fillMaxWidth().background(colors.groupedCard, shape)) {
       question.options.forEachIndexed { index, option ->
         if (index > 0) Box(Modifier.fillMaxWidth().height(theme.size.hairline).background(colors.borderSubtle))
-        val value = option.value ?: option.label
-        val isSelected = value in selected
+        val value = QuestionAnswers.optionValue(question, index)
+        val isSelected = QuestionAnswers.isSelected(question, draft, value)
         Row(
           Modifier
             .fillMaxWidth()
             .heightIn(min = theme.size.optionMinHeight)
-            .tap { onSelect(value) }
+            .tap(enabled) { onSelect(value) }
             .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
@@ -196,8 +218,8 @@ private fun QuestionBlock(question: Question, selected: Set<String>, custom: Tex
         }
       }
     }
-    if (question.allowCustomAnswer && custom != null) {
-      val shape = RoundedCornerShape(theme.radius.small * 2)
+    if (question.allowCustomAnswer && custom != null && enabled) {
+      val shape = theme.radius.fieldShape
       BasicTextField(
         state = custom,
         modifier =
@@ -206,7 +228,7 @@ private fun QuestionBlock(question: Question, selected: Set<String>, custom: Tex
             .background(colors.card, shape)
             .border(theme.size.hairline, colors.border, shape)
             .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
-        textStyle = type.body.copy(color = colors.foreground),
+        textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
         cursorBrush = SolidColor(colors.primary),
         lineLimits = TextFieldLineLimits.MultiLine(1, 3),
         decorator = { field ->

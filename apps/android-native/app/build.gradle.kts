@@ -19,6 +19,7 @@ android {
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
     buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
   }
+  sourceSets.getByName("main").kotlin.srcDir(if (defaultClient == "fake") "src/fake/kotlin" else "src/nofake/kotlin")
   buildFeatures {
     compose = true
     buildConfig = true

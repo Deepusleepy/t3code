@@ -70,7 +70,11 @@ data class MdPalette(
   val codeText: Color,
   val rule: Color,
   val quoteBar: Color,
-)
+) {
+  val codeHeaderRule = codeText.copy(alpha = 0.2f)
+  val codeLabel = codeText.copy(alpha = 0.6f)
+  val tableHeader: MdPalette by lazy(LazyThreadSafetyMode.NONE) { copy(body = strong) }
+}
 
 fun FastColors.assistantMarkdown() =
   MdPalette(mdBody, mdStrong, mdLink, foregroundMuted, mdCodeBg, mdCodeText, mdRule, mdRule)
@@ -150,11 +154,7 @@ private fun InlineText(inline: MdInline, palette: MdPalette, style: TextStyle, m
 @Composable
 private fun Heading(block: MdHeading, palette: MdPalette) {
   val type = Fast.type
-  val size = type.headingSizes[(block.level - 1).coerceIn(0, type.headingSizes.lastIndex)]
-  val style =
-    remember(size, type) {
-      type.body.copy(fontSize = size, lineHeight = (size.value * type.headingLineHeightScale).sp, fontWeight = type.bold)
-    }
+  val style = type.headings[(block.level - 1).coerceIn(0, type.headings.lastIndex)]
   val theme = Fast.theme
   val annotated = remember(block.text, palette, theme) { block.text.toAnnotated(palette, theme) }
   BasicText(annotated, style = style, color = { palette.strong })
@@ -193,7 +193,7 @@ fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): Anno
   for (span in spans) {
     val start = span.start.coerceIn(0, code.length)
     val end = span.end.coerceIn(start, code.length)
-    builder.addStyle(SpanStyle(color = syntax.of(span.token)), start, end)
+    builder.addStyle(syntax.span(span.token), start, end)
   }
   return builder.toAnnotatedString()
 }
@@ -207,8 +207,7 @@ fun copyToClipboard(context: Context, text: String) {
 fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) {
   val theme = Fast.theme
   val type = theme.type
-  val shape = RoundedCornerShape(theme.radius.code)
-  val codeStyle = remember(type) { type.body.copy(fontFamily = type.mono, fontSize = type.body.fontSize * type.codeScale, lineHeight = type.body.lineHeight * type.codeScale) }
+  val shape = theme.radius.codeShape
   val text = remember(block, theme.syntax) { highlighted(block.code, block.highlights, theme.syntax) }
   val context = LocalContext.current
   Column(
@@ -222,22 +221,22 @@ fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) 
         .fillMaxWidth()
         .heightIn(min = theme.size.codeHeaderHeight)
         .drawBehind {
-          drawRect(palette.codeText.copy(alpha = 0.2f), Offset(0f, size.height - 1f), Size(size.width, 1f))
+          drawRect(palette.codeHeaderRule, Offset(0f, size.height - 1f), Size(size.width, 1f))
         }
         .padding(start = theme.space.codePad),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Txt(
         languageLabel(block.language),
-        type.caption.copy(fontWeight = type.medium),
-        palette.codeText.copy(alpha = 0.6f),
+        type.captionMedium,
+        palette.codeLabel,
         Modifier.weight(1f),
         maxLines = 1,
       )
       IconButton(
         Glyphs.Copy,
         onClick = { copyToClipboard(context, block.code) },
-        tint = palette.codeText.copy(alpha = 0.6f),
+        tint = palette.codeLabel,
         iconSize = theme.size.iconCode,
         modifier = Modifier.height(theme.size.codeHeaderHeight),
       )
@@ -246,7 +245,7 @@ fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) 
       BasicText(
         text,
         Modifier.padding(theme.space.codePad),
-        style = codeStyle,
+        style = type.code,
         color = { palette.codeText },
         softWrap = false,
       )
@@ -297,8 +296,8 @@ private fun Quote(block: MdQuote, palette: MdPalette) {
 private fun Table(block: MdTable, palette: MdPalette) {
   val theme = Fast.theme
   val type = theme.type
-  val shape = RoundedCornerShape(theme.radius.code)
-  val headerStyle = remember(type) { type.footnote.copy(fontWeight = type.bold) }
+  val shape = theme.radius.codeShape
+  val headerStyle = type.footnoteBold
   val columns = maxOf(block.header.size, block.rows.maxOfOrNull { it.size } ?: 0)
   if (columns == 0) return
   val cellPadH = theme.space.tableCellPadH
@@ -320,7 +319,7 @@ private fun Table(block: MdTable, palette: MdPalette) {
         for (c in 0 until columns) {
           val cell = block.header.getOrNull(c)
           Box(Modifier.padding(horizontal = cellPadH, vertical = cellPadV)) {
-            if (cell != null) InlineText(cell, palette.copy(body = palette.strong), headerStyle)
+            if (cell != null) InlineText(cell, palette.tableHeader, headerStyle)
           }
         }
         for (row in block.rows) {
@@ -370,7 +369,7 @@ private fun ImagePlaceholder(block: MdImage, palette: MdPalette) {
     type.label,
     palette.link,
     Modifier
-      .background(palette.codeBg, RoundedCornerShape(Fast.radius.small))
+      .background(palette.codeBg, Fast.radius.smallShape)
       .padding(Fast.space.codePad),
   )
 }

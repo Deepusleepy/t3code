@@ -72,7 +72,7 @@ fun ProjectBadge(title: String, modifier: Modifier = Modifier) {
   ) {
     Txt(
       title.firstOrNull()?.uppercase() ?: "?",
-      theme.type.micro.copy(fontWeight = theme.type.bold, textAlign = TextAlign.Center),
+      theme.type.microBadge,
       theme.colors.foregroundMuted,
       maxLines = 1,
     )
@@ -87,7 +87,7 @@ private fun StatusSlot(row: ThreadListRow) {
   val look = row.status.look(colors)
   if (look == null) {
     val now = LocalTicker.current.coarse.value
-    Txt(Format.relative(row.updatedAtEpochMs, now), type.label.copy(fontFeatureSettings = "tnum"), colors.foregroundTertiary, maxLines = 1)
+    Txt(Format.relative(row.updatedAtEpochMs, now), type.labelTnum, colors.foregroundTertiary, maxLines = 1)
     return
   }
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit)) {
@@ -98,7 +98,7 @@ private fun StatusSlot(row: ThreadListRow) {
         val now = LocalTicker.current.now.value
         look.label + " " + Format.elapsed(since, now)
       } else look.label
-    Txt(label, type.label.copy(fontWeight = type.bold, fontFeatureSettings = "tnum"), look.color, maxLines = 1)
+    Txt(label, type.labelBoldTnum, look.color, maxLines = 1)
   }
 }
 
@@ -113,7 +113,7 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .clip(RoundedCornerShape(theme.radius.row))
+      .clip(theme.radius.rowShape)
       .background(colors.screen)
       .openGesture(onPrefetch, onOpen, row.ref)
       .alpha(if (row.status.isBusy()) theme.motion.busyRowAlpha else 1f)
@@ -124,7 +124,7 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
         ProjectBadge(row.projectTitle, Modifier.padding(top = space.unit / 2))
         Txt(
           row.title,
-          type.body.copy(fontWeight = if (recede) type.regular else type.medium),
+          if (recede) type.body else type.bodyMedium,
           if (recede) colors.foregroundMuted else colors.foreground,
           Modifier.weight(1f),
           maxLines = 2,
@@ -178,7 +178,7 @@ fun ThreadSlimRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .clip(RoundedCornerShape(theme.radius.row))
+      .clip(theme.radius.rowShape)
       .openGesture(onPrefetch, onOpen, row.ref)
       .heightIn(min = theme.size.slimRowMinHeight)
       .padding(horizontal = space.rowPadH, vertical = space.unit * 2),
@@ -189,7 +189,7 @@ fun ThreadSlimRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
     Txt(row.title, type.body, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
     if (row.pinned) Icon(Glyphs.Pin, colors.iconMuted, theme.size.iconTiny)
     val snoozedUntil = row.snoozedUntilEpochMs
-    val mono = type.footnote.copy(fontFamily = type.mono, fontFeatureSettings = "tnum")
+    val mono = type.footnoteMonoTnum
     if (row.section == ThreadListSection.Snoozed && snoozedUntil != null) {
       Icon(Glyphs.Clock, colors.statusSky, theme.size.iconStatus)
       val now = LocalTicker.current.coarse.value
@@ -205,7 +205,7 @@ fun ThreadSlimRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
 fun ShelfHeader(label: String, count: Int, expanded: Boolean, onToggle: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  val style = theme.type.label.copy(fontWeight = theme.type.medium)
+  val style = theme.type.labelMedium
   Row(
     Modifier
       .fillMaxWidth()
@@ -217,7 +217,7 @@ fun ShelfHeader(label: String, count: Int, expanded: Boolean, onToggle: () -> Un
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
     Txt(label, style, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
-    Txt(count.toString(), style.copy(fontFeatureSettings = "tnum"), colors.foregroundMuted, maxLines = 1)
+    Txt(count.toString(), theme.type.labelMediumTnum, colors.foregroundMuted, maxLines = 1)
     Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.foregroundMuted, theme.size.iconTiny)
   }
 }
@@ -230,7 +230,7 @@ fun DividerHeader(label: String) {
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2.5f),
   ) {
-    Txt(label, theme.type.label.copy(fontWeight = theme.type.medium), theme.colors.foregroundTertiary, maxLines = 1)
+    Txt(label, theme.type.labelMedium, theme.colors.foregroundTertiary, maxLines = 1)
     Box(Modifier.weight(1f).height(theme.size.hairline).background(theme.colors.border))
   }
 }

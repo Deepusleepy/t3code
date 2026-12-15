@@ -22,6 +22,14 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import dev.deepu.fast.app.theme.FastColors
+import dev.deepu.fast.app.ui.Choice
+import dev.deepu.fast.app.ui.ChoiceSheet
+import dev.deepu.fast.core.ConnectionStatus
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.app.ui.BottomNav
 import dev.deepu.fast.app.ui.NavTab
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -114,7 +122,7 @@ fun HomeScreen(
   client: FastClient,
   listState: LazyListState,
   onOpen: (ThreadRef) -> Unit,
-  onOpenWeb: (path: String, title: String) -> Unit,
+  onOpenWeb: (environment: EnvironmentId, path: String, title: String) -> Unit,
   onPair: () -> Unit,
 ) {
   val theme = Fast.theme
@@ -124,72 +132,106 @@ fun HomeScreen(
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
+  val currentEnvironments by rememberUpdatedState(environments)
+  val currentOpenWeb by rememberUpdatedState(onOpenWeb)
+  var choosing by remember { mutableStateOf<WebTarget?>(null) }
+  val requestWeb: (String, String) -> Unit = remember {
+    { path, title ->
+      val all = currentEnvironments
+      if (all.size == 1) currentOpenWeb(all[0].id, path, title) else if (all.size > 1) choosing = WebTarget(path, title)
+    }
+  }
   ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
-    Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-      AppBar(
-        title = "Fast",
-        subtitle =
-          when (list.sync) {
-            SyncState.Connecting -> "Connecting…"
-            SyncState.CatchingUp -> "Syncing threads…"
-            SyncState.Offline -> "You are offline"
-            SyncState.Failed -> "Not connected"
-            SyncState.Cached, SyncState.Live -> null
-          },
-        subtitleAccent = list.sync == SyncState.CatchingUp,
-        onBack = null,
-      ) {
-        IconButton(Glyphs.Link, onClick = onPair)
-      }
-      Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-        if (items.isEmpty()) {
-          HomeEmpty(environments.isEmpty(), list.sync, onPair, Modifier.align(Alignment.Center))
-        } else {
-          LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = theme.space.listTop, bottom = theme.size.fabHeight + theme.space.gutter * 2),
-          ) {
-            items(items.size, key = { items[it].key }, contentType = { items[it]::class }) { index ->
-              when (val item = items[index]) {
-                is HomeItem.Divider -> DividerHeader(item.label)
-                is HomeItem.Thread -> {
-                  val ref = item.row.ref
-                  if (item.slim) ThreadSlimRow(item.row, onPrefetch = { client.prefetch(ref) }, onOpen = { onOpen(ref) })
-                  else ThreadCardRow(item.row, onPrefetch = { client.prefetch(ref) }, onOpen = { onOpen(ref) })
+    Box(Modifier.fillMaxSize()) {
+      Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+        AppBar(
+          title = "Fast",
+          subtitle =
+            when (list.sync) {
+              SyncState.Connecting -> "Connecting…"
+              SyncState.CatchingUp -> "Syncing threads…"
+              SyncState.Offline -> "You are offline"
+              SyncState.Failed -> "Not connected"
+              SyncState.Cached, SyncState.Live -> null
+            },
+          subtitleAccent = list.sync == SyncState.CatchingUp,
+          onBack = null,
+        ) {
+          IconButton(Glyphs.Link, onClick = onPair)
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+          if (items.isEmpty()) {
+            HomeEmpty(environments.isEmpty(), list.sync, onPair, Modifier.align(Alignment.Center))
+          } else {
+            LazyColumn(
+              state = listState,
+              modifier = Modifier.fillMaxSize(),
+              contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
+            ) {
+              item(key = TOP_SPACER_KEY, contentType = TOP_SPACER_KEY) { Spacer(Modifier.height(theme.space.listTop)) }
+              items(items.size, key = { items[it].key }, contentType = { items[it]::class }) { index ->
+                when (val item = items[index]) {
+                  is HomeItem.Divider -> DividerHeader(item.label)
+                  is HomeItem.Thread -> {
+                    val ref = item.row.ref
+                    if (item.slim) ThreadSlimRow(item.row, onPrefetch = { client.prefetch(ref) }, onOpen = { onOpen(ref) })
+                    else ThreadCardRow(item.row, onPrefetch = { client.prefetch(ref) }, onOpen = { onOpen(ref) })
+                  }
+                  is HomeItem.Shelf ->
+                    ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
+                  is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
                 }
-                is HomeItem.Shelf ->
-                  ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
-                is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
               }
             }
           }
+          if (environments.isNotEmpty()) {
+            NewThreadFab(
+              onClick = { requestWeb("/", "New thread") },
+              modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
+            )
+          }
         }
         if (environments.isNotEmpty()) {
-          NewThreadFab(
-            onClick = { onOpenWeb("/", "New thread") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
+          BottomNav(
+            remember {
+              listOf(
+                NavTab("Chats", Glyphs.Message) {},
+                NavTab("Pulls", Glyphs.PullRequest) { requestWeb("/pull-requests", "Pull requests") },
+                NavTab("Usage", Glyphs.Usage) { requestWeb("/usage", "Usage") },
+                NavTab("Settings", Glyphs.Settings) { requestWeb("/settings", "Settings") },
+              )
+            },
+            selected = 0,
           )
+        } else {
+          Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
         }
       }
-      if (environments.isNotEmpty()) {
-        BottomNav(
-          remember(onOpenWeb) {
-            listOf(
-              NavTab("Chats", Glyphs.Message) {},
-              NavTab("Pulls", Glyphs.PullRequest) { onOpenWeb("/pull-requests", "Pull requests") },
-              NavTab("Usage", Glyphs.Usage) { onOpenWeb("/usage", "Usage") },
-              NavTab("Settings", Glyphs.Settings) { onOpenWeb("/settings", "Settings") },
-            )
+      val target = choosing
+      if (target != null) {
+        ChoiceSheet(
+          title = "Open ${target.title} on",
+          choices = remember(environments) { environments.map { Choice(it.id.value, it.label, it.origin, it.connection.tone(theme.colors)) } },
+          onPick = { choice ->
+            choosing = null
+            currentOpenWeb(EnvironmentId(choice.key), target.path, target.title)
           },
-          selected = 0,
+          onDismiss = { choosing = null },
         )
-      } else {
-        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
       }
     }
   }
 }
+
+@Immutable
+private data class WebTarget(val path: String, val title: String)
+
+private fun ConnectionStatus.tone(colors: FastColors) =
+  when (this) {
+    ConnectionStatus.Connected -> colors.statusDone
+    ConnectionStatus.Connecting, ConnectionStatus.Reconnecting -> colors.statusAmber
+    ConnectionStatus.Offline, ConnectionStatus.AuthExpired -> colors.statusRose
+  }
 
 @Composable
 private fun HomeEmpty(noEnvironments: Boolean, sync: SyncState, onPair: () -> Unit, modifier: Modifier) {
@@ -216,12 +258,14 @@ private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {
     modifier =
       modifier
         .height(theme.size.fabHeight)
-        .background(colors.primary, RoundedCornerShape(theme.radius.fab))
+        .background(colors.primary, theme.radius.fabShape)
         .padding(horizontal = theme.space.gutter),
   ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
       Icon(Glyphs.Pencil, colors.primaryForeground, theme.size.icon)
-      Txt("New thread", theme.type.footnote.copy(fontWeight = theme.type.medium), colors.primaryForeground, maxLines = 1)
+      Txt("New thread", theme.type.footnoteMedium, colors.primaryForeground, maxLines = 1)
     }
   }
 }
+
+private const val TOP_SPACER_KEY = "home-top"

@@ -35,6 +35,8 @@ import dev.deepu.fast.core.model.Delivery
 import dev.deepu.fast.core.model.DividerKind
 import dev.deepu.fast.core.model.DividerRow
 import dev.deepu.fast.core.model.ErrorRow
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.feed.FeedLabels
 import dev.deepu.fast.core.model.FoldKind
 import dev.deepu.fast.core.model.NoticeLevel
 import dev.deepu.fast.core.model.NoticeRow
@@ -55,7 +57,14 @@ private const val COLLAPSIBLE_USER_CHARS = 700
 private const val COLLAPSED_USER_LINES = 8
 
 @Composable
-fun UserBubble(row: UserMessageRow, groupedWithNext: Boolean, expanded: Boolean, onToggle: (String) -> Unit) {
+fun UserBubble(
+  row: UserMessageRow,
+  groupedWithNext: Boolean,
+  expanded: Boolean,
+  onToggle: (String) -> Unit,
+  onRetry: (MessageId) -> Unit,
+  onDiscard: (MessageId) -> Unit,
+) {
   val theme = Fast.theme
   val colors = theme.colors
   val space = theme.space
@@ -65,7 +74,7 @@ fun UserBubble(row: UserMessageRow, groupedWithNext: Boolean, expanded: Boolean,
     Column(Modifier.fillMaxWidth(theme.size.userBubbleMaxFraction), horizontalAlignment = Alignment.End) {
       Column(
         Modifier
-          .background(colors.userBubble, RoundedCornerShape(theme.radius.bubble))
+          .background(colors.userBubble, theme.radius.bubbleShape)
           .padding(horizontal = space.userBubblePadH, vertical = space.userBubblePadV)
       ) {
         Txt(
@@ -86,7 +95,7 @@ fun UserBubble(row: UserMessageRow, groupedWithNext: Boolean, expanded: Boolean,
         if (collapsible) {
           Txt(
             if (expanded) "Show less" else "Show full message",
-            type.label.copy(fontWeight = type.medium),
+            type.labelMedium,
             colors.userBubbleForegroundMuted,
             Modifier.align(Alignment.End).padding(top = space.unit * 1.5f).tap { onToggle(row.key) },
           )
@@ -101,13 +110,17 @@ fun UserBubble(row: UserMessageRow, groupedWithNext: Boolean, expanded: Boolean,
           Delivery.Sent ->
             remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
         }
-      Txt(
-        time,
-        type.label.copy(fontWeight = type.medium),
-        if (row.delivery == Delivery.Failed) colors.dangerForeground else colors.foregroundMuted,
+      Row(
         Modifier.padding(top = space.unit, end = space.unit / 2),
-        maxLines = 1,
-      )
+        horizontalArrangement = Arrangement.spacedBy(space.unit * 3),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Txt(time, type.labelMedium, if (row.delivery == Delivery.Failed) colors.dangerForeground else colors.foregroundMuted, maxLines = 1)
+        if (row.delivery == Delivery.Failed) {
+          Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(row.messageId) }, maxLines = 1)
+          Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(row.messageId) }, maxLines = 1)
+        }
+      }
     }
   }
 }
@@ -148,7 +161,7 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val style = type.footnote.copy(fontWeight = type.medium)
+  val style = type.footnoteMedium
   Row(
     Modifier
       .fillMaxWidth()
@@ -163,23 +176,8 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
   ) {
-    when (row.kind) {
-      FoldKind.Working -> {
-        val now = LocalTicker.current.now.value
-        Txt("Working for " + Format.elapsed(row.startedAtEpochMs ?: now, now), style, colors.foregroundMuted, maxLines = 1)
-      }
-      FoldKind.Pending -> Txt("Pending", style, colors.foregroundMuted, maxLines = 1)
-      else -> {
-        val duration = Format.elapsed(row.startedAtEpochMs ?: 0, row.endedAtEpochMs ?: row.startedAtEpochMs ?: 0)
-        val label =
-          when (row.kind) {
-            FoldKind.Stopped -> "You stopped after $duration"
-            FoldKind.Continued -> "Continued for $duration"
-            else -> "Worked for $duration"
-          }
-        Txt(label, style, colors.foregroundMuted, maxLines = 1)
-      }
-    }
+    val now = if (row.kind == FoldKind.Working) LocalTicker.current.now.value else 0L
+    Txt(FeedLabels.runFold(row, now), style, colors.foregroundMuted, maxLines = 1)
     Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
     Box(Modifier.weight(1f))
     if (row.agentCount > 0) {
@@ -220,7 +218,7 @@ private fun WorkLine(
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val labelStyle = if (failed) type.footnote.copy(fontWeight = type.medium) else type.footnote
+  val labelStyle = if (failed) type.footnoteMedium else type.footnote
   Row(
     Modifier
       .fillMaxWidth()
@@ -237,7 +235,7 @@ private fun WorkLine(
       if (live) ShimmerText(label, labelStyle)
       else Txt(label, labelStyle, if (failed) colors.statusRose else colors.foregroundMuted, maxLines = 1)
     }
-    if (failed) Icon(Glyphs.Close, colors.dangerForeground.copy(alpha = 0.4f), theme.size.iconTiny)
+    if (failed) Icon(Glyphs.Close, colors.failedIcon, theme.size.iconTiny)
     if (chevron != null) Icon(if (chevron) Glyphs.ChevronUp else Glyphs.ChevronDown, colors.iconMuted, theme.size.iconTiny)
   }
 }
@@ -292,7 +290,7 @@ private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, onToggle: (St
         .heightIn(max = theme.size.detailMaxHeight)
         .verticalScroll(rememberScrollState())
     ) {
-      Txt(detail, type.caption.copy(fontFamily = type.mono), theme.colors.foregroundMuted)
+      Txt(detail, type.captionMono, theme.colors.foregroundMuted)
       val exit = entry.exitCode
       if (entry.failed && exit != null) {
         Txt("exit $exit", type.caption, theme.colors.dangerForeground)
@@ -308,13 +306,13 @@ fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) 
   Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
     WorkLine(
       glyph = Glyphs.Sparkle,
-      label = if (row.streaming) "Thinking" else "Thought",
+      label = row.summary.ifEmpty { if (row.streaming) "Thinking" else "Thought" },
       live = row.streaming,
       failed = false,
       chevron = expanded,
       onClick = { onToggle(row.key) },
     )
-    if (expanded || row.streaming) {
+    if ((expanded || row.streaming) && row.text.isNotEmpty()) {
       Txt(
         row.text,
         type.footnote,
@@ -345,7 +343,7 @@ fun Subagent(row: SubagentRow) {
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
     Icon(Glyphs.Robot, colors.iconMuted, theme.size.iconSmall)
-    Txt(row.title, type.footnote.copy(fontWeight = type.medium), colors.foreground, Modifier.weight(1f), maxLines = 1)
+    Txt(row.title, type.footnoteMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
     val start = row.startedAtEpochMs
     if (start != null) {
       val end = row.endedAtEpochMs ?: LocalTicker.current.now.value
@@ -360,7 +358,7 @@ fun Subagent(row: SubagentRow) {
 fun PlanCard(row: PlanRow) {
   val theme = Fast.theme
   val colors = theme.colors
-  val shape = RoundedCornerShape(theme.radius.card)
+  val shape = theme.radius.cardShape
   val palette = remember(colors) { colors.assistantMarkdown() }
   Column(
     Modifier
@@ -371,7 +369,7 @@ fun PlanCard(row: PlanRow) {
       .padding(theme.space.cardPad),
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap),
   ) {
-    Txt("Proposed plan", theme.type.body.copy(fontWeight = theme.type.bold), colors.foreground)
+    Txt("Proposed plan", theme.type.bodyBold, colors.foreground)
     MarkdownBlocks(row.blocks, palette)
   }
 }
@@ -390,7 +388,7 @@ fun ErrorLine(row: ErrorRow) {
       Box(Modifier.size(theme.size.workIconSlot), contentAlignment = Alignment.Center) {
         Icon(Glyphs.AlertCircle, colors.statusRose, theme.size.iconCode)
       }
-      Txt("Error", type.footnote.copy(fontWeight = type.medium), colors.statusRose, maxLines = 1)
+      Txt("Error", type.footnoteMedium, colors.statusRose, maxLines = 1)
     }
     Txt(row.message, type.footnote, colors.foreground, Modifier.padding(start = theme.space.unit * 7))
   }
@@ -412,7 +410,7 @@ fun Notice(row: NoticeRow) {
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
     Icon(Glyphs.AlertCircle, color, theme.size.iconStatus)
-    Txt(row.text, theme.type.label.copy(fontWeight = theme.type.medium), color, Modifier.weight(1f))
+    Txt(row.text, theme.type.labelMedium, color, Modifier.weight(1f))
   }
 }
 
@@ -426,7 +424,7 @@ fun ContextDivider(row: DividerRow) {
       DividerKind.Compaction -> Glyphs.Compress
       else -> Glyphs.ChevronRight
     }
-  val labelStyle = theme.type.label.copy(fontWeight = theme.type.medium)
+  val labelStyle = theme.type.labelMedium
   Row(
     Modifier.fillMaxWidth().padding(horizontal = theme.space.unit, vertical = theme.space.unit).padding(bottom = theme.space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,
@@ -451,7 +449,7 @@ private fun Rule(color: Color, modifier: Modifier) {
 fun Unsupported(row: UnsupportedRow, onOpenWeb: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  val shape = RoundedCornerShape(theme.radius.small * 2)
+  val shape = theme.radius.fieldShape
   Row(
     Modifier
       .fillMaxWidth()
@@ -464,7 +462,7 @@ fun Unsupported(row: UnsupportedRow, onOpenWeb: () -> Unit) {
   ) {
     Icon(Glyphs.ExternalLink, colors.iconMuted, theme.size.iconSmall)
     Column(Modifier.weight(1f)) {
-      Txt(row.title, theme.type.footnote.copy(fontWeight = theme.type.medium), colors.foreground, maxLines = 1)
+      Txt(row.title, theme.type.footnoteMedium, colors.foreground, maxLines = 1)
       Txt("Open in web view", theme.type.label, colors.foregroundMuted, maxLines = 1)
     }
   }

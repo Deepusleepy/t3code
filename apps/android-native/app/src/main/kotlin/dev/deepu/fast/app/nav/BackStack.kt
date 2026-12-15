@@ -1,10 +1,12 @@
 package dev.deepu.fast.app.nav
 
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 
+@Stable
 class BackStack(initial: List<Route>, private var nextId: Long) {
   var routes by mutableStateOf(initial)
     private set
@@ -18,8 +20,10 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
     routes = routes + make(newId())
   }
 
-  fun replaceAll(make: (id: String) -> Route) {
+  fun replaceAll(make: (id: String) -> Route): List<String> {
+    val dropped = routes.map(Route::id)
     routes = listOf(make(newId()))
+    return dropped
   }
 
   fun pop(): Boolean {
