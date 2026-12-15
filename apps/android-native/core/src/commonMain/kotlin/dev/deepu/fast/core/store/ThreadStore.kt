@@ -126,7 +126,6 @@ class ThreadStore(private val db: Database) {
       WireJson.encodeToString(screenSerializer, screen),
       replace || projection.metaDirty, replace || projection.visibleDirty,
     )
-    projection.clearChanges()
   }
 
   fun invalidateResumeBase(scope: WriteScope, ref: ThreadRef) {
@@ -168,63 +167,62 @@ class ThreadStore(private val db: Database) {
 }
 
 /**
- * Mirrors one thread's persisted feed rows so a save writes only rows whose content or position
- * changed. Sort keys are sparse so prepending history or appending live rows rarely renumbers.
+ * Mirrors one thread's persisted feed rows so a save writes only rows whose revision or position
+ * changed, without decoding or encoding unchanged rows. Sort keys are sparse so prepending history
+ * or appending live rows rarely renumbers. In-memory state moves only through [commit], after the
+ * transaction that wrote it has committed.
  */
 class FeedRowLedger(private val ref: ThreadRef) {
-  private class Entry(var sortKey: Long, var hash: Long, var row: FeedRow?)
+  private class Entry(val sortKey: Long, val revision: Long)
 
-  private val entries = HashMap<String, Entry>()
+  class Saved internal constructor(internal val entries: HashMap<String, Any>)
+
+  private var entries = HashMap<String, Entry>()
   private val rowSerializer = FeedRow.serializer()
 
   fun load(scope: ReadScope) {
-    entries.clear()
-    scope.query("SELECT key, sort_key, row FROM feed_rows WHERE env = ? AND thread = ?", ref.environmentId.value, ref.threadId.value) {
-      entries[it.getText(0)] = Entry(it.getLong(1), hash64(it.getText(2)), null)
+    val next = HashMap<String, Entry>()
+    scope.query("SELECT key, sort_key, revision FROM feed_rows WHERE env = ? AND thread = ?", ref.environmentId.value, ref.threadId.value) {
+      next[it.getText(0)] = Entry(it.getLong(1), it.getLong(2))
     }
+    entries = next
   }
 
-  fun save(scope: WriteScope, rows: List<FeedRow>) {
+  /** Writes in the caller's transaction. Pass the result to [commit] once that transaction commits. */
+  fun save(scope: WriteScope, rows: List<FeedRow>): Saved {
     val env = ref.environmentId.value
     val thread = ref.threadId.value
     val keys = assignSortKeys(rows)
+    val next = HashMap<String, Any>(rows.size * 2)
     val seen = HashSet<String>(rows.size * 2)
     for (row in rows) seen.add(row.key)
-    val stale = entries.filterKeys { it !in seen }
-    for ((key, entry) in stale) {
-      scope.execute("DELETE FROM feed_rows WHERE env = ? AND thread = ? AND sort_key = ?", env, thread, entry.sortKey)
-      entries.remove(key)
+    for ((key, entry) in entries) {
+      if (key !in seen) scope.execute("DELETE FROM feed_rows WHERE env = ? AND thread = ? AND sort_key = ?", env, thread, entry.sortKey)
     }
     val writes = ArrayList<Int>()
     for ((index, row) in rows.withIndex()) {
       val entry = entries[row.key]
-      if (entry != null && entry.row === row && entry.sortKey == keys[index]) continue
+      if (entry != null && entry.sortKey == keys[index] && entry.revision == row.revision) {
+        next[row.key] = entry
+        continue
+      }
+      if (entry != null && entry.sortKey != keys[index]) scope.execute("DELETE FROM feed_rows WHERE env = ? AND thread = ? AND sort_key = ?", env, thread, entry.sortKey)
       writes.add(index)
     }
     for (index in writes) {
-      val entry = entries[rows[index].key] ?: continue
-      if (entry.sortKey != keys[index]) scope.execute("DELETE FROM feed_rows WHERE env = ? AND thread = ? AND sort_key = ?", env, thread, entry.sortKey)
-    }
-    for (index in writes) {
       val row = rows[index]
-      val entry = entries[row.key]
-      val json = WireJson.encodeToString(rowSerializer, row)
-      val hash = hash64(json)
-      if (entry != null && entry.sortKey == keys[index] && entry.hash == hash) {
-        entry.row = row
-        continue
-      }
       scope.execute(
         "INSERT OR REPLACE INTO feed_rows(env, thread, sort_key, key, fold_key, revision, row) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        env, thread, keys[index], row.key, row.foldKey, row.revision, json,
+        env, thread, keys[index], row.key, row.foldKey, row.revision, WireJson.encodeToString(rowSerializer, row),
       )
-      if (entry == null) entries[row.key] = Entry(keys[index], hash, row)
-      else {
-        entry.sortKey = keys[index]
-        entry.hash = hash
-        entry.row = row
-      }
+      next[row.key] = Entry(keys[index], row.revision)
     }
+    return Saved(next)
+  }
+
+  @Suppress("UNCHECKED_CAST")
+  fun commit(saved: Saved) {
+    entries = saved.entries as HashMap<String, Entry>
   }
 
   private fun assignSortKeys(rows: List<FeedRow>): LongArray {
@@ -268,15 +266,6 @@ class FeedRowLedger(private val ref: ThreadRef) {
 
   companion object {
     const val GAP = 1L shl 20
-
-    fun hash64(text: String): Long {
-      var hash = -0x340d631b7bdddcdbL
-      for (char in text) {
-        hash = hash xor char.code.toLong()
-        hash *= 0x100000001b3L
-      }
-      return hash
-    }
   }
 }
 

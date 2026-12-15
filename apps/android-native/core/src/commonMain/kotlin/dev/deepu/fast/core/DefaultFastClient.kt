@@ -8,6 +8,7 @@ import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.RequestAuthorizer
 import dev.deepu.fast.core.commands.CommandPayloads
+import dev.deepu.fast.core.commands.DISPATCH_KIND
 import dev.deepu.fast.core.commands.Ids
 import dev.deepu.fast.core.commands.OutboxEntry
 import dev.deepu.fast.core.commands.OutboxState
@@ -20,6 +21,7 @@ import dev.deepu.fast.core.model.ThreadListSection
 import dev.deepu.fast.core.model.ThreadListState
 import dev.deepu.fast.core.model.ThreadScreenState
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireSocketFactory
@@ -29,15 +31,18 @@ import dev.deepu.fast.core.store.Database
 import dev.deepu.fast.core.store.ThreadStore
 import dev.deepu.fast.core.sync.Backoff
 import dev.deepu.fast.core.sync.EnvironmentRuntime
-import dev.deepu.fast.core.sync.HttpFailure
 import dev.deepu.fast.core.sync.ThreadSync
+import kotlin.concurrent.Volatile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,8 +67,8 @@ class DefaultFastClient(
   private val sockets: WireSocketFactory,
   private val deriver: FeedDeriver,
   private val scope: CoroutineScope,
-  private val nowMs: () -> Long,
-  private val wallClockMs: () -> Long = nowMs,
+  private val monotonicMs: () -> Long,
+  private val wallClockMs: () -> Long,
   private val authorizer: RequestAuthorizer = BearerAuthorizer,
   private val liveness: Liveness = Liveness(),
   private val backoff: Backoff = Backoff(),
@@ -103,7 +108,7 @@ class DefaultFastClient(
       withContext(db.writer) {
         for (environment in stored) {
           val runtime = runtimeFor(environment)
-          runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second })
+          runtime.shell.seed(rows.filter { it.first == environment.id.value }.map { it.second }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey })))
         }
       }
       if (stored.isNotEmpty()) {
@@ -125,7 +130,7 @@ class DefaultFastClient(
         environmentId = environment.id,
         label = environment.label,
         origin = environment.origin,
-        capabilities = (environment.descriptor["capabilities"] as? JsonObject) ?: JsonObject(emptyMap()),
+        capabilities = capabilitiesOf(environment.descriptor),
         scope = scope,
         db = db,
         threadStore = threadStore,
@@ -134,7 +139,8 @@ class DefaultFastClient(
         sockets = sockets,
         credentials = credentials,
         authorizer = authorizer,
-        nowMs = nowMs,
+        monotonicMs = monotonicMs,
+        wallClockMs = wallClockMs,
         backoff = backoff,
         liveness = liveness,
       )
@@ -204,23 +210,45 @@ class DefaultFastClient(
               stored.id.value, stored.label, stored.origin, descriptorJson.toString(), wallClockMs(),
             )
           }
-          runtimeFor(stored)
+          val existing = runtimes.value[stored.id]
+          if (existing != null) {
+            existing.repoint(stored.origin, stored.label, capabilitiesOf(descriptorJson))
+            observe()
+            existing
+          } else runtimeFor(stored)
         }
       runtime.start()
       runtime.link.wake()
       PairResult.Paired(EnvironmentSummary(runtime.environmentId, runtime.label, runtime.origin, runtime.link.status.value))
     } catch (failed: PairingFailed) {
       PairResult.Failed(failed.reason, failed.message ?: failed.reason.name)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (unreachable: TransportUnreachable) {
+      PairResult.Failed(PairFailure.Unreachable, unreachable.message ?: "Could not reach the host")
+    } catch (error: Exception) {
+      PairResult.Failed(PairFailure.Unknown, error.message ?: "Pairing failed")
     }
   }
 
+  private fun capabilitiesOf(descriptor: JsonObject): JsonObject = (descriptor["capabilities"] as? JsonObject) ?: JsonObject(emptyMap())
+
   override fun prefetch(ref: ThreadRef) {
     if (prefetched.value.containsKey(ref)) return
-    val read = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+    val read = scope.async(start = CoroutineStart.LAZY) {
       opened.await()
       threadStore.readTail(ref, cachedRowLimit)
     }
-    prefetched.update { if (it.containsKey(ref)) it else it + (ref to read) }
+    var evicted: List<Deferred<CachedThread>> = emptyList()
+    prefetched.update { current ->
+      if (current.containsKey(ref)) return@update current
+      val next = LinkedHashMap(current)
+      next[ref] = read
+      val excess = next.size - PREFETCH_LIMIT
+      evicted = if (excess > 0) next.keys.take(excess).mapNotNull { next.remove(it) } else emptyList()
+      next
+    }
+    for (stale in evicted) stale.cancel()
     if (prefetched.value[ref] === read) read.start() else read.cancel()
   }
 
@@ -232,57 +260,61 @@ class DefaultFastClient(
     }
     val ready = cached?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()
     val session = DefaultThreadSession(ref, ready)
-    scope.launch {
-      val db = opened.await()
-      withContext(db.writer) { openOnWriter(ref, session, cached, ready) }
-    }
+    session.opening =
+      scope.launch {
+        val db = opened.await()
+        withContext(db.writer) { openOnWriter(ref, session, cached, ready) }
+      }
     return session
   }
 
   private suspend fun openOnWriter(ref: ThreadRef, session: DefaultThreadSession, cached: Deferred<CachedThread>?, ready: CachedThread?) {
-    run {
-      closing.remove(ref)?.cancel()
-      val runtime = runtimes.value[ref.environmentId] ?: run {
-        started.await()
-        runtimes.value[ref.environmentId]
-      } ?: return
-      val initial = ready ?: (cached ?: scope.async(db.reader) { threadStore.readTail(ref, cachedRowLimit) }).await()
-      val existing = runtime.threads[ref.threadId.value]
-      val sync = existing ?: ThreadSync(ref, runtime).also { runtime.threads[ref.threadId.value] = it }
-      sync.start(if (existing == null) initial else null)
-      session.attach(sync, runtime)
-      sendVisit(runtime, ref)
+    closing.remove(ref)?.cancelAndJoin()
+    val runtime = runtimes.value[ref.environmentId] ?: run {
+      started.await()
+      runtimes.value[ref.environmentId]
     }
+    if (runtime == null) {
+      session.fail()
+      return
+    }
+    val initial =
+      ready ?: try {
+        (cached ?: scope.async(db.reader) { threadStore.readTail(ref, cachedRowLimit) }).await()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (error: Exception) {
+        null
+      }
+    val existing = runtime.threads[ref.threadId.value]
+    val sync = existing ?: ThreadSync(ref, runtime).also { runtime.threads[ref.threadId.value] = it }
+    sync.viewers++
+    sync.start(if (existing == null) initial else null)
+    session.attach(sync, runtime)
   }
 
-  private fun sendVisit(runtime: EnvironmentRuntime, ref: ThreadRef) {
+  private fun releaseOnWriter(ref: ThreadRef, runtime: EnvironmentRuntime, sync: ThreadSync) {
+    sync.viewers--
+    if (sync.viewers > 0) return
+    closing.remove(ref)?.cancel()
+    closing[ref] =
+      scope.launch(db.writer) {
+        delay(closeGraceMs)
+        if (sync.viewers > 0 || runtime.threads[ref.threadId.value] !== sync) return@launch
+        runtime.threads.remove(ref.threadId.value)
+        sync.stop()
+        if (closing[ref] === coroutineContext[Job]) closing.remove(ref)
+      }
+  }
+
+  private fun submitDurable(ref: ThreadRef, kind: String, messageId: String?, payload: (commandId: String) -> JsonObject) {
     val commandId = Ids.uuid()
-    submit(runtime, ref, "thread.visit", null, CommandPayloads.visit(commandId, ref.threadId, isoNow()), commandId)
-  }
-
-  private fun submit(runtime: EnvironmentRuntime, ref: ThreadRef, kind: String, messageId: String?, payload: JsonObject, commandId: String) {
-    runtime.outbox.submit(OutboxEntry(commandId, ref.threadId, kind, messageId, payload, OutboxState.Queued, wallClockMs(), 0))
-  }
-
-  private fun isoNow(): String = isoInstant(wallClockMs())
-
-  private fun scheduleRelease(ref: ThreadRef) {
-    scope.launch {
-      withContext(opened.await().writer) { releaseOnWriter(ref) }
-    }
-  }
-
-  private fun releaseOnWriter(ref: ThreadRef) {
-    run {
-      closing.remove(ref)?.cancel()
-      closing[ref] =
-        scope.launch(db.writer) {
-          delay(closeGraceMs)
-          val runtime = runtimes.value[ref.environmentId] ?: return@launch
-          val sync = runtime.threads.remove(ref.threadId.value) ?: return@launch
-          sync.stop()
-          closing.remove(ref)
-        }
+    val entry = OutboxEntry(commandId, ref.threadId, kind, messageId, payload(commandId), OutboxState.Queued, wallClockMs(), 0)
+    val runtime = runtimes.value[ref.environmentId]
+    if (runtime != null) runtime.outbox.submit(entry)
+    else scope.launch {
+      started.await()
+      runtimes.value[ref.environmentId]?.outbox?.submit(entry)
     }
   }
 
@@ -292,7 +324,9 @@ class DefaultFastClient(
       val body = runtime.authorized("POST", "/api/auth/pairing-token", """{"label":"Android web view"}""")
       val credential = (WireJson.parseToJsonElement(body) as JsonObject).string("credential") ?: return null
       runtime.origin + "/pair#token=" + credential
-    } catch (failure: HttpFailure) {
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
       null
     }
   }
@@ -344,7 +378,8 @@ class DefaultFastClient(
     override val state: StateFlow<ThreadScreenState> = _state.asStateFlow()
     private val attached = CompletableDeferred<Pair<EnvironmentRuntime, ThreadSync>>()
     private var forward: Job? = null
-    private var closed = false
+    @Volatile private var closed = false
+    var opening: Job? = null
 
     private fun initialState(cached: CachedThread?): ThreadScreenState {
       val empty = ThreadScreenState.empty(ref)
@@ -360,12 +395,16 @@ class DefaultFastClient(
     }
 
     fun attach(sync: ThreadSync, runtime: EnvironmentRuntime) {
-      if (closed) return
       attached.complete(runtime to sync)
-      forward = scope.launch { sync.state.collect { _state.value = it } }
+      if (!closed) forward = scope.launch { sync.state.collect { _state.value = it } }
     }
 
-    private fun withRuntime(block: (EnvironmentRuntime, ThreadSync) -> Unit) {
+    fun fail() {
+      _state.value = _state.value.copy(sync = SyncState.Failed, composer = _state.value.composer.copy(canSend = false))
+      attached.cancel()
+    }
+
+    private fun onWriter(block: suspend (EnvironmentRuntime, ThreadSync) -> Unit) {
       scope.launch {
         val (runtime, sync) = attached.await()
         withContext(runtime.db.writer) { block(runtime, sync) }
@@ -373,71 +412,56 @@ class DefaultFastClient(
     }
 
     override fun retry(messageId: MessageId) {
-      scope.launch { attached.await().first.outbox.retry(messageId.value) }
+      onWriter { runtime, _ -> runtime.outbox.retry(messageId.value) }
     }
 
     override fun discard(messageId: MessageId) {
-      scope.launch { attached.await().first.outbox.discard(messageId.value) }
+      onWriter { runtime, _ -> runtime.outbox.discard(messageId.value) }
     }
 
     override fun loadOlder() {
-      withRuntime { _, sync -> scope.launch { sync.loadOlder() } }
+      if (!closed) onWriter { _, sync -> sync.loadOlder() }
     }
 
     override fun send(text: String) {
       val trimmed = text.trim()
       if (trimmed.isEmpty()) return
-      withRuntime { runtime, _ ->
-        val commandId = Ids.uuid()
-        val messageId = Ids.uuid()
-        submit(runtime, ref, "message.dispatch", messageId, CommandPayloads.send(commandId, ref.threadId, messageId, trimmed), commandId)
-      }
+      val messageId = Ids.uuid()
+      submitDurable(ref, DISPATCH_KIND, messageId) { CommandPayloads.send(it, ref.threadId, messageId, trimmed) }
     }
 
     override fun stop() {
-      withRuntime { runtime, sync ->
-        val commandId = Ids.uuid()
-        val runId = sync.activeRunId()
-        sync.markStopRequested(runId)
-        if (runtime.supports("threadStop") || runId == null) {
-          submit(runtime, ref, "thread.stop", null, CommandPayloads.stopThread(commandId, ref.threadId), commandId)
-        } else {
-          submit(runtime, ref, "run.interrupt", null, CommandPayloads.interruptRun(commandId, ref.threadId, RunId(runId)), commandId)
-        }
-      }
+      if (!closed) onWriter { _, sync -> sync.requestStop() }
     }
 
     override fun respond(requestId: RuntimeRequestId, decision: ApprovalDecision, feedback: String?) {
-      withRuntime { runtime, _ ->
-        val commandId = Ids.uuid()
-        submit(runtime, ref, "runtime-request.respond", null, CommandPayloads.respond(commandId, ref.threadId, requestId, decision, feedback), commandId)
-      }
+      submitDurable(ref, "runtime-request.respond", null) { CommandPayloads.respond(it, ref.threadId, requestId, decision, feedback) }
     }
 
     override fun answer(requestId: RuntimeRequestId, answers: Map<String, Answer>) {
-      withRuntime { runtime, _ ->
-        val commandId = Ids.uuid()
-        submit(runtime, ref, "runtime-request.respond", null, CommandPayloads.answer(commandId, ref.threadId, requestId, answers), commandId)
-      }
+      submitDurable(ref, "runtime-request.respond", null) { CommandPayloads.answer(it, ref.threadId, requestId, answers) }
     }
 
     override fun dismissQuestion(requestId: RuntimeRequestId) {
-      withRuntime { runtime, _ ->
-        val commandId = Ids.uuid()
-        submit(runtime, ref, "thread.user-input.dismiss", null, CommandPayloads.dismissQuestion(commandId, ref.threadId, requestId), commandId)
-      }
+      submitDurable(ref, "thread.user-input.dismiss", null) { CommandPayloads.dismissQuestion(it, ref.threadId, requestId) }
     }
 
     override fun close() {
       if (closed) return
       closed = true
       forward?.cancel()
-      attached.cancel()
-      scheduleRelease(ref)
+      val open = opening
+      scope.launch {
+        open?.join()
+        if (!attached.isCompleted || attached.isCancelled) return@launch
+        val (runtime, sync) = attached.getCompleted()
+        withContext(runtime.db.writer) { releaseOnWriter(ref, runtime, sync) }
+      }
     }
   }
 }
 
+private const val PREFETCH_LIMIT = 4
 private const val BACKGROUND_GRACE_MS = 5_000L
 private const val FOREGROUND_QUIET_MS = 5_000L
 

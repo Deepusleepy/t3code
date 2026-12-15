@@ -111,6 +111,8 @@ class FakeConnection(val url: String, val headers: List<Pair<String, String>>, p
     listener.onClosed(null, null)
   }
 
+  override fun cancel() = kill()
+
   fun accept() = listener.onOpen()
 
   fun push(frame: String) {

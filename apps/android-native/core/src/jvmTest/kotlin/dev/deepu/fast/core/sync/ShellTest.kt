@@ -94,11 +94,14 @@ class ShellTest {
   @Test
   fun unseenCompletionFollowsTheReferenceHelper() {
     fun thread(json: String) = WireJson.parseToJsonElement(json) as JsonObject
-    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":null}""")))
-    assertTrue(ThreadListDeriver.unseenCompletion(thread("""{"latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T07:00:00.000Z"}""")))
-    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T09:00:00.000Z"}""")))
-    assertTrue(ThreadListDeriver.unseenCompletion(thread("""{"latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"garbage"}""")))
-    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T07:00:00.000Z","latestRunQuiet":true}""")))
+    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":"r1","status":"completed","latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":null}""")))
+    assertTrue(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":"r1","status":"completed","latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T07:00:00.000Z"}""")))
+    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":"r1","status":"completed","latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T09:00:00.000Z"}""")))
+    assertTrue(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":"r1","status":"completed","latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"garbage"}""")))
+    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":"r1","status":"completed","latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T07:00:00.000Z","latestRunQuiet":true}""")))
+    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":null,"status":"completed","latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T07:00:00.000Z"}""")))
+    assertFalse(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":"r1","status":"interrupted","latestRunCompletedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T07:00:00.000Z"}""")))
+    assertTrue(ThreadListDeriver.unseenCompletion(thread("""{"latestRunId":"r1","status":"idle","updatedAt":"2026-12-15T08:00:00.000Z","lastVisitedAt":"2026-12-15T07:00:00.000Z"}""")))
   }
 
   @Test

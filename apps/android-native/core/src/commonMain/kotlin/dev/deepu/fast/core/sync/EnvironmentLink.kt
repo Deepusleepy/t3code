@@ -11,6 +11,7 @@ import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.SessionEnd
 import dev.deepu.fast.core.net.WireSocketFactory
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -55,8 +56,18 @@ class EnvironmentLink(
     private set
 
   fun start() {
-    if (job != null) return
+    if (job?.isActive == true) return
     job = scope.launch { run() }
+  }
+
+  /** Drops the current connection and anything it was doing, then connects again with the stored credential. */
+  fun restart() {
+    job?.cancel()
+    job = null
+    _session.value?.close()
+    _session.value = null
+    _status.value = ConnectionStatus.Connecting
+    start()
   }
 
   /** Skips the current backoff, for app foreground or network change. */
@@ -93,17 +104,29 @@ class EnvironmentLink(
     _status.value = ConnectionStatus.Offline
   }
 
+  private suspend fun loadCredential(): Credential? =
+    try {
+      credential()
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (unreadable: Exception) {
+      null
+    }
+
   private suspend fun run() = coroutineScope {
     var attempt = 0
     while (true) {
-      active.first { it }
-      val current = credential()
-      if (current == null) {
+      if (!active.value) {
+        _status.value = ConnectionStatus.Offline
+        active.first { it }
+      }
+      val current = loadCredential()
+      val origin = current?.let { Origin.parse(it.origin) }
+      if (current == null || origin == null) {
         _status.value = ConnectionStatus.AuthExpired
         return@coroutineScope
       }
       _status.value = if (attempt == 0) ConnectionStatus.Connecting else ConnectionStatus.Reconnecting
-      val origin = Origin.parse(current.origin) ?: error("stored origin is invalid")
       val url = webSocketUrl(origin)
       val session =
         try {

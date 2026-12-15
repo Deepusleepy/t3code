@@ -1,9 +1,9 @@
 package dev.deepu.fast.app
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import dev.deepu.fast.app.data.KeystoreCredentialStore
-import dev.deepu.fast.app.fake.FakeClient
 import dev.deepu.fast.core.DefaultFastClient
 import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.feed.DefaultFeedDeriver
@@ -33,13 +33,9 @@ class FastApp : Application() {
   fun client(requested: ClientKind?): FastClient =
     created ?: create(requested ?: ClientKind.parse(BuildConfig.DEFAULT_CLIENT) ?: ClientKind.Fake).also { created = it }
 
-  fun wake() {
-    created?.onForeground()
-  }
-
   private fun create(kind: ClientKind): FastClient =
     when (kind) {
-      ClientKind.Fake -> FakeClient()
+      ClientKind.Fake -> fakeClient()
       ClientKind.Real -> realClient()
     }
 
@@ -52,7 +48,8 @@ class FastApp : Application() {
       sockets = transport,
       deriver = DefaultFeedDeriver(),
       scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures),
-      nowMs = System::currentTimeMillis,
+      monotonicMs = SystemClock::elapsedRealtime,
+      wallClockMs = System::currentTimeMillis,
     ).also { it.start() }
   }
 }

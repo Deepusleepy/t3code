@@ -14,6 +14,7 @@ import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.store.Database
 import dev.deepu.fast.core.store.ThreadStore
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -22,12 +23,14 @@ import kotlinx.serialization.json.JsonObject
 
 class HttpFailure(val code: Int, val body: String) : RuntimeException("HTTP $code")
 
+class NotConnected : RuntimeException("no live connection")
+
 /** Everything one connected environment owns: its socket, list sync, outbox and open threads. */
 class EnvironmentRuntime(
   val environmentId: EnvironmentId,
-  var label: String,
-  val origin: String,
-  var capabilities: JsonObject,
+  label: String,
+  origin: String,
+  capabilities: JsonObject,
   val scope: CoroutineScope,
   val db: Database,
   val threadStore: ThreadStore,
@@ -36,19 +39,40 @@ class EnvironmentRuntime(
   sockets: WireSocketFactory,
   private val credentials: CredentialStore,
   private val authorizer: RequestAuthorizer,
-  val nowMs: () -> Long,
+  val monotonicMs: () -> Long,
+  val wallClockMs: () -> Long,
   val backoff: Backoff = Backoff(),
   liveness: Liveness = Liveness(),
 ) {
-  val link = EnvironmentLink(scope, sockets, { credentials.load(environmentId) }, authorizer, nowMs, liveness, backoff)
-  val shell = ShellSync(environmentId, { label }, db, scope, link, backoff, nowMs)
-  val outbox = Outbox(environmentId, db, scope, link.session, nowMs)
+  @Volatile var label: String = label
+    private set
+  @Volatile var origin: String = origin
+    private set
+  @Volatile var capabilities: JsonObject = capabilities
+    private set
+  val link = EnvironmentLink(scope, sockets, { credentials.load(environmentId) }, authorizer, monotonicMs, liveness, backoff)
+  val shell = ShellSync(environmentId, { this.label }, db, scope, link, backoff, wallClockMs)
+  val outbox = Outbox(environmentId, db, scope, link.session, wallClockMs)
   val threads = HashMap<String, ThreadSync>()
 
   fun start() {
     link.start()
     shell.start()
     outbox.start()
+  }
+
+  /** Points this environment at a fresh pairing: new address and metadata, and a new connection. */
+  fun repoint(origin: String, label: String, capabilities: JsonObject) {
+    this.origin = origin
+    this.label = label
+    this.capabilities = capabilities
+    link.restart()
+  }
+
+  /** Sends a command on the live connection only; a command that must not replay later never waits for one. */
+  suspend fun callLive(tag: String, payload: JsonObject): kotlinx.serialization.json.JsonElement {
+    val session = link.session.value?.takeIf { it.isOpen } ?: throw NotConnected()
+    return session.call(tag, payload)
   }
 
   fun supports(capability: String): Boolean = (capabilities[capability] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"

@@ -75,7 +75,12 @@ class EnvironmentHttp(private val http: HttpTransport) {
       }
     if (response.code in 400..499) throw PairingFailed(PairFailure.CodeRejected, "The pairing code was rejected (HTTP ${response.code})")
     if (response.code != 200) throw PairingFailed(PairFailure.Unknown, "Token exchange returned HTTP ${response.code}")
-    val token = WireJson.decodeFromString(AccessTokenResult.serializer(), response.body)
+    val token =
+      try {
+        WireJson.decodeFromString(AccessTokenResult.serializer(), response.body)
+      } catch (error: IllegalArgumentException) {
+        throw PairingFailed(PairFailure.Unknown, "Host returned an unreadable token")
+      }
     if (!token.tokenType.equals("Bearer", ignoreCase = true)) {
       throw PairingFailed(PairFailure.Unknown, "Host issued a ${token.tokenType} token without a proof")
     }
