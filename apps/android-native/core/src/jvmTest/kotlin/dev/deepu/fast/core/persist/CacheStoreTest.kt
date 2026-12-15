@@ -493,7 +493,6 @@ class CacheStoreTest {
     reopened.close()
   }
 
-  /** Refuses the next [refusals] connections to the cache file once [armed]. */
   private class RefusingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
     var armed = false
     var refusals = 0

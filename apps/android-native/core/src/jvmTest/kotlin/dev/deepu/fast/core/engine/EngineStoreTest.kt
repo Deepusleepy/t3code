@@ -22,7 +22,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-/** What the engine keeps, fetches, drops and stores: fills, deletions that race a write, memory pressure and the bounds on what stays resident. */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineStoreTest {
   private val lifecycle = Trace("lifecycle")

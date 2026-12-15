@@ -16,7 +16,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** The in-memory answer to "where may this thread resume from", kept true by the store's events alone. */
 class CacheMirrorTest {
   private val owner = Owner(EnvironmentId("e1"), 2)
   private val earlier = Owner(EnvironmentId("e1"), 1)

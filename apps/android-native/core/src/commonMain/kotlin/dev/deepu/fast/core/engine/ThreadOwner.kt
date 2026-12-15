@@ -247,7 +247,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  /** Paint never replaces anything the host said: live state, a deletion or a refusal all win over a late read. */
   private fun showPaint(stored: ThreadState?) {
     if (stored == null || subscription.state != null || subscription.freshness == Freshness.Deleted || subscription.freshness == Freshness.Forbidden) return
     paint = stored
@@ -331,7 +330,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  /** An unanswered control is judged against a catch-up that finished after its outcome went missing, and judged again whenever the thread moves. */
   private fun resolveControls(): Boolean {
     if (subscription.freshness != Freshness.Current) return false
     var moved = false
@@ -379,7 +377,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  /** A reply counts only while the base it was asked for and the cursor it was asked with are both still the ones held. */
   private fun isCurrentFill(gen: Long, cursor: String): ThreadState? {
     val asked = fillCursor == cursor && fillGen == gen
     if (asked) fillCursor = null
@@ -414,7 +411,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     edited(state.copy(timeline = state.timeline.copy(olderLoad = LoadState.Failed(reply.reason))), stored = false)
   }
 
-  /** A change the owner made itself. [stored] says the cache entry should follow it. */
   private fun edited(next: ThreadState, stored: Boolean) {
     subscription.edit(next, rebase = false)
     changed = true
@@ -424,11 +420,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     armSettle()
   }
 
-  /**
-   * Far pages go first, each back to the cursor that fetched it. When the far edge cannot be asked
-   * for again and fetched history is still held, the whole window is asked for afresh, which is
-   * always smaller.
-   */
   private fun trim(targetBytes: Long, held: ThreadState?) {
     var state = held ?: return
     var bytes = approxBytes
@@ -469,11 +460,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     write(alone = true, stored = null)
   }
 
-  /**
-   * Encodes the base as it stands now, away from the owner. [alone] waits for an encode still
-   * running; the last write of a leaving thread does not, and revisions keep the two in order. A
-   * state that is not a proven base writes nothing and stays unwritten.
-   */
   private fun write(alone: Boolean, stored: CompletableDeferred<Unit>?): Boolean {
     val state = subscription.state ?: return false
     if ((alone && encoding) || !subscription.baseValid || state.isDeleted || !state.cursor.isKnown) return false

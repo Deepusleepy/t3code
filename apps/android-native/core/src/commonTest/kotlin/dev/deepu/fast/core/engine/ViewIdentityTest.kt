@@ -12,10 +12,6 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/**
- * A state flow compares every new value with the one it holds before it emits. Comparing two threads
- * by content walks every record, so a published view is equal only to itself.
- */
 class ViewIdentityTest {
   @Test
   fun twoThreadViewsOfTheSameStateAreDifferentValuesAndAFlowTakesBoth() {

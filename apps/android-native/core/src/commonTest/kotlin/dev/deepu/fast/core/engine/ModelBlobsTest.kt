@@ -28,7 +28,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** What goes to the cache must come back as the same state, at every point a write can happen. */
 class ModelBlobsTest {
   private fun assertRoundTrips(state: ThreadState, context: String) {
     val blob = ModelBlobs.thread.encode(state)

@@ -35,17 +35,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * The live-token budget on real threads: from the socket's reader handing a frame to the session
- * until the thread's published view changes. That path is the router, the decode lane, one hop to
- * the thread's owner, the reducer and the publish.
- */
 class EngineTokenPerfTest {
   private val counters = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
   private val thread = ThreadId(HeavyThread.THREAD)
   private val lifecycle = Trace("lifecycle")
 
-  /** A host on the other end of one socket. Whatever it sends is delivered on the caller's thread, as a socket reader would. */
   private inner class DirectHost(private val snapshot: JsonObject, private val after: List<JsonObject>) : WireSocketFactory {
     @Volatile var listener: WireListener? = null
     @Volatile var threadStream: String? = null
@@ -95,7 +89,6 @@ class EngineTokenPerfTest {
     }
   }
 
-  /** The heavy thread grown to [rows] rows, followed by a run with one streaming message at the tail. */
   private fun longThread(rows: Int): Pair<JsonObject, List<JsonObject>> {
     val plain = HeavyThread.plain()
     val projection = plain.obj("projection")!!
@@ -129,7 +122,6 @@ class EngineTokenPerfTest {
     }
   }
 
-  /** What one hand-over to a parked thread costs on this machine with nothing else on the path: the floor under any paced token. */
   private fun bareHop(count: Int, pauseNs: Long): LongArray {
     val pool = Executors.newSingleThreadExecutor { work -> Thread(work, "bare-hop") }
     val samples = LongArray(count)

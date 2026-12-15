@@ -91,10 +91,6 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
       return EnvironmentEngine(config, threads, outbox, job).also { it.start() }
     }
 
-    /**
-     * What the thread's owner can say about [run] right now. A wanted thread that is not current yet is
-     * about to be: the outbox only asks while a session is up, and every wanted thread is asked for on it.
-     */
     private fun targetRun(owner: ThreadOwner?, run: RunId): TargetRun {
       val view = owner?.view?.value ?: return TargetRun.Unknown
       val freshness = view.freshness
@@ -276,7 +272,6 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     reconcile(trim = false)
   }
 
-  /** Makes what is resident and subscribed match what is wanted. Threads on screen go first. */
   private fun reconcile(trim: Boolean) {
     val now = config.nowMs()
     val plan = Demand.plan(residents.values.map { Resident(it.owner.thread, level(it), it.idleSinceMs, it.bytes) }, now, bounds)

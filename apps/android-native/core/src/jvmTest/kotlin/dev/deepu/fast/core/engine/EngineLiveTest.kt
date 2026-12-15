@@ -26,7 +26,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 
-/** A thread that is open while the host talks: tokens, lost sockets at every frame, slow and reordered frames, silence and bad values. */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineLiveTest {
   private val lifecycle = Trace("lifecycle")
@@ -67,7 +66,6 @@ class EngineLiveTest {
 
   private class Outcome(val serverFrames: Int, val clientFrames: Int, val connections: Int)
 
-  /** One busy minute: a cold open, events on both streams, a message sent in the middle, and tokens. */
   private suspend fun TestScope.busyMinute(label: String, arrange: (FakeHost) -> Unit): Outcome {
     val rig = EngineRig(this)
     arrange(rig.host)

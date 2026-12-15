@@ -460,7 +460,6 @@ internal class Subscription<S : Any, V>(
     }
   }
 
-  /** A stream that already asked fresh has no older cursor to give up, so there the request is a fault of the host. */
   private fun freshRequired(current: Attempt<S, V>) {
     if (current.direct) reject(current, Reduced.Rejected("the host asked a fresh stream to start again", null, resync = false))
     else askFresh(current, BaseMismatch.Sequence)
@@ -476,7 +475,6 @@ internal class Subscription<S : Any, V>(
     changes = changes or Change.TERMINAL or Change.FRESHNESS
   }
 
-  /** Makes a base that is now available and identified either proven or the reason to ask fresh. */
   private fun prove(current: Attempt<S, V>) {
     if (current.direct || current.proven || current.loading) return
     val known = info ?: return
@@ -558,7 +556,6 @@ internal class Subscription<S : Any, V>(
     if (form != null && forms.fault(form)) host.report(StreamFault.FormDisabled(form))
   }
 
-  /** The base cannot take what the host sent. Nothing was applied, so asking fresh costs one snapshot and cannot repeat. */
   private fun askFresh(current: Attempt<S, V>, mismatch: BaseMismatch) {
     host.report(StreamFault.BaseRefused(mismatch))
     current.handle.cancel()

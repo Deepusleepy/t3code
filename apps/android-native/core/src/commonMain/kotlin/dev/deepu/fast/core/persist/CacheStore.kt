@@ -432,7 +432,6 @@ private constructor(
     for (done in waiting) done.complete(Unit)
   }
 
-  /** A deletion is remembered here, apart from the batch, so a later change for the same thread cannot take its place. */
   private fun stage(change: CacheChange, pending: MutableMap<CacheKey, CacheChange>) {
     val taken = accept(change, pending)
     if (change !is CacheChange.ThreadDeleted) return
@@ -460,7 +459,6 @@ private constructor(
     return true
   }
 
-  /** Keeps the fence table small: the oldest fences fold into one floor, which holds because revisions come from one counter. */
   private fun boundFences() {
     if (accepted.size <= MAX_FENCES) return
     for ((key, revision) in accepted.entries.sortedBy { it.value }.take(accepted.size - MAX_FENCES / 2)) {
@@ -470,7 +468,6 @@ private constructor(
     }
   }
 
-  /** Unfinished deletions run first, so a base queued behind one lands on an empty thread and a failed batch leaves the thread hidden. */
   private suspend fun write(pending: Map<CacheKey, CacheChange>, opens: Map<Pair<Owner, ThreadId>, Long>): Exception? {
     val retiring = LinkedHashMap(unfinishedRetirements)
     val deleting = LinkedHashMap(unfinishedDeletions)
@@ -520,11 +517,6 @@ private constructor(
     if (hidden.load().deleted != deleted) updateHidden { Hidden(it.retiredBelow, deleted, it.deleting) }
   }
 
-  /**
-   * Makes sure a deletion that did not commit cannot come back after the process ends: the file is
-   * marked stale, or, when there is no writer to mark it with, a note goes to user.db. Either makes
-   * the next open start with an empty cache.
-   */
   private suspend fun markStale(failure: Exception) {
     if (markedStale || flagRaised) return
     val sql = writer
@@ -548,7 +540,6 @@ private constructor(
     }
   }
 
-  /** A note that cannot be lowered stays raised and is tried again after the next commit; at worst the next open rebuilds a cache it did not need to. */
   private suspend fun lowerStaleFlag() {
     if (!flagRaised) return
     try {

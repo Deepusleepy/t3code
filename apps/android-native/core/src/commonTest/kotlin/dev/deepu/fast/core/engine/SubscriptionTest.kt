@@ -12,7 +12,6 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The machine's rules on a stream small enough to read: the state is a running sum at a cursor. */
 class SubscriptionTest {
   private data class Sum(val cursor: Seq, val total: Int, val gone: Boolean = false)
 
@@ -137,7 +136,6 @@ class SubscriptionTest {
   private fun basis(build: String = "1.0.0", representation: OptInSet = shipped, schema: Int = 1, receivedAtMs: Long = 500, of: Owner = owner) =
     CacheBasis(of, build, 7, representation, schema, receivedAtMs)
 
-  /** A machine that caught up on a fresh snapshot of 10 at sequence 5, on session 1. */
   private fun live(spec: Spec = Spec(), limits: StreamLimits = StreamLimits()): Subscription<Sum, Value> {
     val machine = machine(spec, limits)
     machine.attach(1, info)

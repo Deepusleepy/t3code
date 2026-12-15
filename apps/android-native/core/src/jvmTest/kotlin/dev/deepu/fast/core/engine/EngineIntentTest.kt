@@ -28,7 +28,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 
-/** What the user does on a thread, checked against the thread as it is when the tap is processed and again before anything leaves late. */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineIntentTest {
   private val lifecycle = Trace("lifecycle")
@@ -44,7 +43,6 @@ class EngineIntentTest {
   private suspend fun ThreadLease.send(text: String, mode: SendMode, revision: Long): OperationId =
     assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(submit(ThreadIntent.Send(text, emptyList(), mode, revision))).result).operation.id
 
-  /** A thread with a pending approval, and a host that takes the first decision and never answers it. */
   private suspend fun TestScope.unansweredApproval(): Triple<EngineRig, HostThread, ThreadLease> {
     val rig = EngineRig(this)
     rig.liveness = Liveness(replyTimeoutMs = 2_000)

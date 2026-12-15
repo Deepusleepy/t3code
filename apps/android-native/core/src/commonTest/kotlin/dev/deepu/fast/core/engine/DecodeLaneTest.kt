@@ -12,7 +12,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
-/** Chunks are decoded in wire order off the owner, and the host gets credit only while the owner keeps up. */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class DecodeLaneTest {
   private class Out : LaneOutput<String> {

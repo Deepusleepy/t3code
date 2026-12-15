@@ -347,7 +347,6 @@ private constructor(
     }
   }
 
-  /** Operations that wait for nothing, on the wire or from the user's store, are dropped oldest first past the cap. */
   private fun forgetOldSettled() {
     if (ops.size <= MAX_SETTLED) return
     var settled = ops.values.count(::isSettled)

@@ -7,7 +7,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Which threads stay, which leave and which keep streaming, decided from how much each is wanted. */
 class DemandTest {
   private val bounds = EngineBounds(maxResident = 3, maxModelBytes = 1_000, minThreadBytes = 100, retainedMs = 60_000)
 

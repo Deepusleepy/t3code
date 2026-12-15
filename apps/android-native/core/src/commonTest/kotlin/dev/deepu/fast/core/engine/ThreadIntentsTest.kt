@@ -21,7 +21,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** What a tap is checked against: the thread as it is now, never as it was drawn. */
 class ThreadIntentsTest {
   private val trace = Golden.json("trace/lifecycle")
   private val events = (trace.getValue("steps") as JsonArray).map { (it as JsonObject).getValue("value") as JsonObject }

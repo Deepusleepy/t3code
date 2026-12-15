@@ -10,7 +10,6 @@ import kotlin.test.assertEquals
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** The request text the host reads: its key names, what a fresh ask leaves out, and what a cursor may contain. */
 class SubscribeWireTest {
   private fun parsed(text: String): JsonObject = WireJson.parseToJsonElement(text) as JsonObject
 

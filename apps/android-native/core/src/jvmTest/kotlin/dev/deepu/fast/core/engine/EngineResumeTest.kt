@@ -14,7 +14,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
-/** The app leaving the front and coming back: the socket kept, the socket dead, the socket given up, and threads nobody is looking at. */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineResumeTest {
   private val lifecycle = Trace("lifecycle")

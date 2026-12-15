@@ -30,8 +30,7 @@ internal class Codes<E : Enum<E>>(private val order: List<E>, entries: List<E>) 
   }
 }
 
-/** What stands where an id's index would, the first time the id is written. */
-private const val NEW_ID = 0
+private const val FIRST_WRITE_OF_ID = 0
 
 internal inline fun <reified E : Enum<E>> codes(vararg order: E): Codes<E> = Codes(order.asList(), enumValues<E>().asList())
 
@@ -62,7 +61,7 @@ internal class Out(capacity: Int) {
       w.int(known + 1)
       return
     }
-    w.int(NEW_ID)
+    w.int(FIRST_WRITE_OF_ID)
     w.string(value)
     ids[value] = ids.size
   }
@@ -119,7 +118,7 @@ internal class In(val r: BlobReader) {
 
   fun id(): String {
     val reference = r.int()
-    if (reference == NEW_ID) return r.string().also { ids += it }
+    if (reference == FIRST_WRITE_OF_ID) return r.string().also { ids += it }
     return ids.getOrNull(reference - 1) ?: throw BlobFormatException("unknown id $reference")
   }
 

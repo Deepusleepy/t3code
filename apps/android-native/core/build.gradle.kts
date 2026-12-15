@@ -37,6 +37,7 @@ tasks.withType<Test>().configureEach {
   }
   if (providers.gradleProperty("bench").isPresent) {
     outputs.upToDateWhen { false }
+    forkEvery = 1
   } else {
     filter.excludeTestsMatching("*PerfTest")
     filter.excludeTestsMatching("*FeedBenchmarkTest")

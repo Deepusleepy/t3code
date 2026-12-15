@@ -24,7 +24,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** What a resident thread may give up under memory pressure, and what it must keep because no replay brings it back. */
 class ResidencyTest {
   private val trace = Golden.json("trace/window")
   private val window = decodeSnapshot(trace.getValue("snapshot").toString())
