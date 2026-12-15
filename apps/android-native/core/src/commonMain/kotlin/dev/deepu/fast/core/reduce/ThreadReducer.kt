@@ -3,6 +3,7 @@ package dev.deepu.fast.core.reduce
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.AppendList
 import dev.deepu.fast.core.domain.AttemptStatus
 import dev.deepu.fast.core.domain.DedupedBodies
 import dev.deepu.fast.core.domain.DeltaTarget
@@ -161,13 +162,15 @@ object ThreadReducer {
           val known = runs[id]
           touch(event.meta)
           runs = runs.put(id, event.run)
-          recheckVisibility()
+          val becameRolledBack = event.run.status == RunStatus.RolledBack && known?.status != RunStatus.RolledBack
+          val becameHeld = event.run.isHeld && known?.isHeld != true
+          if (becameRolledBack || becameHeld) recheckVisibility()
           if (known?.status == RunStatus.Queued && event.run.status != RunStatus.Queued) restoreQueuedUserItems(id)
         }
         is ThreadEvent.AttemptUpdated -> {
           touch(event.meta)
           attempts = attempts.put(event.attempt.id, event.attempt)
-          recheckVisibility()
+          if (event.attempt.status == AttemptStatus.Superseded) recheckVisibility()
         }
         is ThreadEvent.ProviderThreadUpdated -> {
           touch(event.meta)
@@ -222,7 +225,7 @@ object ThreadReducer {
       items = items.put(id, item)
       touch(event)
       if (item is TurnItem.RunInterruptRequest || previous is TurnItem.RunInterruptRequest) recheckVisibility()
-      if (isVisible(item)) upsertVisible(item, timeline.isPartial) else removeVisible(id)
+      if (isVisible(item)) upsertVisible(item, timeline.isPartial, isNew = previous == null) else removeVisible(id)
     }
 
     private fun previewMatches(preview: String, text: String): Boolean =
@@ -280,16 +283,27 @@ object ThreadReducer {
       return isBelowPartialWindow(ordinal)
     }
 
-    private fun upsertVisible(item: TurnItem, partial: Boolean) {
+    private fun upsertVisible(item: TurnItem, partial: Boolean, isNew: Boolean = false) {
       val id = item.header.id
       val ordinal = item.header.ordinal
       val pages = timeline.pages
+      if (isNew && pages.isNotEmpty()) {
+        val last = pages.last()
+        val tail = last.refs
+        if (tail is AppendList && tail.maxLocalOrdinal != AppendList.UNKNOWN && tail.maxLocalOrdinal < ordinal) {
+          val next = ItemRef(meta.id, id, Visibility.Local, ordinal)
+          timeline = timeline.copy(pages = replaceLast(pages, last.copy(refs = tail.append(next, ordinal))))
+          return
+        }
+      }
       var foundPage = -1
       var foundIndex = -1
       var canAppend = true
-      search@ for (pageIndex in pages.indices.reversed()) {
+      var pageIndex = pages.size - 1
+      search@ while (pageIndex >= 0) {
         val refs = pages[pageIndex].refs
-        for (index in refs.indices.reversed()) {
+        var index = refs.size - 1
+        while (index >= 0) {
           val ref = refs[index]
           if (isOwn(ref) && ref.item == id) {
             foundPage = pageIndex
@@ -297,18 +311,25 @@ object ThreadReducer {
             break@search
           }
           if (ref.isLocal && ref.ordinal >= ordinal) canAppend = false
+          index--
         }
+        pageIndex--
       }
-      val next = ItemRef(meta.id, id, Visibility.Local, ordinal)
       if (foundPage != -1) {
         val previous = pages[foundPage].refs[foundIndex]
-        if (previous == next) return
-      } else if (partial && shouldDropMissingPartialItem(item)) return
+        if (previous.ordinal == ordinal) return
+      } else if (partial && !isNew && shouldDropMissingPartialItem(item)) return
+      val next = ItemRef(meta.id, id, Visibility.Local, ordinal)
       if (foundPage == -1 && canAppend) {
-        timeline = timeline.copy(pages = if (pages.isEmpty()) listOf(Page(null, listOf(next))) else pages.dropLast(1) + pages.last().let { it.copy(refs = it.refs + next) })
+        timeline =
+          timeline.copy(
+            pages =
+              if (pages.isEmpty()) listOf(Page(null, AppendList.append(emptyList(), next, ordinal)))
+              else replaceLast(pages, pages.last().let { it.copy(refs = AppendList.append(it.refs, next, ordinal)) }),
+          )
         return
       }
-      val kept = if (foundPage == -1) pages else pages.mapIndexed { index, page -> if (index == foundPage) page.copy(refs = page.refs.filterIndexed { at, _ -> at != foundIndex }) else page }
+      val kept = if (foundPage == -1) pages else replaceAt(pages, foundPage, pages[foundPage].let { it.copy(refs = removeAt(it.refs, foundIndex)) })
       var placed = false
       val placedPages =
         kept.map { page ->
@@ -316,7 +337,7 @@ object ThreadReducer {
           val at = page.refs.indexOfFirst { it.isLocal && (it.ordinal > ordinal || (it.ordinal == ordinal && it.item.value > id.value)) }
           if (at == -1) return@map page
           placed = true
-          page.copy(refs = page.refs.subList(0, at) + next + page.refs.subList(at, page.refs.size))
+          page.copy(refs = insertAt(page.refs, at, next))
         }
       timeline =
         timeline.copy(
@@ -324,17 +345,44 @@ object ThreadReducer {
             when {
               placed -> placedPages
               kept.isEmpty() -> listOf(Page(null, listOf(next)))
-              else -> kept.dropLast(1) + kept.last().let { it.copy(refs = it.refs + next) }
+              else -> replaceLast(kept, kept.last().let { it.copy(refs = AppendList.append(it.refs, next)) })
             },
         )
     }
+
+    private fun replaceLast(pages: List<Page>, last: Page): List<Page> =
+      if (pages.size == 1) listOf(last)
+      else
+        ArrayList<Page>(pages.size).apply {
+          for (i in 0 until pages.size - 1) add(pages[i])
+          add(last)
+        }
+
+    private fun replaceAt(pages: List<Page>, index: Int, page: Page): List<Page> =
+      if (pages.size == 1) listOf(page)
+      else
+        ArrayList<Page>(pages.size).apply {
+          for (i in pages.indices) add(if (i == index) page else pages[i])
+        }
+
+    private fun removeAt(refs: List<ItemRef>, index: Int): List<ItemRef> =
+      ArrayList<ItemRef>(refs.size - 1).apply {
+        for (i in refs.indices) if (i != index) add(refs[i])
+      }
+
+    private fun insertAt(refs: List<ItemRef>, index: Int, next: ItemRef): List<ItemRef> =
+      ArrayList<ItemRef>(refs.size + 1).apply {
+        for (i in 0 until index) add(refs[i])
+        add(next)
+        for (i in index until refs.size) add(refs[i])
+      }
 
     private fun removeVisible(itemId: String) {
       val pages = timeline.pages
       for (pageIndex in pages.indices) {
         val at = pages[pageIndex].refs.indexOfFirst { isOwn(it) && it.item.value == itemId }
         if (at == -1) continue
-        timeline = timeline.copy(pages = pages.mapIndexed { index, page -> if (index == pageIndex) page.copy(refs = page.refs.filterIndexed { position, _ -> position != at }) else page })
+        timeline = timeline.copy(pages = replaceAt(pages, pageIndex, pages[pageIndex].let { it.copy(refs = removeAt(it.refs, at)) }))
         return
       }
     }
@@ -437,7 +485,6 @@ object ThreadReducer {
         }
       val id = item.header.id.value
       items = items.put(id, next)
-      if (isVisible(next)) upsertVisible(next, timeline.isPartial) else removeVisible(id)
     }
 
     fun history(page: HistoryPage, cursor: String): ThreadReduction {

@@ -45,34 +45,39 @@ class FrameSlicer {
   private val reader = JsonReader()
   private val pool = StringPool(64)
   private val members = IntArray(FrameKeys.read.size)
+  private val ends = IntArray(FrameKeys.read.size)
 
   fun slice(text: String, sink: FrameSink) {
     val r = reader
     r.reset(text)
-    if (r.isArray()) {
-      r.beginArray()
-      while (r.nextElement()) frame(sink)
-    } else frame(sink)
-    r.expectEnd()
+    try {
+      if (r.isArray()) {
+        r.beginArray()
+        while (r.nextElement()) frame(sink)
+      } else frame(sink)
+      r.expectEnd()
+    } finally {
+      r.release()
+    }
   }
 
   private fun frame(sink: FrameSink) {
     val r = reader
-    r.indexMembers(FrameKeys, members)
+    r.indexMembers(FrameKeys, members, ends)
     val resume = r.pos
     val tag = if (seek(FrameKeys.tag) && r.isString()) r.readToken(FrameTags) else JsonReader.UNKNOWN
     when (tag) {
       FrameTags.chunk -> {
         val requestId = requestId()
         if (!seek(FrameKeys.values) || !r.isArray()) throw WireFault("chunk without values")
-        sink.chunk(requestId, r.text, r.pos, valueEnd())
+        sink.chunk(requestId, r.text, r.pos, ends[FrameKeys.values])
       }
       FrameTags.exit -> {
         val requestId = requestId()
         if (!seek(FrameKeys.exit)) throw WireFault("exit without body")
-        sink.exit(requestId, r.text, r.pos, valueEnd())
+        sink.exit(requestId, r.text, r.pos, ends[FrameKeys.exit])
       }
-      FrameTags.defect -> if (seek(FrameKeys.defect)) sink.defect(r.text, r.pos, valueEnd()) else sink.defect(r.text, 0, 0)
+      FrameTags.defect -> if (seek(FrameKeys.defect)) sink.defect(r.text, r.pos, ends[FrameKeys.defect]) else sink.defect(r.text, 0, 0)
       FrameTags.ping -> sink.ping()
       FrameTags.pong -> sink.pong()
       FrameTags.eof -> sink.eof()
@@ -88,18 +93,10 @@ class FrameSlicer {
     return true
   }
 
-  private fun valueEnd(): Int {
-    val start = reader.pos
-    reader.skipValue()
-    return reader.pos.also { reader.pos = start }
-  }
-
   private fun requestId(): String {
     val r = reader
     if (!seek(FrameKeys.requestId)) throw WireFault("frame without requestId")
     if (r.isString()) return r.readPooled(pool)
-    val start = r.pos
-    r.skipValue()
-    return r.text.substring(start, r.pos)
+    return r.text.substring(r.pos, ends[FrameKeys.requestId])
   }
 }

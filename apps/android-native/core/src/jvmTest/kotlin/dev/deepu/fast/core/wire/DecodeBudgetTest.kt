@@ -6,6 +6,7 @@ import dev.deepu.fast.core.net.RpcFrames
 import dev.deepu.fast.core.net.ServerFrame
 import dev.deepu.fast.core.testing.HeavyThread
 import java.lang.management.ManagementFactory
+import kotlin.concurrent.Volatile
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonObject
@@ -20,8 +21,10 @@ class DecodeBudgetTest {
   private val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
   private val thread = ThreadId(HeavyThread.THREAD)
   private val slicer = FrameSlicer()
-  private var retained: ThreadStreamValue? = null
-  private val retain: (ThreadStreamValue) -> Unit = { retained = it }
+
+  @Volatile private var blackhole: Any? = null
+
+  private val retain: (ThreadStreamValue) -> Unit = { blackhole = it }
 
   private fun allocatedBy(work: () -> Unit): Long {
     check(threads.isThreadAllocatedMemorySupported) { "this JVM cannot count allocated bytes, so the budget cannot be measured" }
@@ -67,7 +70,7 @@ class DecodeBudgetTest {
 
   private fun shippedDecode(frame: String) {
     for (parsed in RpcFrames.parse(frame)) {
-      if (parsed is ServerFrame.Chunk) parsed.values.forEach { ShippedThreadReducer.snapshot(it as JsonObject) }
+      if (parsed is ServerFrame.Chunk) parsed.values.forEach { blackhole = ShippedThreadReducer.snapshot(it as JsonObject) }
     }
   }
 
@@ -77,8 +80,9 @@ class DecodeBudgetTest {
     val forms = mapOf("plain" to frameOf(plain), "compact" to frameOf(HeavyThread.compact(plain)))
     for ((form, frame) in forms) {
       val jsonBytes = frame.encodeToByteArray().size
-      val ratio = worstAllocation { decode(frame) }.toDouble() / jsonBytes
-      println("decode budget $form: $jsonBytes JSON bytes, ${"%.2f".format(ratio)} allocated bytes per JSON byte")
+      val bytes = worstAllocation { decode(frame) }
+      val ratio = bytes.toDouble() / jsonBytes
+      println("decode budget $form: $jsonBytes JSON bytes, $bytes B allocated, ${"%.2f".format(ratio)} allocated bytes per JSON byte")
       assertTrue(ratio <= BUDGET, "$form decode allocated $ratio bytes per JSON byte, budget is $BUDGET")
     }
   }
@@ -89,14 +93,14 @@ class DecodeBudgetTest {
     val jsonBytes = frame.encodeToByteArray().size
     val shipped = worstAllocation { shippedDecode(frame) }
     val streaming = worstAllocation { decode(frame) }
-    assertTrue(retained is ThreadStreamValue.Snapshot)
-    println("decode budget shipped runtime, plain: ${"%.2f".format(shipped.toDouble() / jsonBytes)} allocated bytes per JSON byte, ${"%.1f".format(shipped.toDouble() / streaming)}x the streaming codec")
+    assertTrue(blackhole is ThreadStreamValue.Snapshot)
+    println("decode budget shipped runtime, plain: $shipped B (${"%.2f".format(shipped.toDouble() / jsonBytes)} B/B), ${"%.1f".format(shipped.toDouble() / streaming)}x the streaming codec")
     assertTrue(streaming * 2 <= shipped, "streaming decode allocated $streaming bytes, shipped runtime $shipped")
   }
 
   private companion object {
     const val BUDGET = 4.0
-    const val WARM_UPS = 20
-    const val SAMPLES = 5
+    const val WARM_UPS = 400
+    const val SAMPLES = 10
   }
 }

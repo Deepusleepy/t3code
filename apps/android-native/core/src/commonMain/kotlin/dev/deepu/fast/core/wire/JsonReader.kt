@@ -155,6 +155,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
 
   private var start: Int = start
   private var openers = CharArray(16)
+  private var scratch = StringBuilder(256)
 
   fun reset(text: String, start: Int = 0, end: Int = text.length) {
     this.text = text
@@ -164,16 +165,26 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   /** Drops the text so an idle reader does not keep the last frame alive. */
-  fun release() = reset("")
+  fun release() {
+    reset("")
+    if (scratch.capacity() > SCRATCH_LIMIT) scratch = StringBuilder(256) else scratch.setLength(0)
+  }
 
   fun fail(message: String): Nothing = throw WireFault("$message at $pos")
 
   private fun skipWhitespace(): Int {
-    while (pos < limit) {
-      val char = text[pos]
-      if (char != ' ' && char != '\n' && char != '\r' && char != '\t') return char.code
-      pos++
+    val text = text
+    val limit = limit
+    var index = pos
+    while (index < limit) {
+      val char = text[index]
+      if (char != ' ' && char != '\n' && char != '\r' && char != '\t') {
+        pos = index
+        return char.code
+      }
+      index++
     }
+    pos = index
     return END_OF_TEXT
   }
 
@@ -340,6 +351,29 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     return value
   }
 
+  /** A non-negative integer, or -1 (leaving [pos] unchanged) when the value is not a plain non-negative whole number. */
+  internal fun readCountOrInvalid(): Long {
+    val first = skipWhitespace()
+    if (first < '0'.code || first > '9'.code) return -1L
+    val text = text
+    val limit = limit
+    var index = pos
+    var accumulated = 0L
+    while (index < limit) {
+      val digit = text[index] - '0'
+      if (digit < 0 || digit > 9) break
+      if (accumulated > (Long.MAX_VALUE - digit) / 10L) return -1L
+      accumulated = accumulated * 10L + digit
+      index++
+    }
+    if (index < limit) {
+      val next = text[index]
+      if (next == '.' || next == 'e' || next == 'E') return -1L
+    }
+    pos = index
+    return accumulated
+  }
+
   fun readIndex(): Int {
     val value = readInt()
     if (value < 0) fail("expected a non-negative integer")
@@ -384,9 +418,12 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   private fun readEscaped(start: Int, firstEscape: Int): String {
-    val out = StringBuilder(firstEscape - start + 16)
+    val out = scratch
+    out.setLength(0)
     out.append(text, start, firstEscape)
     var index = firstEscape
+    val text = text
+    val limit = limit
     while (true) {
       if (index >= limit) fail("unterminated string")
       val char = text[index++]
@@ -502,6 +539,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   private fun skipContainer() {
     val text = text
     val limit = limit
+    var openers = this.openers
     var index = pos
     var depth = 0
     while (index < limit) {
@@ -511,7 +549,10 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
         continue
       }
       if (char == '{' || char == '[') {
-        if (depth == openers.size) openers = openers.copyOf(depth * 2)
+        if (depth == openers.size) {
+          openers = openers.copyOf(depth * 2)
+          this.openers = openers
+        }
         openers[depth++] = char
       } else if (char == '}' || char == ']') {
         if (openers[--depth] != (if (char == '}') '{' else '[')) {
@@ -538,6 +579,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     const val END = -1
     const val UNKNOWN = -2
     private const val END_OF_TEXT = -1
+    private const val SCRATCH_LIMIT = 8_192
   }
 }
 

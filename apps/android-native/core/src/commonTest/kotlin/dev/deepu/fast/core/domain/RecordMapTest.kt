@@ -56,4 +56,70 @@ class RecordMapTest {
     assertSame(removed, removed.remove("missing"))
     assertSame(RecordMap.empty<Int>(), RecordMap.owning(emptyMap<String, Int>()))
   }
+
+  @Test
+  fun removeAndReinsertPreservesInsertionOrderAcrossBaseAndOverlay() {
+    var map = RecordMap.owning(linkedMapOf("a" to 1, "b" to 2, "c" to 3))
+    map = map.put("d", 4).remove("a").put("a", 10).put("b", 20)
+    assertEquals(listOf("b", "c", "d", "a"), map.toMap().keys.toList())
+    val values = ArrayList<Int>()
+    map.forEach { values.add(it) }
+    assertEquals(listOf(20, 3, 4, 10), values)
+    assertTrue(map.any { it == 10 })
+    assertFalse(map.any { it == 1 })
+    assertEquals(4, map.size)
+
+    val removedOverlay = map.remove("d").put("d", 40)
+    assertEquals(listOf("b", "c", "a", "d"), removedOverlay.toMap().keys.toList())
+    assertEquals(40, removedOverlay["d"])
+    assertEquals(4, map["d"])
+  }
+
+  @Test
+  fun hashCollisionsAndLargeOverlaysStayPersistent() {
+    val colliding = listOf("AaAa", "AaBB", "BBAa", "BBBB")
+    assertEquals(1, colliding.map { it.hashCode() }.toSet().size)
+    var map = RecordMap.empty<Int>()
+    colliding.forEachIndexed { index, key -> map = map.put(key, index) }
+    colliding.forEachIndexed { index, key -> assertEquals(index, map[key]) }
+    val updated = map.put("AaBB", 99).remove("BBAa")
+    assertEquals(1, map["AaBB"])
+    assertEquals(2, map["BBAa"])
+    assertEquals(99, updated["AaBB"])
+    assertNull(updated["BBAa"])
+    assertEquals(3, updated.size)
+
+    var large = RecordMap.owning(linkedMapOf("seed-0" to -1, "seed-1" to -2))
+    for (i in 0 until 600) large = large.put("k-$i", i)
+    for (i in 0 until 600 step 3) large = large.put("k-$i", i * 10)
+    for (i in 0 until 600 step 5) large = large.remove("k-$i")
+    assertEquals(602 - 120, large.size)
+    assertEquals(-1, large["seed-0"])
+    for (i in 0 until 600) {
+      val expected =
+        when {
+          i % 5 == 0 -> null
+          i % 3 == 0 -> i * 10
+          else -> i
+        }
+      assertEquals(expected, large["k-$i"])
+    }
+  }
+
+  @Test
+  fun appendListCrossesChunkBoundariesWithoutMutatingEarlierVersions() {
+    val base = List(10) { it }
+    var list: List<Int> = base
+    val snapshots = ArrayList<List<Int>>()
+    for (i in 10 until 200) {
+      list = AppendList.append(list, i)
+      snapshots.add(list)
+    }
+    assertEquals(200, list.size)
+    assertEquals((0 until 200).toList(), list)
+    snapshots.forEachIndexed { index, held ->
+      assertEquals(11 + index, held.size)
+      assertEquals(10 + index, held.last())
+    }
+  }
 }

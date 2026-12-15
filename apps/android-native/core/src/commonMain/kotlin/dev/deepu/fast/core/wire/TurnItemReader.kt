@@ -345,8 +345,29 @@ internal object ItemTypes : KeyTable() {
   }
 }
 
-private object TypeKey : KeyTable() {
-  val type = key("type")
+private object HeaderScanKeys : KeyTable() {
+  init {
+    key("id")
+    key("runId")
+    key("nodeId")
+    key("providerTurnId")
+    key("parentItemId")
+    key("ordinal")
+    key("status")
+    key("title")
+    key("startedAt")
+    key("updatedAt")
+    key("completedAt")
+    key("toolNonExecutionKind")
+    key("deferredWork")
+    key("type")
+    key("nativeItemRef")
+    key("providerThreadId")
+    key("threadId")
+    key("toolIcon")
+    key("toolSource")
+    key("toolSurface")
+  }
 }
 
 internal object DeferredKeys : KeyTable("deferredWork") {
@@ -463,26 +484,54 @@ internal class ItemRead(val item: TurnItem, val omission: Omission)
  */
 internal class TurnItemReader(private val records: RecordReader) {
   private val reader = records.reader
-  private var header = Header()
+  private val header = Header()
+  private var open = false
+  private var initialSeen = 0L
 
   /** The item at the reader, or null for a variant this build does not know whose header is unusable. */
   fun read(): ItemRead? {
     val r = reader
     r.peek()
     val start = r.pos
+    header.reset()
     r.beginObject()
+    var headerSeen = 0L
+    var badHeader = false
+    var sawNonHeader = false
     while (true) {
-      val key = r.nextKey(TypeKey)
-      if (key == TypeKey.type) break
+      val key = r.nextKey(HeaderScanKeys)
+      if (key == ItemFields.TYPE) break
       if (key == JsonReader.END) records.missing("item.type")
-      r.skipValue()
+      if (key < 0) {
+        sawNonHeader = true
+        r.skipValue()
+      } else if (key >= ItemFields.HEADER_KEYS) {
+        r.skipValue()
+      } else if (key == ItemFields.DEFERRED_WORK) {
+        sawNonHeader = true
+        r.skipValue()
+      } else if (header.readSoft(key)) {
+        headerSeen = headerSeen or (1L shl key)
+      } else {
+        badHeader = true
+      }
     }
     r.peek()
     val typeStart = r.pos
     val type = r.readToken(ItemTypes)
-    r.pos = start
-    if (type < 0) return unknown(typeStart)
-    header = Header()
+    if (type < 0) {
+      r.pos = start
+      return unknown(typeStart)
+    }
+    if (badHeader || sawNonHeader) {
+      r.pos = start
+      header.reset()
+      open = false
+      initialSeen = 0L
+    } else {
+      open = true
+      initialSeen = headerSeen or (1L shl ItemFields.TYPE)
+    }
     return when (ItemTypes.variants[type]) {
       NotificationFields -> plain(notification())
       UserMessageFields -> userMessage()
@@ -518,7 +567,26 @@ internal class TurnItemReader(private val records: RecordReader) {
 
   private inline fun readVariant(fields: ItemFields, member: (key: Int) -> Unit) {
     val h = header
-    reader.readMembers(fields) { key -> if (key < ItemFields.HEADER_KEYS) h.read(key) else member(key) }
+    val r = reader
+    var seen =
+      if (open) {
+        open = false
+        initialSeen
+      } else {
+        r.beginObject()
+        0L
+      }
+    while (true) {
+      val key = r.nextKey(fields)
+      if (key == JsonReader.END) break
+      if (key < 0) {
+        r.skipValue()
+        continue
+      }
+      if (key < Long.SIZE_BITS) seen = seen or (1L shl key)
+      if (key < ItemFields.HEADER_KEYS) h.read(key) else member(key)
+    }
+    fields.checkRequired(seen)
   }
 
   private inner class Header {
@@ -535,6 +603,146 @@ internal class TurnItemReader(private val records: RecordReader) {
     var completedAt = Timestamp.None
     var declined = false
     var deferred: DeferredWork? = null
+
+    fun reset() {
+      id = ""
+      runId = null
+      nodeId = null
+      providerTurnId = null
+      parentItemId = null
+      ordinal = 0L
+      status = ItemStatus.Unknown
+      title = null
+      startedAt = Timestamp.None
+      updatedAt = Timestamp.None
+      completedAt = Timestamp.None
+      declined = false
+      deferred = null
+    }
+
+    fun readSoft(key: Int): Boolean {
+      val r = reader
+      return when (key) {
+        ItemFields.ID -> {
+          val value = records.readIdSoft() ?: return false
+          id = value
+          true
+        }
+        ItemFields.RUN_ID ->
+          if (r.readNull()) {
+            runId = null
+            true
+          } else {
+            val value = records.readIdSoft() ?: return false
+            runId = value
+            true
+          }
+        ItemFields.NODE_ID ->
+          if (r.readNull()) {
+            nodeId = null
+            true
+          } else {
+            val value = records.readIdSoft() ?: return false
+            nodeId = value
+            true
+          }
+        ItemFields.PROVIDER_TURN_ID ->
+          if (r.readNull()) {
+            providerTurnId = null
+            true
+          } else {
+            val value = records.readIdSoft() ?: return false
+            providerTurnId = value
+            true
+          }
+        ItemFields.PARENT_ITEM_ID ->
+          if (r.readNull()) {
+            parentItemId = null
+            true
+          } else {
+            val value = records.readIdSoft() ?: return false
+            parentItemId = value
+            true
+          }
+        ItemFields.ORDINAL -> {
+          val value = r.readCountOrInvalid()
+          if (value < 0L) {
+            r.skipValue()
+            false
+          } else {
+            ordinal = value
+            true
+          }
+        }
+        ItemFields.STATUS ->
+          if (r.isString()) {
+            status = WireTokens.itemStatus.readFrom(r)
+            true
+          } else {
+            r.skipValue()
+            false
+          }
+        ItemFields.TITLE ->
+          if (r.readNull()) {
+            title = null
+            true
+          } else if (r.isString()) {
+            title = r.readString().trim().ifEmpty { null }
+            true
+          } else {
+            r.skipValue()
+            false
+          }
+        ItemFields.STARTED_AT ->
+          if (r.readNull()) {
+            startedAt = Timestamp.None
+            true
+          } else if (r.isString()) {
+            startedAt = r.readTimestamp()
+            true
+          } else {
+            r.skipValue()
+            false
+          }
+        ItemFields.UPDATED_AT ->
+          if (r.readNull()) {
+            updatedAt = Timestamp.None
+            true
+          } else if (r.isString()) {
+            updatedAt = r.readTimestamp()
+            true
+          } else {
+            r.skipValue()
+            false
+          }
+        ItemFields.COMPLETED_AT ->
+          if (r.readNull()) {
+            completedAt = Timestamp.None
+            true
+          } else if (r.isString()) {
+            completedAt = r.readTimestamp()
+            true
+          } else {
+            r.skipValue()
+            false
+          }
+        ItemFields.TOOL_NON_EXECUTION_KIND ->
+          if (r.readNull()) {
+            declined = false
+            true
+          } else if (r.isString()) {
+            declined = ItemTokens.declined.readFrom(r)
+            true
+          } else {
+            r.skipValue()
+            false
+          }
+        else -> {
+          r.skipValue()
+          false
+        }
+      }
+    }
 
     fun read(key: Int) {
       val r = reader
@@ -1026,7 +1234,7 @@ internal class TurnItemReader(private val records: RecordReader) {
   private fun questions(): List<Question> {
     val r = reader
     r.beginArray()
-    val out = ArrayList<Question>()
+    var out: ArrayList<Question>? = null
     while (r.nextElement()) {
       var id = ""
       var header: String? = null
@@ -1050,15 +1258,15 @@ internal class TurnItemReader(private val records: RecordReader) {
           QuestionKeys.initialAnswer -> initialAnswer = r.readStringOrNull()
         }
       }
-      out.add(Question(id, header, question, options, multiSelect, minSelections, required, allowCustomAnswer, initialAnswer))
+      (out ?: ArrayList<Question>().also { out = it }).add(Question(id, header, question, options, multiSelect, minSelections, required, allowCustomAnswer, initialAnswer))
     }
-    return out
+    return out ?: emptyList()
   }
 
   private fun questionOptions(): List<QuestionOption> {
     val r = reader
     r.beginArray()
-    val out = ArrayList<QuestionOption>()
+    var out: ArrayList<QuestionOption>? = null
     while (r.nextElement()) {
       var label = ""
       var description: String? = null
@@ -1070,15 +1278,15 @@ internal class TurnItemReader(private val records: RecordReader) {
           QuestionOptionKeys.value -> value = r.readStringOrNull()
         }
       }
-      out.add(QuestionOption(label, description, value))
+      (out ?: ArrayList<QuestionOption>().also { out = it }).add(QuestionOption(label, description, value))
     }
-    return out
+    return out ?: emptyList()
   }
 
   private fun approvalOptions(): List<ApprovalOption> {
     val r = reader
     r.beginArray()
-    val out = ArrayList<ApprovalOption>()
+    var out: ArrayList<ApprovalOption>? = null
     while (r.nextElement()) {
       var decision = ""
       var label: String? = null
@@ -1090,9 +1298,9 @@ internal class TurnItemReader(private val records: RecordReader) {
           ApprovalOptionKeys.warning -> warning = r.readStringOrNull()?.trim()?.ifEmpty { null }
         }
       }
-      out.add(ApprovalOption(decision, label, warning))
+      (out ?: ArrayList<ApprovalOption>().also { out = it }).add(ApprovalOption(decision, label, warning))
     }
-    return out
+    return out ?: emptyList()
   }
 
   private fun changePaths(): List<String> {

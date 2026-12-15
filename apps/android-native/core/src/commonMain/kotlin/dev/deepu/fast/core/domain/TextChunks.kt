@@ -11,13 +11,25 @@ class TextChunks private constructor(val chunks: List<String>, val tail: String,
   fun append(chunk: String): TextChunks {
     if (chunk.isEmpty()) return this
     if (tail.length + chunk.length <= TAIL_LIMIT) return TextChunks(chunks, tail + chunk, length + chunk.length)
-    val sealed = if (tail.isEmpty()) chunks else chunks + tail
+    val sealed =
+      if (tail.isEmpty()) chunks
+      else {
+        val next = ArrayList<String>(chunks.size + 1)
+        for (i in chunks.indices) next.add(chunks[i])
+        next.add(tail)
+        next
+      }
     return TextChunks(sealed, chunk, length + chunk.length)
   }
 
   fun joined(): TextChunks = if (chunks.isEmpty()) this else of(toString())
 
-  fun sameText(other: TextChunks): Boolean = this === other || (length == other.length && toString() == other.toString())
+  fun sameText(other: TextChunks): Boolean {
+    if (this === other) return true
+    if (length != other.length) return false
+    if (chunks.isEmpty() && other.chunks.isEmpty()) return tail == other.tail
+    return toString() == other.toString()
+  }
 
   override fun toString(): String {
     if (chunks.isEmpty()) return tail
@@ -31,7 +43,7 @@ class TextChunks private constructor(val chunks: List<String>, val tail: String,
   override fun hashCode(): Int = toString().hashCode()
 
   companion object {
-    const val TAIL_LIMIT = 1024
+    const val TAIL_LIMIT = 512
     val Empty = TextChunks(emptyList(), "", 0)
 
     fun of(text: String): TextChunks = if (text.isEmpty()) Empty else TextChunks(emptyList(), text, text.length)

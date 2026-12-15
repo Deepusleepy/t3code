@@ -351,6 +351,20 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
 
   fun idOrNull(): String? = if (reader.readNull()) null else id()
 
+  /** Reads a non-blank id, or skips the value and returns null when it is invalid for a known record. */
+  fun readIdSoft(): String? {
+    val r = reader
+    if (r.isString()) return r.readPooled(pool).ifBlank { null }
+    val index = r.readCountOrInvalid()
+    if (index < 0L) {
+      r.skipValue()
+      return null
+    }
+    val table = ids ?: return null
+    if (index >= table.size) return null
+    return table[index.toInt()]?.ifBlank { null }
+  }
+
   /** An id, or null when the value cannot be one. For records whose shape this build does not know. */
   fun idIfUsable(): String? {
     val r = reader
@@ -692,7 +706,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
 
     /** Reads the `ids` table of an envelope. Each entry is a string, or a placeholder that faults only if an id names it. */
     fun idTable(reader: JsonReader): Array<String?> {
-      val entries = ArrayList<String?>()
+      val entries = ArrayList<String?>(64)
       reader.beginArray()
       while (reader.nextElement()) entries.add(if (reader.isString()) reader.readString() else null.also { reader.skipValue() })
       return entries.toTypedArray()

@@ -228,4 +228,23 @@ class ThreadCodecTest {
     assertEquals("cursor-1", state.timeline.olderCursor)
     assertTrue(state.timeline.isPartial)
   }
+
+  @Test
+  fun reorderedEnvelopeEventAndItemKeysDecodeIdentically() {
+    val delta = Golden.values("detail/delta-variants").first()
+    val reorderedDelta = JsonObject(delta.entries.reversed().associate { it.key to it.value })
+    assertEquals(decodeThread(delta.toString()), decodeThread(reorderedDelta.toString()))
+
+    val itemEvent = event("events/B-command_execution")
+    val innerEvent = itemEvent.getValue("event") as JsonObject
+    val innerPayload = innerEvent.getValue("payload") as JsonObject
+    val payloadVariantFirst = JsonObject(innerPayload.entries.reversed().associate { it.key to it.value })
+    val eventPayloadFirst =
+      JsonObject(
+        mapOf("payload" to payloadVariantFirst) +
+          (innerEvent - "payload"),
+      )
+    val envelopeKindLast = JsonObject(mapOf("event" to eventPayloadFirst, "sequence" to itemEvent.getValue("sequence"), "kind" to itemEvent.getValue("kind")))
+    assertEquals(decodeThread(itemEvent.toString()), decodeThread(envelopeKindLast.toString()))
+  }
 }
