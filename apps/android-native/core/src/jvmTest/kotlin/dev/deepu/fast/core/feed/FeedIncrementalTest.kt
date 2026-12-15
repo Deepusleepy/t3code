@@ -1,6 +1,13 @@
 package dev.deepu.fast.core.feed
 
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.model.AssistantMessageRow
+import dev.deepu.fast.core.model.FeedRow
+import dev.deepu.fast.core.model.UserMessageRow
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import dev.deepu.fast.core.model.MdParagraph
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -74,5 +81,84 @@ class FeedIncrementalTest {
     assertEquals(10, foldKeys.size)
     assertTrue(rows.all { it.foldKey == null || it.foldKey in foldKeys })
     assertEquals(10 * 3, rows.visibleRows().size, rows.visibleRows().describe())
+  }
+
+  private fun List<FeedRow>.content() = map { it.toString().replace(Regex("revision=-?\\d+"), "revision=_") }
+
+  private fun FeedInput.plus(index: Int, vararg fields: Pair<String, Any>): FeedInput {
+    val json =
+      FeedFixtures.item(
+        buildJsonObject {
+          for ((key, value) in fields) put(key, if (value is Boolean) JsonPrimitive(value) else JsonPrimitive(value.toString()))
+        },
+        index,
+      )
+    val id = (json["id"] as JsonPrimitive).content
+    val replaced = visible.indexOfFirst { it.sourceItemId.value == id }
+    val item = VisibleItem(FeedFixtures.THREAD, ItemId(id), "visible", json)
+    return copy(visible = if (replaced >= 0) visible.toMutableList().also { it[replaced] = item } else visible + item)
+  }
+
+  @Test
+  fun incrementalOutputMatchesAFreshDeriveThroughALiveTurn() {
+    val deriver = DefaultFeedDeriver()
+    var input = FeedFixtures.load("live-turn.json")
+    var output = deriver.derive(input, null)
+    val steps =
+      listOf<(FeedInput) -> FeedInput>(
+        { it.plus(3, "id" to "i4", "runId" to "r1", "type" to "assistant_message", "messageId" to "m2", "text" to "", "streaming" to true, "status" to "running") },
+        { it.plus(3, "id" to "i4", "runId" to "r1", "type" to "assistant_message", "messageId" to "m2", "text" to "Checks", "streaming" to true, "status" to "running") },
+        { it.plus(3, "id" to "i4", "runId" to "r1", "type" to "assistant_message", "messageId" to "m2", "text" to "Checks pass\n#", "streaming" to true, "status" to "running") },
+        { it.plus(3, "id" to "i4", "runId" to "r1", "type" to "assistant_message", "messageId" to "m2", "text" to "Checks pass\n#tag", "streaming" to true, "status" to "running") },
+        { it.plus(3, "id" to "i4", "runId" to "r1", "type" to "assistant_message", "messageId" to "m2", "text" to "Checks pass\n#tag", "phase" to "final_answer") },
+        {
+          val run = it.runs.getValue(RunId("r1"))
+          it.copy(runs = mapOf(run.id to run.copy(status = "completed", completedAtEpochMs = FeedFixtures.BASE_MS + 60_000)))
+        },
+      )
+    for (step in steps) {
+      input = step(input)
+      output = deriver.derive(input, output)
+      assertEquals(DefaultFeedDeriver().derive(input, null).rows.content(), output.rows.content())
+    }
+    val reply = assertIs<AssistantMessageRow>(output.rows.last { it is AssistantMessageRow })
+    assertEquals(1, reply.blocks.size)
+  }
+
+  @Test
+  fun rowsReloadedFromACacheAreAdoptedEvenWithForeignRevisions() {
+    val input = SyntheticThread(turns = 5, liveTail = false).input()
+    val original = DefaultFeedDeriver().derive(input, null)
+    val cached = FeedOutput(original.rows.map { reloaded(it, it.revision + 7_919) }, original.pending)
+    val adopted = DefaultFeedDeriver().derive(input, cached)
+    cached.rows.zip(adopted.rows).forEach { (a, b) -> assertSame(a, b, a.key) }
+  }
+
+  private fun reloaded(row: FeedRow, revision: Long): FeedRow =
+    when (row) {
+      is AssistantMessageRow -> row.copy(revision = revision)
+      is UserMessageRow -> row.copy(revision = revision)
+      is dev.deepu.fast.core.model.RunFoldRow -> row.copy(revision = revision)
+      is dev.deepu.fast.core.model.WorkGroupRow -> row.copy(revision = revision)
+      is dev.deepu.fast.core.model.ReasoningRow -> row.copy(revision = revision)
+      else -> row
+    }
+
+  @Test
+  fun threadsWithTheSameIdInDifferentEnvironmentsKeepSeparateState() {
+    val deriver = DefaultFeedDeriver()
+    val first = SyntheticThread(turns = 3, liveTail = true)
+    val second = SyntheticThread(turns = 6, liveTail = false)
+    var a = deriver.derive(first.input(), null)
+    var b = deriver.derive(second.input().copy(threadId = ThreadId("t1")), null)
+    val nextA = deriver.derive(first.appendToTail(" more"), a)
+    val nextB = deriver.derive(second.input(), b)
+    assertEquals(a.rows.size, nextA.rows.size)
+    assertEquals(a.rows.dropLast(1), nextA.rows.dropLast(1))
+    a.rows.dropLast(1).zip(nextA.rows.dropLast(1)).forEach { (x, y) -> assertSame(x, y, x.key) }
+    b.rows.zip(nextB.rows).forEach { (x, y) -> assertSame(x, y, x.key) }
+    a = nextA
+    b = nextB
+    assertTrue(a.rows.size < b.rows.size)
   }
 }

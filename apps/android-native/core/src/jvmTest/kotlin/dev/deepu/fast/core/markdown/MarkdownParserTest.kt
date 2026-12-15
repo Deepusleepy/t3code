@@ -139,12 +139,31 @@ class MarkdownParserTest {
   fun incrementalParseMatchesAFullParseAtEveryPrefix() {
     val text =
       "# Plan\n\nIntro with **bold\ncontinued** text.\n\n- a\n- b\n  more b\n\n```py\ndef f():\n    return 1\n```\n\n" +
-        "| h | i |\n| - | - |\n| 1 | 2 |\n\n> quote\n> more\n\nSetext\n---\n\nTail paragraph"
+        "| h | i |\n| - | - |\n| 1 | 2 |\n\n> quote\n> more\n\nSetext\n---\n\nIntro\n#tag line\n\n> quoted\n#lazy\n\n- item\n#joined\n\n" +
+        "![img](https://x.dev/a.png)\n#after\n\n```\ncode\n```\n#heading\n\nTail paragraph"
     var document = MarkdownParser.parse(text.substring(0, 1), null)
     for (end in 2..text.length) {
       val prefix = text.substring(0, end)
       document = MarkdownParser.parse(prefix, document)
       assertEquals(MarkdownParser.parse(prefix), document.blocks, "prefix of length $end:\n$prefix")
     }
+  }
+
+  @Test
+  fun anAmbiguousMarkerRejoinsThePreviousParagraphWhenItTurnsIntoText() {
+    val heading = MarkdownParser.parse("Intro\n#", null)
+    assertEquals(2, heading.blocks.size)
+    val joined = MarkdownParser.parse("Intro\n#tag", heading)
+    assertEquals(listOf(MdParagraph(MdInline("Intro\n#tag", emptyList()))), joined.blocks)
+  }
+
+  @Test
+  fun settledBlocksKeepTheirInstancesWhileTheTailGrows() {
+    val first = MarkdownParser.parse("# Title\n\nPara one\n\nPara", null)
+    val second = MarkdownParser.parse("# Title\n\nPara one\n\nPara two", first)
+    val third = MarkdownParser.parse("# Title\n\nPara one\n\nPara two\n- item", second)
+    kotlin.test.assertSame(first.blocks[0], third.blocks[0])
+    kotlin.test.assertSame(first.blocks[1], third.blocks[1])
+    kotlin.test.assertNotSame(first.blocks[2], second.blocks[2])
   }
 }

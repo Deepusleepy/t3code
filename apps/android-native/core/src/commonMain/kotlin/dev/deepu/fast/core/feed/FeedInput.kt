@@ -22,6 +22,7 @@ data class FeedInput(
   val runtimeRequests: Map<RuntimeRequestId, RuntimeRequestInfo>,
   val subagents: Map<String, JsonObject>,
   val hasOlderHistory: Boolean,
+  val retainedRequests: List<VisibleItem> = emptyList(),
 )
 
 data class VisibleItem(
