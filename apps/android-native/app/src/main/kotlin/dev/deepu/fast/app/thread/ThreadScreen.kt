@@ -78,8 +78,6 @@ class MutableSetHolder(initial: Set<String>) {
   }
 }
 
-fun threadWebPath(ref: ThreadRef) = "/${ref.environmentId.value}/${ref.threadId.value}"
-
 @Composable
 fun ThreadScreen(
   client: FastClient,
@@ -88,7 +86,7 @@ fun ThreadScreen(
   autoSend: String?,
   onAutoSendConsumed: () -> Unit,
   onBack: () -> Unit,
-  onOpenWeb: (path: String, title: String) -> Unit,
+  onOpenUnsupported: (title: String) -> Unit,
 ) {
   val session = remember(ref) { client.openThread(ref) }
   DisposableEffect(session) { onDispose { session.close() } }
@@ -98,14 +96,12 @@ fun ThreadScreen(
   val transcript by rememberTranscriptModel(session, foldToggled)
   val handle = renderer.rememberHandle()
   val text = rememberTextFieldState()
-  val webPath = threadWebPath(ref)
   val title = state.header.title
   val actions =
     remember(session) {
       TranscriptActions(
         onToggle = expanded::toggle,
         onToggleFold = foldToggled::toggle,
-        onOpenWeb = { onOpenWeb(webPath, session.state.value.header.title) },
         onLoadOlder = session::loadOlder,
         onRetry = session::retry,
         onDiscard = session::discard,
@@ -136,9 +132,9 @@ fun ThreadScreen(
           subtitleAccent = state.sync == SyncState.CatchingUp,
           onBack = onBack,
         ) {
-          IconButton(Glyphs.Folder, "Files", onClick = { onOpenWeb("$webPath?panel=files", "Files") })
-          IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenWeb("$webPath?panel=git", "Git") })
-          IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenWeb("$webPath?panel=terminal", "Terminal") })
+          IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
+          IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
+          IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
           if (transcript.count == 0 && state.sync != SyncState.Cached && state.sync != SyncState.Live) {
@@ -153,7 +149,7 @@ fun ThreadScreen(
           renderer.Render(transcript, state.history, expanded.value, actions, handle, Modifier.fillMaxSize())
           ScrollToEndButton(handle, Modifier.align(Alignment.BottomCenter))
         }
-        BottomPanels(state.pending, state.composer, session, text, handle, actions.onOpenWeb)
+        BottomPanels(state.pending, state.composer, session, text, handle)
       }
     }
   }
@@ -195,7 +191,6 @@ private fun BottomPanels(
   session: ThreadSession,
   text: TextFieldState,
   handle: TranscriptHandle,
-  onOpenWeb: () -> Unit,
 ) {
   val theme = Fast.theme
   val question = pending.firstOrNull { it is QuestionCard } as QuestionCard?
@@ -220,7 +215,6 @@ private fun BottomPanels(
           ApprovalCardView(
             approval,
             onDecision = { decision, feedback -> session.respond(approval.requestId, decision, feedback) },
-            onOpenWeb = onOpenWeb,
           )
         }
         if (question != null) {
@@ -230,7 +224,6 @@ private fun BottomPanels(
             custom,
             onSubmit = { answers -> session.answer(question.requestId, answers) },
             onDismiss = { session.dismissQuestion(question.requestId) },
-            onOpenWeb = onOpenWeb,
           )
         }
       }

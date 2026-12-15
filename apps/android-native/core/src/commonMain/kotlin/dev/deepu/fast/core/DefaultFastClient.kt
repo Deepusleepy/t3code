@@ -25,7 +25,6 @@ import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireSocketFactory
-import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.store.CachedThread
 import dev.deepu.fast.core.store.Database
 import dev.deepu.fast.core.store.ThreadStore
@@ -37,8 +36,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -344,20 +343,6 @@ class DefaultFastClient(
     else scope.launch {
       started.await()
       runtimes.value[ref.environmentId]?.outbox?.submit(entry)
-    }
-  }
-
-  override suspend fun webUrl(environmentId: EnvironmentId, path: String): String? {
-    val runtime = runtimes.value[environmentId] ?: return null
-    return try {
-      val stored = runtime.credential() ?: return null
-      val body = runtime.authorized(stored, "POST", "/api/auth/pairing-token", """{"label":"Android web view"}""")
-      val token = (WireJson.parseToJsonElement(body) as JsonObject).string("credential") ?: return null
-      stored.origin + "/pair#token=" + token
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      null
     }
   }
 

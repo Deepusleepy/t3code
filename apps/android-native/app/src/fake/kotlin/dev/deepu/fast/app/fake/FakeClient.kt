@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.fake
 
 import dev.deepu.fast.core.ConnectionStatus
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.EnvironmentSummary
 import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.Startup
@@ -33,7 +32,6 @@ import dev.deepu.fast.core.model.UserMessageRow
 import dev.deepu.fast.core.model.WorkEntry
 import dev.deepu.fast.core.model.WorkGroupRow
 import dev.deepu.fast.core.model.WorkKind
-import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -96,13 +94,6 @@ class FakeClient : FastClient {
       )
     return FakeSession(ref, header, transcriptFor(ref.threadId.value), scope)
   }
-
-  override suspend fun webUrl(environmentId: EnvironmentId, path: String): String =
-    "data:text/html;charset=utf-8," +
-      URLEncoder.encode(
-        "<html><body style='font-family:sans-serif;padding:24px'><h2>Web view (fake client)</h2><p>Path: $path</p></body></html>",
-        "UTF-8",
-      ).replace("+", "%20")
 }
 
 private class FakeSession(

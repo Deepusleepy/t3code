@@ -65,7 +65,6 @@ class ClientTest {
       when {
         request.url.endsWith("/.well-known/t3/environment") -> HttpResponse(200, Golden.text("auth/descriptor"))
         request.url.endsWith("/oauth/token") -> HttpResponse(200, Golden.text("auth/token-bearer"))
-        request.url.endsWith("/api/auth/pairing-token") -> HttpResponse(200, """{"credential":"WEBCODE","expiresAt":"2026-12-15T09:00:00.000Z"}""")
         request.url.contains("/history?") -> {
           historyGate.get().get(5, java.util.concurrent.TimeUnit.SECONDS)
           HttpResponse(200, Golden.text("detail/history-page"))
@@ -233,8 +232,6 @@ class ClientTest {
     second.connection.chunk(resumedId, userItem(messageId, 50))
     val reconciled = session.state.await("reconciled") { state -> state.rows.none { it.key == "pending:$messageId" } }
     assertEquals(1, reconciled.rows.count { it is UserMessageRow && it.messageId.value == messageId })
-
-    assertEquals("http://192.168.1.5:3774/pair#token=WEBCODE", client.webUrl(ref.environmentId, "/"))
 
     session.close()
     assertEquals(resumedId, withTimeout(5_000) { second.interrupts.receive() })

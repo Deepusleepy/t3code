@@ -34,8 +34,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.thread.ComposeTranscript
 import dev.deepu.fast.app.thread.ThreadScreen
-import dev.deepu.fast.app.web.WebScreen
-import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.app.unsupported.UnsupportedScreen
 import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.Startup
 import dev.deepu.fast.core.ThreadId
@@ -97,9 +96,7 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>, onResetL
   }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val selection = TextSelectionColors(Fast.colors.primary, Fast.colors.selection)
-  val openWeb: (EnvironmentId, String, String) -> Unit = { environment, path, title ->
-    stack.push { id -> Route.Web(id, environment, path, title) }
-  }
+  val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
   CompositionLocalProvider(LocalTextSelectionColors provides selection) {
     val route = stack.top
     holder.SaveableStateProvider(route.id) {
@@ -117,7 +114,7 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>, onResetL
             client,
             homeList,
             onOpen = { ref -> stack.push { id -> Route.Thread(id, ref) } },
-            onOpenWeb = openWeb,
+            onOpenUnsupported = openUnsupported,
             onPair = { stack.push { id -> Route.Pair(id) } },
           )
         is Route.Thread ->
@@ -128,9 +125,9 @@ fun FastAppRoot(client: FastClient, launches: StateFlow<LaunchRequest>, onResetL
             autoSend = pendingAutoSend,
             onAutoSendConsumed = { pendingAutoSend = null },
             onBack = pop,
-            onOpenWeb = { path, title -> openWeb(route.ref.environmentId, path, title) },
+            onOpenUnsupported = openUnsupported,
           )
-        is Route.Web -> WebScreen(client, route.environmentId, route.path, route.title, onBack = pop)
+        is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
       }
     }
   }

@@ -68,7 +68,7 @@ fun ApprovalDecision.tone(): ButtonTone =
   }
 
 @Composable
-fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision, feedback: String?) -> Unit, onOpenWeb: () -> Unit) {
+fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision, feedback: String?) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -86,7 +86,7 @@ fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision, feedback
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
     if (!card.answerable) {
-      OpenOnHost(onOpenWeb)
+      AnswerOnHost()
       return@CardFrame
     }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
@@ -137,9 +137,8 @@ private fun DeclineWithFeedback(card: ApprovalCard, onDecline: (String) -> Unit)
 }
 
 @Composable
-private fun OpenOnHost(onOpenWeb: () -> Unit) {
-  Txt("This request can't be answered here.", Fast.type.footnote, Fast.colors.foregroundMuted)
-  FastButton("Open on host", ButtonTone.Secondary, onClick = onOpenWeb, modifier = Modifier.fillMaxWidth())
+private fun AnswerOnHost() {
+  Txt("This request can't be answered in the app yet. Answer it in T3 Code on the host.", Fast.type.footnote, Fast.colors.foregroundMuted)
 }
 
 @Composable
@@ -174,7 +173,6 @@ fun QuestionCardView(
   customAnswers: Map<String, TextFieldState>,
   onSubmit: (Map<String, Answer>) -> Unit,
   onDismiss: () -> Unit,
-  onOpenWeb: () -> Unit,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -209,7 +207,7 @@ fun QuestionCardView(
       }
     }
     if (!card.answerable) {
-      OpenOnHost(onOpenWeb)
+      AnswerOnHost()
       return@CardFrame
     }
     val answers = QuestionAnswers.build(card.questions, card.questions.associate { it.id to draftOf(it, selections, customAnswers) })

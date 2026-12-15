@@ -25,9 +25,6 @@ interface FastClient {
   /** The returned session's state already holds cached rows when they were prefetched. */
   fun openThread(ref: ThreadRef): ThreadSession
 
-  /** A signed-in URL for the host's own web UI at `path`, for screens the native app does not draw. */
-  suspend fun webUrl(environmentId: EnvironmentId, path: String): String?
-
   /** The app came to the foreground: reconnect now and replace any socket that went quiet while hidden. */
   fun onForeground() {}
 

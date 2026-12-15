@@ -446,7 +446,7 @@ private fun Rule(color: Color, modifier: Modifier) {
 }
 
 @Composable
-fun Unsupported(row: UnsupportedRow, onOpenWeb: () -> Unit) {
+fun Unsupported(row: UnsupportedRow) {
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.fieldShape
@@ -455,15 +455,14 @@ fun Unsupported(row: UnsupportedRow, onOpenWeb: () -> Unit) {
       .fillMaxWidth()
       .padding(bottom = theme.space.unit * 2)
       .border(theme.size.hairline, colors.border, shape)
-      .tap(onClick = onOpenWeb)
       .padding(theme.space.unit * 3),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
   ) {
-    Icon(Glyphs.ExternalLink, colors.iconMuted, theme.size.iconSmall)
+    Icon(Glyphs.AlertCircle, colors.iconMuted, theme.size.iconSmall)
     Column(Modifier.weight(1f)) {
       Txt(row.title, theme.type.footnoteMedium, colors.foreground, maxLines = 1)
-      Txt("Open in web view", theme.type.label, colors.foregroundMuted, maxLines = 1)
+      Txt("Not shown in this app yet", theme.type.label, colors.foregroundMuted, maxLines = 1)
     }
   }
 }

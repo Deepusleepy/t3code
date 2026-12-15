@@ -22,14 +22,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import dev.deepu.fast.app.theme.FastColors
-import dev.deepu.fast.app.ui.Choice
-import dev.deepu.fast.app.ui.ChoiceSheet
 import dev.deepu.fast.core.ConnectionStatus
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.EnvironmentSummary
 import dev.deepu.fast.app.ui.BottomNav
 import dev.deepu.fast.app.ui.NavTab
@@ -123,7 +117,7 @@ fun HomeScreen(
   client: FastClient,
   listState: LazyListState,
   onOpen: (ThreadRef) -> Unit,
-  onOpenWeb: (environment: EnvironmentId, path: String, title: String) -> Unit,
+  onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
 ) {
   val theme = Fast.theme
@@ -133,15 +127,7 @@ fun HomeScreen(
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
-  val currentEnvironments by rememberUpdatedState(environments)
-  val currentOpenWeb by rememberUpdatedState(onOpenWeb)
-  var choosing by remember { mutableStateOf<WebTarget?>(null) }
-  val requestWeb: (String, String) -> Unit = remember {
-    { path, title ->
-      val all = currentEnvironments
-      if (all.size == 1) currentOpenWeb(all[0].id, path, title) else if (all.size > 1) choosing = WebTarget(path, title)
-    }
-  }
+  val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
     Box(Modifier.fillMaxSize()) {
       Column(Modifier.fillMaxSize().background(theme.colors.header)) {
@@ -187,7 +173,7 @@ fun HomeScreen(
           }
           if (environments.isNotEmpty()) {
             NewThreadFab(
-              onClick = { requestWeb("/", "New thread") },
+              onClick = { onOpenUnsupported("New thread") },
               modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
             )
           }
@@ -197,9 +183,9 @@ fun HomeScreen(
             remember {
               listOf(
                 NavTab("Chats", Glyphs.Message) {},
-                NavTab("Pulls", Glyphs.PullRequest) { requestWeb("/pull-requests", "Pull requests") },
-                NavTab("Usage", Glyphs.Usage) { requestWeb("/usage", "Usage") },
-                NavTab("Settings", Glyphs.Settings) { requestWeb("/settings", "Settings") },
+                NavTab("Pulls", Glyphs.PullRequest) { currentOpenUnsupported("Pull requests") },
+                NavTab("Usage", Glyphs.Usage) { currentOpenUnsupported("Usage") },
+                NavTab("Settings", Glyphs.Settings) { currentOpenUnsupported("Settings") },
               )
             },
             selected = 0,
@@ -208,31 +194,9 @@ fun HomeScreen(
           Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
         }
       }
-      val target = choosing
-      if (target != null) {
-        ChoiceSheet(
-          title = "Open ${target.title} on",
-          choices = remember(environments) { environments.map { Choice(it.id.value, it.label, it.origin, it.connection.tone(theme.colors)) } },
-          onPick = { choice ->
-            choosing = null
-            currentOpenWeb(EnvironmentId(choice.key), target.path, target.title)
-          },
-          onDismiss = { choosing = null },
-        )
-      }
     }
   }
 }
-
-@Immutable
-private data class WebTarget(val path: String, val title: String)
-
-private fun ConnectionStatus.tone(colors: FastColors) =
-  when (this) {
-    ConnectionStatus.Connected -> colors.statusDone
-    ConnectionStatus.Connecting, ConnectionStatus.Reconnecting -> colors.statusAmber
-    ConnectionStatus.Offline, ConnectionStatus.AuthExpired -> colors.statusRose
-  }
 
 @Composable
 private fun HomeEmpty(environments: List<EnvironmentSummary>, sync: SyncState, onPair: () -> Unit, modifier: Modifier) {

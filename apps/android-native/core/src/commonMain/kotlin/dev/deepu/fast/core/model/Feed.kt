@@ -161,7 +161,7 @@ data class DividerRow(
 @Serializable
 enum class DividerKind { NewSession, Compaction, ModelSwitch, Handoff, Fork, Other }
 
-/** An item the native client cannot draw yet. The UI shows a generic row that opens the web view. */
+/** An item the native client cannot draw yet. The UI shows a generic row that names it. */
 @Serializable
 data class UnsupportedRow(
   override val key: String,
