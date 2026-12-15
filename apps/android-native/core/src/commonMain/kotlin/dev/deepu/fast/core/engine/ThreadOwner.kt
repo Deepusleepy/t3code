@@ -9,11 +9,16 @@ import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.ControlKey
+import dev.deepu.fast.core.outbox.ControlResult
 import dev.deepu.fast.core.outbox.MessageCommand
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.Seen
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
@@ -42,7 +47,9 @@ internal sealed interface ThreadMessage {
 
   class BaseLoaded(val attempt: Long, val gen: Long, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?, val bytes: Long) : ThreadMessage
 
-  class Submit(val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
+  class Submit(val operation: OperationId, val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
+
+  class ControlAnswered(val key: ControlKey, val operation: OperationId, val result: ControlResult?) : ThreadMessage
 
   data object LoadOlder : ThreadMessage
 
@@ -129,12 +136,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Refused)
   }
 
-  /** Answers once the intent was refused, or once the outbox took it and storage answered. A thread that already left memory is not known to be current, and says so. */
-  suspend fun submit(intent: ThreadIntent): IntentResult {
+  /**
+   * Answers once the intent was refused, or once the outbox took it and storage answered. A thread
+   * that already left memory is not known to be current, and says so. [operation] is the id a new
+   * operation gets; a tap that acts on an existing one answers with that one's id.
+   */
+  fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> {
     val reply = CompletableDeferred<IntentResult>()
-    post(ThreadMessage.Submit(intent, reply))
-    return reply.await()
+    post(ThreadMessage.Submit(operation, intent, reply))
+    return reply
   }
+
+  fun freshOperation(): OperationId = OperationId(outbox.freshId())
 
   fun loadOlder() {
     post(ThreadMessage.LoadOlder)
@@ -174,7 +187,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         loadedBytes = message.bytes
         subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
       }
-      is ThreadMessage.Submit -> submit(message.intent, message.reply)
+      is ThreadMessage.Submit -> submit(message.operation, message.intent, message.reply)
+      is ThreadMessage.ControlAnswered -> controls.answered(message.key, message.operation, message.result)
       ThreadMessage.LoadOlder -> loadOlder(subscription.state)
       is ThreadMessage.FillLoaded -> fillLoaded(message)
       is ThreadMessage.FillFailed -> fillFailed(message)
@@ -276,7 +290,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  private fun submit(intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {
+  private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {
     val state = subscription.state
     val freshness = subscription.freshness
     val refusal = ThreadIntents.refusal(intent, state, freshness)
@@ -286,9 +300,36 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       return
     }
     when (intent) {
-      is ThreadIntent.Send -> outbox.send(MessageCommand(thread, intent.text, intent.attachments, intent.mode), intent.draftRevision).answer(reply, IntentResult::Sent)
+      is ThreadIntent.Send ->
+        outbox.send(operation, intent.messageId ?: outbox.freshId(), MessageCommand(thread, intent.text, intent.attachments, intent.mode), intent.draftRevision, intent.remainder).answer(reply, IntentResult::Sent)
       is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
-      else -> outbox.control(checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), subscription.currentOn).answer(reply, IntentResult::Issued)
+      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), reply)
+    }
+  }
+
+  private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, reply: CompletableDeferred<IntentResult>) {
+    val key = ControlKey.of(command)
+    val holder = controls.holder(key)
+    when (ControlFollowUp.tap(holder, command, shown)) {
+      Tap.Issue -> issue(operation, key, command, shown, null, reply)
+      Tap.Drop -> reply.complete(IntentResult.Issued(checkNotNull(holder).operation))
+      Tap.Retry -> outbox.retry(checkNotNull(holder).operation, thread, subscription.currentOn).answer(reply, IntentResult::Retried)
+      Tap.Replace -> issue(operation, key, command, shown, Seen(checkNotNull(holder).operation, (holder as Holder.Known).receipt.attempt), reply)
+    }
+  }
+
+  private fun issue(operation: OperationId, key: ControlKey, command: ControlCommand, shown: RequestShown?, replaces: Seen?, reply: CompletableDeferred<IntentResult>) {
+    controls.submitted(key, operation)
+    val stored = outbox.control(operation, command, shown, subscription.currentOn, replaces)
+    stored.invokeOnCompletion { failure ->
+      if (failure != null) {
+        post(ThreadMessage.ControlAnswered(key, operation, null))
+        reply.completeExceptionally(failure)
+        return@invokeOnCompletion
+      }
+      val result = stored.getCompleted()
+      post(ThreadMessage.ControlAnswered(key, operation, result))
+      reply.complete(IntentResult.Issued(if (result is ControlResult.Duplicate) result.holder else operation))
     }
   }
 
@@ -304,7 +345,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    outbox.retry(operation, thread, subscription.currentOn).answer(reply, IntentResult::Retried)
+    val reopened = if (receipt.status is ReceiptStatus.Held) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
+    reopened.answer(reply, IntentResult::Retried)
   }
 
   private fun <T> Deferred<T>.answer(reply: CompletableDeferred<IntentResult>, result: (T) -> IntentResult) {

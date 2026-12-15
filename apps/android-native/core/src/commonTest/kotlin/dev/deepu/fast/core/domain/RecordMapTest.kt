@@ -123,8 +123,6 @@ class RecordMapTest {
     for (i in 0 until RecordMap.RECENT_CAP) map = map.put("k$i", i + 1000)
     for (i in 0 until RecordMap.RECENT_CAP) assertEquals(i + 1000, map["k$i"])
     assertEquals(keys, map.size)
-    assertEquals(1000, map["k0"])
-    assertEquals(1000 + RecordMap.RECENT_CAP - 1, map["k${RecordMap.RECENT_CAP - 1}"])
     assertEquals(RecordMap.RECENT_CAP, map["k${RecordMap.RECENT_CAP}"])
     val seen = ArrayList<Int>(keys)
     map.forEach { seen.add(it) }

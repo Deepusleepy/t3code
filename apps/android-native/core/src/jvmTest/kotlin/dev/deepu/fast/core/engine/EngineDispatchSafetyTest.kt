@@ -9,6 +9,7 @@ import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
@@ -88,7 +89,7 @@ class EngineDispatchSafetyTest {
     rig.host.killAll()
     rig.pass(60_000)
     assertEquals(Freshness.Current, again.view.value.freshness)
-    assertEquals(IntentResult.Retried(false), again.submit(ThreadIntent.Retry(steer)))
+    assertEquals(IntentResult.Retried(Reopened.Unknown), again.submit(ThreadIntent.Retry(steer)))
     rig.pass(60_000)
     assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
     assertEquals(1, rig.dispatches().size)
@@ -368,7 +369,7 @@ class EngineDispatchSafetyTest {
     assertEquals(70, rig.ledger.texts().size)
     assertEquals(ReceiptStatus.Uncertain, rig.status(operation))
     assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[operation])
-    assertEquals(IntentResult.Retried(true), lease.submit(ThreadIntent.Retry(operation)))
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(operation)))
     rig.pass(1_000)
     assertEquals(1, rig.ledger.committed.values.count { it.string("type") == "runtime-request.respond" })
     assertEquals(null, lease.view.value.controls[operation])

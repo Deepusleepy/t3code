@@ -22,8 +22,8 @@ class UserStoreTest {
   private val thread = ThreadId("t1")
   private val owner = Owner(env, 1)
 
-  private fun submission(id: String, revision: Long, text: String = "hello", gen: Long = 1) =
-    NewSubmission(OperationId(id), held(Owner(env, gen)), thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5)
+  private fun submission(id: String, revision: Long, text: String = "hello", gen: Long = 1, remainder: DraftRemainder? = null) =
+    NewSubmission(OperationId(id), held(Owner(env, gen)), thread, "m-$id", text, revision, "c-$id", """{"commandId":"c-$id","text":"$text"}""", 5, remainder = remainder)
 
   @Test
   fun generationsAreNeverReusedAcrossRepairAndForget() = runTest {
@@ -49,6 +49,26 @@ class UserStoreTest {
     assertEquals("hello wor", user.draft(env, thread)?.text)
     assertIs<SubmitResult.Submitted>(user.submit(submission("b", 2)))
     assertNull(user.draft(env, thread)?.text)
+    storage.close()
+  }
+
+  @Test
+  fun aSubmitLeavesExactlyTheTextThatWasNotSentAsTheDraft() = runTest {
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    storage.pair("e1")
+    val user = storage.user
+    assertTrue(user.saveDraft(held(owner), thread, 2, "hello world"))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("a", 2, remainder = DraftRemainder(3, "world"))))
+    assertEquals(Draft(3, "world", SentRevision(2, OperationId("a"))), user.draft(env, thread), "text waiting to be claimed stays")
+    assertTrue(user.saveDraft(held(owner), thread, 5, "world again"))
+    assertIs<SubmitResult.Submitted>(user.submit(submission("b", 4, text = "world", remainder = DraftRemainder(6, "again"))))
+    assertEquals(Draft(6, "again", SentRevision(4, OperationId("b"))), user.draft(env, thread), "a save that held the sent text at a newer revision does not bring it back")
+    assertIs<SubmitResult.Submitted>(user.submit(submission("c", 7, text = "again", remainder = DraftRemainder(8, " "))))
+    assertEquals(Draft(8, null, SentRevision(7, OperationId("c"))), user.draft(env, thread))
+    assertTrue(user.saveDraft(held(owner), thread, 10, "typed later"))
+    assertEquals(SubmitResult.Stale, user.submit(submission("d", 9, text = "x", remainder = DraftRemainder(10, ""))))
+    assertEquals(Draft(10, "typed later", SentRevision(7, OperationId("c"))), user.draft(env, thread), "a remainder at or below the stored revision writes nothing")
+    assertEquals(listOf("a", "b", "c"), user.operations(env).map { it.id.value })
     storage.close()
   }
 
@@ -195,6 +215,6 @@ class UserStoreTest {
       assertTrue(runCatching { connection.execSQL("UPDATE outbox SET status = 'Sent' WHERE op = 'c'") }.isFailure)
     }
     val refused = assertFailsWith<UnsupportedDowngrade> { UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.take(1)) }
-    assertEquals(2, refused.found)
+    assertEquals(UserStore.migrations.last().version, refused.found)
   }
 }

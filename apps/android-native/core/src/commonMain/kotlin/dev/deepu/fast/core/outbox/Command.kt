@@ -77,6 +77,19 @@ sealed interface ControlCommand {
   data class Dismiss(override val thread: ThreadId, val request: RuntimeRequestId) : ControlCommand
 }
 
+/** What one control is about: a request, or a run for a stop. A thread holds at most one control per key. */
+internal data class ControlKey(val thread: ThreadId, val stop: Boolean, val target: String) {
+  companion object {
+    fun of(command: ControlCommand): ControlKey =
+      when (command) {
+        is ControlCommand.Stop -> ControlKey(command.thread, stop = true, command.run.value)
+        is ControlCommand.Respond -> ControlKey(command.thread, stop = false, command.request.value)
+        is ControlCommand.Answer -> ControlKey(command.thread, stop = false, command.request.value)
+        is ControlCommand.Dismiss -> ControlKey(command.thread, stop = false, command.request.value)
+      }
+  }
+}
+
 /** The part of a request's card the user reads and answers. Its header moves with every status tick and is left out. */
 sealed interface ShownCard {
   data class Approval(val kind: RequestKind, val prompt: String?, val reason: String?, val appName: String?, val options: List<ApprovalOption>?) : ShownCard
@@ -160,6 +173,39 @@ object CommandWire {
           put("answers", JsonObject(command.answers.mapValuesTo(LinkedHashMap()) { (_, answer) -> answer.wire() }))
         }
       is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
+    }
+
+  /** The command [control] wrote into [payload], or null for anything it could not have written. */
+  internal fun readControl(payload: String): ControlCommand? {
+    val body = runCatching { Json.parseToJsonElement(payload) }.getOrNull() as? JsonObject ?: return null
+    val thread = body.text("threadId")?.let(::ThreadId) ?: return null
+    if (body.text("commandId") == null) return null
+    val request = body.text("requestId")?.let(::RuntimeRequestId)
+    return when (body.text("type")) {
+      "run.interrupt" -> body.text("runId")?.let { ControlCommand.Stop(thread, RunId(it)) }
+      "thread.user-input.dismiss" -> request?.let { ControlCommand.Dismiss(thread, it) }
+      "runtime-request.respond" -> {
+        request ?: return null
+        val answers = body["answers"]
+        if (answers != null) {
+          val values = (answers as? JsonObject)?.mapValues { (_, value) -> answerValue(value) ?: return null } ?: return null
+          ControlCommand.Answer(thread, request, values)
+        } else {
+          val decision = ApprovalDecision.entries.firstOrNull { it.wire == body.text("decision") } ?: return null
+          ControlCommand.Respond(thread, request, decision, body.text("feedback"))
+        }
+      }
+      else -> null
+    }
+  }
+
+  private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+  private fun answerValue(value: JsonElement): AnswerValue? =
+    when (value) {
+      is JsonPrimitive -> if (value.isString) AnswerValue.Single(value.content) else null
+      is JsonArray -> AnswerValue.Multi(value.map { (it as? JsonPrimitive)?.takeIf { item -> item.isString }?.content ?: return null })
+      else -> null
     }
 
   /** The run a stored message was aimed at, or null for one the host may place itself. */

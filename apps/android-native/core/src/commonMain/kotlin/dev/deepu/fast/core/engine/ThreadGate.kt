@@ -54,6 +54,7 @@ internal object ThreadGate {
       IntentRefusal.RequestClosed -> GateAnswer.Over(OverReason.RequestClosed)
       IntentRefusal.RequestChanged -> GateAnswer.Over(OverReason.RequestChanged)
       IntentRefusal.PromptNotShown -> GateAnswer.Over(OverReason.PromptNotShown)
+      IntentRefusal.NotAnswerable -> GateAnswer.Over(OverReason.NotAnswerable)
     }
   }
 }

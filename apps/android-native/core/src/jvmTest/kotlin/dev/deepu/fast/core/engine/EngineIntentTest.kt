@@ -10,6 +10,7 @@ import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
@@ -23,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -88,7 +90,7 @@ class EngineIntentTest {
     rig.pass(120_000)
     assertEquals(1, rig.dispatches().size)
     assertTrue(rig.ledger.committed.isEmpty())
-    assertEquals(IntentResult.Retried(true), lease.submit(ThreadIntent.Retry(operation)))
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(operation)))
     rig.pass(1_000)
     assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[operation]?.status)
     assertTrue(lease.view.value.controls.isEmpty())
@@ -384,6 +386,146 @@ class EngineIntentTest {
     assertFalse(old.saveDraft(T1, 2, "typed before forgetting, saved late"))
     rig.repair()
     assertNull(rig.storage.user.draft(env, T1))
+    rig.assertQuiet()
+  }
+
+  private fun EngineRig.responds() = dispatches().map { it.payload }.filter { it.string("type") == "runtime-request.respond" }
+
+  private fun ThreadLease.respond(operation: OperationId, decision: ApprovalDecision) =
+    submit(operation, ThreadIntent.Respond(rq1, assertNotNull(RequestShown.of(view.value.live(), rq1)), decision, null))
+
+  private suspend fun ThreadLease.tap(decision: ApprovalDecision): IntentResult = respond(OperationId(freshTap()), decision).await()
+
+  private var taps = 0
+
+  private fun freshTap() = "tap-${++taps}"
+
+  @Test
+  fun aSecondTapAfterAnOlderReceiptsSnapshotSendsNoSecondCommand() = runTest {
+    val (rig, _, lease) = unansweredApproval()
+    rig.host.latencyMs = 50
+    val message = lease.submit(OperationId("message"), ThreadIntent.Send("meanwhile", emptyList(), SendMode.Auto, 1))
+    rig.testRunCurrent()
+    rig.owners.holding = true
+    val first = lease.respond(OperationId("first"), ApprovalDecision.Accept)
+    rig.pass(500)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[OperationId("message")]?.status)
+    assertFalse(OperationId("first") in rig.engine.receipts.value, "this snapshot reaches the owner after the first tap and does not hold it")
+    val second = lease.respond(OperationId("second"), ApprovalDecision.Decline)
+    val third = lease.respond(OperationId("third"), ApprovalDecision.Accept)
+    rig.owners.release()
+    rig.pass(1_000)
+    assertIs<IntentResult.Sent>(message.await())
+    assertEquals(IntentResult.Issued(OperationId("first")), first.await())
+    assertEquals(IntentResult.Issued(OperationId("first")), second.await())
+    assertEquals(IntentResult.Issued(OperationId("first")), third.await())
+    assertEquals(1, rig.responds().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aTapAfterTheOwnerWasEvictedAndReopenedSendsNoSecondCommand() = runTest {
+    val (rig, _, lease) = unansweredApproval()
+    val allow = rig.decide(lease)
+    lease.release()
+    rig.pass(200_000)
+    val again = rig.engine.lease(T1)
+    rig.pass(1_000)
+    assertEquals(ControlOutcome.RetryOffered, again.view.value.controls[allow])
+    assertEquals(IntentResult.Issued(allow), again.tap(ApprovalDecision.Decline))
+    rig.pass(1_000)
+    assertEquals(1, rig.responds().size)
+    assertEquals(IntentResult.Retried(Reopened.Going), again.tap(ApprovalDecision.Accept))
+    rig.pass(1_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[allow]?.status)
+    assertEquals(1, rig.responds().map { it.string("commandId") }.distinct().size)
+    assertEquals(listOf<String?>("accept"), rig.ledger.committed.values.map { it.string("decision") })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun tappingTheSameChoiceAfterALostReplySendsTheOriginalCommandIdAgain() = runTest {
+    val (rig, _, lease) = unansweredApproval()
+    val allow = rig.decide(lease)
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.tap(ApprovalDecision.Accept))
+    rig.pass(1_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[allow]?.status)
+    assertEquals(2, rig.responds().size)
+    assertEquals(1, rig.responds().map { it.string("commandId") }.distinct().size)
+    assertTrue(lease.view.value.controls.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDifferentChoiceWaitsWhileTheFirstMayHaveLandedAndReplacesItOnceTheHostRefusedIt() = runTest {
+    val (rig, _, lease) = unansweredApproval()
+    val allow = rig.decide(lease)
+    assertEquals(IntentResult.Issued(allow), lease.tap(ApprovalDecision.Decline), "the first may have landed")
+    rig.pass(1_000)
+    assertEquals(1, rig.responds().size)
+
+    var refused = 1
+    rig.host.faults.refuseWrite = { it.contains("runtime-request.respond") && refused-- > 0 }
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.tap(ApprovalDecision.Accept))
+    rig.pass(5_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(ReceiptStatus.Uncertain, rig.engine.receipts.value[allow]?.status, "a write the socket refused proves nothing about the attempt before it")
+    assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[allow])
+    assertFalse(rig.engine.discard(allow))
+    assertEquals(IntentResult.Issued(allow), lease.tap(ApprovalDecision.Decline))
+    rig.pass(1_000)
+    assertEquals(1, rig.responds().size)
+
+    var refusals = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && refusals-- > 0) CommandLedger.refusal(request) else null }
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.tap(ApprovalDecision.Accept))
+    rig.pass(1_000)
+    assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[allow]?.status)
+    val decline = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Decline)).operation
+    assertNotEquals(allow, decline)
+    rig.pass(1_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[decline]?.status)
+    assertNull(rig.engine.receipts.value[allow])
+    assertEquals(listOf<String?>("decline"), rig.ledger.committed.values.map { it.string("decision") })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anAnswerToACardThatIsNotAnswerableIsRefused() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 113)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(lifecycle.event(52).replacing("event", "payload", "prompt", value = " ").at(125))
+    rig.pass(100)
+    for (decision in listOf(ApprovalDecision.Accept, ApprovalDecision.Decline)) {
+      assertEquals(IntentResult.Refused(IntentRefusal.NotAnswerable), lease.tap(decision), "$decision")
+    }
+    rig.pass(1_000)
+    assertTrue(rig.dispatches().isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aHeldRejectedSteerConfirmedAfterPairingAgainLeavesAfterTheCatchUp() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 70)
+    var refusals = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "message.dispatch" && refusals-- > 0) CommandLedger.refusal(request) else null }
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    rig.pass(1_000)
+    assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[steer]?.status)
+    lease.release()
+    rig.repair()
+    assertTrue(rig.engine.confirm(steer), "it waits for the thread to catch up")
+    rig.pass(60_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[steer]?.status)
+    assertEquals(2, rig.dispatches().map { it.payload.string("commandId") }.distinct().size)
+    assertEquals(listOf<String?>("faster"), rig.ledger.texts())
     rig.assertQuiet()
   }
 }

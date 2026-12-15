@@ -3,11 +3,15 @@ package dev.deepu.fast.core.outbox
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.persist.AttemptRefund
+import dev.deepu.fast.core.persist.DraftRemainder
 import dev.deepu.fast.core.persist.GrantLease
+import dev.deepu.fast.core.persist.NewControl
 import dev.deepu.fast.core.persist.NewSubmission
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.persist.UnreadableOperation
 import dev.deepu.fast.core.persist.UserStore
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.uuid.ExperimentalUuidApi
@@ -26,6 +30,31 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+/** What a tap on an operation led to. */
+enum class Reopened {
+  /** It is on its way. */
+  Going,
+
+  /** It goes once the gate lets it: a message waits here for that on its own, a control waits for the next tap. */
+  Waiting,
+
+  /** What it acted on is over. It will never go. */
+  Over,
+
+  /** Nothing to do: the operation is unknown here, belongs to another thread, or is not waiting for a tap. */
+  Unknown,
+}
+
+/** An operation as the caller last saw it: [attempt] is [Receipt.attempt] from that receipt. */
+class Seen(val operation: OperationId, val attempt: Long)
+
+sealed interface ControlResult {
+  data class Stored(val id: OperationId) : ControlResult
+
+  /** The thread already holds a control for that request or run. Nothing was stored or sent. */
+  data class Duplicate(val holder: OperationId) : ControlResult
+}
 
 /**
  * One grant's outbox. Messages are durable: each is stored with its exact payload before its first
@@ -94,20 +123,11 @@ private constructor(
     var waitingOn: WaitReason? = null
   }
 
-  private sealed class Sendable(id: OperationId, thread: ThreadId, commandId: String, payload: String, phase: ReceiptStatus.Progress) : Op(id, thread, commandId, payload, phase) {
+  private sealed class Sendable(id: OperationId, thread: ThreadId, commandId: String, payload: String, phase: ReceiptStatus.Progress, var attempts: Int, var mayHaveLeft: Boolean) :
+    Op(id, thread, commandId, payload, phase) {
     abstract val departure: Departure
-  }
-
-  private class Message(row: StoredOperation, override val kind: OperationKind.Message, target: RunId?, var mayHaveLeft: Boolean) : Sendable(row.id, row.thread, row.commandId, row.payload, row.status) {
-    var gen = row.gen
-    override val departure = Departure.Message(row.thread, target)
-    var order = row.order
-    var attempts = row.attempts
     val unresolvedSends = HashSet<Long>(4)
     var refunds = 0
-
-    val target: RunId?
-      get() = departure.run
 
     fun resetAttempts() {
       attempts = 0
@@ -116,10 +136,24 @@ private constructor(
     }
   }
 
-  private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?, var checkedOn: Long) :
-    Sendable(id, command.thread, commandId, payload, ReceiptStatus.NotSent) {
+  private class Message(row: StoredOperation, override val kind: OperationKind.Message, target: RunId?, mayHaveLeft: Boolean) :
+    Sendable(row.id, row.thread, row.commandId, row.payload, row.status, row.attempts, mayHaveLeft) {
+    var gen = row.gen
+    override val departure = Departure.Message(row.thread, target)
+    var order = row.order
+
+    /** A retry the gate answered "wait": the pump tries it again until it goes or is over. */
+    var armed = false
+
+    val target: RunId?
+      get() = departure.run
+  }
+
+  private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?, var checkedOn: Long, phase: ReceiptStatus.Progress, attempts: Int, mayHaveLeft: Boolean) :
+    Sendable(id, command.thread, commandId, payload, phase, attempts, mayHaveLeft) {
     override val kind = OperationKind.Control(command, shown)
     override val departure = Departure.Control(command, shown)
+    val key = ControlKey.of(command)
     var superseded = false
   }
 
@@ -152,28 +186,31 @@ private constructor(
   init {
     for (row in stored) {
       ops[row.id] = restore(row)
-      row.unreadable?.let(onError)
+      row.unreadable?.let { onError(UnreadableOperation(row.id, it.stored)) }
     }
     publish()
   }
 
   private val actor = scope.launch(supervisor, CoroutineStart.UNDISPATCHED) { runActor() }
 
+  /** A fresh id for an operation or a message. */
+  fun freshId(): String = newId()
+
   /**
-   * Stores the message and, when its thread is free and the gate would let it go, records its first
-   * attempt in the same commit. It then leaves through [leave] like everything else, so the gate is
-   * asked again after the commit and an attempt that did not leave is given back.
+   * Stores the message as [operation] and, when its thread is free and the gate would let it go,
+   * records its first attempt in the same commit, with the draft it leaves behind. It then leaves
+   * through [leave] like everything else, so the gate is asked again after the commit and an attempt
+   * that did not leave is given back.
    */
-  fun send(command: MessageCommand, draftRevision: Long): Deferred<SubmitResult> =
+  fun send(operation: OperationId, messageId: String, command: MessageCommand, draftRevision: Long, remainder: DraftRemainder? = null): Deferred<SubmitResult> =
     ask {
       val commandId = newId()
-      val messageId = newId()
       val payload = CommandWire.message(command, commandId, messageId)
       val now = nowMs()
       val target = command.mode.targetRun
       val isFree = ops.values.none { op -> op.thread == command.thread && blocksThread(op) }
       val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target), session) == GateAnswer.Go
-      val result = store.submit(NewSubmission(OperationId(newId()), grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null))
+      val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder))
       if (result is SubmitResult.Submitted) {
         val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), target, mayHaveLeft = false)
         ops[op.id] = op
@@ -187,18 +224,37 @@ private constructor(
     }
 
   /**
-   * Sends now when the gate lets it: [session], the one the caller found the thread current on, is
-   * still the live one, and the thread still shows what the user acted on. [shown] is the request
-   * as the user saw it. Kept back, it is [ReceiptStatus.NotSent] with the reason and waits for a
-   * tap; proven over, it is [ReceiptStatus.Withheld]. Never sent later on its own.
+   * Stores the control as [operation], with its first attempt when the gate lets it go, and then
+   * sends it: [session], the one the caller found the thread current on, is still the live one, and
+   * the thread still shows what the user acted on. [shown] is the request as the user saw it. Kept
+   * back, it is [ReceiptStatus.NotSent] with the reason and waits for a tap; proven over, it is
+   * [ReceiptStatus.Withheld]. Never sent later on its own.
+   *
+   * A thread holds one control per request, and one per run for a stop. When the key already has
+   * one, nothing is stored or sent and the answer names it, unless [replaces] names that holder at
+   * the attempt it still is at and the holder provably did not apply: then the holder is deleted and
+   * this one stored in the same commit.
    */
-  fun control(command: ControlCommand, shown: RequestShown?, session: Long): Deferred<OperationId> =
+  fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, session: Long, replaces: Seen? = null): Deferred<ControlResult> =
     ask {
+      val key = ControlKey.of(command)
+      val holder = ops.values.firstOrNull { it is Control && it.key == key } as Control?
+      if (holder != null && !(replaces != null && replaces.operation == holder.id && replaces.attempt == holder.dispatch && provablyNotApplied(holder))) {
+        return@ask ControlResult.Duplicate(holder.id)
+      }
       val commandId = newId()
-      val op = Control(OperationId(newId()), command, commandId, CommandWire.control(command, commandId), shown, session)
+      val op = Control(operation, command, commandId, CommandWire.control(command, commandId), shown, session, ReceiptStatus.NotSent, attempts = 0, mayHaveLeft = false)
+      val goesNow = admit(op) == GateAnswer.Go
+      val now = nowMs()
+      store.storeControl(grant, NewControl(op.id, op.thread, commandId, op.payload, shown?.let(ModelBlobs.shown::encode), now, firstAttemptAtMs = if (goesNow) now else null), holder?.id)
+      if (holder != null) ops.remove(holder.id)
       ops[op.id] = op
-      leaveOrSettle(op)
-      op.id
+      if (goesNow) op.attempts = 1
+      if (!leaveOrSettle(op) && goesNow) {
+        op.refunds = 1
+        refundsDue = true
+      }
+      ControlResult.Stored(op.id)
     }
 
   /** A live session. [session] names it to the [DispatchGate] and to [control] and [retry]. */
@@ -219,44 +275,50 @@ private constructor(
   /**
    * One tap, through the thread the operation belongs to; through any other [thread] nothing
    * happens. A message whose outcome is unknown goes again as the same command, and one the host
-   * proved it refused becomes a new command at the back of its thread's queue, but only while the
-   * gate would let it go. A control goes through the gate on [session], the one its thread was just
-   * checked on, and one the host refused gets its new command id only as it leaves. False when the
-   * operation is not waiting for the user or cannot go now.
+   * proved it refused becomes a new command at the back of its thread's queue once the gate lets it:
+   * until then it stays armed here and goes on its own when it can. A control goes through the gate
+   * on [session], the one its thread was just checked on, and one the host refused gets its new
+   * command id only as it leaves; a control that must wait is never armed.
    */
-  fun retry(id: OperationId, thread: ThreadId, session: Long): Deferred<Boolean> =
+  fun retry(id: OperationId, thread: ThreadId, session: Long): Deferred<Reopened> =
     ask {
       val op = ops[id]
-      if (op == null || op.thread != thread) return@ask false
+      if (op == null || op.thread != thread) return@ask Reopened.Unknown
       when (op) {
-        is Message -> !isHeld(op) && reopen(op)
-        is Control -> !op.superseded && resend(op, session)
-        is Imported -> false
+        is Message -> if (isHeld(op)) Reopened.Unknown else reopen(op)
+        is Control -> if (op.superseded) Reopened.Unknown else resend(op, session)
+        is Imported -> Reopened.Unknown
       }
     }
 
   /**
-   * Releases a held message: it joins the current grant at the back of its thread's queue, and from
-   * there it is checked like any other before it leaves. A decision the old app queued is never
-   * released, because nothing records what the user saw.
+   * Releases a held message of [thread]: it joins the current grant at the back of its thread's
+   * queue, and from there it is checked like any other before it leaves; one the host refused is
+   * reopened and armed like a retry. A message whose own status is over is not released, and a
+   * decision the old app queued never is, because nothing records what the user saw.
    */
-  fun confirm(id: OperationId): Deferred<Boolean> =
+  fun confirm(id: OperationId, thread: ThreadId): Deferred<Reopened> =
     ask {
-      val op = ops[id] as? Message ?: return@ask false
-      if (!isHeld(op)) return@ask false
-      op.order = store.confirmMessage(grant, op.id) ?: return@ask false
+      val op = ops[id] as? Message ?: return@ask Reopened.Unknown
+      if (op.thread != thread || !isHeld(op)) return@ask Reopened.Unknown
+      if (isOver(op.phase)) return@ask Reopened.Over
+      op.order = store.confirmMessage(grant, op.id) ?: return@ask Reopened.Unknown
       op.gen = owner.gen
-      if (awaitsTap(op)) reopen(op)
-      true
+      if (awaitsTap(op)) reopen(op) else reopened(op, admit(op))
     }
 
-  /** Stops tracking an operation that is not on the wire. A message already sent may still appear in the thread. */
-  fun discard(id: OperationId): Deferred<Boolean> =
+  /**
+   * Stops tracking an operation that is not on the wire, as [seen] last showed it: nothing happens
+   * once it went out again since. A message already sent may still appear in the thread. A control
+   * is dropped only once it provably did not apply.
+   */
+  fun discard(seen: Seen): Deferred<Boolean> =
     ask {
-      val op = ops[id] ?: return@ask false
-      if (op.phase == ReceiptStatus.Sending) return@ask false
-      if (op !is Control) store.discard(grant, id)
-      ops.remove(id)
+      val op = ops[seen.operation] ?: return@ask false
+      if (op.dispatch != seen.attempt || op.phase == ReceiptStatus.Sending) return@ask false
+      if (op is Control && !provablyNotApplied(op)) return@ask false
+      store.discard(grant, op.id)
+      ops.remove(op.id)
       true
     }
 
@@ -270,7 +332,13 @@ private constructor(
     }
 
   /** The thread moved on from what [id] decided: it landed or no longer applies. It is never sent again and no longer counts as waiting for the user. */
-  fun superseded(id: OperationId) = post { (ops[id] as? Control)?.superseded = true }
+  fun superseded(id: OperationId) =
+    post {
+      val op = ops[id] as? Control ?: return@post
+      if (op.superseded) return@post
+      op.superseded = true
+      store.settle(grant, op.id)
+    }
 
   /** Something a [DispatchGate] answer depends on changed, so messages that waited on it are looked at again. */
   fun recheck() = post {}
@@ -330,12 +398,11 @@ private constructor(
     op.waitingOn = (answer as? GateAnswer.Wait)?.reason
     if (answer != GateAnswer.Go) return answer
     val port = checkNotNull(port)
-    if (op is Control && op.phase is ReceiptStatus.Rejected) rekeyRefused(op)
     val reply = port.dispatch(op.payload)
     val token = ++dispatches
     op.dispatch = token
     op.phase = ReceiptStatus.Sending
-    if (op is Message) op.unresolvedSends += token
+    op.unresolvedSends += token
     sendScope.launch {
       val outcome =
         try {
@@ -389,51 +456,102 @@ private constructor(
         op.waitingOn = null
         op.superseded = true
         if (op.dispatch == 0L) op.phase = ReceiptStatus.Withheld(reason)
+        store.settle(grant, op.id)
       }
     }
   }
 
-  private suspend fun reopen(op: Message): Boolean {
+  private suspend fun reopen(op: Message): Reopened =
     when (op.phase) {
       is ReceiptStatus.Rejected -> {
-        val answer = admit(op)
-        op.waitingOn = (answer as? GateAnswer.Wait)?.reason
-        when (answer) {
-          GateAnswer.Go -> rekeyRefused(op)
-          is GateAnswer.Wait -> return false
-          is GateAnswer.Over -> {
-            over(op, answer.reason)
-            return false
-          }
-        }
+        op.armed = true
+        tryArmed(op)
       }
-      ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(grant, op.id)
-      else -> return false
+      ReceiptStatus.Failed, ReceiptStatus.NotSent -> {
+        store.reopen(grant, op.id)
+        op.resetAttempts()
+        op.phase = if (op.mayHaveLeft) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+        reopened(op, admit(op))
+      }
+      else -> Reopened.Unknown
     }
-    op.resetAttempts()
-    op.phase = if (op.mayHaveLeft) ReceiptStatus.Uncertain else ReceiptStatus.Saved
-    return true
+
+  private suspend fun reopened(op: Message, answer: GateAnswer): Reopened {
+    op.waitingOn = (answer as? GateAnswer.Wait)?.reason
+    return when (answer) {
+      GateAnswer.Go -> Reopened.Going
+      is GateAnswer.Wait -> Reopened.Waiting
+      is GateAnswer.Over -> {
+        if (isWaiting(op)) over(op, answer.reason)
+        Reopened.Over
+      }
+    }
   }
 
-  private suspend fun resend(op: Control, session: Long): Boolean {
+  /** A refused message the user asked to go again: it takes a new command id once the gate lets it, and stays armed until then. */
+  private suspend fun tryArmed(op: Message): Reopened {
+    val answer = admit(op)
+    op.waitingOn = (answer as? GateAnswer.Wait)?.reason
+    when (answer) {
+      GateAnswer.Go -> {
+        rekeyRefused(op)
+        op.armed = false
+        op.phase = ReceiptStatus.Saved
+        return Reopened.Going
+      }
+      is GateAnswer.Wait -> return Reopened.Waiting
+      is GateAnswer.Over -> {
+        op.armed = false
+        over(op, answer.reason)
+        return Reopened.Over
+      }
+    }
+  }
+
+  private suspend fun resend(op: Control, session: Long): Reopened {
     when (op.phase) {
       ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.NotSent, is ReceiptStatus.Rejected -> Unit
-      else -> return false
+      else -> return Reopened.Unknown
     }
     op.checkedOn = session
-    return leaveOrSettle(op)
+    val answer = admit(op)
+    op.waitingOn = (answer as? GateAnswer.Wait)?.reason
+    when (answer) {
+      GateAnswer.Go -> Unit
+      is GateAnswer.Wait -> return Reopened.Waiting
+      is GateAnswer.Over -> {
+        over(op, answer.reason)
+        return Reopened.Over
+      }
+    }
+    if (op.phase is ReceiptStatus.Rejected) rekeyRefused(op)
+    store.startAttempts(grant, listOf(op.id to op.attempts + 1), nowMs())
+    return when (val left = leave(op)) {
+      GateAnswer.Go -> {
+        op.attempts++
+        Reopened.Going
+      }
+      is GateAnswer.Wait -> {
+        op.attempts++
+        op.refunds = 1
+        refundsDue = true
+        Reopened.Waiting
+      }
+      is GateAnswer.Over -> {
+        op.attempts++
+        op.refunds = 1
+        refundsDue = true
+        over(op, left.reason)
+        Reopened.Over
+      }
+    }
   }
 
-  private fun rekeyRefused(op: Control) {
-    val commandId = newId()
-    op.payload = CommandWire.rekey(op.payload, commandId)
-    op.commandId = commandId
-  }
-
-  private suspend fun rekeyRefused(op: Message) {
+  private suspend fun rekeyRefused(op: Sendable) {
     val commandId = newId()
     val payload = CommandWire.rekey(op.payload, commandId)
-    op.order = store.requeue(grant, op.id, commandId, payload)
+    val order = store.requeue(grant, op.id, commandId, payload)
+    if (op is Message) op.order = order
     op.resetAttempts()
     op.mayHaveLeft = false
     op.commandId = commandId
@@ -441,6 +559,7 @@ private constructor(
   }
 
   private suspend fun pump() {
+    for (op in ops.values.filterIsInstance<Message>()) if (op.armed && !isHeld(op)) tryArmed(op)
     val messages = ops.values.filterIsInstance<Message>().filterNot(::isHeld).sortedBy { it.order }
     val blocked = messages.filter { it.phase == ReceiptStatus.Sending }.mapTo(HashSet()) { it.thread }
     val starting = ArrayList<Message>()
@@ -505,9 +624,18 @@ private constructor(
       is Imported -> false
     }
 
+  /** Nothing of [op] landed and nothing of it can land now, so its key may go to another decision. */
+  private fun provablyNotApplied(op: Control): Boolean =
+    when (val phase = op.phase) {
+      ReceiptStatus.Sending -> false
+      ReceiptStatus.NotSent -> !op.mayHaveLeft && op.unresolvedSends.isEmpty()
+      is ReceiptStatus.Rejected, is ReceiptStatus.Withheld -> op.unresolvedSends.isEmpty()
+      else -> op.superseded && phase != ReceiptStatus.Accepted && op.unresolvedSends.isEmpty()
+    }
+
   private suspend fun refundProvenNonSends() {
     if (!refundsDue) return
-    val refunding = ops.values.filterIsInstance<Message>().filter { it.refunds > 0 }
+    val refunding = ops.values.filterIsInstance<Sendable>().filter { it.refunds > 0 }
     val refunds =
       refunding.map { op ->
         val attempts = op.attempts - op.refunds
@@ -521,7 +649,7 @@ private constructor(
       op.refunds = 0
       when {
         refund.withheld != null -> op.phase = ReceiptStatus.Withheld(refund.withheld)
-        refund.neverLeft && op.phase == ReceiptStatus.Uncertain -> op.phase = ReceiptStatus.Saved
+        refund.neverLeft && op.phase == ReceiptStatus.Uncertain -> op.phase = if (op is Control) ReceiptStatus.NotSent else ReceiptStatus.Saved
       }
     }
   }
@@ -532,7 +660,7 @@ private constructor(
       session = NO_SESSION
     }
     val op = ops[id] ?: return
-    if (op is Message && op.unresolvedSends.remove(token)) {
+    if (op is Sendable && op.unresolvedSends.remove(token)) {
       if (outcome == DispatchOutcome.NotSent) {
         op.refunds++
         refundsDue = true
@@ -544,17 +672,18 @@ private constructor(
     when (outcome) {
       DispatchOutcome.Accepted -> {
         op.phase = ReceiptStatus.Accepted
-        if (op !is Control) store.settle(grant, id)
+        store.settle(grant, id)
       }
       is DispatchOutcome.Refused -> {
         op.phase = ReceiptStatus.Rejected(outcome.reason)
-        if (op !is Control) store.markRejected(grant, id, outcome.reason)
+        if (op is Control) op.mayHaveLeft = false
+        store.markRejected(grant, id, outcome.reason)
       }
       is DispatchOutcome.Ambiguous -> {
         op.phase = ReceiptStatus.Failed
-        if (op !is Control) store.markFailed(grant, id)
+        store.markFailed(grant, id)
       }
-      DispatchOutcome.NotSent -> op.phase = if (op is Message) ReceiptStatus.Uncertain else ReceiptStatus.NotSent
+      DispatchOutcome.NotSent -> op.phase = if (op is Control && !op.mayHaveLeft) ReceiptStatus.NotSent else ReceiptStatus.Uncertain
       DispatchOutcome.SessionLost, DispatchOutcome.NoReply -> op.phase = ReceiptStatus.Uncertain
     }
   }
@@ -565,7 +694,9 @@ private constructor(
   private fun isWaiting(op: Message): Boolean = op.phase == ReceiptStatus.Saved || op.phase == ReceiptStatus.Uncertain
 
   private fun blocksThread(op: Op): Boolean =
-    op is Message && !isHeld(op) && (isWaiting(op) || op.phase == ReceiptStatus.Sending || op.phase == ReceiptStatus.Failed || op.phase == ReceiptStatus.NotSent)
+    op is Message && !isHeld(op) && (op.armed || isWaiting(op) || op.phase == ReceiptStatus.Sending || op.phase == ReceiptStatus.Failed || op.phase == ReceiptStatus.NotSent)
+
+  private fun isOver(phase: ReceiptStatus.Progress): Boolean = phase is ReceiptStatus.Withheld || phase is ReceiptStatus.Unconfirmed
 
   private fun awaitsTap(op: Message): Boolean = op.phase == ReceiptStatus.Failed || op.phase == ReceiptStatus.NotSent || op.phase is ReceiptStatus.Rejected
 
@@ -579,18 +710,36 @@ private constructor(
   private fun restore(row: StoredOperation): Op =
     when (val kind = row.kind) {
       is OperationKind.Message -> Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0)
-      is OperationKind.Control, OperationKind.ImportedControl -> Imported(row)
+      is OperationKind.Control, OperationKind.ImportedControl -> restoreControl(row) ?: Imported(row)
     }
+
+  /** A stop or decision made on this device comes back as it was, uncertain if it may have left. It has no checked session, so only a tap sends it. */
+  private fun restoreControl(row: StoredOperation): Control? {
+    if (!row.isControl || row.gen == UserStore.IMPORTED_GEN) return null
+    val command = CommandWire.readControl(row.payload)?.takeIf { it.thread == row.thread } ?: return null
+    val shown =
+      when (val blob = row.shown) {
+        null -> if (command is ControlCommand.Stop) null else return null
+        else -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() ?: return null
+      }
+    val mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0
+    val phase =
+      when (val status = row.status) {
+        ReceiptStatus.Saved -> ReceiptStatus.NotSent
+        else -> status
+      }
+    return Control(row.id, command, row.commandId, row.payload, shown, NO_SESSION, phase, row.attempts, mayHaveLeft)
+  }
 
   private fun publish() {
     val next = LinkedHashMap<OperationId, Receipt>(ops.size)
     for (op in ops.values) {
-      val isHeld = isHeld(op)
-      next[op.id] = Receipt(op.id, op.thread, op.kind, if (isHeld) ReceiptStatus.Held(holdReason(op)) else op.phase, if (isHeld) null else op.waitingOn)
+      val isHeld = isHeld(op) && !isOver(op.phase)
+      next[op.id] = Receipt(op.id, op.thread, op.kind, if (isHeld) ReceiptStatus.Held(holdReason(op)) else op.phase, if (isHeld) null else op.waitingOn, op.dispatch)
     }
     if (next != _receipts.value) _receipts.value = next
     var waiting: HashSet<ThreadId>? = null
-    for (op in ops.values) if (op is Message && op.target != null && isWaiting(op) && !isHeld(op)) (waiting ?: HashSet<ThreadId>().also { waiting = it }).add(op.thread)
+    for (op in ops.values) if (op is Message && op.target != null && (isWaiting(op) || op.armed) && !isHeld(op)) (waiting ?: HashSet<ThreadId>().also { waiting = it }).add(op.thread)
     val awaited = waiting ?: emptySet()
     if (awaited != _awaited.value) _awaited.value = awaited
   }

@@ -192,6 +192,9 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
       delays += match to extraMs
     }
 
+    /** Client frames the socket refuses to write, as a socket that is closing does; it then closes. */
+    var refuseWrite: (String) -> Boolean = { false }
+
     fun drop(match: (OutboundFrame) -> Boolean) {
       drops += match
     }
@@ -222,6 +225,10 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
 
     override fun send(text: String): Boolean {
       if (!open) return false
+      if (faults.refuseWrite(text)) {
+        scope.launch { kill() }
+        return false
+      }
       onClientWrite?.invoke(text)
       scope.launch {
         delay(latencyMs)

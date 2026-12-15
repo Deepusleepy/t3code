@@ -9,6 +9,7 @@ import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
@@ -405,7 +406,7 @@ class EngineProofTest {
     assertEquals(listOf<Long?>(null), thread.asks.drop(asked), "the tap asked for the thread whole, once")
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertTrue(rig.ledger.committed.isEmpty(), "${rig.ledger.kinds()}")
-    assertEquals(IntentResult.Retried(true), lease.submit(ThreadIntent.Retry(refused)))
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(refused)))
     rig.pass(500)
     assertEquals(listOf<String?>("runtime-request.respond"), rig.ledger.kinds())
     rig.assertQuiet()

@@ -33,6 +33,8 @@ import dev.deepu.fast.core.domain.PlanStatus
 import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.QuestionOption
 import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.ShownCard
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.ResponseCapability
@@ -282,6 +284,52 @@ internal object ThreadBlob {
       input.time(),
     )
 
+  fun shown(out: Out, shown: RequestShown) {
+    request(out, shown.request)
+    when (val card = shown.card) {
+      null -> out.int(NO_CARD)
+      is ShownCard.Approval -> {
+        out.int(APPROVAL_CARD)
+        out.code(StoredCodes.requestKind, card.kind)
+        out.opt(card.prompt)
+        out.opt(card.reason)
+        out.opt(card.appName)
+        approvalOptions(out, card.options)
+      }
+      is ShownCard.Input -> {
+        out.int(INPUT_CARD)
+        out.list(card.questions) { question(out, it) }
+        out.bool(card.messageResponseMode)
+        out.opt(card.answer?.text)
+      }
+    }
+  }
+
+  fun shown(input: In): RequestShown {
+    val request = request(input)
+    val card =
+      when (val code = input.int()) {
+        NO_CARD -> null
+        APPROVAL_CARD -> ShownCard.Approval(input.code(StoredCodes.requestKind), input.opt(), input.opt(), input.opt(), approvalOptions(input))
+        INPUT_CARD -> ShownCard.Input(input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson))
+        else -> throw BlobFormatException("unknown card $code")
+      }
+    return RequestShown(request, card)
+  }
+
+  private fun approvalOptions(out: Out, options: List<ApprovalOption>?) {
+    out.bool(options != null)
+    if (options != null) {
+      out.list(options) {
+        out.str(it.decision)
+        out.opt(it.label)
+        out.opt(it.warning)
+      }
+    }
+  }
+
+  private fun approvalOptions(input: In): List<ApprovalOption>? = if (input.bool()) input.list { ApprovalOption(input.str(), input.opt(), input.opt()) } else null
+
   private fun request(out: Out, request: RuntimeRequest) {
     out.id(request.id.value)
     out.code(StoredCodes.requestKind, request.kind)
@@ -505,15 +553,7 @@ internal object ThreadBlob {
         out.opt(item.prompt)
         out.opt(item.reason)
         out.opt(item.appName)
-        val options = item.options
-        out.bool(options != null)
-        if (options != null) {
-          out.list(options) {
-            out.str(it.decision)
-            out.opt(it.label)
-            out.opt(it.warning)
-          }
-        }
+        approvalOptions(out, item.options)
       }
       is TurnItem.Checkpoint -> {
         begin(out, CHECKPOINT, item)
@@ -650,7 +690,7 @@ internal object ThreadBlob {
           input.opt(),
           input.opt(),
           input.opt(),
-          if (input.bool()) input.list { ApprovalOption(input.str(), input.opt(), input.opt()) } else null,
+          approvalOptions(input),
         )
       CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
       RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str())
@@ -715,6 +755,9 @@ internal object ThreadBlob {
       input.opt(),
     )
 
+  private const val NO_CARD = 0
+  private const val APPROVAL_CARD = 1
+  private const val INPUT_CARD = 2
   private const val LIVE = 0
   private const val LIVE_WITH_FEEDBACK = 1
   private const val BY_MESSAGE = 2

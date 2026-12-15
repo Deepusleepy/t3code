@@ -37,6 +37,7 @@ internal object Operations {
       IntentRefusal.RequestClosed -> Refusal.RequestClosed
       IntentRefusal.RequestChanged -> Refusal.RequestChanged
       IntentRefusal.PromptNotShown -> Refusal.PromptNotShown
+      IntentRefusal.NotAnswerable -> Refusal.NotAnswerable
       IntentRefusal.UnknownOperation -> null
     }
 

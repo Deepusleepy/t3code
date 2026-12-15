@@ -77,6 +77,7 @@ enum class Refusal {
   RequestClosed,
   RequestChanged,
   PromptNotShown,
+  NotAnswerable,
   Unpaired,
   StaleDraft,
   Storage,

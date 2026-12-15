@@ -79,6 +79,9 @@ enum class OverReason {
 
   /** A decision: the thread holds the request but not the card that says what it asks. */
   PromptNotShown,
+
+  /** A decision: the card cannot be answered from this device, by the same rule that leaves its buttons off. */
+  NotAnswerable,
 }
 
 sealed interface GateAnswer {

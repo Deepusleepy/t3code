@@ -7,6 +7,8 @@ import dev.deepu.fast.core.outbox.DispatchGate
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.Reopened
+import dev.deepu.fast.core.outbox.Seen
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.CacheEvent
@@ -23,6 +25,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -74,7 +77,10 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
     get() = owner.view
 
   /** Checks [intent] against the thread as it is now and, only if it still applies, hands it to the outbox in the same step. */
-  suspend fun submit(intent: ThreadIntent): IntentResult = owner.submit(intent)
+  suspend fun submit(intent: ThreadIntent): IntentResult = owner.submit(owner.freshOperation(), intent).await()
+
+  /** As [submit], for a caller that minted [operation] itself. The answer completes even if the thread leaves memory first. */
+  fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> = owner.submit(operation, intent)
 
   fun loadOlder() = owner.loadOlder()
 
@@ -292,9 +298,17 @@ private constructor(
   suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(grant, thread, revision, text)
 
   /** Releases a message held from an older grant or from the old app. A decision the old app queued is never released. */
-  suspend fun confirm(operation: OperationId): Boolean = outbox.confirm(operation).await()
+  suspend fun confirm(operation: OperationId): Boolean {
+    val thread = outbox.receipts.value[operation]?.thread ?: return false
+    val reopened = outbox.confirm(operation, thread).await()
+    return reopened == Reopened.Going || reopened == Reopened.Waiting
+  }
 
-  suspend fun discard(operation: OperationId): Boolean = outbox.discard(operation).await()
+  /** Drops [operation] as its latest receipt shows it, unless it went out again since or may have applied. */
+  suspend fun discard(operation: OperationId): Boolean {
+    val attempt = outbox.receipts.value[operation]?.attempt ?: return false
+    return outbox.discard(Seen(operation, attempt)).await()
+  }
 
   /**
    * Stores what is unwritten, closes the socket and stops every owner. Closing twice is the same as

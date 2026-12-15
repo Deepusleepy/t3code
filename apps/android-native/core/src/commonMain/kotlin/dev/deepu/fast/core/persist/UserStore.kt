@@ -47,8 +47,10 @@ class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long
 /**
  * An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new
  * command id. [firstSentAtMs] is null only while no send of that command id may have left this
- * device. [unreadable] is set when its stored reason is one this version cannot read; it then loads
- * as [ReceiptStatus.Failed], so only a tap sends it, and the gate is asked again first.
+ * device. [unreadable] is set when its stored status or reason is one this version cannot read; it
+ * then loads as [ReceiptStatus.Failed], so only a tap sends it, and the gate is asked again first.
+ * A stop or decision made on this device loads with [isControl] set, [kind] as
+ * [OperationKind.ImportedControl] and, for a decision, [shown] as the outbox stored it.
  */
 data class StoredOperation(
   val id: OperationId,
@@ -63,10 +65,18 @@ data class StoredOperation(
   val firstSentAtMs: Long?,
   val createdAtMs: Long,
   val order: Long,
-  val unreadable: UnreadableReason?,
+  val unreadable: Unreadable?,
+  val isControl: Boolean = false,
+  val shown: Blob? = null,
 )
 
-class UnreadableReason(val operation: OperationId, val stored: String?) : IllegalStateException("operation ${operation.value} holds a reason this version cannot read: $stored")
+/** A stored status or reason this version cannot read: [stored] is the reason column as found. */
+data class Unreadable(val stored: String?)
+
+class UnreadableOperation(val operation: OperationId, val stored: String?) : IllegalStateException("operation ${operation.value} holds a reason this version cannot read: $stored")
+
+/** The draft a send leaves behind: exactly [text], at [revision], which must be above every stored revision. */
+class DraftRemainder(val revision: Long, val text: String)
 
 internal class AttemptRefund(val id: OperationId, val attempts: Int, val neverLeft: Boolean, val withheld: OverReason?)
 
@@ -82,7 +92,11 @@ class NewSubmission(
   val payload: String,
   val createdAtMs: Long,
   val firstAttemptAtMs: Long? = null,
+  val remainder: DraftRemainder? = null,
 )
+
+/** A stop or decision, stored before it is first dispatched. [shown] is the request as the user saw it, encoded, or null for a stop. */
+internal class NewControl(val id: OperationId, val thread: ThreadId, val commandId: String, val payload: String, val shown: Blob?, val createdAtMs: Long, val firstAttemptAtMs: Long?)
 
 /** A write through a grant the environment no longer has, because it was paired again or forgotten, or a user's write through a released grant. Nothing was written. */
 class GrantRevoked(val owner: Owner) : IllegalStateException("generation ${owner.gen} of ${owner.env.value} is no longer its grant")
@@ -120,6 +134,13 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE INDEX outbox_env ON outbox(env, seq)",
           ),
         ),
+        Migration(
+          3,
+          listOf(
+            "ALTER TABLE outbox ADD COLUMN control INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE outbox ADD COLUMN shown BLOB",
+          ),
+        ),
       )
 
     internal const val LEGACY_IMPORT = "legacy_import"
@@ -127,7 +148,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private const val NEXT_GEN = "next_gen"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
-      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq"
+      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown"
 
     suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): UserStore {
       val serial = dispatcher.limitedParallelism(1)
@@ -151,6 +172,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
 
+  /** A write that can cause a send or changes a draft: it lands only while [grant] is held and still the environment's registration. */
   private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T =
     onStore {
       transaction {
@@ -159,6 +181,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
+  /** A write that only records what became of an operation already sent: it needs the grant's registration, not the hold, and finishes even if its caller is cancelled. */
   private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T =
     withContext(NonCancellable) {
       onStore {
@@ -247,8 +270,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   /**
-   * Stores the submission and clears that draft revision in one transaction, with its first attempt
-   * when [NewSubmission.firstAttemptAtMs] is set. Text typed after the tap has a newer revision and
+   * Stores the submission and updates the draft in one transaction, with its first attempt when
+   * [NewSubmission.firstAttemptAtMs] is set. With a [NewSubmission.remainder] the draft becomes
+   * exactly that remainder, and nothing is written unless its revision is above the stored one.
+   * Without one the submitted revision is cleared and text typed after the tap, at a newer revision,
    * stays. A second submission of the same revision returns the first. The grant is checked in the
    * same transaction, so a send through a grant that was paired again meanwhile stores nothing.
    */
@@ -264,19 +289,45 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           sent != null && revision == sent.revision -> return@transaction SubmitResult.Duplicate(sent.operation)
           sent != null && revision < sent.revision -> return@transaction SubmitResult.Stale
         }
+        val remainder = submission.remainder
+        if (remainder != null) {
+          val stored = queryOne("SELECT revision FROM drafts WHERE env = ? AND thread = ?", env, thread) { it.getLong(0) }
+          if (stored != null && remainder.revision <= stored) return@transaction SubmitResult.Stale
+        }
         if (!holds(submission.grant)) return@transaction SubmitResult.NotRegistered
         exec(
           "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
           submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
         )
-        exec(
-          "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
-          env, thread, revision, revision, submission.id.value,
-        )
+        if (remainder == null) {
+          exec(
+            "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
+            env, thread, revision, revision, submission.id.value,
+          )
+        } else {
+          exec(
+            "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET revision = excluded.revision, text = excluded.text, sent_revision = excluded.sent_revision, sent_op = excluded.sent_op",
+            env, thread, remainder.revision, remainder.text.ifBlank { null }, revision, submission.id.value,
+          )
+        }
         SubmitResult.Submitted(checkNotNull(operationOf(submission.id)))
       }
     }
   }
+
+  /**
+   * Stores a stop or decision with its first attempt, when [NewControl.firstAttemptAtMs] is set, in
+   * one transaction, and in that transaction deletes [replacing], the control it takes over from.
+   */
+  internal suspend fun storeControl(grant: GrantLease, control: NewControl, replacing: OperationId?) =
+    through(grant) {
+      if (replacing != null) exec("DELETE FROM outbox WHERE op = ?", replacing.value)
+      exec(
+        "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at, control, shown) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, '$PENDING', ?, ?, ?, 1, ?)",
+        control.id.value, grant.owner.env.value, control.thread.value, grant.owner.gen, control.commandId, control.payload,
+        if (control.firstAttemptAtMs == null) 0 else 1, control.firstAttemptAtMs, control.createdAtMs, control.shown,
+      )
+    }
 
   suspend fun operations(env: EnvironmentId): List<StoredOperation> =
     onStore { query("SELECT $OPERATION_COLUMNS FROM outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
@@ -387,6 +438,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     val reason = row.text(10)
     val isOver = state == WITHHELD || state == UNCONFIRMED
     val over = if (isOver) OverReason.entries.firstOrNull { it.name == reason } else null
+    val unreadable = (isOver && over == null) || (state == REJECTED && reason == null)
     val status =
       when (state) {
         FAILED -> ReceiptStatus.Failed
@@ -408,7 +460,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       firstSentAtMs = row.long(12),
       createdAtMs = row.getLong(13),
       order = row.getLong(14),
-      unreadable = if (isOver && over == null) UnreadableReason(id, reason) else null,
+      unreadable = if (unreadable) Unreadable(reason) else null,
+      isControl = row.getLong(15) != 0L,
+      shown = row.blob(16),
     )
   }
 }
