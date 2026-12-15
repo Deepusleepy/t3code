@@ -117,16 +117,18 @@ class RecordMapTest {
 
   @Test
   fun recentLayerUpdatesThroughFullCapacityPreserveOrderAndProbes() {
-    val base = RecordMap.owning(LinkedHashMap((0 until 200).associate { "k$it" to it }))
+    val keys = RecordMap.RECENT_CAP + 72
+    val base = RecordMap.owning(LinkedHashMap((0 until keys).associate { "k$it" to it }))
     var map = base
     for (i in 0 until RecordMap.RECENT_CAP) map = map.put("k$i", i + 1000)
-    assertEquals(200, map.size)
+    for (i in 0 until RecordMap.RECENT_CAP) assertEquals(i + 1000, map["k$i"])
+    assertEquals(keys, map.size)
     assertEquals(1000, map["k0"])
     assertEquals(1000 + RecordMap.RECENT_CAP - 1, map["k${RecordMap.RECENT_CAP - 1}"])
     assertEquals(RecordMap.RECENT_CAP, map["k${RecordMap.RECENT_CAP}"])
-    val seen = ArrayList<Int>(200)
+    val seen = ArrayList<Int>(keys)
     map.forEach { seen.add(it) }
-    assertEquals((0 until 200).map { if (it < RecordMap.RECENT_CAP) it + 1000 else it }, seen)
+    assertEquals((0 until keys).map { if (it < RecordMap.RECENT_CAP) it + 1000 else it }, seen)
     assertTrue(map.any { it == 1000 })
     assertTrue(map.any { it == 1000 + RecordMap.RECENT_CAP - 1 })
     assertFalse(map.any { it == 0 })
