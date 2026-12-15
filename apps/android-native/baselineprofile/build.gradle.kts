@@ -12,6 +12,7 @@ android {
     minSdk = 30
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    testInstrumentationRunnerArguments["client"] = providers.gradleProperty("fastClient").orElse("fake").get()
     providers.gradleProperty("baseline.pairingUrl").orNull?.let {
       testInstrumentationRunnerArguments["pairingUrl"] = it
     }

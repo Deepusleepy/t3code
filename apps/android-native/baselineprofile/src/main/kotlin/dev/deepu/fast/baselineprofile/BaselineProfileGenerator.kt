@@ -25,6 +25,10 @@ class BaselineProfileGenerator {
     val threadUri = args.getString("threadUri")
     val streamThreadUri = args.getString("streamThreadUri")
     val streamControlUrl = args.getString("streamControlUrl")
+    val fakeClient = args.getString("client") == "fake"
+    check(fakeClient || !streamControlUrl.isNullOrBlank()) {
+      "A real client streams only through streamControlUrl; typing into the composer would send a real turn"
+    }
     var paired = pairingUrl.isNullOrBlank()
 
     rule.collect(
@@ -75,14 +79,14 @@ class BaselineProfileGenerator {
         triggerControlPost(streamControlUrl)
         Thread.sleep(4_000)
       } else {
-        val composer = device.findObject(By.text("Ask anything"))
-        composer?.click()
+        checkNotNull(device.findObject(By.text("Ask anything"))) { "Composer not found" }.click()
         Thread.sleep(300)
         device.executeShellCommand("input text profile")
         Thread.sleep(300)
-        device.findObject(By.desc("Send"))?.click()
-        Thread.sleep(4_500)
-        device.findObject(By.desc("Stop"))?.click()
+        checkNotNull(device.findObject(By.desc("Send"))) { "Send not found" }.click()
+        check(device.wait(Until.hasObject(By.desc("Stop")), 5_000)) { "Fake stream did not start" }
+        Thread.sleep(4_000)
+        checkNotNull(device.findObject(By.desc("Stop"))) { "Stop not found" }.click()
       }
     }
   }
