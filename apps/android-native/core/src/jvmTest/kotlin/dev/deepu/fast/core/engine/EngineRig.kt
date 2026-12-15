@@ -286,6 +286,12 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     return open()
   }
 
+  /** Closes the engine and opens another for the same grant over the same storage. */
+  suspend fun reopen(): EngineRig {
+    engine.close()
+    return open()
+  }
+
   /** Ends the process in good order and starts another over the same files. */
   suspend fun restart(): EngineRig {
     engine.close()

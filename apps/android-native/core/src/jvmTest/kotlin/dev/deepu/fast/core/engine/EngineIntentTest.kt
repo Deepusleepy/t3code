@@ -240,6 +240,23 @@ class EngineIntentTest {
   }
 
   @Test
+  fun aDraftSaveThatArrivesLateFromAClosedEngineOfTheSameGrantChangesNothing() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    val env = EnvironmentId("e1")
+    val old = rig.engine
+    assertTrue(old.saveDraft(T1, 1, "base"))
+    rig.reopen()
+    assertTrue(rig.engine.saveDraft(T1, 2, "typed in the new editor"))
+    assertFalse(old.saveDraft(T1, 3, "typed in the closed editor, saved late"))
+    assertTrue(rig.engine.saveDraft(T1, 3, "newest edit"))
+    rig.restart()
+    assertEquals("newest edit", rig.storage.user.draft(env, T1)?.text)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aDraftSaveThatArrivesLateFromAForgottenHostNeverBringsItsTextBack() = runTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 60)
