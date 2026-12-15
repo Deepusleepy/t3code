@@ -74,6 +74,13 @@ class HostStream internal constructor(val request: ClientRequest, private val co
     if (!awaitingAck) exit()
   }
 
+  /** Ends the stream with a typed failure, as a host that refuses the subscribe. */
+  fun fail(error: JsonObject) {
+    if (!open) return
+    open = false
+    connection.send(request.id, "Exit", HostWire.exitFail(request.id, error))
+  }
+
   internal fun acknowledged() {
     acks++
     awaitingAck = false
@@ -131,6 +138,10 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
 
   val connections: List<Connection>
     get() = synchronized(this) { connectionList.toList() }
+
+  /** How many client frames the host took so far, the range [Faults.killAfterClientFrame] counts in. */
+  val received: Int
+    get() = synchronized(this) { clientFrames }
 
   fun onCall(tag: String, handler: CallHandler) {
     calls[tag] = handler

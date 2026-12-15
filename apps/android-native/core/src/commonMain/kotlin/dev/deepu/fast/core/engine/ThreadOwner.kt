@@ -394,7 +394,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val state = isCurrentFill(reply.gen, reply.cursor) ?: return
     when (val merged = ThreadReducer.mergeHistory(state, reply.page, reply.cursor)) {
       is ThreadReduction.Applied -> {
-        edited(Residency.pinUnreplayable(state.timeline, merged.state, reply.cursor), stored = true)
+        edited(Residency.pinUnreplayable(merged.state, reply.page, reply.cursor), stored = true)
         measured(approxBytes + reply.chars * HEAP_PER_WIRE_CHAR)
       }
       ThreadReduction.Unchanged -> edited(state.copy(timeline = state.timeline.copy(olderLoad = LoadState.Idle)), stored = false)

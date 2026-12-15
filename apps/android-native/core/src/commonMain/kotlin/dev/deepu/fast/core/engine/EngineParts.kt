@@ -18,6 +18,8 @@ data class EngineBounds(
   /** Threads kept in memory. Threads on screen are admitted past it; recently viewed ones leave first. */
   val maxResident: Int = 6,
   val maxModelBytes: Long = 16L * 1024 * 1024,
+  /** A thread on screen is never asked to shrink below this. */
+  val minThreadBytes: Long = 1L * 1024 * 1024,
   /** How long a thread stays resident and subscribed after its last lease ended. */
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
@@ -35,7 +37,7 @@ data class EngineBounds(
 )
 
 enum class ViewSource {
-  /** State this process received from the host. */
+  /** The whole resident state: what the host sent, or the stored base it is being resumed from. Its freshness says which. */
   Live,
 
   /** The stored tail of an earlier visit. For display only: it never backs an action. */

@@ -234,7 +234,10 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
       is Leased -> leased(call.owner)
       is Released -> {
         val entry = residents[call.owner.thread]
-        if (entry != null && entry.owner === call.owner && !call.owner.isLeased) entry.idleSinceMs = config.nowMs()
+        if (entry != null && entry.owner === call.owner && !call.owner.isLeased) {
+          entry.idleSinceMs = config.nowMs()
+          call.owner.flush()
+        }
         reconcile(trim = false)
       }
       is InFront -> if (call.inFront) cameToFront() else leftFront()

@@ -1,0 +1,306 @@
+package dev.deepu.fast.core.engine
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.fakehost.ClientRequest
+import dev.deepu.fast.core.fakehost.CommandLedger
+import dev.deepu.fast.core.fakehost.FakeHost
+import dev.deepu.fast.core.fakehost.HostStream
+import dev.deepu.fast.core.fakehost.HostWire
+import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.Liveness
+import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.long
+import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.persist.CountingDriver
+import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.TempStorage
+import dev.deepu.fast.core.persist.pair
+import dev.deepu.fast.core.reduce.ShellReducer
+import dev.deepu.fast.core.reduce.ShellReduction
+import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.testing.decodeSnapshot
+import dev.deepu.fast.core.testing.decodeThread
+import dev.deepu.fast.core.testing.reduced
+import dev.deepu.fast.core.wire.ShellStreamCodec
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * The host's side of one thread: a snapshot, everything that happened after it and the streams open
+ * on it. A fresh request gets the snapshot and all of it, a resume gets what came after its cursor,
+ * and both end in the completion marker.
+ */
+internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, private val shaped: Boolean = false) {
+  val happened = ArrayList<JsonObject>()
+
+  /** The cursor of every subscribe the host took, or null for a fresh one. */
+  val asks = ArrayList<Long?>()
+  val requests = ArrayList<JsonObject>()
+  var answers = true
+
+  /** False for a host that no longer holds the events behind a cursor and answers a resume with a snapshot. */
+  var replays = true
+
+  /** Sent once, ahead of the events, in answer to the next resume. */
+  var poison: JsonObject? = null
+  var refusal: JsonObject? = null
+  private val streams = ArrayList<HostStream>()
+
+  val openStreams: Int
+    get() = streams.count { it.open }
+
+  fun subscribed(stream: HostStream) {
+    val after = stream.request.payload.long("afterSequence")
+    asks += after
+    requests += stream.request.payload
+    if (!answers) return
+    refusal?.let { error ->
+      stream.fail(error)
+      return
+    }
+    streams.removeAll { !it.open }
+    streams += stream
+    val values = ArrayList<JsonElement>()
+    if (after == null || !replays) {
+      values += snapshot
+      values += happened
+    } else {
+      poison?.let { values += it }
+      poison = null
+      for (event in happened) if (event.long("sequence")!! > after) values += event
+    }
+    values += HostWire.threadSynchronized
+    send(stream, values)
+  }
+
+  fun happen(vararg events: JsonObject) {
+    happened += events
+    for (stream in streams) if (stream.open) send(stream, events.toList())
+  }
+
+  /** Sends [values] to every open stream without recording them, as a host fault does. */
+  fun inject(vararg values: JsonObject) {
+    for (stream in streams) if (stream.open) send(stream, values.toList())
+  }
+
+  fun endStreams() {
+    for (stream in streams) stream.end()
+  }
+
+  fun expected(): ThreadState {
+    var state = decodeSnapshot(snapshot.toString(), id)
+    for (event in happened) state = state.reduced(decodeThread(event.toString(), id), id)
+    return state
+  }
+
+  private fun send(stream: HostStream, values: List<JsonElement>) {
+    if (shaped) stream.replay(JsonArray(listOf(JsonObject(mapOf("values" to JsonArray(values)))))) else stream.emit(values)
+  }
+}
+
+internal class HostShell(private val snapshot: JsonObject) {
+  val happened = ArrayList<JsonObject>()
+  val asks = ArrayList<Long?>()
+
+  /** What a resume is answered with ahead of the replay, as a host that refreshes identities first. */
+  var enrichment: JsonObject? = null
+  var through: Long? = null
+  private val streams = ArrayList<HostStream>()
+
+  fun subscribed(stream: HostStream) {
+    val after = stream.request.payload.long("afterSequence")
+    asks += after
+    streams.removeAll { !it.open }
+    streams += stream
+    val values = ArrayList<JsonElement>()
+    if (after == null) {
+      values += snapshot
+      values += happened
+    } else {
+      enrichment?.let { values += it }
+      for (event in happened) if (event.long("sequence")!! > after) values += event
+    }
+    values += HostWire.shellSynchronized(through)
+    stream.emit(values)
+  }
+
+  fun happen(vararg events: JsonObject) {
+    happened += events
+    for (stream in streams) if (stream.open) stream.emit(events.toList())
+  }
+
+  fun expected(): ShellState {
+    val codec = ShellStreamCodec()
+    var state: ShellState? = null
+    for (value in listOf(snapshot) + happened) {
+      val reduction = ShellReducer.reduce(state, codec.decode(value.toString()))
+      if (reduction is ShellReduction.Applied) state = reduction.state
+    }
+    return state!!
+  }
+}
+
+internal class Trace(name: String) {
+  private val trace = Golden.json("trace/$name")
+  val snapshot = trace.getValue("snapshot") as JsonObject
+  private val steps = (trace.getValue("steps") as JsonArray).map { it as JsonObject }
+
+  /** The stream values of the trace, without the steps that are history replies. */
+  val events: List<JsonObject> = steps.mapNotNull { it["value"] as? JsonObject }
+
+  fun page(cursor: String): String =
+    steps.firstNotNullOf { step -> (step["history"] as? JsonObject)?.takeIf { it.string("cursor") == cursor } }.getValue("page").toString()
+
+  fun event(sequence: Long): JsonObject = events.first { it.long("sequence") == sequence }
+
+  fun through(sequence: Long): List<JsonObject> = events.filter { it.long("sequence")!! <= sequence }
+}
+
+internal fun JsonObject.at(sequence: Long): JsonObject = JsonObject(this + ("sequence" to JsonPrimitive(sequence)))
+
+internal fun json(text: String): JsonObject = WireJson.parseToJsonElement(text) as JsonObject
+
+/** A fill whose reply waits until the test lets it through. */
+internal class GatedFills(private val inner: FillPort) : FillPort {
+  var gate: CompletableDeferred<Unit>? = null
+  var asked = 0
+
+  override suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String {
+    asked++
+    val body = inner.history(thread, cursor, optIns)
+    gate?.await()
+    return body
+  }
+}
+
+/**
+ * One app process against a scripted host on virtual time: the real session, store, outbox and
+ * engine, with nothing replaced but the socket and the clock. [restart] is a new process over the
+ * same files.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
+  val temp = TempStorage()
+  val driver = CountingDriver()
+  val threads = LinkedHashMap<String, HostThread>()
+  val shell = HostShell(Golden.values("shell/snapshot").first())
+  var build = "0.9.0"
+  var migration = 31
+  var ackWindow: Int? = null
+  var markers = true
+  var commandScript: (ClientRequest) -> Reply? = { null }
+  val ledger = CommandLedger(host) { request -> commandScript(request) }
+  var pages: (HttpRequest) -> HttpResponse = { HttpResponse(404, "") }
+  val faults = ArrayList<Pair<StreamKey, StreamFault>>()
+  val errors = ArrayList<Throwable>()
+  var bounds = EngineBounds()
+  var limits = StreamLimits()
+  var liveness = Liveness()
+  lateinit var storage: Storage
+  lateinit var owner: Owner
+  lateinit var engine: EnvironmentEngine
+  lateinit var fills: GatedFills
+  private lateinit var feed: CacheFeed
+  private val dispatcher = StandardTestDispatcher(test.testScheduler)
+  var decode: CoroutineDispatcher = dispatcher
+
+  init {
+    host.onCall(SubscribeWire.CONFIG) { Reply.Success(config()) }
+    host.onStream(SubscribeWire.THREAD) { stream -> threads.getValue(stream.request.payload.string("threadId")!!).subscribed(stream) }
+    host.onStream(SubscribeWire.SHELL) { stream -> shell.subscribed(stream) }
+    host.onHttp { request -> pages(request) }
+  }
+
+  fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread =
+    HostThread(id, trace.snapshot, shaped).also { thread ->
+      thread.happened += trace.through(through)
+      threads[id.value] = thread
+    }
+
+  fun config(): JsonObject =
+    json(
+      """{"environment":{"serverVersion":"$build","databaseMigration":$migration,"capabilities":{${ackWindow?.let { "\"wsAckWindow\":$it" } ?: ""}}},""" +
+        """"threadResumeCompletionMarker":$markers,"shellResumeCompletionMarker":$markers}"""
+    )
+
+  suspend fun start(): EngineRig {
+    storage = temp.open(test.backgroundScope, dispatcher, driver = driver)
+    owner = storage.user.registration(EnvironmentId("e1"))?.owner ?: storage.pair("e1").owner
+    feed = CacheFeed(storage.cacheEvents, test.backgroundScope + dispatcher)
+    return open()
+  }
+
+  /** Pairs the host again and starts the engine of the new grant. */
+  suspend fun repair(): EngineRig {
+    engine.close()
+    owner = storage.pair("e1").owner
+    return open()
+  }
+
+  /** Ends the process in good order and starts another over the same files. */
+  suspend fun restart(): EngineRig {
+    engine.close()
+    storage.close()
+    return start()
+  }
+
+  private suspend fun open(): EngineRig {
+    val now = { test.testScheduler.currentTime }
+    val origin = Origin("http", "host", null)
+    fills = GatedFills(HttpFillPort(host, origin) { _, _ -> emptyList() })
+    engine =
+      EnvironmentEngine.open(
+        EngineConfig(
+          owner = owner,
+          storage = storage,
+          cacheFeed = feed,
+          connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, now, liveness),
+          fills = fills,
+          scope = test.backgroundScope,
+          dispatchers = EngineDispatchers(dispatcher, dispatcher, decode),
+          nowMs = now,
+          faults = { stream, fault -> faults += stream to fault },
+          onError = errors::add,
+          bounds = bounds,
+          limits = limits,
+        )
+      )
+    return this
+  }
+
+  fun pass(ms: Long = 100) {
+    test.testScheduler.advanceTimeBy(ms)
+    test.runCurrent()
+  }
+
+  fun faultsOf(thread: ThreadId): List<StreamFault> = faults.filter { it.first == StreamKey.Thread(thread) }.map { it.second }
+
+  fun assertQuiet() {
+    assertEquals(emptyList(), errors.map { it.toString() })
+  }
+}
+
+internal operator fun CoroutineScope.plus(dispatcher: CoroutineDispatcher): CoroutineScope = CoroutineScope(coroutineContext + dispatcher)
+
+internal fun ThreadView.live(): ThreadState {
+  assertEquals(ViewSource.Live, source)
+  return assertIs<ThreadState>(state)
+}

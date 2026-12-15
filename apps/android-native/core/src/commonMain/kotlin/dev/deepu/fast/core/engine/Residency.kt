@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.HistoryPage
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.Page
@@ -24,20 +25,20 @@ internal object Residency {
   private data class RowKey(val source: ThreadId, val item: ItemId)
 
   /**
-   * [merged] is [before] plus the reply to [cursor]. The reducer files every row up to the reply's
-   * last new row under that cursor, including rows held earlier that the reply never carried. Asking
-   * the cursor again cannot restore those, so such a page gives up its cursor and stays for as long
-   * as the window does.
+   * [merged] is a thread right after [reply] was merged under [cursor]. The reducer files every row
+   * up to the reply's last new row under that cursor, including rows held earlier that the reply never
+   * carried. Asking the cursor again cannot restore those, so such a page gives up its cursor and
+   * stays for as long as the window does.
    */
-  fun pinUnreplayable(before: Timeline, merged: ThreadState, cursor: String): ThreadState {
+  fun pinUnreplayable(merged: ThreadState, reply: HistoryPage, cursor: String): ThreadState {
     val pages = merged.timeline.pages
-    val reply = pages.firstOrNull() ?: return merged
-    if (reply.cursor != cursor || before.pages === pages) return merged
-    val held = HashSet<RowKey>()
-    before.forEachRef { held += RowKey(it.source, it.item) }
-    if (reply.refs.none { RowKey(it.source, it.item) in held }) return merged
+    val filed = pages.firstOrNull() ?: return merged
+    if (filed.cursor != cursor) return merged
+    val carried = HashSet<RowKey>(reply.rows.size * 2)
+    for (row in reply.rows) carried += RowKey(row.source, row.item)
+    if (filed.refs.all { RowKey(it.source, it.item) in carried }) return merged
     val pinned = ArrayList<Page>(pages.size)
-    pinned += Page(null, reply.refs)
+    pinned += Page(null, filed.refs)
     for (index in 1 until pages.size) pinned += pages[index]
     return merged.copy(timeline = merged.timeline.copy(pages = pinned))
   }

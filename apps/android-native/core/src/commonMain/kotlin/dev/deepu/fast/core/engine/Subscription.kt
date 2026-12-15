@@ -218,7 +218,7 @@ internal class Subscription<S : Any, V>(
     gaveUp = false
     host.disarmDeadline()
     val offline = Freshness.Stale(StaleReason.Offline)
-    if (freshness == Freshness.Deleted || freshness == offline) return
+    if (freshness == Freshness.Deleted || freshness == Freshness.Forbidden || freshness == offline) return
     freshness = offline
     changes = changes or Change.FRESHNESS
   }

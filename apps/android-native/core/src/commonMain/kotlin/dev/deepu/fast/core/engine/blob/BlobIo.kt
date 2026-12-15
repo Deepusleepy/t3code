@@ -30,6 +30,9 @@ internal class Codes<E : Enum<E>>(private val order: List<E>, entries: List<E>) 
   }
 }
 
+/** What stands where an id's index would, the first time the id is written. */
+private const val NEW_ID = 0
+
 internal inline fun <reified E : Enum<E>> codes(vararg order: E): Codes<E> = Codes(order.asList(), enumValues<E>().asList())
 
 /** Writes model fields. An id is written whole once and by its index afterwards, so a thread's ids cost their bytes once. */
@@ -56,10 +59,10 @@ internal class Out(capacity: Int) {
   fun id(value: String) {
     val known = ids[value]
     if (known != null) {
-      w.count(known + 1)
+      w.int(known + 1)
       return
     }
-    w.count(0)
+    w.int(NEW_ID)
     w.string(value)
     ids[value] = ids.size
   }
@@ -115,8 +118,8 @@ internal class In(val r: BlobReader) {
   fun <E : Enum<E>> code(codes: Codes<E>): E = codes.entry(r.int())
 
   fun id(): String {
-    val reference = r.count()
-    if (reference == 0) return r.string().also { ids += it }
+    val reference = r.int()
+    if (reference == NEW_ID) return r.string().also { ids += it }
     return ids.getOrNull(reference - 1) ?: throw BlobFormatException("unknown id $reference")
   }
 

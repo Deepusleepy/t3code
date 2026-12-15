@@ -26,8 +26,6 @@ internal class DemandPlan(
 )
 
 internal object Demand {
-  private const val SMALLEST_TRIM = 1L * 1024 * 1024
-
   fun streams(level: DemandLevel, appInFront: Boolean): Boolean = level == DemandLevel.Foreground || (level == DemandLevel.Retained && appInFront)
 
   /**
@@ -53,6 +51,6 @@ internal object Demand {
     }
     if (bytes <= bounds.maxModelBytes) return DemandPlan(evict, null, 0, nextExpiry)
     val largest = residents.filter { it.level == DemandLevel.Foreground }.maxByOrNull { it.bytes } ?: return DemandPlan(evict, null, 0, nextExpiry)
-    return DemandPlan(evict, largest.thread, maxOf(bounds.maxModelBytes - (bytes - largest.bytes), SMALLEST_TRIM), nextExpiry)
+    return DemandPlan(evict, largest.thread, maxOf(bounds.maxModelBytes - (bytes - largest.bytes), bounds.minThreadBytes), nextExpiry)
   }
 }
