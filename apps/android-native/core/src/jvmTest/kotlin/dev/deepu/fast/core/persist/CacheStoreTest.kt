@@ -7,7 +7,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import androidx.sqlite.execSQL
+import java.io.File
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -21,15 +27,17 @@ class CacheStoreTest {
 
   private fun sized(size: Int, fill: Int) = Blob.adopt(ByteArray(size) { fill.toByte() })
 
-  private class Opened(val storage: Storage, val owner: Owner, val events: MutableList<CacheEvent>, val driver: CountingDriver) {
+  private class Opened(val storage: Storage, val owner: Owner, val driver: CountingDriver, val temp: TempStorage) {
     val cache get() = storage.cache
+    private val log = CacheEvents(storage)
+    val events get() = log.all
   }
 
   private suspend fun TestScope.opened(budget: CacheBudget = CacheBudget(), scope: CoroutineScope = backgroundScope): Opened {
-    val events = ArrayList<CacheEvent>()
     val driver = CountingDriver()
-    val storage = TempStorage().open(scope, StandardTestDispatcher(testScheduler), driver = driver, budget = budget, events = events)
-    return Opened(storage, storage.pair("e1").owner, events, driver)
+    val temp = TempStorage()
+    val storage = temp.open(scope, StandardTestDispatcher(testScheduler), driver = driver, budget = budget)
+    return Opened(storage, storage.pair("e1").owner, driver, temp)
   }
 
   private fun base(owner: Owner, thread: ThreadId, revision: Long, seq: Long, paint: Blob = bytes(revision.toInt()), resume: Blob = bytes(revision.toInt(), 0)) =
@@ -62,7 +70,7 @@ class CacheStoreTest {
   }
 
   @Test
-  fun aDeletionFencesALateOlderCommit() = runTest {
+  fun aDeletionFencesLateCommitsAndLatePaint() = runTest {
     val s = opened()
     s.cache.submit(base(s.owner, t1, revision = 5, seq = 10))
     s.cache.flush()
@@ -70,8 +78,9 @@ class CacheStoreTest {
     s.cache.submit(base(s.owner, t1, revision = 4, seq = 9))
     s.cache.flush()
     s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 5, bytes(1)))
+    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 7, bytes(1)))
     s.cache.flush()
-    assertNull(s.cache.paint(s.owner, t1))
+    assertNull(s.cache.paint(s.owner, t1), "late paint never brings a deleted thread back")
     assertNull(s.cache.manifest(s.owner, t1))
     s.storage.close()
   }
@@ -180,18 +189,133 @@ class CacheStoreTest {
   }
 
   @Test
-  fun decodingRunsThroughTheCodecTheModelSupplies() = runTest {
-    val s = opened()
-    val codec =
-      object : BlobCodec<String> {
-        override fun encode(value: String) = Blob.adopt(value.encodeToByteArray())
-
-        override fun decode(blob: Blob) = blob.toByteArray().decodeToString()
-      }
-    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 1, codec.encode("painted")))
+  fun anErrorInsideTheWriterFailsEveryFlushInsteadOfHanging() = runTest {
+    val handled = ArrayList<Throwable>()
+    val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, failure -> handled += failure })
+    val s = opened(scope = scope)
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1))
     s.cache.flush()
-    assertEquals("painted", s.cache.paint(s.owner, t1, codec))
-    assertNull(s.cache.paint(Owner(EnvironmentId("e1"), s.owner.gen + 1), t1, codec))
+    val boom = AssertionError("writer bug")
+    s.driver.failNextWrite = boom
+    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 2, bytes(2)))
+    assertEquals("writer bug", runCatching { withTimeout(10_000) { s.cache.flush() } }.exceptionOrNull()?.message)
+    assertEquals("writer bug", runCatching { withTimeout(10_000) { s.cache.flush() } }.exceptionOrNull()?.message)
+    assertEquals("writer bug", runCatching { s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 3, bytes(3))) }.exceptionOrNull()?.message)
+    assertEquals(listOf<Throwable>(boom), handled)
+  }
+
+  @Test
+  fun eventsWaitForTheirReaderWithoutHoldingUpWrites() = runTest {
+    val s = opened()
+    for (revision in 1L..3L) {
+      s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, revision, bytes(revision.toInt())))
+      s.cache.flush()
+    }
+    assertEquals(bytes(3), s.cache.paint(s.owner, t1))
+    val key = CacheKey(s.owner, CacheResource.Thread(t1))
+    assertEquals((1L..3L).map { CacheEvent.Durable(key, it) }, s.events)
     s.storage.close()
+  }
+
+  @Test
+  fun aFailedDeletionReadsAsGoneAndItsRetryCommits() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_resume BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    s.cache.submit(CacheChange.ThreadDeleted(s.owner, t1, 2))
+    s.cache.flush()
+    assertTrue(s.events.any { it is CacheEvent.WriteFailed })
+    assertNull(s.cache.resumeBase(s.owner, t1), "a deletion that failed must not leave the deleted base readable")
+    assertNull(s.cache.paint(s.owner, t1))
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1))
+    s.cache.flush()
+    assertNull(s.cache.paint(s.owner, t1), "the fence still holds against older output")
+    withConnection(s.temp.paths.cache) { it.execSQL("DROP TRIGGER no_delete") }
+    s.cache.submit(CacheChange.ThreadDeleted(s.owner, t1, 2))
+    s.cache.flush()
+    assertEquals(CacheEvent.Durable(CacheKey(s.owner, CacheResource.Thread(t1)), 2), s.events.last())
+    assertNull(s.cache.manifest(s.owner, t1))
+    s.cache.submit(base(s.owner, t1, revision = 3, seq = 5))
+    s.cache.flush()
+    assertEquals(5L, s.cache.resumeBase(s.owner, t1)?.seq, "a newer base after the repaired deletion reads again")
+    s.storage.close()
+  }
+
+  @Test
+  fun aFailedRetirementStillHidesTheOldGrantAndFinishesOnTheNextWrite() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_paint BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    val fresh = s.storage.pair("e1").owner
+    s.cache.flush()
+    assertTrue(s.events.any { it is CacheEvent.WriteFailed && it.retiring == setOf(fresh.env) })
+    assertNull(s.cache.paint(s.owner, t1), "the retired grant's rows must not be readable")
+    assertEquals(emptyMap(), s.cache.manifests(s.owner))
+    withConnection(s.temp.paths.cache) { it.execSQL("DROP TRIGGER no_delete") }
+    s.cache.opened(fresh, t2, 1)
+    s.cache.flush()
+    var left = -1L
+    withConnection(s.temp.paths.cache) { connection -> connection.prepare("SELECT (SELECT COUNT(*) FROM thread_paint) + (SELECT COUNT(*) FROM thread_resume)").use { it.step(); left = it.getLong(0) } }
+    assertEquals(0L, left)
+    s.storage.close()
+  }
+
+  @Test
+  fun shellsCountAgainstTheByteCapAndCanBeEvicted() = runTest {
+    val s = opened(CacheBudget(maxBytes = 8, maxThreads = 100))
+    s.cache.submit(CacheChange.ShellPaint(s.owner, 1, sized(9, 1)))
+    s.cache.flush()
+    assertNull(s.cache.shellPaint(s.owner))
+    assertTrue(CacheEvent.Evicted(CacheKey(s.owner, CacheResource.Shell)) in s.events)
+    s.storage.close()
+  }
+
+  @Test
+  fun aBaseWrittenBeforeItsFirstOpenOutlivesOlderThreads() = runTest {
+    val s = opened(CacheBudget(maxBytes = 2_500, maxThreads = 100))
+    s.cache.opened(s.owner, t1, atMs = 100)
+    s.cache.opened(s.owner, t2, atMs = 50)
+    s.cache.submit(base(s.owner, t1, 1, 1, paint = sized(1_000, 1), resume = bytes(1)))
+    s.cache.submit(base(s.owner, t2, 1, 1, paint = sized(1_000, 2), resume = bytes(1)))
+    s.cache.flush()
+    s.cache.submit(base(s.owner, t3, 1, 1, paint = sized(1_000, 3), resume = bytes(1)))
+    s.cache.flush()
+    assertNull(s.cache.manifest(s.owner, t2))
+    assertTrue(s.cache.manifest(s.owner, t3) != null)
+    s.storage.close()
+  }
+
+  @Test
+  fun aPaintUpdateNeverRewritesTheResumeBlob() = runTest {
+    val s = opened()
+    s.cache.submit(base(s.owner, t1, revision = 1, seq = 1, paint = sized(8_000, 1), resume = sized(500_000, 2)))
+    s.cache.flush()
+    val wal = File(s.temp.paths.cache + "-wal")
+    val before = wal.length()
+    s.cache.submit(CacheChange.ThreadPaint(s.owner, t1, 2, sized(8_001, 3)))
+    s.cache.flush()
+    val grew = wal.length() - before
+    assertTrue(grew < 64 * 1024, "an 8 KB paint update wrote $grew WAL bytes")
+    assertEquals(sized(500_000, 2), s.cache.resumeBase(s.owner, t1)?.resume)
+    s.storage.close()
+  }
+
+  @Test
+  fun manifestLookupsReadOnlyTheManifestTableByItsKey() = runTest {
+    val s = opened()
+    for ((index, thread) in listOf(t1, t2, t3).withIndex()) s.cache.submit(base(s.owner, thread, 1, index.toLong()))
+    s.cache.opened(s.owner, t2, 9)
+    s.cache.flush()
+    assertEquals(mapOf(t1 to 0L, t2 to 1L, t3 to 2L), s.cache.manifests(s.owner).mapValues { it.value.seq })
+    assertEquals(9L, s.cache.manifests(s.owner).getValue(t2).lastOpenMs)
+    s.storage.close()
+    for (sql in listOf(CacheStore.MANIFEST, CacheStore.MANIFESTS)) {
+      val plan = ArrayList<String>()
+      withConnection(s.temp.paths.cache) { connection -> connection.prepare("EXPLAIN QUERY PLAN $sql").use { while (it.step()) plan += it.getText(3) } }
+      assertEquals(1, plan.size, plan.joinToString())
+      assertTrue(plan.single().startsWith("SEARCH thread_meta USING PRIMARY KEY"), plan.joinToString())
+    }
   }
 }

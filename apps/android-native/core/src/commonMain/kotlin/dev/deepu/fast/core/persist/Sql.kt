@@ -38,27 +38,30 @@ internal class Sql(private val connection: SQLiteConnection) {
   private val statements = HashMap<String, SQLiteStatement>()
   private var depth = 0
 
-  fun exec(sql: String) = connection.execSQL(sql)
+  fun script(sql: String) = connection.execSQL(sql)
 
   fun <T> transaction(block: Sql.() -> T): T {
     if (depth > 0) return block()
-    exec("BEGIN IMMEDIATE")
+    script("BEGIN IMMEDIATE")
     depth++
     try {
       val result = block()
-      exec("COMMIT")
+      script("COMMIT")
       return result
     } catch (failure: Throwable) {
-      runCatching { exec("ROLLBACK") }.exceptionOrNull()?.let(failure::addSuppressed)
+      runCatching { script("ROLLBACK") }.exceptionOrNull()?.let(failure::addSuppressed)
       throw failure
     } finally {
       depth--
     }
   }
 
-  /** Runs a write and returns how many rows it changed. */
-  fun update(sql: String, vararg args: Any?): Int {
+  fun exec(sql: String, vararg args: Any?) {
     run(sql, args) { while (it.step()) Unit }
+  }
+
+  fun update(sql: String, vararg args: Any?): Int {
+    exec(sql, *args)
     return run("SELECT changes()", emptyArray()) { if (it.step()) it.getLong(0).toInt() else 0 }
   }
 
@@ -114,10 +117,6 @@ class UnsupportedDowngrade(val found: Int, val supported: Int) :
 
 internal class Migration(val version: Int, val statements: List<String>)
 
-/**
- * Applies every migration above the file's `user_version`, each in its own transaction with its
- * version bump, so a crash leaves the file at a whole version.
- */
 internal fun Sql.migrate(migrations: List<Migration>) {
   val latest = migrations.last().version
   val found = queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
@@ -125,8 +124,8 @@ internal fun Sql.migrate(migrations: List<Migration>) {
   for (migration in migrations) {
     if (migration.version <= found) continue
     transaction {
-      for (statement in migration.statements) exec(statement)
-      exec("PRAGMA user_version=${migration.version}")
+      for (statement in migration.statements) script(statement)
+      script("PRAGMA user_version=${migration.version}")
     }
   }
 }

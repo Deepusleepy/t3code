@@ -10,26 +10,45 @@ import java.nio.file.Files
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 
-/** Counts what reaches SQLite: connections opened per file, and write statements run. */
 class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
   val opens = HashMap<String, Int>()
   var writes = 0
+  val commits = HashMap<String, Int>()
+  var failNextWrite: Throwable? = null
   private val writeVerbs = listOf("INSERT", "UPDATE", "DELETE", "REPLACE")
 
   override fun open(fileName: String): SQLiteConnection {
-    synchronized(this) { opens[File(fileName).name] = (opens[File(fileName).name] ?: 0) + 1 }
+    val name = File(fileName).name
+    synchronized(this) { opens[name] = (opens[name] ?: 0) + 1 }
     val connection = delegate.open(fileName)
+    var inTransaction = false
     return object : SQLiteConnection by connection {
       override fun prepare(sql: String): SQLiteStatement {
         val statement = connection.prepare(sql)
-        val isWrite = writeVerbs.any { sql.trimStart().startsWith(it, ignoreCase = true) }
-        if (!isWrite) return statement
+        val verb = sql.trimStart().substringBefore(' ').uppercase()
+        val isWrite = writeVerbs.any { verb == it }
+        if (!isWrite && verb != "BEGIN" && verb != "COMMIT" && verb != "ROLLBACK") return statement
         return object : SQLiteStatement by statement {
           private var counted = false
 
           override fun step(): Boolean {
-            if (!counted) synchronized(this@CountingDriver) { writes++ }
-            counted = true
+            if (!counted) {
+              counted = true
+              synchronized(this@CountingDriver) {
+                when (verb) {
+                  "BEGIN" -> inTransaction = true
+                  "COMMIT", "ROLLBACK" -> {
+                    if (verb == "COMMIT") commits[name] = (commits[name] ?: 0) + 1
+                    inTransaction = false
+                  }
+                  else -> {
+                    failNextWrite?.let { failNextWrite = null; throw it }
+                    writes++
+                    if (!inTransaction) commits[name] = (commits[name] ?: 0) + 1
+                  }
+                }
+              }
+            }
             return statement.step()
           }
 
@@ -40,6 +59,15 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
         }
       }
     }
+  }
+}
+
+fun withConnection(path: String, block: (SQLiteConnection) -> Unit) {
+  val connection = BundledSQLiteDriver().open(path)
+  try {
+    block(connection)
+  } finally {
+    connection.close()
   }
 }
 
@@ -74,9 +102,17 @@ class TempStorage {
     vault: SecretVault = MemoryVault(),
     driver: SQLiteDriver = BundledSQLiteDriver(),
     budget: CacheBudget = CacheBudget(),
-    events: MutableList<CacheEvent> = ArrayList(),
-  ): Storage =
-    Storage.open(driver, paths, JvmDatabaseFiles, vault, StorageDispatchers(dispatcher, dispatcher, dispatcher), scope, { "cred-${++keys}" }, budget) { synchronized(events) { events += it } }
+  ): Storage = Storage.open(driver, paths, JvmDatabaseFiles, vault, StorageDispatchers(dispatcher, dispatcher, dispatcher), scope, { "cred-${++keys}" }, budget)
+}
+
+class CacheEvents(private val storage: Storage) {
+  private val seen = ArrayList<CacheEvent>()
+
+  val all: List<CacheEvent>
+    get() {
+      while (true) seen += storage.cacheEvents.tryReceive().getOrNull() ?: break
+      return seen
+    }
 }
 
 suspend fun Storage.pair(env: String, secret: String = "secret-$env", nowMs: Long = 1_000): Registration =

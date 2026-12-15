@@ -4,6 +4,8 @@ import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -25,20 +27,20 @@ class StorageDispatchers(val user: CoroutineDispatcher, val cacheReader: Corouti
 
 /**
  * Owns user.db and cache.db and every operation that spans them or the secret vault. Lifecycle
- * operations are serialized. Callers stop the engines that write here before a reset.
+ * operations are serialized. Callers stop the engines that write here before a reset; a store used
+ * after it closed throws.
  */
-class Storage private constructor(
+class Storage
+private constructor(
   private val driver: SQLiteDriver,
   private val paths: StoragePaths,
   private val files: DatabaseFiles,
   private val vault: SecretVault,
-  private val dispatchers: StorageDispatchers,
-  private val scope: CoroutineScope,
-  private val budget: CacheBudget,
-  private val onCacheEvent: (CacheEvent) -> Unit,
   private val newCredentialKey: () -> String,
+  private val openCache: suspend () -> CacheStore,
   val user: UserStore,
   cache: CacheStore,
+  val cacheEvents: ReceiveChannel<CacheEvent>,
 ) {
   companion object {
     /** Opens user.db and the cache reader, then deletes secrets a crash left without a registration. */
@@ -51,17 +53,18 @@ class Storage private constructor(
       scope: CoroutineScope,
       newCredentialKey: () -> String,
       budget: CacheBudget = CacheBudget(),
-      onCacheEvent: (CacheEvent) -> Unit = {},
     ): Storage {
+      val events = Channel<CacheEvent>(Channel.UNLIMITED)
+      val openCache = suspend { CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, budget) }
       val user = UserStore.open(driver, paths.user, dispatchers.user)
       val cache =
         try {
-          CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, budget, onCacheEvent)
+          openCache()
         } catch (failure: Throwable) {
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      val storage = Storage(driver, paths, files, vault, dispatchers, scope, budget, onCacheEvent, newCredentialKey, user, cache)
+      val storage = Storage(driver, paths, files, vault, newCredentialKey, openCache, user, cache, events)
       storage.lifecycle.withLock { storage.releaseOrphans() }
       return storage
     }
@@ -105,16 +108,20 @@ class Storage private constructor(
     lifecycle.withLock {
       cache.close()
       files.delete(paths.cache)
-      cache = CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, budget, onCacheEvent)
+      cache = openCache()
     }
 
-  /** Deletes every secret, then both databases. The storage is closed afterwards. */
+  /**
+   * Deletes every secret, the old app's database (so the next start has nothing to import again),
+   * then both databases. The storage is closed afterwards.
+   */
   suspend fun fullReset() =
     lifecycle.withLock {
       val refs = user.registrations().map { it.credential } + user.orphanedCredentials()
       for (ref in refs) vault.delete(ref)
       cache.close()
       user.close()
+      files.delete(paths.legacy)
       files.delete(paths.cache)
       files.delete(paths.user)
     }
