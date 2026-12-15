@@ -194,24 +194,35 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
       return END
     }
     if (char != '"'.code) fail("expected key")
-    val start = ++pos
+    val text = text
+    val limit = limit
+    val start = pos + 1
+    var index = start
     var hash = 0
     var escaped = false
     while (true) {
-      if (pos >= limit) fail("unterminated key")
-      val current = text[pos]
+      if (index >= limit) {
+        pos = index
+        fail("unterminated key")
+      }
+      val current = text[index]
       if (current == '"') break
       if (current == '\\') {
         escaped = true
-        pos++
+        index++
       }
       hash = hash * 31 + current.code
-      pos++
+      index++
     }
-    val end = pos++
+    val end = index++
+    if (index < limit && text[index] == ':') pos = index + 1 else skipColon(index)
+    return if (escaped) UNKNOWN else keys.find(text, start, end, hash)
+  }
+
+  private fun skipColon(from: Int) {
+    pos = from
     if (skipWhitespace() != ':'.code) fail("expected colon")
     pos++
-    return if (escaped) UNKNOWN else keys.find(text, start, end, hash)
   }
 
   /**
@@ -505,15 +516,18 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   private fun skipScalar() {
+    val text = text
+    val limit = limit
     val from = pos
-    val first = text[pos]
+    val first = text[from]
     if (first != '-' && first != 't' && first != 'f' && first != 'n' && (first < '0' || first > '9')) fail("expected value")
-    while (pos < limit) {
-      val char = text[pos]
+    var index = from + 1
+    while (index < limit) {
+      val char = text[index]
       if (char == ',' || char == '}' || char == ']' || char == ' ' || char == '\n' || char == '\r' || char == '\t') break
-      pos++
+      index++
     }
-    if (pos == from) fail("expected value")
+    pos = index
   }
 
   private fun skipString() {

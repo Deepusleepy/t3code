@@ -182,6 +182,12 @@ internal object ProjectKeys : KeyTable("project") {
 
 internal val locations = Tokens(ShellLocation.Unknown, "active" to ShellLocation.Active, "archive" to ShellLocation.Archive)
 
+private object CompactShellKey : KeyTable("shell value") {
+  init {
+    key("compactShell")
+  }
+}
+
 /**
  * Decodes one `subscribeShell` stream. The compact shell form needs no flag here: a field the host
  * left out reads as the default the host documents, so compact and full rows decode to the same summary.
@@ -227,8 +233,9 @@ class ShellStreamCodec {
   private fun value(): ShellStreamValue {
     val r = reader
     var kind = ABSENT
-    r.prescan(ShellItemKeys) { key ->
-      (key == ShellItemKeys.kind).also { found -> if (found) kind = r.readToken(ShellItemKinds) }
+    r.prescan(KindKey) {
+      kind = r.readToken(ShellItemKinds)
+      true
     }
     return when (kind) {
       ShellItemKinds.snapshot -> snapshot()
@@ -248,9 +255,9 @@ class ShellStreamCodec {
   private fun threadUpdated(): ShellStreamValue.ThreadUpdated {
     val r = reader
     var compact = false
-    r.prescan(ShellItemKeys) { key ->
-      if (key == ShellItemKeys.compactShell) compact = r.readBoolean()
-      false
+    r.prescan(CompactShellKey) {
+      compact = r.readBoolean()
+      true
     }
     var sequence = Seq.None
     var location: ShellLocation? = null
