@@ -190,7 +190,6 @@ class ShellStreamCodec {
   private val reader = JsonReader()
   private val pool = StringPool(1024)
   private val records = RecordReader(reader, pool, null)
-  private val members = IntArray(ShellItemKeys.read.size)
   private var ids: Array<String?>? = null
   private val internedOrNull: () -> String? = { interned() }
 
@@ -227,10 +226,10 @@ class ShellStreamCodec {
 
   private fun value(): ShellStreamValue {
     val r = reader
-    r.peek()
-    val start = r.pos
-    r.beginObject()
-    val kind = if (r.nextKey(ShellItemKeys) == ShellItemKeys.kind) r.readToken(ShellItemKinds) else kindFurtherIn(start)
+    var kind = ABSENT
+    r.prescan(ShellItemKeys) { key ->
+      (key == ShellItemKeys.kind).also { found -> if (found) kind = r.readToken(ShellItemKinds) }
+    }
     return when (kind) {
       ShellItemKinds.snapshot -> snapshot()
       ShellItemKinds.threadUpdated -> threadUpdated()
@@ -241,58 +240,34 @@ class ShellStreamCodec {
       ShellItemKinds.cursor -> cursor()
       ShellItemKinds.synchronized -> synchronized()
       ShellItemKinds.snapshotRequired -> snapshotRequired()
+      ABSENT -> throw WireFault("shell value without kind")
       else -> throw WireFault("unknown shell stream kind")
-    }
-  }
-
-  private fun kindFurtherIn(start: Int): Int {
-    val r = reader
-    r.pos = start
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(ShellItemKeys)) {
-        JsonReader.END -> throw WireFault("shell value without kind")
-        ShellItemKeys.kind -> {
-          val kind = r.readToken(ShellItemKinds)
-          r.pos = start
-          r.beginObject()
-          return kind
-        }
-        else -> r.skipValue()
-      }
     }
   }
 
   private fun threadUpdated(): ShellStreamValue.ThreadUpdated {
     val r = reader
+    var compact = false
+    r.prescan(ShellItemKeys) { key ->
+      if (key == ShellItemKeys.compactShell) compact = r.readBoolean()
+      false
+    }
     var sequence = Seq.None
     var location: ShellLocation? = null
-    var compact = false
     var row: Row? = null
-    var lineageStart = ABSENT
+    r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
         ShellItemKeys.sequence -> sequence = Seq(r.readCount())
         ShellItemKeys.location -> location = locations.readFrom(r)
-        ShellItemKeys.compactShell -> compact = r.readBoolean()
-        ShellItemKeys.thread -> {
-          val parsed = readRowMembers(null)
-          row = parsed
-          lineageStart = parsed.lineageStart
-        }
+        ShellItemKeys.thread -> row = thread(compact)
         else -> r.skipValue()
       }
     }
     if (!sequence.isKnown) throw WireFault("shell value without sequence")
     val loc = location ?: throw WireFault("shell value without location")
     val parsed = row ?: throw WireFault("shell value without thread")
-    if (lineageStart != ABSENT) {
-      val resume = r.pos
-      r.pos = lineageStart
-      parsed.lineage = if (r.readNull()) null else records.lineage(parsed.id?.let(::ThreadId), if (compact) CompactLineageKeys else LineageKeys, internedOrNull)
-      r.pos = resume
-    }
     return ShellStreamValue.ThreadUpdated(sequence, loc, parsed.summary(compact))
   }
 
@@ -302,18 +277,14 @@ class ShellStreamCodec {
     var location: ShellLocation? = null
     var threadId: ThreadId? = null
     var row: Row? = null
-    var lineageStart = ABSENT
+    r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
         ShellItemKeys.sequence -> sequence = Seq(r.readCount())
         ShellItemKeys.location -> location = locations.readFrom(r)
         ShellItemKeys.threadId -> threadId = ThreadId(r.readString())
-        ShellItemKeys.patch -> {
-          val parsed = readRowMembers(threadId)
-          row = parsed
-          lineageStart = parsed.lineageStart
-        }
+        ShellItemKeys.patch -> row = readRow(threadId, LineageKeys)
         else -> r.skipValue()
       }
     }
@@ -322,12 +293,6 @@ class ShellStreamCodec {
     val id = threadId ?: throw WireFault("shell value without threadId")
     val parsed = row ?: throw WireFault("shell value without patch")
     parsed.patchOf = id
-    if (lineageStart != ABSENT) {
-      val resume = r.pos
-      r.pos = lineageStart
-      parsed.lineage = if (r.readNull()) null else records.lineage(id, LineageKeys, internedOrNull)
-      r.pos = resume
-    }
     return ShellStreamValue.ThreadPatched(sequence, loc, id, parsed)
   }
 
@@ -336,6 +301,7 @@ class ShellStreamCodec {
     var sequence = Seq.None
     var location: ShellLocation? = null
     var threadId: ThreadId? = null
+    r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
@@ -355,6 +321,7 @@ class ShellStreamCodec {
     val r = reader
     var sequence = Seq.None
     var project: Project? = null
+    r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
@@ -371,6 +338,7 @@ class ShellStreamCodec {
     val r = reader
     var sequence = Seq.None
     var projectId: ProjectId? = null
+    r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
@@ -386,6 +354,7 @@ class ShellStreamCodec {
   private fun cursor(): ShellStreamValue.Cursor {
     val r = reader
     var sequence = Seq.None
+    r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
@@ -400,6 +369,7 @@ class ShellStreamCodec {
   private fun synchronized(): ShellStreamValue.Synchronized {
     val r = reader
     var through = Seq.None
+    r.beginObject()
     while (true) {
       when (r.nextKey(ShellItemKeys)) {
         JsonReader.END -> break
@@ -412,19 +382,9 @@ class ShellStreamCodec {
 
   private fun snapshotRequired(): ShellStreamValue.SnapshotRequired {
     val r = reader
+    r.beginObject()
     while (r.nextKey(ShellItemKeys) != JsonReader.END) r.skipValue()
     return ShellStreamValue.SnapshotRequired
-  }
-
-  private fun seek(key: Int): Boolean {
-    val offset = members[key]
-    if (offset == ABSENT) return false
-    reader.pos = offset
-    return true
-  }
-
-  private fun require(key: Int) {
-    if (!seek(key)) throw WireFault("shell value without ${ShellItemKeys.nameOf(key)}")
   }
 
   private fun interned(): String? {
@@ -439,49 +399,57 @@ class ShellStreamCodec {
 
   private fun snapshot(): ShellStreamValue {
     val r = reader
-    members.fill(ABSENT)
-    r.indexRemainingMembers(ShellItemKeys, members)
-    val end = r.pos
-    val value = snapshotFromMembers()
-    r.pos = end
-    return value
-  }
-
-  private fun snapshotFromMembers(): ShellStreamValue {
-    val r = reader
-    val compact = seek(ShellItemKeys.compactShell) && r.readBoolean()
-    ids = if (seek(ShellItemKeys.ids) && r.isArray()) RecordReader.idTable(r) else null
+    var compact = false
+    r.prescan(ShellItemKeys) { key ->
+      when (key) {
+        ShellItemKeys.compactShell -> compact = r.readBoolean()
+        ShellItemKeys.ids -> if (r.isArray()) ids = RecordReader.idTable(r)
+      }
+      false
+    }
     try {
-      val roots = if (seek(ShellItemKeys.resolvedRepositoryIdentityRoots)) records.strings() else null
-      require(ShellItemKeys.snapshot)
+      var roots: List<String>? = null
       var sequence = Seq.None
       var projects: LinkedHashMap<String, Project>? = null
       var threads: LinkedHashMap<String, ThreadSummary>? = null
       var olderSettled: OlderSettled? = null
+      var hasSnapshot = false
       r.beginObject()
       while (true) {
-        when (r.nextKey(ShellSnapshotKeys)) {
+        when (r.nextKey(ShellItemKeys)) {
           JsonReader.END -> break
-          ShellSnapshotKeys.snapshotSequence -> sequence = Seq(r.readCount())
-          ShellSnapshotKeys.projects -> {
-            val out = LinkedHashMap<String, Project>()
-            r.beginArray()
-            while (r.nextElement()) project().let { out[it.id.value] = it }
-            projects = out
+          ShellItemKeys.resolvedRepositoryIdentityRoots -> roots = records.strings()
+          ShellItemKeys.snapshot -> {
+            hasSnapshot = true
+            r.beginObject()
+            while (true) {
+              when (r.nextKey(ShellSnapshotKeys)) {
+                JsonReader.END -> break
+                ShellSnapshotKeys.snapshotSequence -> sequence = Seq(r.readCount())
+                ShellSnapshotKeys.projects -> {
+                  val out = LinkedHashMap<String, Project>()
+                  r.beginArray()
+                  while (r.nextElement()) project().let { out[it.id.value] = it }
+                  projects = out
+                }
+                ShellSnapshotKeys.threads -> {
+                  val out = LinkedHashMap<String, ThreadSummary>()
+                  r.beginArray()
+                  while (r.nextElement()) thread(compact).summary(compact).let { out[it.id.value] = it }
+                  threads = out
+                }
+                ShellSnapshotKeys.olderSettled -> olderSettled = olderSettled()
+                else -> r.skipValue()
+              }
+            }
           }
-          ShellSnapshotKeys.threads -> {
-            val out = LinkedHashMap<String, ThreadSummary>()
-            r.beginArray()
-            while (r.nextElement()) thread(null, compact).summary(compact).let { out[it.id.value] = it }
-            threads = out
-          }
-          ShellSnapshotKeys.olderSettled -> olderSettled = olderSettled()
           else -> r.skipValue()
         }
       }
+      if (!hasSnapshot) throw WireFault("shell value without snapshot")
       if (!sequence.isKnown) throw WireFault("shell snapshot without sequence")
       if (!compact && (projects == null || threads == null)) throw WireFault("shell snapshot without projects or threads")
-      if (roots != null) return ShellStreamValue.IdentityRefresh(roots, projects?.values?.toList().orEmpty())
+      roots?.let { return ShellStreamValue.IdentityRefresh(it, projects?.values?.toList().orEmpty()) }
       return ShellStreamValue.Snapshot(sequence, RecordMap.owning(projects.orEmpty()), RecordMap.owning(threads.orEmpty()), olderSettled)
     } finally {
       ids = null
@@ -545,7 +513,6 @@ class ShellStreamCodec {
   private inner class Row(var patchOf: ThreadId?) : ThreadPatch {
     var present = 0L
     var seen = 0L
-    var lineageStart = ABSENT
     var id: String? = null
     var selectionInstanceId: String? = null
     var projectId: String? = null
@@ -555,7 +522,7 @@ class ShellStreamCodec {
     var interactionMode: InteractionMode = InteractionMode.Default
     var branch: String? = null
     var worktreePath: String? = null
-    var lineage: Lineage? = null
+    var lineage: LineageRead? = null
     var latestRunId: RunId? = null
     var activeRunId: RunId? = null
     var status: RunStatus = RunStatus.Idle
@@ -605,7 +572,7 @@ class ShellStreamCodec {
         interactionMode = interactionMode,
         branch = branch,
         worktreePath = worktreePath,
-        lineage = lineage ?: Lineage(null, null, threadId),
+        lineage = lineage?.rootedAt(threadId) ?: Lineage(null, null, threadId),
         latestRunId = latestRunId,
         activeRunId = activeRunId,
         status = status,
@@ -645,7 +612,7 @@ class ShellStreamCodec {
       base.copy(
         projectId = projectId?.takeIf { has(ThreadField.ProjectId) }?.let(::ProjectId) ?: base.projectId,
         title = title?.takeIf { has(ThreadField.Title) } ?: base.title,
-        lineage = lineage?.takeIf { has(ThreadField.Lineage) } ?: base.lineage,
+        lineage = lineage?.takeIf { has(ThreadField.Lineage) }?.rootedAt(patchOf) ?: base.lineage,
         providerInstanceId = if (has(ThreadField.ProviderInstanceId)) providerInstanceId else base.providerInstanceId,
         model = if (has(ThreadField.ModelSelection)) model else base.model,
         runtimeMode = if (has(ThreadField.RuntimeMode)) runtimeMode else base.runtimeMode,
@@ -689,21 +656,9 @@ class ShellStreamCodec {
     override fun toString(): String = "ThreadPatch(${patchOf?.value}, present=${present.toString(2)})"
   }
 
-  /** Reads one shell row, or a patch of [patchOf]. [compact] is whether the envelope declared the compact shell form. */
-  private fun thread(patchOf: ThreadId?, compact: Boolean): Row {
-    val row = readRowMembers(patchOf)
-    if (row.lineageStart != ABSENT) {
-      val r = reader
-      val resume = r.pos
-      r.pos = row.lineageStart
-      val self = patchOf ?: row.id?.let(::ThreadId)
-      row.lineage = if (r.readNull()) null else records.lineage(self, if (compact) CompactLineageKeys else LineageKeys, internedOrNull)
-      r.pos = resume
-    }
-    return row
-  }
+  private fun thread(compact: Boolean): Row = readRow(null, if (compact) CompactLineageKeys else LineageKeys)
 
-  private fun readRowMembers(patchOf: ThreadId?): Row {
+  private fun readRow(patchOf: ThreadId?, lineageKeys: KeyTable): Row {
     val r = reader
     val row = Row(patchOf)
     r.beginObject()
@@ -727,11 +682,7 @@ class ShellStreamCodec {
           ShellThreadKeys.branch -> ThreadField.Branch.also { row.branch = interned() }
           ShellThreadKeys.worktreePath -> ThreadField.WorktreePath.also { row.worktreePath = interned() }
           ShellThreadKeys.lineage ->
-            ThreadField.Lineage.also {
-              r.peek()
-              row.lineageStart = r.pos
-              r.skipValue()
-            }
+            ThreadField.Lineage.also { row.lineage = if (r.readNull()) null else records.lineage(lineageKeys, internedOrNull) }
           ShellThreadKeys.latestRunId -> ThreadField.LatestRunId.also { row.latestRunId = interned()?.let(::RunId) }
           ShellThreadKeys.activeRunId -> ThreadField.ActiveRunId.also { row.activeRunId = interned()?.let(::RunId) }
           ShellThreadKeys.status -> ThreadField.Status.also { row.status = WireTokens.runStatus.readFrom(r) }

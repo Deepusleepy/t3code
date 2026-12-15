@@ -48,6 +48,7 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     time("completedAt")
     key("toolNonExecutionKind")
     key("deferredWork")
+    required("threadId")
     required("type")
     skip(*SKIPPED_HEADER)
   }
@@ -66,17 +67,14 @@ internal abstract class ItemFields(val type: String) : KeyTable(type) {
     const val COMPLETED_AT = 10
     const val TOOL_NON_EXECUTION_KIND = 11
     const val DEFERRED_WORK = 12
-    const val TYPE = 13
-    const val HEADER_KEYS = 14
-    val SKIPPED_HEADER = arrayOf("nativeItemRef", "providerThreadId", "threadId", "toolIcon", "toolSource", "toolSurface")
+    const val THREAD_ID = 13
+    const val TYPE = 14
+    const val HEADER_KEYS = 15
+    val SKIPPED_HEADER = arrayOf("nativeItemRef", "providerThreadId", "toolIcon", "toolSource", "toolSurface")
   }
 }
 
-internal object UnknownItemFields : ItemFields("item") {
-  init {
-    for (name in SKIPPED_HEADER) key(name)
-  }
-}
+internal object UnknownItemFields : ItemFields("item")
 
 internal object NotificationFields : ItemFields("notification") {
   val source = required("source")
@@ -457,55 +455,38 @@ internal object ItemTokens {
 /** One decoded item and the bodies it arrived without, which its caller restores from the records it holds. */
 internal class ItemRead(val item: TurnItem, val omission: Omission)
 
-/**
- * Reads turn items. The `type` member picks the variant first, then the whole object is read once
- * against that variant's table, so a field name means what its own variant says it means.
- */
 internal class TurnItemReader(private val records: RecordReader) {
   private val reader = records.reader
-  private val headerAt = IntArray(ItemFields.HEADER_KEYS)
   private var header = Header()
 
   fun read(): ItemRead? {
     val r = reader
-    r.peek()
-    val start = r.pos
-    headerAt.fill(ABSENT)
-    var variantMemberFirst = false
-    r.beginObject()
-    while (true) {
-      val key = r.nextKey(UnknownItemFields)
-      if (key == ItemFields.TYPE) break
-      if (key == JsonReader.END) records.missing("item.type")
-      if (key < 0) {
-        variantMemberFirst = true
-      } else if (key < ItemFields.HEADER_KEYS) {
-        r.peek()
-        headerAt[key] = r.pos
+    var tagged = false
+    var type = JsonReader.UNKNOWN
+    var futureType: String? = null
+    r.prescan(UnknownItemFields) { key ->
+      (key == ItemFields.TYPE).also { found ->
+        if (found) {
+          tagged = true
+          if (r.isString()) {
+            val start = r.pos
+            type = r.readToken(ItemTypes)
+            if (type < 0) {
+              r.pos = start
+              futureType = r.readString()
+            }
+          }
+        }
       }
-      r.skipValue()
     }
-    r.peek()
-    val typeStart = r.pos
-    val type = r.readToken(ItemTypes)
+    if (!tagged) records.missing("item.type")
     if (type < 0) {
-      r.pos = start
-      return unknown(typeStart)
+      val name = futureType
+      if (name != null) return unknown(name)
+      r.skipValue()
+      return null
     }
-    val h = Header()
-    header = h
-    if (variantMemberFirst) {
-      r.pos = start
-      r.beginObject()
-    } else {
-      val resume = r.pos
-      for (key in 0 until ItemFields.HEADER_KEYS) {
-        if (headerAt[key] == ABSENT) continue
-        r.pos = headerAt[key]
-        h.read(key)
-      }
-      r.pos = resume
-    }
+    header = Header()
     return when (ItemTypes.variants[type]) {
       NotificationFields -> plain(notification())
       UserMessageFields -> userMessage()
@@ -543,6 +524,7 @@ internal class TurnItemReader(private val records: RecordReader) {
     val h = header
     val r = reader
     var seen = 1L shl ItemFields.TYPE
+    r.beginObject()
     while (true) {
       val key = r.nextKey(fields)
       if (key == JsonReader.END) break
@@ -591,6 +573,7 @@ internal class TurnItemReader(private val records: RecordReader) {
         ItemFields.COMPLETED_AT -> completedAt = r.readTimestamp()
         ItemFields.TOOL_NON_EXECUTION_KIND -> declined = ItemTokens.declined.readOrNull(r) == true
         ItemFields.DEFERRED_WORK -> deferred = deferredWork()
+        ItemFields.THREAD_ID -> records.ownerOfLastRecord = records.id()
         else -> r.skipValue()
       }
     }
@@ -614,12 +597,8 @@ internal class TurnItemReader(private val records: RecordReader) {
   }
 
   /** A future variant keeps its place as an unsupported row when its id and ordinal are usable. */
-  private fun unknown(typeStart: Int): ItemRead? {
+  private fun unknown(type: String): ItemRead? {
     val r = reader
-    val start = r.pos
-    r.pos = typeStart
-    val type = r.readString()
-    r.pos = start
     var id: String? = null
     var ordinal = -1L
     var runId: String? = null
@@ -634,6 +613,7 @@ internal class TurnItemReader(private val records: RecordReader) {
         JsonReader.END -> break
         ItemFields.ID -> id = records.idIfUsable()
         ItemFields.RUN_ID -> runId = records.idIfUsable()
+        ItemFields.THREAD_ID -> records.ownerOfLastRecord = records.idIfUsable()
         ItemFields.ORDINAL -> ordinal = r.readWholeOrNull() ?: -1L
         ItemFields.STATUS -> status = if (r.isString()) WireTokens.itemStatus.readFrom(r) else ItemStatus.Unknown.also { r.skipValue() }
         ItemFields.TITLE -> title = if (r.isString()) r.readString().trim().ifEmpty { null } else null.also { r.skipValue() }

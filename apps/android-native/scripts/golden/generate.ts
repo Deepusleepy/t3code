@@ -428,6 +428,82 @@ const windowScript = [
 trace("window-live", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript.filter((entry: any) => !entry.history), "bounded window with live updates, still partial");
 trace("window", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript, "bounded window through every compact form, live updates, then an older page");
 
+// Future variants
+const upstreamOutcome = (value: unknown) => {
+  try {
+    const decoded = decodeThreadItem(clone(value)) as any;
+    return { kind: decoded.kind, sequence: decoded.sequence ?? null, eventType: decoded.eventType ?? decoded.event?.type ?? null };
+  } catch {
+    return { kind: "fault", sequence: null, eventType: null };
+  }
+};
+const marker = { kind: "synchronized" };
+const futureCase = (name: string, value: object, dimensions: object = {}) => ({ name, ...dimensions, values: [value, marker], upstream: [value, marker].map(upstreamOutcome) });
+const futureMatrix: any[] = [];
+for (const sequenceInEvent of [false, true])
+  for (const identity of ["absent", "present"])
+    for (const metadata of ["absent", "t1", "numeric"])
+      for (const inner of ["type-first", "payload-first"])
+        for (const outer of ["kind-first", "event-first"]) {
+          const payload = identity === "present" ? { type: "next", id: "i91", ordinal: 40 } : { type: "next" };
+          const head = metadata === "absent" ? {} : { threadId: metadata === "t1" ? "t1" : 7, occurredAt: at(30) };
+          const body = inner === "type-first" ? { type: "turn-item.updated", payload } : { payload, type: "turn-item.updated" };
+          const event = { ...head, ...body, ...(sequenceInEvent ? { sequence: 999 } : {}) };
+          const value = outer === "kind-first" ? { kind: "event", sequence: 91, event } : { event, sequence: 91, kind: "event" };
+          const name = [identity, metadata, inner, outer, sequenceInEvent ? "sequence-in-event" : "plain"].join("/");
+          futureMatrix.push(futureCase(name, value, { identity, metadata, inner, outer, sequenceInEvent }));
+        }
+write("future/item-matrix", { cursor: 90, cases: futureMatrix }, { method: M.subscribeThread, direction: "value", expect: "upstream outcome per value" });
+
+const usableMeta = { id: "e91", threadId: "t1", occurredAt: at(30) };
+const futureEvent = (event: object) => ({ kind: "event", sequence: 91, event });
+const futureItem = (payload: object, meta: object = usableMeta) => futureEvent({ ...meta, type: "turn-item.updated", payload: { type: "next", ...payload } });
+const identified = { id: "i91", ordinal: 40 };
+const edges = [
+  futureCase("event/type-only", futureEvent({ type: "future.thing" })),
+  futureCase("event/no-payload", futureEvent({ ...usableMeta, type: "future.thing" })),
+  futureCase("event/array-payload", futureEvent({ ...usableMeta, type: "future.thing", payload: [1, { type: "thread.deleted" }] })),
+  futureCase("event/string-payload", futureEvent({ ...usableMeta, type: "future.thing", payload: "x" })),
+  futureCase("event/null-payload", futureEvent({ ...usableMeta, type: "future.thing", payload: null })),
+  futureCase("event/numeric-thread", futureEvent({ ...usableMeta, threadId: 7, type: "future.thing", payload: {} })),
+  futureCase("event/null-thread", futureEvent({ ...usableMeta, threadId: null, type: "future.thing", payload: {} })),
+  futureCase("event/object-thread", futureEvent({ ...usableMeta, threadId: {}, type: "future.thing", payload: {} })),
+  futureCase("event/numeric-time", futureEvent({ ...usableMeta, occurredAt: 5, type: "future.thing", payload: {} })),
+  futureCase("event/object-time", futureEvent({ ...usableMeta, occurredAt: {}, type: "future.thing", payload: {} })),
+  futureCase("event/string-cleanup", futureEvent({ ...usableMeta, cleanup: "yes", type: "future.thing", payload: {} })),
+  futureCase("event/numeric-cleanup", futureEvent({ ...usableMeta, cleanup: 1, type: "future.thing", payload: {} })),
+  futureCase("item/usable", futureItem(identified)),
+  futureCase("item/zero-ordinal", futureItem({ id: "i91", ordinal: 0 })),
+  futureCase("item/bad-optional-header", futureItem({ ...identified, status: 5, title: 7, runId: 9, startedAt: 5, completedAt: {} })),
+  futureCase("item/no-id", futureItem({ ordinal: 40 })),
+  futureCase("item/empty-id", futureItem({ id: "", ordinal: 40 })),
+  futureCase("item/blank-id", futureItem({ id: "  ", ordinal: 40 })),
+  futureCase("item/null-id", futureItem({ id: null, ordinal: 40 })),
+  futureCase("item/numeric-id", futureItem({ id: 7, ordinal: 40 })),
+  futureCase("item/no-ordinal", futureItem({ id: "i91" })),
+  futureCase("item/negative-ordinal", futureItem({ id: "i91", ordinal: -1 })),
+  futureCase("item/fractional-ordinal", futureItem({ id: "i91", ordinal: 1.5 })),
+  futureCase("item/overflowing-ordinal", futureItem({ id: "i91", ordinal: 1e30 })),
+  futureCase("item/string-ordinal", futureItem({ id: "i91", ordinal: "40" })),
+  futureCase("item/numeric-event-thread", futureItem(identified, { ...usableMeta, threadId: 7 })),
+  futureCase("item/null-event-thread", futureItem(identified, { ...usableMeta, threadId: null })),
+  futureCase("item/no-event-thread", futureItem(identified, { id: "e91", occurredAt: at(30) })),
+  futureCase("item/blank-event-thread", futureItem(identified, { ...usableMeta, threadId: " " })),
+  futureCase("item/numeric-time", futureItem(identified, { ...usableMeta, occurredAt: 5 })),
+  futureCase("item/no-time", futureItem(identified, { id: "e91", threadId: "t1" })),
+  futureCase("item/string-cleanup", futureItem(identified, { ...usableMeta, cleanup: "yes" })),
+  futureCase("item/null-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: { ...identified, type: null } })),
+  futureCase("item/numeric-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: { ...identified, type: 5 } })),
+  futureCase("item/boolean-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: { ...identified, type: true } })),
+  futureCase("item/object-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: { ...identified, type: { type: "notification" } } })),
+  futureCase("item/array-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: { ...identified, type: ["notification"] } })),
+  futureCase("item/no-tag", futureEvent({ ...usableMeta, type: "turn-item.updated", payload: identified })),
+  futureCase("event/no-type", futureEvent({ ...usableMeta, payload: {} })),
+  futureCase("event/numeric-type", futureEvent({ ...usableMeta, type: 7, payload: {} })),
+  futureCase("event/null-type", futureEvent({ ...usableMeta, type: null, payload: {} })),
+];
+write("future/edges", { cursor: 90, cases: edges }, { method: M.subscribeThread, direction: "value", expect: "upstream outcome per value" });
+
 // A compact-form wrapper encodes to unchecked JSON, so its wire shape is the codec under its last encoding link.
 const documentOf = (schema: Schema.Top): any => {
   const ast = schema.ast as any;

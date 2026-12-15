@@ -100,16 +100,6 @@ class ThreadReducerRulesTest {
   }
 
   @Test
-  fun futureEventInAnyKeyOrderConsumesItsSequenceAndNothingElse() {
-    for (wire in listOf("""{"kind":"event","sequence":91,"event":{"type":"future","threadId":7}}""", """{"kind":"event","sequence":91,"event":{"threadId":7,"type":"future"}}""")) {
-      val next = window.reduced(decodeThread(wire))
-      assertEquals(Seq(91), next.cursor)
-      assertSame(window.items, next.items)
-      assertSame(window.timeline, next.timeline)
-    }
-  }
-
-  @Test
   fun streamingItemHeldOutsideTheRowsShowsOnItsFirstDelta() {
     val snapshot = Golden.json("dialect/thread-plain")
     val records = (snapshot.getValue("projection") as JsonObject).getValue("turnItems") as JsonArray

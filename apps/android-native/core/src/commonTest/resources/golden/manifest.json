@@ -1040,6 +1040,18 @@
       "expect": "bounded window through every compact form, live updates, then an older page"
     },
     {
+      "name": "future/item-matrix",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "upstream outcome per value"
+    },
+    {
+      "name": "future/edges",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "upstream outcome per value"
+    },
+    {
       "name": "contract/fields",
       "method": null,
       "direction": "value",

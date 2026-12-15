@@ -100,3 +100,18 @@ class FrameSlicer {
     return r.text.substring(r.pos, ends[FrameKeys.requestId])
   }
 }
+
+internal fun JsonReader.indexMembers(keys: KeyTable, offsets: IntArray, ends: IntArray) {
+  offsets.fill(ABSENT)
+  beginObject()
+  while (true) {
+    val key = nextKey(keys)
+    if (key == JsonReader.END) return
+    if (key >= 0) {
+      peek()
+      offsets[key] = pos
+      skipValue()
+      ends[key] = pos
+    } else skipValue()
+  }
+}
