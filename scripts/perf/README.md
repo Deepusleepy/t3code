@@ -41,7 +41,13 @@ PERF_OUT=~/somewhere/results scripts/perf/run.sh
 PERF_APK_DIR=~/somewhere/apks scripts/perf/phone-run.sh
 ```
 
-Plug the phone in over USB with USB debugging on. The script picks the first non-emulator device (`PERF_SERIAL` overrides), skips apps whose APK is missing, and prints the table at the end. It never uninstalls a package that a store installed (that would delete its data); set `PERF_REPLACE_INSTALLED=1` to allow it. Settings it changes for the run (screen timeout, stay awake, error dialogs) are restored afterwards.
+Before the run, on the phone:
+
+- Developer options: turn on USB debugging and **Install via USB**. On OnePlus (ColorOS/OxygenOS), also turn on **Disable permission monitoring**, or `input swipe` (flings) is refused.
+- Unlock the screen and leave it unlocked; the script keeps it awake while charging but cannot pass a PIN.
+- Close other apps, and keep the phone plugged in and cool.
+
+Plug the phone in over USB and accept the debugging prompt. The script picks the first non-emulator device (`PERF_SERIAL` overrides), skips apps whose APK is missing, and prints the table at the end. It never uninstalls a package that a store installed (that would delete its data); set `PERF_REPLACE_INSTALLED=1` to allow it. Settings it changes for the run (screen timeout, stay awake, error dialogs) are restored afterwards.
 
 ## Add an app
 
