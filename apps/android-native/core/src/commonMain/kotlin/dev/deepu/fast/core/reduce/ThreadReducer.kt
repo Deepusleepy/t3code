@@ -475,20 +475,23 @@ object ThreadReducer {
         }
       val id = item.header.id.value
       items = items.put(id, next)
-      if (!isListed(next) && isVisible(next)) upsertVisible(next, timeline.isPartial)
+      if (!isListedFromTail(next) && isVisible(next)) upsertVisible(next, timeline.isPartial)
     }
 
-    private fun isListed(item: TurnItem): Boolean {
+    private fun isListedFromTail(item: TurnItem): Boolean {
       val id = item.header.id
       val ordinal = item.header.ordinal
       val pages = timeline.pages
-      if (pages.isEmpty()) return false
-      val tailRefs = pages[pages.size - 1].refs
-      if (tailRefs.isNotEmpty()) {
-        val last = tailRefs[tailRefs.size - 1]
-        if (last.isLocal && last.ordinal == ordinal && last.item == id && last.source == meta.id) return true
+      for (pageIndex in pages.size - 1 downTo 0) {
+        val refs = pages[pageIndex].refs
+        for (index in refs.size - 1 downTo 0) {
+          val ref = refs[index]
+          if (!ref.isLocal) continue
+          if (ref.ordinal < ordinal) return false
+          if (ref.item == id && ref.source == meta.id) return true
+        }
       }
-      return pagesContainLocal(pages, meta.id, id, ordinal)
+      return false
     }
 
     fun history(page: HistoryPage, cursor: String): ThreadReduction {
@@ -600,73 +603,6 @@ object ThreadReducer {
       }
       return pages
     }
-  }
-
-  private fun pagesContainLocal(pages: List<Page>, threadId: ThreadId, id: ItemId, ordinal: Long): Boolean {
-    var lo = 0
-    var hi = pages.size - 1
-    var first = pages.size
-    while (lo <= hi) {
-      val mid = (lo + hi) ushr 1
-      var probe = mid
-      while (probe <= hi && pages[probe].maxLocalOrdinal == Long.MIN_VALUE) probe++
-      if (probe > hi) {
-        hi = mid - 1
-        continue
-      }
-      if (pages[probe].maxLocalOrdinal < ordinal) {
-        lo = probe + 1
-      } else {
-        first = probe
-        hi = mid - 1
-      }
-    }
-    for (pageIndex in first until pages.size) {
-      val page = pages[pageIndex]
-      val maxLocal = page.maxLocalOrdinal
-      if (maxLocal == Long.MIN_VALUE) continue
-      if (pageContainsLocal(page.refs, threadId, id, ordinal)) return true
-      if (maxLocal > ordinal) return false
-    }
-    return false
-  }
-
-  private fun pageContainsLocal(refs: List<ItemRef>, threadId: ThreadId, id: ItemId, ordinal: Long): Boolean {
-    var lo = 0
-    var hi = refs.size - 1
-    while (lo <= hi) {
-      val mid = (lo + hi) ushr 1
-      var probe = mid
-      while (probe <= hi && !refs[probe].isLocal) probe++
-      if (probe > hi) {
-        hi = mid - 1
-        continue
-      }
-      val ref = refs[probe]
-      when {
-        ref.ordinal < ordinal -> lo = probe + 1
-        ref.ordinal > ordinal -> hi = mid - 1
-        else -> {
-          if (ref.item == id && ref.source == threadId) return true
-          var k = probe - 1
-          while (k >= lo) {
-            val r = refs[k--]
-            if (!r.isLocal) continue
-            if (r.ordinal < ordinal) break
-            if (r.item == id && r.source == threadId) return true
-          }
-          k = probe + 1
-          while (k <= hi) {
-            val r = refs[k++]
-            if (!r.isLocal) continue
-            if (r.ordinal > ordinal) break
-            if (r.item == id && r.source == threadId) return true
-          }
-          return false
-        }
-      }
-    }
-    return false
   }
 
   private data class ItemRefKey(val source: ThreadId, val item: ItemId)
