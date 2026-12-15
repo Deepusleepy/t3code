@@ -17,8 +17,25 @@ data class ItemRef(val source: ThreadId, val item: ItemId, val visibility: Visib
 }
 
 /** Rows one server reply delivered. [cursor] is the cursor that fetched them, or null for the live window. */
-data class Page(val cursor: String?, val refs: List<ItemRef>) {
-  val maxLocalOrdinal: Long = refs.maxLocalOrdinal()
+class Page private constructor(val cursor: String?, val refs: List<ItemRef>, val maxLocalOrdinal: Long) {
+  constructor(cursor: String?, refs: List<ItemRef>) : this(cursor, refs, refs.maxLocalOrdinal())
+
+  fun copy(cursor: String? = this.cursor, refs: List<ItemRef> = this.refs): Page =
+    if (refs === this.refs) Page(cursor, refs, maxLocalOrdinal) else Page(cursor, refs)
+
+  internal fun appending(next: ItemRef): Page {
+    val size = refs.size
+    val updated = ArrayList<ItemRef>(size + 1)
+    for (index in 0 until size) updated.add(refs[index])
+    updated.add(next)
+    return Page(cursor, updated, if (next.isLocal && next.ordinal > maxLocalOrdinal) next.ordinal else maxLocalOrdinal)
+  }
+
+  override fun equals(other: Any?): Boolean = this === other || (other is Page && cursor == other.cursor && refs == other.refs)
+
+  override fun hashCode(): Int = 31 * (cursor?.hashCode() ?: 0) + refs.hashCode()
+
+  override fun toString(): String = "Page(cursor=$cursor, refs=$refs)"
 }
 
 private fun List<ItemRef>.maxLocalOrdinal(): Long {

@@ -124,6 +124,34 @@ class ThreadReducerRulesTest {
   }
 
   @Test
+  fun deltaLookupHandlesMultiPageTimelinesAndOrdinalTies() {
+    val snapshot = Golden.json("dialect/thread-plain")
+    val records = (snapshot.getValue("projection") as JsonObject).getValue("turnItems") as JsonArray
+    val reasoning = records.map { it as JsonObject }.first { it.string("id") == "i-reasoning" }
+    val tieUnlisted =
+      reasoning
+        .replacing("id", value = "i-tie-unlisted")
+        .replacing("ordinal", value = 11L)
+        .replacing("runId", value = "r2")
+        .replacing("status", value = "running")
+        .replacing("streaming", value = true)
+        .replacing("text", value = "")
+    val base =
+      decodeSnapshot(
+        snapshot.replacing("projection", "turnItems", value = JsonArray(records + tieUnlisted)).toString(),
+      )
+    val merged = assertIs<ThreadReduction.Applied>(ThreadReducer.mergeHistory(base, decodePage(Golden.wire("dialect/history-plain")), "cursor-1")).state
+    assertTrue(merged.timeline.pages.size >= 2)
+    val rowsBefore = merged.timeline.refs().size
+    val firstDelta = """{"kind":"text-delta","sequence":91,"target":"turn-item","id":"i-tie-unlisted","offset":0,"chunk":"a","occurredAt":"2026-12-15T08:00:00.000Z"}"""
+    val listed = merged.reduced(decodeThread(firstDelta))
+    assertEquals(rowsBefore + 1, listed.timeline.refs().size)
+    assertTrue(listed.timeline.refs().any { it.item == ItemId("i-tie-unlisted") })
+    val secondDelta = """{"kind":"text-delta","sequence":92,"target":"turn-item","id":"i-tie-unlisted","offset":1,"chunk":"b","occurredAt":"2026-12-15T08:00:00.000Z"}"""
+    assertSame(listed.timeline, listed.reduced(decodeThread(secondDelta)).timeline)
+  }
+
+  @Test
   fun unknownItemTypeIsHeldAndShownAsUnknown() {
     val future =
       event("events/B-notification")
