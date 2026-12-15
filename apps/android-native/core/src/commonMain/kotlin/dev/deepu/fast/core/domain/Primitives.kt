@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.domain
 
-import dev.deepu.fast.core.EnvironmentId
 import kotlin.jvm.JvmInline
 
 /** A server sequence number. [None] means no sequence has been applied yet. */
@@ -15,9 +14,6 @@ value class Seq(val value: Long) : Comparable<Seq> {
     val None = Seq(-1)
   }
 }
-
-/** One pairing of this device with a host. [gen] is never reused: it bumps on re-pair or grant change. */
-data class Owner(val env: EnvironmentId, val gen: Long)
 
 /** Epoch milliseconds from the wire, where an absent or null time is [None] instead of a boxed null. */
 @JvmInline

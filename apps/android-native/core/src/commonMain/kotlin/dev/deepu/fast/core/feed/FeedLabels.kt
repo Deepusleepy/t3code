@@ -39,12 +39,40 @@ object FeedLabels {
 
   fun compact(value: String): String = truncate(collapseWhitespace(value), LABEL_MAX_LENGTH)
 
-  fun truncate(value: String, max: Int): String = if (value.length <= max) value else value.substring(0, max - 1).trimEnd() + "…"
+  fun truncate(value: String, max: Int): String {
+    if (value.length <= max) return value
+    var end = max - 1
+    if (end > 0 && value[end - 1].isHighSurrogate()) end--
+    return value.substring(0, end).trimEnd() + "…"
+  }
 
   fun collapseWhitespace(value: String): String {
-    val out = StringBuilder(minOf(value.length, LABEL_MAX_LENGTH + 64))
+    val len = value.length
+    if (len == 0) return ""
+    var clean = len <= LABEL_MAX_LENGTH + 32 && !value[0].isWhitespace() && !value[len - 1].isWhitespace()
+    if (clean) {
+      var prevSpace = false
+      for (i in 0 until len) {
+        val c = value[i]
+        if (c == ' ') {
+          if (prevSpace) {
+            clean = false
+            break
+          }
+          prevSpace = true
+        } else if (c <= ' ' || c.isWhitespace()) {
+          clean = false
+          break
+        } else {
+          prevSpace = false
+        }
+      }
+      if (clean) return value
+    }
+    val out = StringBuilder(minOf(len, LABEL_MAX_LENGTH + 64))
     var pendingSpace = false
-    for (char in value) {
+    for (i in 0 until len) {
+      val char = value[i]
       if (char.isWhitespace()) {
         pendingSpace = out.isNotEmpty()
         continue
@@ -67,32 +95,96 @@ object FeedLabels {
 
   fun plural(count: Int, one: String, other: String): String = if (count == 1) one else other
 
-  private val THOUGHT_HEADING = Regex("""^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)""")
   private val MARKDOWN_LINK = Regex("""!?\[([^\]]*)]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)""")
   private val LINE_MARKER = Regex("""(?m)^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+""")
   private val SENTENCE_END = Regex("""[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?""")
 
   fun liveThoughtLine(markdown: String): String {
-    val heading = THOUGHT_HEADING.find(markdown)?.groupValues?.get(1)
-    val source = (heading ?: markdown.take(4_000))
-    val stripped =
-      source
-        .replace(MARKDOWN_LINK, "$1")
-        .replace(LINE_MARKER, "")
-        .replace("**", "")
-        .replace("`", "")
-        .replace("~~", "")
+    val heading = extractThoughtHeading(markdown)
+    val source = heading ?: if (markdown.length > 4_000) markdown.substring(0, 4_000) else markdown
+    val stripped = stripThoughtMarkup(source)
     val text = collapseWhitespace(stripped).trim()
     if (heading != null) return text
     val end = SENTENCE_END.find(text) ?: return text
     return text.substring(0, end.range.last + 1)
   }
 
-  fun commandDisplayText(command: String): String = unwrapShell(command.trim()) ?: command.trim()
+  private fun extractThoughtHeading(markdown: String): String? {
+    val len = markdown.length
+    var i = 0
+    while (i < len && markdown[i].isWhitespace()) i++
+    if (i + 4 >= len || markdown[i] != '*' || markdown[i + 1] != '*') return null
+    val start = i + 2
+    var j = start
+    while (j < len) {
+      val c = markdown[j]
+      if (c == '*' || c == '\r' || c == '\n') break
+      j++
+    }
+    if (j == start || j + 1 >= len || markdown[j] != '*' || markdown[j + 1] != '*') return null
+    var tail = j + 2
+    while (tail < len && (markdown[tail] == ' ' || markdown[tail] == '\t')) tail++
+    if (tail < len && markdown[tail] == '\r') tail++
+    if (tail < len && markdown[tail] != '\n') return null
+    return markdown.substring(start, j)
+  }
+
+  private fun stripThoughtMarkup(source: String): String {
+    var hasLink = false
+    var hasLineMarker = false
+    var hasBold = false
+    var hasBacktick = false
+    var hasStrike = false
+    for (i in 0 until source.length) {
+      when (source[i]) {
+        '[' -> hasLink = true
+        '#', '-', '*', '+' -> {
+          hasLineMarker = true
+          if (source[i] == '*') hasBold = true
+        }
+        '.' -> hasLineMarker = true
+        '`' -> hasBacktick = true
+        '~' -> hasStrike = true
+      }
+    }
+    var s = source
+    if (hasLink) s = s.replace(MARKDOWN_LINK, "$1")
+    if (hasLineMarker) s = s.replace(LINE_MARKER, "")
+    if (hasBold) s = s.replace("**", "")
+    if (hasBacktick) s = s.replace("`", "")
+    if (hasStrike) s = s.replace("~~", "")
+    return s
+  }
+
+  fun commandDisplayText(command: String): String {
+    val trimmed = command.trim()
+    return unwrapShell(trimmed) ?: trimmed
+  }
 
   private val SHELLS = setOf("bash", "zsh", "sh", "dash", "fish", "ksh")
 
+  private fun mayStartWithShell(command: String): Boolean {
+    val len = command.length
+    if (len < 2) return false
+    var wordEnd = 0
+    var lastSlash = -1
+    while (wordEnd < len) {
+      val c = command[wordEnd]
+      if (c.isWhitespace()) break
+      if (c == '\'' || c == '"' || c == '\\') return true
+      if (c == '/') lastSlash = wordEnd
+      wordEnd++
+    }
+    val start = lastSlash + 1
+    val wordLen = wordEnd - start
+    for (shell in SHELLS) {
+      if (shell.length == wordLen && command.regionMatches(start, shell, 0, wordLen)) return true
+    }
+    return false
+  }
+
   private fun unwrapShell(command: String): String? {
+    if (!mayStartWithShell(command)) return null
     val words = shellWords(command, 8)
     if (words.isEmpty()) return null
     val shell = words[0].substringAfterLast('/')

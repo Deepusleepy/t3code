@@ -13,36 +13,34 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.style.TextAlign
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.model.RowStatus
 import dev.deepu.fast.core.model.ThreadListRow
 import dev.deepu.fast.core.model.ThreadListSection
 
 data class StatusLook(val glyph: Glyph, val label: String, val color: Color, val timed: Boolean)
 
-fun RowStatus.look(colors: FastColors): StatusLook? =
+fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
   when (this) {
     RowStatus.Connecting -> StatusLook(Glyphs.WifiOff, "Connecting", colors.foregroundMuted, false)
     RowStatus.Approval -> StatusLook(Glyphs.Shield, "Approval", colors.warningForeground, false)
     RowStatus.Input -> StatusLook(Glyphs.HelpCircle, "Input", colors.statusIndigo, false)
     RowStatus.NeedsYou -> StatusLook(Glyphs.Person, "Needs you", colors.statusIndigo, false)
     RowStatus.Request -> StatusLook(Glyphs.Person, "Request", colors.statusFuchsia, false)
-    RowStatus.Preparing -> StatusLook(Glyphs.Working, "Setting up", colors.statusSky, true)
-    RowStatus.Working -> StatusLook(Glyphs.Working, "Working", colors.statusSky, true)
-    RowStatus.Waiting -> StatusLook(Glyphs.Waiting, "Waiting", colors.foregroundMuted, true)
+    RowStatus.Preparing -> StatusLook(Glyphs.Working, "Setting up", if (busy) colors.busyStatusSky else colors.statusSky, true)
+    RowStatus.Working -> StatusLook(Glyphs.Working, "Working", if (busy) colors.busyStatusSky else colors.statusSky, true)
+    RowStatus.Waiting -> StatusLook(Glyphs.Waiting, "Waiting", if (busy) colors.busyForegroundMuted else colors.foregroundMuted, true)
     RowStatus.Failed -> StatusLook(Glyphs.AlertCircle, "Failed", colors.dangerForeground, false)
     RowStatus.Limited -> StatusLook(Glyphs.AlertCircle, "Limited", colors.warningForeground, false)
     RowStatus.Done -> StatusLook(Glyphs.CheckCircle, "Done", colors.statusDone, false)
@@ -52,39 +50,39 @@ fun RowStatus.look(colors: FastColors): StatusLook? =
 
 private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatus.Working || this == RowStatus.Waiting
 
-fun Modifier.openGesture(onPress: () -> Unit, onOpen: () -> Unit, key: Any): Modifier =
-  pointerInput(key, onPress, onOpen) {
+fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Unit, onOpen: (ThreadRef) -> Unit): Modifier =
+  pointerInput(ref, onPress, onOpen) {
     detectTapGestures(
       onPress = {
-        onPress()
+        onPress(ref)
         tryAwaitRelease()
       },
-      onTap = { onOpen() },
+      onTap = { onOpen(ref) },
     )
   }
 
 @Composable
-fun ProjectBadge(title: String, modifier: Modifier = Modifier) {
+fun ProjectBadge(title: String, modifier: Modifier = Modifier, bg: Color = Fast.colors.groupedCard, fg: Color = Fast.colors.foregroundMuted) {
   val theme = Fast.theme
   Box(
-    modifier.size(theme.size.projectIcon).clip(CircleShape).background(theme.colors.groupedCard),
+    modifier.size(theme.size.projectIcon).clip(CircleShape).background(bg),
     contentAlignment = Alignment.Center,
   ) {
     Txt(
       title.firstOrNull()?.uppercase() ?: "?",
       theme.type.microBadge,
-      theme.colors.foregroundMuted,
+      fg,
       maxLines = 1,
     )
   }
 }
 
 @Composable
-private fun StatusSlot(row: ThreadListRow) {
+private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val look = row.status.look(colors)
+  val look = row.status.look(colors, busy)
   if (look == null) {
     val now = LocalTicker.current.coarse.value
     Txt(Format.relative(row.updatedAtEpochMs, now), type.labelTnum, colors.foregroundTertiary, maxLines = 1)
@@ -103,29 +101,39 @@ private fun StatusSlot(row: ThreadListRow) {
 }
 
 @Composable
-fun ThreadCardRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit) {
+fun ThreadCardRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val space = theme.space
+  val busy = row.status.isBusy()
   val recede = row.status == RowStatus.Idle && !row.unread
+  val titleColor =
+    when {
+      busy -> colors.busyForeground
+      recede -> colors.foregroundMuted
+      else -> colors.foreground
+    }
+  val tertiaryColor = if (busy) colors.busyForegroundTertiary else colors.foregroundTertiary
   Box(
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .clip(theme.radius.rowShape)
-      .background(colors.screen)
-      .openGesture(onPrefetch, onOpen, row.ref)
-      .alpha(if (row.status.isBusy()) theme.motion.busyRowAlpha else 1f)
+      .openGesture(row.ref, onPrefetch, onOpen)
       .padding(horizontal = space.rowPadH, vertical = space.rowPadV)
   ) {
     Column {
       Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(space.iconTextGap)) {
-        ProjectBadge(row.projectTitle, Modifier.padding(top = space.unit / 2))
+        ProjectBadge(
+          row.projectTitle,
+          Modifier.padding(top = space.unit / 2),
+          bg = if (busy) colors.busyProjectBg else colors.groupedCard,
+          fg = if (busy) colors.busyForegroundMuted else colors.foregroundMuted,
+        )
         Txt(
           row.title,
           if (recede) type.body else type.bodyMedium,
-          if (recede) colors.foregroundMuted else colors.foreground,
+          titleColor,
           Modifier.weight(1f),
           maxLines = 2,
         )
@@ -134,8 +142,8 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(space.unit * 1.5f),
         ) {
-          if (row.pinned) Icon(Glyphs.Pin, colors.iconMuted, theme.size.iconTiny)
-          StatusSlot(row)
+          if (row.pinned) Icon(Glyphs.Pin, if (busy) colors.busyIconMuted else colors.iconMuted, theme.size.iconTiny)
+          StatusSlot(row, busy)
         }
       }
       Row(
@@ -156,11 +164,11 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
           )
         } else {
           val env = row.environmentLabel
-          if (env != null) Txt(env, type.label, colors.foregroundTertiary, maxLines = 1)
+          if (env != null) Txt(env, type.label, tertiaryColor, maxLines = 1)
           Box(Modifier.weight(1f))
           val provider = row.providerLabel
           if (provider != null) {
-            Txt(provider, type.label, colors.foregroundTertiary, Modifier.widthIn(max = theme.size.providerLabelMax), maxLines = 1)
+            Txt(provider, type.label, tertiaryColor, Modifier.widthIn(max = theme.size.providerLabelMax), maxLines = 1)
           }
         }
       }
@@ -169,7 +177,7 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
 }
 
 @Composable
-fun ThreadSlimRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit) {
+fun ThreadSlimRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -178,14 +186,13 @@ fun ThreadSlimRow(row: ThreadListRow, onPrefetch: () -> Unit, onOpen: () -> Unit
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .clip(theme.radius.rowShape)
-      .openGesture(onPrefetch, onOpen, row.ref)
+      .openGesture(row.ref, onPrefetch, onOpen)
       .heightIn(min = theme.size.slimRowMinHeight)
       .padding(horizontal = space.rowPadH, vertical = space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(space.unit * 2),
   ) {
-    ProjectBadge(row.projectTitle, Modifier.alpha(theme.motion.slimIconAlpha))
+    ProjectBadge(row.projectTitle, bg = colors.slimProjectBg, fg = colors.slimProjectFg)
     Txt(row.title, type.body, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
     if (row.pinned) Icon(Glyphs.Pin, colors.iconMuted, theme.size.iconTiny)
     val snoozedUntil = row.snoozedUntilEpochMs

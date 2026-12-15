@@ -161,4 +161,32 @@ class FeedIncrementalTest {
     b = nextB
     assertTrue(a.rows.size < b.rows.size)
   }
+
+  @Test
+  fun streamingFastPathMatchesFreshDeriveAcrossRandomTokenSequences() {
+    val rng = kotlin.random.Random(42)
+    val chunks =
+      arrayOf(
+        " word",
+        " **bold**",
+        " \\*esc\\*",
+        " &amp; ent",
+        "\n",
+        "\n\nNew paragraph ",
+        "\n- item",
+        "\n```kt\nval x = 1\n```\n",
+        " `code`",
+      )
+    val thread = SyntheticThread(turns = 12, liveTail = true)
+    val deriver = DefaultFeedDeriver()
+    var output = deriver.derive(thread.input(), null)
+    repeat(60) { step ->
+      val chunk = chunks[rng.nextInt(chunks.size)]
+      val nextInput = thread.appendToTail(chunk)
+      output = deriver.derive(nextInput, output)
+      val fresh = DefaultFeedDeriver().derive(nextInput, null)
+      assertEquals(fresh.rows, output.rows, "step=$step chunk=$chunk")
+      assertEquals(fresh.pending, output.pending, "step=$step pending")
+    }
+  }
 }

@@ -36,7 +36,25 @@ internal object FoldReplies {
   private const val CLASSIFY_MAX_CHARS = 400
 
   fun retained(entries: List<Entry>, steerIndexes: Set<Int>): Set<String> {
-    val replies = ArrayList<Reply>()
+    var assistantCount = 0
+    var hasAsyncOrQuestion = false
+    for (index in entries.indices) {
+      when (val entry = entries[index]) {
+        is MessageEntry -> {
+          val assistant = entry.assistant
+          if (assistant != null) {
+            assistantCount++
+            if (assistant.asyncDelivery) hasAsyncOrQuestion = true
+          }
+        }
+        is GroupEntry -> {
+          if (!hasAsyncOrQuestion && entry.hasQuestionAnswer) hasAsyncOrQuestion = true
+        }
+      }
+    }
+    if (assistantCount == 0) return emptySet()
+    if (assistantCount == 1 && !hasAsyncOrQuestion && steerIndexes.isEmpty()) return emptySet()
+    val replies = ArrayList<Reply>(entries.size + steerIndexes.size)
     for (index in 0..entries.size) {
       if (index in steerIndexes) replies.add(Steer)
       val entry = entries.getOrNull(index) ?: continue

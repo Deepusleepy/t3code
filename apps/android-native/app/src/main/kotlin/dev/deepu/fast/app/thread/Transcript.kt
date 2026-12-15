@@ -44,6 +44,14 @@ import dev.deepu.fast.core.model.ErrorRow
 import dev.deepu.fast.core.model.FeedRow
 import dev.deepu.fast.core.model.FoldKind
 import dev.deepu.fast.core.model.HistoryState
+import dev.deepu.fast.core.model.MdCode
+import dev.deepu.fast.core.model.MdHeading
+import dev.deepu.fast.core.model.MdImage
+import dev.deepu.fast.core.model.MdList
+import dev.deepu.fast.core.model.MdParagraph
+import dev.deepu.fast.core.model.MdQuote
+import dev.deepu.fast.core.model.MdRule
+import dev.deepu.fast.core.model.MdTable
 import dev.deepu.fast.core.model.NoticeRow
 import dev.deepu.fast.core.model.PlanRow
 import dev.deepu.fast.core.model.ReasoningRow
@@ -60,7 +68,12 @@ fun RunFoldRow.expandedByDefault(): Boolean = kind == FoldKind.Working || kind =
 fun RunFoldRow.isExpanded(toggled: Set<String>): Boolean = expandedByDefault() xor (key in toggled)
 
 @Immutable
-class TranscriptModel private constructor(val rows: List<FeedRow>, val foldToggled: Set<String>, private val starts: IntArray) {
+class TranscriptModel private constructor(
+  val rows: List<FeedRow>,
+  val foldToggled: Set<String>,
+  private val starts: IntArray,
+  internal val sourceAll: List<FeedRow>,
+) {
   val count: Int = if (rows.isEmpty()) 0 else starts[rows.lastIndex] + itemsFor(rows.last())
 
   fun rowIndexOf(item: Int): Int {
@@ -81,6 +94,36 @@ class TranscriptModel private constructor(val rows: List<FeedRow>, val foldToggl
     return if (itemsFor(row) == 1) row.key else row.key + BLOCK_SEPARATOR + blockOf(item, r)
   }
 
+  fun contentTypeOf(item: Int): Int {
+    val r = rowIndexOf(item)
+    val row = rows[r]
+    if (row is AssistantMessageRow && row.blocks.size > 1) {
+      return when (row.blocks[blockOf(item, r)]) {
+        is MdParagraph -> TYPE_BLOCK_PARAGRAPH
+        is MdHeading -> TYPE_BLOCK_HEADING
+        is MdCode -> TYPE_BLOCK_CODE
+        is MdList -> TYPE_BLOCK_LIST
+        is MdQuote -> TYPE_BLOCK_QUOTE
+        is MdTable -> TYPE_BLOCK_TABLE
+        MdRule -> TYPE_BLOCK_RULE
+        is MdImage -> TYPE_BLOCK_IMAGE
+      }
+    }
+    return when (row) {
+      is UserMessageRow -> TYPE_USER
+      is AssistantMessageRow -> TYPE_ASSISTANT
+      is RunFoldRow -> TYPE_RUN_FOLD
+      is WorkGroupRow -> TYPE_WORK_GROUP
+      is ReasoningRow -> TYPE_REASONING
+      is SubagentRow -> TYPE_SUBAGENT
+      is PlanRow -> TYPE_PLAN
+      is ErrorRow -> TYPE_ERROR
+      is NoticeRow -> TYPE_NOTICE
+      is DividerRow -> TYPE_DIVIDER
+      is UnsupportedRow -> TYPE_UNSUPPORTED
+    }
+  }
+
   fun indexOfKey(key: String): Int {
     for (r in rows.indices) {
       val rowKey = rows[r].key
@@ -98,14 +141,64 @@ class TranscriptModel private constructor(val rows: List<FeedRow>, val foldToggl
 
   companion object {
     private const val BLOCK_SEPARATOR = '#'
+    internal const val TYPE_HISTORY = 0
+    private const val TYPE_USER = 1
+    private const val TYPE_ASSISTANT = 2
+    private const val TYPE_RUN_FOLD = 3
+    private const val TYPE_WORK_GROUP = 4
+    private const val TYPE_REASONING = 5
+    private const val TYPE_SUBAGENT = 6
+    private const val TYPE_PLAN = 7
+    private const val TYPE_ERROR = 8
+    private const val TYPE_NOTICE = 9
+    private const val TYPE_DIVIDER = 10
+    private const val TYPE_UNSUPPORTED = 11
+    private const val TYPE_BLOCK_PARAGRAPH = 100
+    private const val TYPE_BLOCK_HEADING = 101
+    private const val TYPE_BLOCK_CODE = 102
+    private const val TYPE_BLOCK_LIST = 103
+    private const val TYPE_BLOCK_QUOTE = 104
+    private const val TYPE_BLOCK_TABLE = 105
+    private const val TYPE_BLOCK_RULE = 106
+    private const val TYPE_BLOCK_IMAGE = 107
 
-    val Empty = TranscriptModel(emptyList(), emptySet(), IntArray(0))
+    val Empty = TranscriptModel(emptyList(), emptySet(), IntArray(0), emptyList())
 
     fun itemsFor(row: FeedRow): Int = if (row is AssistantMessageRow && row.blocks.size > 1) row.blocks.size else 1
 
-    fun build(all: List<FeedRow>, foldToggled: Set<String>): TranscriptModel {
+    fun build(all: List<FeedRow>, foldToggled: Set<String>, previous: TranscriptModel? = null): TranscriptModel {
+      if (previous != null && previous.foldToggled == foldToggled) {
+        if (all === previous.sourceAll) return previous
+        val prevAll = previous.sourceAll
+        if (all.size == prevAll.size && all.isNotEmpty()) {
+          val lastIdx = all.size - 1
+          val oldLast = prevAll[lastIdx]
+          val newLast = all[lastIdx]
+          if (
+            oldLast !is RunFoldRow &&
+              newLast !is RunFoldRow &&
+              oldLast.foldKey == newLast.foldKey &&
+              previous.rows.isNotEmpty() &&
+              previous.rows.last() === oldLast
+          ) {
+            var prefixSame = true
+            for (i in 0 until lastIdx) {
+              if (all[i] !== prevAll[i]) {
+                prefixSame = false
+                break
+              }
+            }
+            if (prefixSame) {
+              val nextRows = ArrayList<FeedRow>(previous.rows)
+              nextRows[nextRows.size - 1] = newLast
+              return TranscriptModel(nextRows, foldToggled, previous.starts, all)
+            }
+          }
+        }
+      }
       var collapsed: HashSet<String>? = null
-      for (row in all) {
+      for (i in all.indices) {
+        val row = all[i]
         if (row is RunFoldRow && !row.isExpanded(foldToggled)) {
           val set = collapsed ?: HashSet<String>().also { collapsed = it }
           set += row.key
@@ -119,7 +212,7 @@ class TranscriptModel private constructor(val rows: List<FeedRow>, val foldToggl
         starts[i] = total
         total += itemsFor(rows[i])
       }
-      return TranscriptModel(rows, foldToggled, starts)
+      return TranscriptModel(rows, foldToggled, starts, all)
     }
   }
 }
@@ -142,6 +235,7 @@ interface TranscriptHandle {
   fun followNextAppend()
 }
 
+@Stable
 interface TranscriptRenderer {
   @Composable fun rememberHandle(): TranscriptHandle
 
@@ -259,16 +353,12 @@ object ComposeTranscript : TranscriptRenderer {
         PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom),
     ) {
       if (history != HistoryState.Complete) {
-        item(key = HISTORY_KEY, contentType = HISTORY_KEY) { HistoryHeader(history, actions.onLoadOlder) }
+        item(key = HISTORY_KEY, contentType = TranscriptModel.TYPE_HISTORY) { HistoryHeader(history, actions.onLoadOlder) }
       }
       items(
         count = model.count,
         key = model::keyOf,
-        contentType = { item ->
-          val r = model.rowIndexOf(item)
-          val row = model.rows[r]
-          if (row is AssistantMessageRow && TranscriptModel.itemsFor(row) > 1) row.blocks[model.blockOf(item, r)]::class else row::class
-        },
+        contentType = model::contentTypeOf,
       ) { item ->
         val rows = model.rows
         val r = model.rowIndexOf(item)

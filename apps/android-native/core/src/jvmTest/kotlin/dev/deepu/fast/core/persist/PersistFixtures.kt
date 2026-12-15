@@ -1,0 +1,119 @@
+package dev.deepu.fast.core.persist
+
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import dev.deepu.fast.core.EnvironmentId
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+
+class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
+  val opens = HashMap<String, Int>()
+  var writes = 0
+  val commits = HashMap<String, Int>()
+  var failNextWrite: Throwable? = null
+  private val writeVerbs = listOf("INSERT", "UPDATE", "DELETE", "REPLACE")
+
+  override fun open(fileName: String): SQLiteConnection {
+    val name = File(fileName).name
+    synchronized(this) { opens[name] = (opens[name] ?: 0) + 1 }
+    val connection = delegate.open(fileName)
+    var inTransaction = false
+    return object : SQLiteConnection by connection {
+      override fun prepare(sql: String): SQLiteStatement {
+        val statement = connection.prepare(sql)
+        val verb = sql.trimStart().substringBefore(' ').uppercase()
+        val isWrite = writeVerbs.any { verb == it }
+        if (!isWrite && verb != "BEGIN" && verb != "COMMIT" && verb != "ROLLBACK") return statement
+        return object : SQLiteStatement by statement {
+          private var counted = false
+
+          override fun step(): Boolean {
+            if (!counted) {
+              counted = true
+              synchronized(this@CountingDriver) {
+                when (verb) {
+                  "BEGIN" -> inTransaction = true
+                  "COMMIT", "ROLLBACK" -> {
+                    if (verb == "COMMIT") commits[name] = (commits[name] ?: 0) + 1
+                    inTransaction = false
+                  }
+                  else -> {
+                    failNextWrite?.let { failNextWrite = null; throw it }
+                    writes++
+                    if (!inTransaction) commits[name] = (commits[name] ?: 0) + 1
+                  }
+                }
+              }
+            }
+            return statement.step()
+          }
+
+          override fun reset() {
+            counted = false
+            statement.reset()
+          }
+        }
+      }
+    }
+  }
+}
+
+fun withConnection(path: String, block: (SQLiteConnection) -> Unit) {
+  val connection = BundledSQLiteDriver().open(path)
+  try {
+    block(connection)
+  } finally {
+    connection.close()
+  }
+}
+
+object JvmDatabaseFiles : DatabaseFiles {
+  override fun delete(path: String) {
+    for (suffix in listOf("", "-wal", "-shm", "-journal")) File(path + suffix).delete()
+  }
+}
+
+class MemoryVault : SecretVault {
+  val secrets = LinkedHashMap<CredentialRef, String>()
+  val deleted = ArrayList<CredentialRef>()
+
+  override suspend fun write(ref: CredentialRef, secret: String) {
+    secrets[ref] = secret
+  }
+
+  override suspend fun delete(ref: CredentialRef) {
+    secrets.remove(ref)
+    deleted += ref
+  }
+}
+
+class TempStorage {
+  val dir: File = Files.createTempDirectory("fast-persist").toFile().also { it.deleteOnExit() }
+  val paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, File(dir, "fast.db").path)
+  private var keys = 0
+
+  suspend fun open(
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher,
+    vault: SecretVault = MemoryVault(),
+    driver: SQLiteDriver = BundledSQLiteDriver(),
+    budget: CacheBudget = CacheBudget(),
+  ): Storage = Storage.open(driver, paths, JvmDatabaseFiles, vault, StorageDispatchers(dispatcher, dispatcher, dispatcher), scope, { "cred-${++keys}" }, budget)
+}
+
+class CacheEvents(private val storage: Storage) {
+  private val seen = ArrayList<CacheEvent>()
+
+  val all: List<CacheEvent>
+    get() {
+      while (true) seen += storage.cacheEvents.tryReceive() ?: break
+      return seen
+    }
+}
+
+suspend fun Storage.pair(env: String, secret: String = "secret-$env", nowMs: Long = 1_000): Registration =
+  register(EnvironmentId(env), "Host $env", "https://$env.example", "{}", secret, nowMs)

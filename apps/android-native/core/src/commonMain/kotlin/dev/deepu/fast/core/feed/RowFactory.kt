@@ -5,6 +5,7 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.markdown.MarkdownDocument
 import dev.deepu.fast.core.markdown.MarkdownParser
+import dev.deepu.fast.core.markdown.StableHasher
 import dev.deepu.fast.core.model.AssistantMessageRow
 import dev.deepu.fast.core.model.AttachmentChip
 import dev.deepu.fast.core.model.Delivery
@@ -29,6 +30,7 @@ import dev.deepu.fast.core.model.WorkGroupRow
 internal class RowFactory {
   val previous = HashMap<String, FeedRow>()
   private val markdown = HashMap<String, MarkdownDocument>()
+  private val hasher = StableHasher()
 
   fun blocks(key: String, text: String): List<MdBlock> {
     val document = MarkdownParser.parse(text, markdown[key])
@@ -78,44 +80,32 @@ internal class RowFactory {
 
   fun unsupported(key: String, itemId: ItemId, type: String, title: String) = UnsupportedRow(key, null, 0, itemId, type, title)
 
-  fun withHiddenCount(row: RunFoldRow, count: Int) = row.copy(hiddenRowCount = count)
-
-  fun withFoldKey(row: FeedRow, foldKey: String): FeedRow =
-    when (row) {
-      is UserMessageRow -> row.copy(foldKey = foldKey)
-      is AssistantMessageRow -> row.copy(foldKey = foldKey)
-      is ReasoningRow -> row.copy(foldKey = foldKey)
-      is RunFoldRow -> row.copy(foldKey = foldKey)
-      is WorkGroupRow -> row.copy(foldKey = foldKey)
-      is SubagentRow -> row.copy(foldKey = foldKey)
-      is PlanRow -> row.copy(foldKey = foldKey)
-      is ErrorRow -> row.copy(foldKey = foldKey)
-      is NoticeRow -> row.copy(foldKey = foldKey)
-      is DividerRow -> row.copy(foldKey = foldKey)
-      is UnsupportedRow -> row.copy(foldKey = foldKey)
-    }
-
-  fun finalize(draft: FeedRow): FeedRow {
+  fun finalize(draft: FeedRow, foldKey: String? = draft.foldKey, hiddenCount: Int? = null): FeedRow {
     val prior = previous[draft.key]
-    if (prior != null && withRevision(draft, prior.revision) == prior) return prior
-    val document = if (draft is AssistantMessageRow || draft is PlanRow) markdown[draft.key] else null
-    val blocks = (draft as? AssistantMessageRow)?.blocks ?: (draft as? PlanRow)?.blocks
-    val hashes = if (document != null && document.blocks === blocks) document.blockHashes else null
-    return withRevision(draft, RowHash.of(draft, hashes))
+    if (prior != null && stamp(draft, foldKey, prior.revision, hiddenCount) == prior) return prior
+    val hashes =
+      when (draft) {
+        is AssistantMessageRow -> markdown[draft.key]?.takeIf { it.blocks === draft.blocks }?.blockHashes
+        is PlanRow -> markdown[draft.key]?.takeIf { it.blocks === draft.blocks }?.blockHashes
+        else -> null
+      }
+    val revision = RowHash.of(draft, hashes, hasher, foldKey, hiddenCount)
+    return stamp(draft, foldKey, revision, hiddenCount)
   }
 
-  private fun withRevision(row: FeedRow, revision: Long): FeedRow =
+  private fun stamp(row: FeedRow, foldKey: String?, revision: Long, hiddenCount: Int?): FeedRow =
     when (row) {
-      is UserMessageRow -> row.copy(revision = revision)
-      is AssistantMessageRow -> row.copy(revision = revision)
-      is ReasoningRow -> row.copy(revision = revision)
-      is RunFoldRow -> row.copy(revision = revision)
-      is WorkGroupRow -> row.copy(revision = revision)
-      is SubagentRow -> row.copy(revision = revision)
-      is PlanRow -> row.copy(revision = revision)
-      is ErrorRow -> row.copy(revision = revision)
-      is NoticeRow -> row.copy(revision = revision)
-      is DividerRow -> row.copy(revision = revision)
-      is UnsupportedRow -> row.copy(revision = revision)
+      is UserMessageRow -> row.copy(foldKey = foldKey, revision = revision)
+      is AssistantMessageRow -> row.copy(foldKey = foldKey, revision = revision)
+      is ReasoningRow -> row.copy(foldKey = foldKey, revision = revision)
+      is RunFoldRow ->
+        row.copy(foldKey = foldKey, revision = revision, hiddenRowCount = hiddenCount ?: row.hiddenRowCount)
+      is WorkGroupRow -> row.copy(foldKey = foldKey, revision = revision)
+      is SubagentRow -> row.copy(foldKey = foldKey, revision = revision)
+      is PlanRow -> row.copy(foldKey = foldKey, revision = revision)
+      is ErrorRow -> row.copy(foldKey = foldKey, revision = revision)
+      is NoticeRow -> row.copy(foldKey = foldKey, revision = revision)
+      is DividerRow -> row.copy(foldKey = foldKey, revision = revision)
+      is UnsupportedRow -> row.copy(foldKey = foldKey, revision = revision)
     }
 }

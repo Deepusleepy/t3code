@@ -14,6 +14,11 @@ import dev.deepu.fast.core.model.MdTable
 internal class StableHasher {
   private var state = OFFSET
 
+  fun reset(): StableHasher {
+    state = OFFSET
+    return this
+  }
+
   fun long(value: Long): StableHasher {
     state = (state xor value) * PRIME
     return this
@@ -29,8 +34,10 @@ internal class StableHasher {
 
   fun string(value: String?): StableHasher {
     if (value == null) return long(NULL)
-    long(value.length.toLong())
-    for (char in value) state = (state xor char.code.toLong()) * PRIME
+    val len = value.length
+    var s = (state xor len.toLong()) * PRIME
+    for (i in 0 until len) s = (s xor value[i].code.toLong()) * PRIME
+    state = s
     return this
   }
 
