@@ -20,7 +20,14 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.text.input.clearText
+import dev.deepu.fast.core.feed.QuestionAnswers
+import dev.deepu.fast.core.feed.QuestionDraft
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -31,7 +38,6 @@ import dev.deepu.fast.core.model.Answer
 import dev.deepu.fast.core.model.ApprovalCard
 import dev.deepu.fast.core.model.ApprovalDecision
 import dev.deepu.fast.core.model.Question
-import dev.deepu.fast.core.model.QuestionOption
 import dev.deepu.fast.core.model.QuestionCard
 
 @Composable
@@ -58,7 +64,7 @@ fun ApprovalDecision.tone(): ButtonTone =
   }
 
 @Composable
-fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit) {
+fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit, onOpenWeb: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -75,6 +81,10 @@ fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit)
     }
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
+    if (!card.answerable) {
+      AnswerInWeb(onOpenWeb)
+      return@CardFrame
+    }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
       for (option in card.options) {
         FastButton(
@@ -84,9 +94,17 @@ fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision) -> Unit)
           modifier = Modifier.fillMaxWidth(),
           enabled = !card.inFlight,
         )
+        val warning = option.warning
+        if (warning != null) Txt(warning, type.label, colors.warningForeground)
       }
     }
   }
+}
+
+@Composable
+private fun AnswerInWeb(onOpenWeb: () -> Unit) {
+  Txt("This request can't be answered here.", Fast.type.footnote, Fast.colors.foregroundMuted)
+  FastButton("Answer this in the web view", ButtonTone.Secondary, onClick = onOpenWeb, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -95,41 +113,51 @@ fun QuestionCardView(
   customAnswers: Map<String, TextFieldState>,
   onSubmit: (Map<String, Answer>) -> Unit,
   onDismiss: () -> Unit,
+  onOpenWeb: () -> Unit,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val selections = remember(card.requestId) { mutableStateMapOf<String, Set<String>>() }
+  val selections = remember(card.requestId) { mutableStateMapOf<String, List<String>>() }
+  for (question in card.questions) {
+    val custom = customAnswers[question.id] ?: continue
+    LaunchedEffect(card.requestId, question.id) {
+      snapshotFlow { custom.text.toString() }.drop(1).filter { it.isNotEmpty() }.collect { text ->
+        selections[question.id] = QuestionAnswers.setCustom(question, draftOf(question, selections, customAnswers), text).selected
+      }
+    }
+  }
   CardFrame {
     Column(
       Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(theme.space.cardPad),
     ) {
       for (question in card.questions) {
+        val custom = customAnswers[question.id]
         QuestionBlock(
           question,
-          selected = selections[question.id].orEmpty(),
-          custom = customAnswers[question.id],
+          draft = draftOf(question, selections, customAnswers),
+          custom = custom,
+          enabled = card.answerable,
           onSelect = { value ->
-            val current = selections[question.id].orEmpty()
-            selections[question.id] =
-              when {
-                !question.multiSelect -> setOf(value)
-                value in current -> current - value
-                else -> current + value
-              }
+            val next = QuestionAnswers.toggle(question, draftOf(question, selections, customAnswers), value)
+            selections[question.id] = next.selected
+            if (next.custom?.isEmpty() == true) custom?.clearText()
           },
         )
       }
     }
-    val answers = collectAnswers(card.questions, selections, customAnswers)
-    val complete = card.questions.all { q -> q.isSatisfied(selections[q.id].orEmpty(), answers[q.id]) }
+    if (!card.answerable) {
+      AnswerInWeb(onOpenWeb)
+      return@CardFrame
+    }
+    val answers = QuestionAnswers.build(card.questions, card.questions.associate { it.id to draftOf(it, selections, customAnswers) })
     FastButton(
       "Submit answers",
-      if (complete) ButtonTone.Primary else ButtonTone.Secondary,
-      onClick = { onSubmit(answers) },
+      if (answers != null) ButtonTone.Primary else ButtonTone.Secondary,
+      onClick = { if (answers != null) onSubmit(answers) },
       modifier = Modifier.fillMaxWidth(),
-      enabled = complete && !card.inFlight,
+      enabled = answers != null && !card.inFlight,
     )
     if (card.dismissible) {
       Txt(
@@ -142,40 +170,14 @@ fun QuestionCardView(
   }
 }
 
-private fun collectAnswers(
-  questions: List<Question>,
-  selections: Map<String, Set<String>>,
-  custom: Map<String, TextFieldState>,
-): Map<String, Answer> {
-  val result = LinkedHashMap<String, Answer>()
-  for (q in questions) {
-    val typed = custom[q.id]?.text?.toString()?.trim().orEmpty()
-    val picked = selections[q.id].orEmpty()
-    when {
-      q.multiSelect -> {
-        val values = (picked + listOfNotNull(typed.ifEmpty { null })).toList()
-        if (values.isNotEmpty() || !q.required) result[q.id] = Answer.Multi(values)
-      }
-      typed.isNotEmpty() -> result[q.id] = Answer.Single(typed)
-      picked.isNotEmpty() -> result[q.id] = Answer.Single(picked.first())
-      !q.required && q.options.isEmpty() -> result[q.id] = Answer.Single("")
-    }
-  }
-  return result
-}
+fun customAnswerFields(card: QuestionCard): Map<String, TextFieldState> =
+  card.questions.filter { it.allowCustomAnswer }.associate { it.id to TextFieldState(it.initialAnswer.orEmpty()) }
 
-private fun Question.isSatisfied(picked: Set<String>, answer: Answer?): Boolean =
-  when {
-    multiSelect && minSelections > 0 -> picked.size >= minSelections || (!required && picked.isEmpty())
-    required -> answer != null && (answer !is Answer.Multi || answer.values.isNotEmpty())
-    else -> true
-  }
-
-private val QuestionOption.answerValue: String
-  get() = value ?: label.trim()
+private fun draftOf(question: Question, selections: Map<String, List<String>>, custom: Map<String, TextFieldState>): QuestionDraft =
+  QuestionDraft(selected = selections[question.id].orEmpty(), custom = custom[question.id]?.text?.toString())
 
 @Composable
-private fun QuestionBlock(question: Question, selected: Set<String>, custom: TextFieldState?, onSelect: (String) -> Unit) {
+private fun QuestionBlock(question: Question, draft: QuestionDraft, custom: TextFieldState?, enabled: Boolean, onSelect: (String) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -194,13 +196,13 @@ private fun QuestionBlock(question: Question, selected: Set<String>, custom: Tex
     Column(Modifier.fillMaxWidth().background(colors.groupedCard, shape)) {
       question.options.forEachIndexed { index, option ->
         if (index > 0) Box(Modifier.fillMaxWidth().height(theme.size.hairline).background(colors.borderSubtle))
-        val value = option.answerValue
-        val isSelected = value in selected
+        val value = QuestionAnswers.optionValue(question, index)
+        val isSelected = QuestionAnswers.isSelected(question, draft, value)
         Row(
           Modifier
             .fillMaxWidth()
             .heightIn(min = theme.size.optionMinHeight)
-            .tap { onSelect(value) }
+            .tap(enabled) { onSelect(value) }
             .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
@@ -216,7 +218,7 @@ private fun QuestionBlock(question: Question, selected: Set<String>, custom: Tex
         }
       }
     }
-    if (question.allowCustomAnswer && custom != null) {
+    if (question.allowCustomAnswer && custom != null && enabled) {
       val shape = theme.radius.fieldShape
       BasicTextField(
         state = custom,

@@ -57,6 +57,7 @@ import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
+import dev.deepu.fast.app.ui.customAnswerFields
 import dev.deepu.fast.core.FastClient
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.ThreadSession
@@ -153,7 +154,7 @@ fun ThreadScreen(
           renderer.Render(transcript, state.history, expanded.value, actions, handle, Modifier.fillMaxSize())
           ScrollToEndButton(handle, Modifier.align(Alignment.BottomCenter))
         }
-        BottomPanels(state.pending, state.composer, session, text, handle)
+        BottomPanels(state.pending, state.composer, session, text, handle, actions.onOpenWeb)
       }
     }
   }
@@ -194,6 +195,7 @@ private fun BottomPanels(
   session: ThreadSession,
   text: TextFieldState,
   handle: TranscriptHandle,
+  onOpenWeb: () -> Unit,
 ) {
   val theme = Fast.theme
   val question = pending.firstOrNull { it is QuestionCard } as QuestionCard?
@@ -215,15 +217,16 @@ private fun BottomPanels(
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
         if (approval != null) {
-          ApprovalCardView(approval) { decision -> session.respond(approval.requestId, decision) }
+          ApprovalCardView(approval, onDecision = { decision -> session.respond(approval.requestId, decision) }, onOpenWeb = onOpenWeb)
         }
         if (question != null) {
-          val custom = remember(question.requestId) { question.questions.associate { it.id to TextFieldState() } }
+          val custom = remember(question.requestId) { customAnswerFields(question) }
           QuestionCardView(
             question,
             custom,
             onSubmit = { answers -> session.answer(question.requestId, answers) },
             onDismiss = { session.dismissQuestion(question.requestId) },
+            onOpenWeb = onOpenWeb,
           )
         }
       }
