@@ -143,7 +143,7 @@ function textsOnScreen(): string[] | null {
 }
 function contentCheck(expected: string): "pass" | "fail" | "unavailable" {
   const texts = textsOnScreen();
-  if (texts === null || texts.length === 0) return "unavailable";
+  if (texts === null) return "unavailable";
   return texts.some((text) => text.includes(expected)) ? "pass" : "fail";
 }
 
@@ -447,6 +447,8 @@ async function pair(tag: string) {
   const listCheck = contentCheck("Short chat with tools");
   screenshot(`synced-${tag}`);
   log(`paired (${tag}); list content check: ${listCheck}`);
+  if (listCheck !== "pass")
+    throw new Error(`paired (${tag}) but the thread list is not on screen (${listCheck})`);
   return listCheck;
 }
 
