@@ -14,6 +14,7 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -128,7 +129,7 @@ private constructor(
 
   private class Task(val run: suspend () -> Unit, val caller: CompletableDeferred<*>?)
 
-  private val inbox = Channel<Task>(Channel.UNLIMITED)
+  private val inbox = Channel<Task>(Channel.UNLIMITED, onUndeliveredElement = { it.caller?.completeExceptionally(stopReason(null)) })
   private val ops = LinkedHashMap<OperationId, Op>()
   private val _receipts = MutableStateFlow<Map<OperationId, Receipt>>(emptyMap())
   val receipts: StateFlow<Map<OperationId, Receipt>> = _receipts.asStateFlow()
@@ -153,7 +154,7 @@ private constructor(
     publish()
   }
 
-  private val actor = scope.launch(supervisor) { runActor() }
+  private val actor = scope.launch(supervisor, CoroutineStart.UNDISPATCHED) { runActor() }
 
   /**
    * Stores the message and, when its thread is free and the gate would let it go, records its first

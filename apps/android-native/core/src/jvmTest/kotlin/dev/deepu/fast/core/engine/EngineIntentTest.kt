@@ -356,6 +356,22 @@ class EngineIntentTest {
   }
 
   @Test
+  fun aSendWhoseEngineScopeEndsBeforeItIsHandledStillAnswersItsCaller() = runTest {
+    val rig = EngineRig(this)
+    val parent = Job(backgroundScope.coroutineContext[Job])
+    rig.scope = backgroundScope + parent
+    rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(5_000)
+    val sending = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { runCatching { lease.submit(ThreadIntent.Send("draft", emptyList(), SendMode.Auto, 1)) } }
+    backgroundScope.launch { parent.cancel() }
+    rig.pass(1_000)
+    assertTrue(sending.isCompleted)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aDraftSaveThatArrivesLateFromAForgottenHostNeverBringsItsTextBack() = runTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 60)

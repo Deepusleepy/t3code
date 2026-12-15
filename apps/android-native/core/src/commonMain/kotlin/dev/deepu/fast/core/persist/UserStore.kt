@@ -151,10 +151,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
 
   private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T =
-    onStore {
-      transaction {
-        if (!registered(grant.owner)) throw GrantRevoked(grant.owner)
-        write()
+    withContext(NonCancellable) {
+      onStore {
+        transaction {
+          if (!registered(grant.owner)) throw GrantRevoked(grant.owner)
+          write()
+        }
       }
     }
 
