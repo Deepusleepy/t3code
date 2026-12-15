@@ -37,6 +37,8 @@ enum class ItemStatus {
   }
 }
 
+data class DeferredWorkInfo(val cursor: String, val itemCount: Int, val lastOrdinal: Long, val deferredTurn: Boolean)
+
 data class ItemHeader(
   val id: String,
   val type: String,
@@ -51,6 +53,7 @@ data class ItemHeader(
   val updatedAtMs: Long?,
   val completedAtMs: Long?,
   val declined: Boolean,
+  val deferredWork: DeferredWorkInfo? = null,
 ) {
   val createdAtMs: Long?
     get() = startedAtMs ?: updatedAtMs
@@ -355,6 +358,16 @@ object TurnItemDecoder {
       updatedAtMs = IsoInstant.parseEpochMs(item.str("updatedAt")),
       completedAtMs = IsoInstant.parseEpochMs(item.str("completedAt")),
       declined = item.str("toolNonExecutionKind") == "declined",
+      deferredWork =
+        item.obj("deferredWork")?.let { dw ->
+          val cursor = dw.str("cursor") ?: return@let null
+          DeferredWorkInfo(
+            cursor = cursor,
+            itemCount = dw.int("itemCount") ?: 1,
+            lastOrdinal = dw.long("lastOrdinal") ?: (item.long("ordinal") ?: 0L),
+            deferredTurn = dw.bool("deferredTurn") == true,
+          )
+        },
     )
 
   private fun question(question: JsonObject) =

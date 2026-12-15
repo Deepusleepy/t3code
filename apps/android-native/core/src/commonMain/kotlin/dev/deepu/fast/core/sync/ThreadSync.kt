@@ -58,6 +58,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 const val SUBSCRIBE_THREAD = "orchestration.subscribeThread"
+const val GET_TURN_ITEM = "orchestration.getTurnItem"
 
 private sealed interface StreamEnd {
   data object Lost : StreamEnd
@@ -245,10 +246,23 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       "requestCompletionMarker" to JsonPrimitive(true),
       "acceptBoundedSnapshot" to JsonPrimitive(true),
       "acceptPrunedOffWindowMessages" to JsonPrimitive(true),
+      "acceptDeferredWork" to JsonPrimitive(true),
+      "acceptDeferredTurns" to JsonPrimitive(true),
+      "acceptCompactTurnItems" to JsonPrimitive(true),
+      "acceptCompactIds" to JsonPrimitive(true),
+      "acceptDedupedBodies" to JsonPrimitive(true),
+      "acceptCompactItemBodies" to JsonPrimitive(true),
     )
     if (textDeltas) fields["acceptTextDeltas"] = JsonPrimitive(true)
     val base = sequence
-    if (resumable && projection != null && base != null) fields["afterSequence"] = JsonPrimitive(base)
+    val current = projection
+    val safeToResume =
+      resumable &&
+        current != null &&
+        base != null &&
+        !current.hasActiveSubagent() &&
+        !current.hasPendingQuestionWithoutCard()
+    if (safeToResume) fields["afterSequence"] = JsonPrimitive(base)
     return JsonObject(fields)
   }
 
@@ -639,6 +653,68 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         derive()
         flush()
       }
+  }
+
+  /** Expands one deferred-work anchor in place via `history?view=work`. */
+  fun expandDeferredWork(anchorItemId: String, cursor: String) {
+    val current = projection ?: return
+    val startedIn = generation
+    env.scope.launch(env.db.writer) {
+      val page =
+        try {
+          withContext(Dispatchers.IO) { env.fetchHistory(ref.threadId.value, cursor, view = "work") }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          return@launch
+        }
+      if (generation != startedIn || projection !== current) return@launch
+      val added =
+        try {
+          HistoryMerge.applyWork(current, anchorItemId, page)
+        } catch (error: Exception) {
+          if (!isMalformed(error)) throw error
+          0
+        }
+      if (added > 0 || current.visibleDirty) {
+        derive()
+        scheduleFlush()
+      }
+    }
+  }
+
+  /** Fetches the full uncompacted turn item from the server when a preview-only item is expanded. */
+  fun hydrateItem(itemId: String) {
+    val current = projection ?: return
+    val startedIn = generation
+    env.scope.launch(env.db.writer) {
+      val payload =
+        JsonObject(
+          mapOf(
+            "threadId" to JsonPrimitive(ref.threadId.value),
+            "itemId" to JsonPrimitive(itemId),
+          )
+        )
+      val response =
+        try {
+          env.callLive(GET_TURN_ITEM, payload) as? JsonObject ?: return@launch
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          return@launch
+        }
+      if (generation != startedIn || projection !== current) return@launch
+      val item = response.obj("item") ?: return@launch
+      val id = item.string("id") ?: return@launch
+      current.turnItems.put(id, item)
+      val idx = current.visibleIndexOf(id)
+      if (idx >= 0) {
+        current.visible[idx] = current.visible[idx].withItem(item)
+        current.visibleDirty = true
+      }
+      derive()
+      scheduleFlush()
+    }
   }
 
   internal fun encodeForTest(): String = WireJson.encodeToString(ThreadScreenState.serializer(), _state.value)

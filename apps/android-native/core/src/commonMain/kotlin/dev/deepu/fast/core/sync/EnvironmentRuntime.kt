@@ -52,7 +52,19 @@ class EnvironmentRuntime(
   @Volatile var capabilities: JsonObject = capabilities
     private set
   val link = EnvironmentLink(scope, sockets, { credentials.load(environmentId) }, authorizer, monotonicMs, liveness, backoff)
-  val shell = ShellSync(environmentId, { this.label }, db, scope, link, backoff, wallClockMs, monotonicMs, reportError)
+  val shell =
+    ShellSync(
+      environmentId = environmentId,
+      environmentLabel = { this.label },
+      supports = ::supports,
+      db = db,
+      scope = scope,
+      link = link,
+      backoff = backoff,
+      nowMs = wallClockMs,
+      monotonicMs = monotonicMs,
+      reportError = reportError,
+    )
   val outbox = Outbox(environmentId, db, scope, link.session, wallClockMs, reportError)
   val threads = HashMap<String, ThreadSync>()
 
@@ -96,8 +108,14 @@ class EnvironmentRuntime(
     return response.body
   }
 
-  suspend fun fetchHistory(threadId: String, cursor: String): JsonObject {
-    val body = authorizedGet("/api/orchestration/threads/${encodeSegment(threadId)}/history?cursor=${encodeSegment(cursor)}&view=activity")
+  suspend fun fetchHistory(threadId: String, cursor: String, view: String = "activity"): JsonObject {
+    val query =
+      if (view == "work") {
+        "cursor=${encodeSegment(cursor)}&view=work&compactIds=1&dedupeBodies=1&compactItemBodies=1"
+      } else {
+        "cursor=${encodeSegment(cursor)}&view=${encodeSegment(view)}&compactIds=1&dedupeBodies=1&compactItemBodies=1&deferWork=1&deferTurns=1"
+      }
+    val body = authorizedGet("/api/orchestration/threads/${encodeSegment(threadId)}/history?$query")
     return WireJson.parseToJsonElement(body) as JsonObject
   }
 

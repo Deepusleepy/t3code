@@ -482,11 +482,24 @@ internal class SegmentDeriver(
 
   private fun emitFold(fold: Fold, source: List<Entry>) {
     var agents = 0
+    var deferredCursor: String? = null
+    var deferredAnchorId: String? = null
+    var deferredItemCount = 0
     for (entry in source) {
-      if (entry is GroupEntry && entry.id in fold.hidden && entry.isAgentGroup) agents += entry.activities.size
+      if (entry is GroupEntry && entry.id in fold.hidden) {
+        if (entry.isAgentGroup) agents += entry.activities.size
+        for (activity in entry.activities) {
+          val dw = activity.item.header.deferredWork ?: continue
+          if (deferredCursor == null) {
+            deferredCursor = dw.cursor
+            deferredAnchorId = activity.item.header.id
+          }
+          deferredItemCount += dw.itemCount
+        }
+      }
     }
     val runId = RunId(fold.runKey.substringBefore(":steer:"))
-    val row = rows.runFold(fold.key, runId, fold.kind, fold.startMs, fold.endMs, 0, agents)
+    val row = rows.runFold(fold.key, runId, fold.kind, fold.startMs, fold.endMs, 0, agents, deferredCursor, deferredAnchorId, deferredItemCount)
     emit(row, null)
   }
 
@@ -719,7 +732,11 @@ internal class SegmentDeriver(
       val foldKey = outFoldKeys[index]
       val draft =
         when {
-          row is RunFoldRow && row.kind != FoldKind.Working -> rows.withHiddenCount(row, hiddenCounts[row.key] ?: 0)
+          row is RunFoldRow && row.kind != FoldKind.Working -> {
+            val baseHidden = hiddenCounts[row.key] ?: 0
+            val totalHidden = if (row.deferredItemCount > baseHidden) row.deferredItemCount else baseHidden
+            rows.withHiddenCount(row, totalHidden)
+          }
           foldKey != null -> rows.withFoldKey(row, foldKey)
           else -> row
         }

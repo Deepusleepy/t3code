@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 const val SUBSCRIBE_SHELL = "orchestration.subscribeShell"
+const val GET_OLDER_SETTLED = "orchestration.getOlderSettledThreads"
 
 /**
  * Keeps one environment's thread list live: resumes from the committed shell sequence, applies
@@ -36,6 +37,7 @@ const val SUBSCRIBE_SHELL = "orchestration.subscribeShell"
 class ShellSync(
   private val environmentId: EnvironmentId,
   private val environmentLabel: () -> String?,
+  private val supports: (String) -> Boolean = { false },
   private val db: Database,
   private val scope: CoroutineScope,
   private val link: EnvironmentLink,
@@ -54,6 +56,9 @@ class ShellSync(
   val rows: StateFlow<List<ThreadListRow>> = _rows.asStateFlow()
   private val _sync = MutableStateFlow(SyncState.Cached)
   val sync: StateFlow<SyncState> = _sync.asStateFlow()
+  private val _omittedOlderSettled = MutableStateFlow(0)
+  val omittedOlderSettled: StateFlow<Int> = _omittedOlderSettled.asStateFlow()
+  private var olderSettledJob: Job? = null
   private var job: Job? = null
   private var flushJob: Job? = null
   private var loaded = false
@@ -132,6 +137,10 @@ class ShellSync(
           buildMap {
             put("requestCompletionMarker", JsonPrimitive(true))
             put("acceptShellDeltas", JsonPrimitive(true))
+            put("compactShell", JsonPrimitive(true))
+            put("compactIds", JsonPrimitive(true))
+            if (supports("shellThreadFamilies")) put("omitIdleSubagents", JsonPrimitive(true))
+            if (supports("shellOlderSettled")) put("omitOlderSettled", JsonPrimitive(true))
             if (resumeFrom != null) put("afterSequence", JsonPrimitive(resumeFrom))
           }
         )
@@ -272,6 +281,62 @@ class ShellSync(
     if (changed || _rows.value.size != rowCache.size || _rows.value.isEmpty() != rowCache.isEmpty()) {
       _rows.value = rowCache.values.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey }))
     }
+    _omittedOlderSettled.value = state.remainingOlderSettledCount
+  }
+
+  /** Fetches the next page of server-omitted older settled threads and merges them into the list. */
+  fun loadOlderSettled(limit: Int = 25) {
+    if (olderSettledJob?.isActive == true) return
+    olderSettledJob =
+      scope.launch(db.writer) {
+        if (state.remainingOlderSettledCount <= 0) return@launch
+        val session = link.session.value?.takeIf { it.isOpen } ?: return@launch
+        val payload =
+          JsonObject(
+            mapOf(
+              "offset" to JsonPrimitive(state.olderSettledLoadedCount),
+              "limit" to JsonPrimitive(limit),
+              "compactShell" to JsonPrimitive(true),
+              "compactIds" to JsonPrimitive(true),
+            )
+          )
+        val raw =
+          try {
+            session.call(GET_OLDER_SETTLED, payload) as? JsonObject ?: return@launch
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (_: Exception) {
+            return@launch
+          }
+        val expanded =
+          try {
+            WireCompaction.expandShellStreamItem(raw)
+          } catch (_: Exception) {
+            return@launch
+          }
+        val threads = (expanded["threads"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+        var added = 0
+        for (el in threads) {
+          val thread = el as? JsonObject ?: continue
+          val id = thread.string("id") ?: continue
+          if (id !in state.threads) {
+            state.threads[id] = thread
+            state.dirtyThreads.add(id)
+            added++
+          }
+        }
+        state.olderSettledLoadedCount += threads.size
+        if (expanded["hasMore"] == JsonPrimitive(false)) {
+          state.olderSettledTotalCount = state.olderSettledLoadedCount
+        }
+        if (added > 0) {
+          collectDirty()
+          deriveRows()
+          scheduleFlush()
+        } else {
+          _omittedOlderSettled.value = state.remainingOlderSettledCount
+        }
+      }
   }
 
   suspend fun flushNow() = withContext(db.writer) { if (loaded) flush() }

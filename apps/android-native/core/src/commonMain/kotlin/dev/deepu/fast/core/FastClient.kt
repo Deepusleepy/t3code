@@ -28,7 +28,10 @@ interface FastClient {
   /** A signed-in URL for the host's own web UI at `path`, for screens the native app does not draw. */
   suspend fun webUrl(environmentId: EnvironmentId, path: String): String?
 
-  /** The app came to the foreground: reconnect now and replace any socket that went quiet while hidden. */
+  /** Loads the next page of server-omitted older settled threads into [threadList]. */
+  fun loadOlderSettled() {}
+
+  /** The app came to the foreground: reconnect now and probe any quiet socket before replacing it. */
   fun onForeground() {}
 
   /** The app left the foreground: persist everything open, then drop sockets after a short grace. */
@@ -48,6 +51,12 @@ interface ThreadSession : AutoCloseable {
   val state: StateFlow<ThreadScreenState>
 
   fun loadOlder()
+
+  /** Expands a deferred-work fold in place from the server. */
+  fun expandDeferredWork(anchorItemId: String, cursor: String) {}
+
+  /** Fetches the full body of a preview-compacted turn item on demand. */
+  fun hydrateItem(itemId: String) {}
 
   fun send(text: String)
 

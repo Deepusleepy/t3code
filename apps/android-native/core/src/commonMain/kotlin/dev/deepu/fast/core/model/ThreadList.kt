@@ -52,6 +52,7 @@ data class ThreadListState(
   val rows: List<ThreadListRow>,
   val sectionCounts: Map<ThreadListSection, Int>,
   val sync: SyncState,
+  val omittedOlderSettledCount: Int = 0,
 )
 
 @Serializable

@@ -97,7 +97,7 @@ class FeedInputBuilder {
       val requestId = item.string("requestId") ?: continue
       if (requests[RuntimeRequestId(requestId)]?.status != "pending") continue
       val id = item.requireString("id")
-      if (projection.visible.any { it.isLocal && it.sourceItemId == id }) continue
+      if (projection.hasVisibleItem(id)) continue
       (out ?: ArrayList<JsonObject>().also { out = it }).add(item)
     }
     val found = out ?: return emptyList()

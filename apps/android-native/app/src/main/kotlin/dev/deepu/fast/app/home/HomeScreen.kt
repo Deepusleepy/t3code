@@ -89,12 +89,12 @@ private val shelfLabels =
 const val SETTLED_FIRST_PAGE = 10
 const val SETTLED_PAGE = 25
 
-fun homeItems(rows: List<ThreadListRow>, expandedShelves: Set<String>, settledLimit: Int): List<HomeItem> {
+fun homeItems(rows: List<ThreadListRow>, expandedShelves: Set<String>, settledLimit: Int, omittedOlderSettledCount: Int = 0): List<HomeItem> {
   val bySection = rows.groupBy { it.section }
   val items = ArrayList<HomeItem>(rows.size + 8)
   for (section in ThreadListSection.entries) {
     val sectionRows = bySection[section].orEmpty()
-    if (sectionRows.isEmpty()) continue
+    if (sectionRows.isEmpty() && !(section == ThreadListSection.Settled && omittedOlderSettledCount > 0)) continue
     when (section) {
       ThreadListSection.Unsent -> {
         items += HomeItem.Divider("Unsent")
@@ -103,12 +103,14 @@ fun homeItems(rows: List<ThreadListRow>, expandedShelves: Set<String>, settledLi
       ThreadListSection.Pinned, ThreadListSection.Active -> sectionRows.mapTo(items) { HomeItem.Thread(it, slim = false) }
       ThreadListSection.Working, ThreadListSection.Snoozed, ThreadListSection.Settled -> {
         val expanded = section.name in expandedShelves
-        items += HomeItem.Shelf(section, sectionRows.size, expanded)
+        val totalCount = if (section == ThreadListSection.Settled) sectionRows.size + omittedOlderSettledCount else sectionRows.size
+        items += HomeItem.Shelf(section, totalCount, expanded)
         if (expanded) {
           val slim = section != ThreadListSection.Working
           val shown = if (section == ThreadListSection.Settled) sectionRows.take(settledLimit) else sectionRows
           shown.mapTo(items) { HomeItem.Thread(it, slim) }
-          if (shown.size < sectionRows.size) items += HomeItem.ShowMore(minOf(SETTLED_PAGE, sectionRows.size - shown.size))
+          val remaining = totalCount - shown.size
+          if (remaining > 0) items += HomeItem.ShowMore(minOf(SETTLED_PAGE, remaining))
         }
       }
     }
@@ -131,7 +133,10 @@ fun HomeScreen(
   val environments by client.environments.collectAsStateWithLifecycle()
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
-  val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
+  val items =
+    remember(list.rows, shelves.value, settledLimit.intValue, list.omittedOlderSettledCount) {
+      homeItems(list.rows, shelves.value, settledLimit.intValue, list.omittedOlderSettledCount)
+    }
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
   val currentEnvironments by rememberUpdatedState(environments)
   val currentOpenWeb by rememberUpdatedState(onOpenWeb)
@@ -180,7 +185,11 @@ fun HomeScreen(
                   }
                   is HomeItem.Shelf ->
                     ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
-                  is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
+                  is HomeItem.ShowMore ->
+                    ShowMoreFooter(item.count) {
+                      settledLimit.intValue += SETTLED_PAGE
+                      if (list.omittedOlderSettledCount > 0) client.loadOlderSettled()
+                    }
                 }
               }
             }

@@ -18,6 +18,12 @@ class ShellState {
   val dirtyProjects = HashSet<String>()
   val dirtyThreads = HashSet<String>()
   var replaced = false
+  var olderSettledTotalCount: Int = 0
+  var olderSettledLoadedCount: Int = 0
+  var olderSettledCutoffAt: String? = null
+
+  val remainingOlderSettledCount: Int
+    get() = (olderSettledTotalCount - olderSettledLoadedCount).coerceAtLeast(0)
 
   fun clearChanges() {
     dirtyProjects.clear()
@@ -41,7 +47,8 @@ object ShellReducer {
    * Applies one `subscribeShell` stream value. [resumedWithoutSnapshot] says whether this stream
    * resumed from retained rows and has not seen an authoritative snapshot.
    */
-  fun apply(state: ShellState, value: JsonObject): ShellOutcome {
+  fun apply(state: ShellState, rawValue: JsonObject): ShellOutcome {
+    val value = WireCompaction.expandShellStreamItem(rawValue)
     val applied = state.sequence
     fun isStale(sequence: Long) = applied != null && sequence <= applied
     return when (val kind = value.requireString("kind")) {
@@ -61,6 +68,10 @@ object ShellReducer {
         for (project in projects) (project as JsonObject).let { state.projects[it.requireString("id")] = it }
         for (thread in threads) (thread as JsonObject).let { state.threads[it.requireString("id")] = it }
         for (thread in archived) (thread as JsonObject).let { state.archived[it.requireString("id")] = it }
+        val older = snapshot.obj("olderSettled")
+        state.olderSettledTotalCount = older?.long("totalCount")?.toInt() ?: 0
+        state.olderSettledLoadedCount = 0
+        state.olderSettledCutoffAt = older?.string("cutoffAt")
         state.sequence = sequence
         state.replaced = true
         ShellOutcome.Applied

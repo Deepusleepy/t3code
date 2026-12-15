@@ -123,6 +123,8 @@ class VisibleRow(val visibility: String, val sourceThreadId: String, val sourceI
 class ThreadProjection(var thread: JsonObject, var updatedAt: String) {
   val records: Map<Collection, RecordList> = Collection.entries.associateWith { RecordList() }
   val visible = ArrayList<VisibleRow>()
+  private var visibleByItemId: HashMap<String, Int>? = null
+  var hasInterruptResult: Boolean = false
   var historyCursor: String? = null
   var hasMoreHistory: Boolean = false
   var latestLocalTurnOrdinal: Long? = null
@@ -143,6 +145,63 @@ class ThreadProjection(var thread: JsonObject, var updatedAt: String) {
 
   val messages: RecordList
     get() = get(Collection.Messages)
+
+  fun visibleIndexOf(sourceItemId: String): Int {
+    val map = visibleByItemId ?: rebuildVisibleIndex()
+    return map[sourceItemId] ?: -1
+  }
+
+  fun hasVisibleItem(sourceItemId: String): Boolean = visibleIndexOf(sourceItemId) >= 0
+
+  fun appendVisible(row: VisibleRow) {
+    val idx = visible.size
+    visible.add(row)
+    visibleByItemId?.put(row.sourceItemId, idx)
+    if (row.item.string("type") == "run_interrupt_result") hasInterruptResult = true
+  }
+
+  fun invalidateVisibleIndex() {
+    visibleByItemId = null
+  }
+
+  private fun rebuildVisibleIndex(): HashMap<String, Int> {
+    val map = HashMap<String, Int>((visible.size * 2).coerceAtLeast(16))
+    for (i in visible.indices) {
+      val row = visible[i]
+      map[row.sourceItemId] = i
+      if (row.item.string("type") == "run_interrupt_result") hasInterruptResult = true
+    }
+    visibleByItemId = map
+    return map
+  }
+
+  fun hasActiveSubagent(): Boolean {
+    for (sub in get(Collection.Subagents).values) {
+      val status = sub.string("status")
+      if (status == "running" || status == "starting" || status == "pending" || status == "waiting" || status == "queued") return true
+    }
+    for (item in turnItems.values) {
+      if (item.string("type") != "subagent") continue
+      val status = item.string("status")
+      if (status == "running" || status == "pending" || status == "waiting") return true
+    }
+    return false
+  }
+
+  fun hasPendingQuestionWithoutCard(): Boolean {
+    val pendingQuestions = ArrayList<String>()
+    for (req in get(Collection.RuntimeRequests).values) {
+      if (req.string("kind") == "user_input" && req.string("status") == "pending") {
+        req.string("id")?.let(pendingQuestions::add)
+      }
+    }
+    if (pendingQuestions.isEmpty()) return false
+    val present = HashSet<String>()
+    for (item in turnItems.values) {
+      if (item.string("type") == "user_input_request") item.string("requestId")?.let(present::add)
+    }
+    return pendingQuestions.any { it !in present }
+  }
 
   fun clearChanges() {
     for (list in records.values) list.clearChanges()

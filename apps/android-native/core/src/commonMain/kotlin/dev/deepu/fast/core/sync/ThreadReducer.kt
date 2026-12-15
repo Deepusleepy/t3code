@@ -77,11 +77,12 @@ object ThreadReducer {
     )
 
   fun snapshot(value: JsonObject): ThreadProjection {
-    val source = value.obj("projection") ?: throw MalformedWire("snapshot without projection")
+    val restored = WireCompaction.restoreSnapshotProjection(value)
+    val source = restored.obj("projection") ?: throw MalformedWire("snapshot without projection")
     val projection = projectionFrom(source)
-    projection.historyCursor = value.string("historyCursor")
-    projection.hasMoreHistory = value.bool("hasMoreHistory") ?: false
-    projection.latestLocalTurnOrdinal = value.long("latestLocalTurnOrdinal")
+    projection.historyCursor = restored.string("historyCursor")
+    projection.hasMoreHistory = restored.bool("hasMoreHistory") ?: false
+    projection.latestLocalTurnOrdinal = restored.long("latestLocalTurnOrdinal")
     projection.partialTimeline = projection.hasMoreHistory
     return projection
   }
@@ -109,16 +110,17 @@ object ThreadReducer {
         if (visibility == "local" && sourceThreadId == threadId) {
           projection.turnItems[sourceItemId] ?: item.also { projection.turnItems.upsert(it) }
         } else item
-      projection.visible.add(VisibleRow(visibility, sourceThreadId, sourceItemId, shared))
+      projection.appendVisible(VisibleRow(visibility, sourceThreadId, sourceItemId, shared))
     }
     return projection
   }
 
   /** Applies one domain event. Unknown types are skipped so the cursor can advance. */
-  fun apply(projection: ThreadProjection, event: JsonObject): Applied {
-    val type = event.requireString("type")
+  fun apply(projection: ThreadProjection, rawEvent: JsonObject): Applied {
+    val type = rawEvent.requireString("type")
     if (type !in knownEventTypes) return Applied.Skipped
-    if (event.string("threadId") != projection.threadId) return Applied.Skipped
+    if (rawEvent.string("threadId") != projection.threadId) return Applied.Skipped
+    val event = WireCompaction.restoreLiveEvent(projection, rawEvent)
     val payload = event.obj("payload") ?: throw MalformedWire("$type without payload")
     if (type == "turn-item.updated" && payload.string("type") !in knownItemTypes) return Applied.Skipped
     val occurredAt = event.requireString("occurredAt")
@@ -156,8 +158,11 @@ object ThreadReducer {
         val run = if (payload["output"] == null && known?.get("output") != null) payload.with("output", known.getValue("output")) else payload
         touch()
         projection.runs.upsert(run)
-        recheckVisibility(projection)
-        if (known?.string("status") == "queued" && payload.string("status") != "queued") restoreQueuedUserItems(projection, id)
+        val status = run.string("status")
+        if (status == "rolled_back" || status == "queued" || status == "cancelled" || projection.hasInterruptResult) {
+          recheckVisibility(projection)
+        }
+        if (known?.string("status") == "queued" && status != "queued") restoreQueuedUserItems(projection, id)
       }
       "run.background-work-cancelled" -> {
         touch()
@@ -171,7 +176,7 @@ object ThreadReducer {
         requireRecord(payload, "id")
         touch()
         projection[Collection.Attempts].upsert(payload)
-        recheckVisibility(projection)
+        if (projection.hasInterruptResult) recheckVisibility(projection)
       }
       "provider-session.attached", "provider-session.updated" -> {
         requireRecord(payload, "id")
@@ -318,6 +323,7 @@ object ThreadReducer {
     }
     if (write != rows.size) {
       while (rows.size > write) rows.removeAt(rows.size - 1)
+      projection.invalidateVisibleIndex()
       projection.visibleDirty = true
     }
   }
@@ -345,7 +351,7 @@ object ThreadReducer {
 
   private fun shouldDropMissingPartialItem(projection: ThreadProjection, item: JsonObject): Boolean {
     val id = item.requireString("id")
-    if (projection.visible.any { it.sourceItemId == id }) return false
+    if (projection.hasVisibleItem(id)) return false
     val ordinal = item.long("ordinal") ?: 0L
     val runId = item.string("runId") ?: return isBelowPartialWindow(projection, ordinal)
     if (projection.runs[runId]?.string("status") in unfinishedRunStatuses) return false
@@ -357,14 +363,7 @@ object ThreadReducer {
     val rows = projection.visible
     val id = item.requireString("id")
     val ordinal = item.long("ordinal") ?: 0L
-    var index = rows.size - 1
-    var canAppend = true
-    while (index >= 0) {
-      val row = rows[index]
-      if (row.sourceItemId == id) break
-      if (row.isLocal && row.ordinal >= ordinal) canAppend = false
-      index -= 1
-    }
+    val index = projection.visibleIndexOf(id)
     val threadId = item.requireString("threadId")
     val next = VisibleRow("local", threadId, id, item)
     val previous = if (index == -1) null else rows[index]
@@ -372,32 +371,42 @@ object ThreadReducer {
       if (previous.item === item) return
       if (previous.ordinal == ordinal) {
         rows[index] = next
+        if (item.string("type") == "run_interrupt_result") projection.hasInterruptResult = true
         return
       }
     }
     if (index == -1 && partial && shouldDropMissingPartialItem(projection, item)) return
     projection.visibleDirty = true
+    val canAppend =
+      if (index != -1) false
+      else {
+        var appendable = true
+        for (i in rows.size - 1 downTo 0) {
+          val r = rows[i]
+          if (r.isLocal) {
+            appendable = r.ordinal < ordinal
+            break
+          }
+        }
+        appendable
+      }
     if (index == -1 && canAppend) {
-      rows.add(next)
+      projection.appendVisible(next)
       advanceWatermark(projection, ordinal)
       return
     }
+    if (index >= 0) rows.removeAt(index)
     var insertion = rows.size
     for (candidate in rows.indices) {
       val row = rows[candidate]
-      if (candidate != index && row.isLocal && (row.ordinal > ordinal || (row.ordinal == ordinal && row.sourceItemId > id))) {
+      if (row.isLocal && (row.ordinal > ordinal || (row.ordinal == ordinal && row.sourceItemId > id))) {
         insertion = candidate
         break
       }
     }
-    val updated = ArrayList<VisibleRow>(rows.size + 1)
-    for (source in rows.indices) {
-      if (source == insertion) updated.add(next)
-      if (source != index) updated.add(rows[source])
-    }
-    if (insertion == rows.size) updated.add(next)
-    rows.clear()
-    rows.addAll(updated)
+    rows.add(insertion, next)
+    if (item.string("type") == "run_interrupt_result") projection.hasInterruptResult = true
+    projection.invalidateVisibleIndex()
     advanceWatermark(projection, ordinal)
   }
 
@@ -410,9 +419,10 @@ object ThreadReducer {
   }
 
   private fun removeVisible(projection: ThreadProjection, itemId: String) {
-    val index = projection.visible.indexOfFirst { it.sourceItemId == itemId }
+    val index = projection.visibleIndexOf(itemId)
     if (index == -1) return
     projection.visible.removeAt(index)
+    projection.invalidateVisibleIndex()
     projection.visibleDirty = true
   }
 

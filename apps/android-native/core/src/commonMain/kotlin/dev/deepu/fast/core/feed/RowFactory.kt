@@ -49,8 +49,18 @@ internal class RowFactory {
   fun reasoning(key: String, itemId: ItemId, text: String, streaming: Boolean, summary: String) =
     ReasoningRow(key, null, 0, itemId, text, streaming, summary)
 
-  fun runFold(key: String, runId: RunId, kind: FoldKind, start: Long?, end: Long?, hidden: Int, agents: Int) =
-    RunFoldRow(key, null, 0, runId, kind, start, end, hidden, agents)
+  fun runFold(
+    key: String,
+    runId: RunId,
+    kind: FoldKind,
+    start: Long?,
+    end: Long?,
+    hidden: Int,
+    agents: Int,
+    deferredCursor: String? = null,
+    deferredAnchorId: String? = null,
+    deferredItemCount: Int = 0,
+  ) = RunFoldRow(key, null, 0, runId, kind, start, end, hidden, agents, deferredCursor, deferredAnchorId, deferredItemCount)
 
   fun work(key: String, summary: String, live: Boolean, failed: Boolean, entries: List<WorkEntry>) =
     WorkGroupRow(key, null, 0, summary, live, failed, entries)

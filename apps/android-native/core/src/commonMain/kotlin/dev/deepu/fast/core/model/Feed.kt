@@ -67,6 +67,9 @@ data class RunFoldRow(
   val endedAtEpochMs: Long?,
   val hiddenRowCount: Int,
   val agentCount: Int,
+  val deferredCursor: String? = null,
+  val deferredAnchorId: String? = null,
+  val deferredItemCount: Int = 0,
 ) : FeedRow
 
 @Serializable

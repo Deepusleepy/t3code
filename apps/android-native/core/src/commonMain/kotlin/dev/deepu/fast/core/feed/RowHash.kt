@@ -28,7 +28,7 @@ internal object RowHash {
       is ReasoningRow -> hasher.int(3).string(row.itemId.value).string(row.text).bool(row.streaming).string(row.summary)
       is RunFoldRow ->
         hasher.int(4).string(row.runId.value).int(row.kind.ordinal).nullableLong(row.startedAtEpochMs).nullableLong(row.endedAtEpochMs)
-          .int(row.hiddenRowCount).int(row.agentCount)
+          .int(row.hiddenRowCount).int(row.agentCount).string(row.deferredCursor).string(row.deferredAnchorId).int(row.deferredItemCount)
       is WorkGroupRow -> {
         hasher.int(5).string(row.summary).bool(row.live).bool(row.failed).int(row.entries.size)
         for (entry in row.entries) {

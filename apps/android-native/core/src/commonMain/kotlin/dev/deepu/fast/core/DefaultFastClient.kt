@@ -191,12 +191,16 @@ class DefaultFastClient(
         }
         .onEach { _environments.value = it }
         .launchIn(scope)
-    val lists = all.map { runtime -> combine(runtime.shell.rows, runtime.shell.sync) { rows, sync -> rows to sync } }
+    val lists =
+      all.map { runtime ->
+        combine(runtime.shell.rows, runtime.shell.sync, runtime.shell.omittedOlderSettled) { rows, sync, omitted -> Triple(rows, sync, omitted) }
+      }
     val listJob =
       combine(lists) { parts ->
           val rows = if (parts.size == 1) parts[0].first else parts.flatMap { it.first }.sortedWith(compareBy({ it.section.ordinal }, { it.sortKey }))
           val counts = rows.groupingBy { it.section }.eachCount()
-          ThreadListState(rows, ThreadListSection.entries.associateWith { counts[it] ?: 0 }, combinedSync(parts.map { it.second }))
+          val omitted = parts.sumOf { it.third }
+          ThreadListState(rows, ThreadListSection.entries.associateWith { counts[it] ?: 0 }, combinedSync(parts.map { it.second }), omitted)
         }
         .onEach {
           _threadList.value = it
@@ -369,6 +373,10 @@ class DefaultFastClient(
     }
   }
 
+  override fun loadOlderSettled() {
+    for (runtime in runtimes.value.values) runtime.shell.loadOlderSettled()
+  }
+
   override fun onForeground() {
     foreground = true
     scope.launch {
@@ -455,6 +463,14 @@ class DefaultFastClient(
 
     override fun loadOlder() {
       if (!closed) onWriter { _, sync -> sync.loadOlder() }
+    }
+
+    override fun expandDeferredWork(anchorItemId: String, cursor: String) {
+      if (!closed) onWriter { _, sync -> sync.expandDeferredWork(anchorItemId, cursor) }
+    }
+
+    override fun hydrateItem(itemId: String) {
+      if (!closed) onWriter { _, sync -> sync.hydrateItem(itemId) }
     }
 
     override fun send(text: String) {
