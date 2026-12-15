@@ -19,11 +19,33 @@ class MarkdownDocument internal constructor(
   val text: String,
   val blocks: List<MdBlock>,
   internal val blockStarts: IntArray,
-  internal val blockHashes: LongArray = LongArray(blocks.size) { BlockHash.of(blocks[it]) },
-)
+  internal val blockHashes: LongArray = hashAll(blocks),
+) {
+  private companion object {
+    fun hashAll(blocks: List<MdBlock>): LongArray {
+      if (blocks.isEmpty()) return LongArray(0)
+      val hasher = StableHasher()
+      return LongArray(blocks.size) { index ->
+        hasher.reset()
+        BlockHash.block(hasher, blocks[index])
+        hasher.finish()
+      }
+    }
+  }
+}
+
+private class IntBuf(initialCapacity: Int = 16) {
+  var data = IntArray(initialCapacity)
+  var size = 0
+
+  fun add(value: Int) {
+    if (size == data.size) data = data.copyOf(data.size * 2)
+    data[size++] = value
+  }
+}
 
 object MarkdownParser {
-  private val EMPTY = MarkdownDocument("", emptyList(), IntArray(0))
+  private val EMPTY = MarkdownDocument("", emptyList(), IntArray(0), LongArray(0))
 
   fun parse(text: String): List<MdBlock> = parse(text, null).blocks
 
@@ -36,18 +58,21 @@ object MarkdownParser {
         val reuse = if (last > 0 && lastBlockMayJoinPrevious(previous, previous.blockStarts[last])) last - 1 else last
         val from = previous.blockStarts[reuse]
         val tail = parseFrom(text, from)
-        val blocks = ArrayList<MdBlock>(reuse + tail.blocks.size)
-        val hashes = LongArray(reuse + tail.blocks.size)
+        val total = reuse + tail.blocks.size
+        val blocks = ArrayList<MdBlock>(total)
+        val hashes = LongArray(total)
         for (index in 0 until reuse) blocks.add(previous.blocks[index])
         previous.blockHashes.copyInto(hashes, 0, 0, reuse)
-        tail.blocks.forEachIndexed { index, block ->
-          val old = previous.blocks.getOrNull(reuse + index)
-          val sameStart = reuse + index < previous.blockStarts.size && tail.blockStarts[index] == previous.blockStarts[reuse + index]
+        for (index in tail.blocks.indices) {
+          val block = tail.blocks[index]
+          val target = reuse + index
+          val old = if (target < previous.blocks.size) previous.blocks[target] else null
+          val sameStart = target < previous.blockStarts.size && tail.blockStarts[index] == previous.blockStarts[target]
           val keep = old != null && sameStart && old == block
           blocks.add(if (keep) old!! else block)
-          hashes[reuse + index] = if (keep) previous.blockHashes[reuse + index] else tail.blockHashes[index]
+          hashes[target] = if (keep) previous.blockHashes[target] else tail.blockHashes[index]
         }
-        val starts = IntArray(reuse + tail.blockStarts.size)
+        val starts = IntArray(total)
         previous.blockStarts.copyInto(starts, 0, 0, reuse)
         tail.blockStarts.copyInto(starts, reuse)
         return MarkdownDocument(text, blocks, starts, hashes)
@@ -62,35 +87,53 @@ object MarkdownParser {
     val text = previous.text
     if (text.indexOf('\n', start) >= 0 || start < 2) return false
     val lineStart = text.lastIndexOf('\n', start - 2) + 1
-    return text.substring(lineStart, start - 1).isNotBlank()
+    for (i in lineStart until start - 1) {
+      if (!text[i].isWhitespace()) return true
+    }
+    return false
   }
 
   private fun parseFrom(text: String, from: Int): MarkdownDocument {
-    val lines = ArrayList<String>()
-    val lineStarts = ArrayList<Int>()
+    val len = text.length
+    val estLines = ((len - from) ushr 5) + 4
+    val lines = ArrayList<String>(estLines)
+    val lineStarts = IntBuf(estLines)
     var start = from
-    while (start <= text.length) {
+    while (start <= len) {
       val newline = text.indexOf('\n', start)
-      val end = if (newline < 0) text.length else newline
-      val raw = if (end > start && text[end - 1] == '\r') text.substring(start, end - 1) else text.substring(start, end)
+      val end = if (newline < 0) len else newline
+      val trimmedEnd = if (end > start && text[end - 1] == '\r') end - 1 else end
+      val raw = if (start == 0 && trimmedEnd == len) text else text.substring(start, trimmedEnd)
       lines.add(expandLeadingTabs(raw))
       lineStarts.add(start)
       if (newline < 0) break
       start = newline + 1
     }
-    val blockLines = ArrayList<Int>()
+    val blockLines = IntBuf(minOf(lines.size, 32).coerceAtLeast(4))
     val blocks = BlockParser(lines, blockLines).parse()
-    val starts = IntArray(blockLines.size) { lineStarts[blockLines[it]] }
+    val starts = IntArray(blockLines.size) { lineStarts.data[blockLines.data[it]] }
     return MarkdownDocument(text, blocks, starts)
   }
 
   private fun expandLeadingTabs(line: String): String {
-    if (!line.startsWith('\t') && !line.startsWith(" \t") && !line.startsWith("  \t") && !line.startsWith("   \t")) {
-      return line
+    val len = line.length
+    if (len == 0) return line
+    val c0 = line[0]
+    if (c0 != '\t' && c0 != ' ') return line
+    var hasTab = false
+    val limit = minOf(len, 4)
+    for (i in 0 until limit) {
+      val c = line[i]
+      if (c == '\t') {
+        hasTab = true
+        break
+      }
+      if (c != ' ') return line
     }
-    val out = StringBuilder(line.length + 8)
+    if (!hasTab) return line
+    val out = StringBuilder(len + 8)
     var index = 0
-    while (index < line.length && (line[index] == ' ' || line[index] == '\t')) {
+    while (index < len && (line[index] == ' ' || line[index] == '\t')) {
       if (line[index] == '\t') {
         do out.append(' ') while (out.length % 4 != 0)
       } else {
@@ -98,7 +141,7 @@ object MarkdownParser {
       }
       index++
     }
-    out.append(line, index, line.length)
+    out.append(line, index, len)
     return out.toString()
   }
 }
@@ -112,11 +155,12 @@ private class ListMarker(
   val content: String,
 )
 
-private class BlockParser(private val lines: List<String>, private val blockStartLines: MutableList<Int>?) {
+private class BlockParser(private val lines: List<String>, private val blockStartLines: IntBuf?) {
   fun parse(): List<MdBlock> {
-    val blocks = ArrayList<MdBlock>()
+    val blocks = ArrayList<MdBlock>(minOf(lines.size, 32).coerceAtLeast(4))
     var index = 0
-    while (index < lines.size) {
+    val count = lines.size
+    while (index < count) {
       val line = lines[index]
       if (isBlank(line)) {
         index++
@@ -132,18 +176,28 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     val line = lines[start]
     val indent = indentOf(line)
     if (indent >= 4) return parseIndentedCode(start, out)
-    fence(line)?.let { return parseFence(start, it, out) }
-    atxHeading(line)?.let {
-      out.add(it)
-      return start + 1
+    if (indent < line.length) {
+      val first = line[indent]
+      if (first == '`' || first == '~') {
+        fence(line, indent)?.let { return parseFence(start, it, out) }
+      } else if (first == '#') {
+        atxHeading(line, indent)?.let {
+          out.add(it)
+          return start + 1
+        }
+      } else if (first == '*' || first == '-' || first == '_') {
+        if (isThematicBreak(line, indent)) {
+          out.add(MdRule)
+          return start + 1
+        }
+      } else if (first == '>') {
+        return parseQuote(start, out)
+      }
+      if (first == '-' || first == '*' || first == '+' || first in '0'..'9') {
+        listMarker(line, indent)?.let { return parseList(start, it, out) }
+      }
     }
-    if (isThematicBreak(line)) {
-      out.add(MdRule)
-      return start + 1
-    }
-    if (isQuote(line)) return parseQuote(start, out)
-    listMarker(line)?.let { return parseList(start, it, out) }
-    if (start + 1 < lines.size && line.contains('|')) {
+    if (start + 1 < lines.size && line.indexOf('|') >= 0) {
       val table = tableAt(start)
       if (table != null) {
         out.add(table.first)
@@ -160,26 +214,37 @@ private class BlockParser(private val lines: List<String>, private val blockStar
       if (!isBlank(lines[end])) lastContent = end
       end++
     }
-    val code = (start..lastContent).joinToString("\n") { lines[it].let { line -> if (line.length >= 4) line.substring(4) else "" } }
-    out.add(MdCode(null, code, emptyList()))
+    val code = StringBuilder()
+    for (i in start..lastContent) {
+      if (i > start) code.append('\n')
+      val line = lines[i]
+      if (line.length >= 4) code.append(line, 4, line.length)
+    }
+    out.add(MdCode(null, code.toString(), emptyList()))
     return lastContent + 1
   }
 
   private class Fence(val char: Char, val length: Int, val indent: Int, val language: String?)
 
-  private fun fence(line: String): Fence? {
-    val indent = indentOf(line)
-    if (indent > 3 || indent >= line.length) return null
+  private fun fenceEnd(line: String, indent: Int): Int {
+    if (indent > 3 || indent >= line.length) return -1
     val char = line[indent]
-    if (char != '`' && char != '~') return null
+    if (char != '`' && char != '~') return -1
     var end = indent
     while (end < line.length && line[end] == char) end++
-    val length = end - indent
-    if (length < 3) return null
+    if (end - indent < 3) return -1
+    if (char == '`') {
+      for (i in end until line.length) if (line[i] == '`') return -1
+    }
+    return end
+  }
+
+  private fun fence(line: String, indent: Int = indentOf(line)): Fence? {
+    val end = fenceEnd(line, indent)
+    if (end < 0) return null
     val info = line.substring(end).trim()
-    if (char == '`' && info.contains('`')) return null
     val language = info.substringBefore(' ').substringBefore('{').trim().ifEmpty { null }
-    return Fence(char, length, indent, language)
+    return Fence(line[indent], end - indent, indent, language)
   }
 
   private fun parseFence(start: Int, fence: Fence, out: MutableList<MdBlock>): Int {
@@ -206,52 +271,48 @@ private class BlockParser(private val lines: List<String>, private val blockStar
 
   private fun isClosingFence(line: String, fence: Fence): Boolean {
     val indent = indentOf(line)
-    if (indent > 3) return false
+    if (indent > 3 || indent >= line.length || line[indent] != fence.char) return false
     var end = indent
     while (end < line.length && line[end] == fence.char) end++
-    return end - indent >= fence.length && line.substring(end).isBlank()
+    if (end - indent < fence.length) return false
+    for (i in end until line.length) if (!line[i].isWhitespace()) return false
+    return true
   }
 
-  private fun atxHeading(line: String): MdHeading? {
-    val indent = indentOf(line)
-    if (indent > 3) return null
-    var level = 0
-    var index = indent
-    while (index < line.length && line[index] == '#') {
-      level++
-      index++
-    }
-    if (level == 0 || level > 6) return null
-    if (index < line.length && line[index] != ' ' && line[index] != '\t') return null
-    var content = line.substring(index).trim()
+  private fun atxLevel(line: String, indent: Int): Int {
+    if (indent > 3 || indent >= line.length || line[indent] != '#') return 0
+    var end = indent
+    while (end < line.length && line[end] == '#') end++
+    val level = end - indent
+    if (level == 0 || level > 6) return 0
+    if (end < line.length && line[end] != ' ' && line[end] != '\t') return 0
+    return level
+  }
+
+  private fun atxHeading(line: String, indent: Int = indentOf(line)): MdHeading? {
+    val level = atxLevel(line, indent)
+    if (level == 0) return null
+    var content = line.substring(indent + level).trim()
     val closing = content.trimEnd('#')
     if (closing.length < content.length && (closing.isEmpty() || closing.endsWith(' '))) content = closing.trim()
     return MdHeading(level, InlineParser.parse(content))
   }
 
-  private fun isThematicBreak(line: String): Boolean {
-    if (indentOf(line) > 3) return false
-    var marker = ' '
+  private fun isThematicBreak(line: String, indent: Int = indentOf(line)): Boolean {
+    if (indent > 3 || indent >= line.length) return false
+    val marker = line[indent]
+    if (marker != '*' && marker != '-' && marker != '_') return false
     var count = 0
-    for (char in line) {
-      when {
-        char == ' ' || char == '\t' -> continue
-        char != '*' && char != '-' && char != '_' -> return false
-        marker == ' ' -> {
-          marker = char
-          count = 1
-        }
-        char != marker -> return false
-        else -> count++
-      }
+    for (i in indent until line.length) {
+      val char = line[i]
+      if (char == marker) count++
+      else if (char != ' ' && char != '\t') return false
     }
     return count >= 3
   }
 
-  private fun isQuote(line: String): Boolean {
-    val indent = indentOf(line)
-    return indent <= 3 && indent < line.length && line[indent] == '>'
-  }
+  private fun isQuote(line: String, indent: Int = indentOf(line)): Boolean =
+    indent <= 3 && indent < line.length && line[indent] == '>'
 
   private fun stripQuote(line: String): String {
     val indent = indentOf(line)
@@ -278,32 +339,36 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     return index
   }
 
-  private fun listMarker(line: String): ListMarker? {
-    val indent = indentOf(line)
-    if (indent > 3 || indent >= line.length) return null
+  private fun listMarkerEnd(line: String, indent: Int): Int {
+    if (indent > 3 || indent >= line.length) return -1
     val first = line[indent]
-    val ordered: Boolean
-    val symbol: Char
-    var number = 0
-    var markerEnd: Int
-    if (first == '-' || first == '*' || first == '+') {
-      ordered = false
-      symbol = first
-      markerEnd = indent + 1
-    } else if (first in '0'..'9') {
-      var index = indent
-      while (index < line.length && line[index] in '0'..'9' && index - indent < 9) {
-        number = number * 10 + (line[index] - '0')
-        index++
+    val markerEnd =
+      when {
+        first == '-' || first == '*' || first == '+' -> indent + 1
+        first in '0'..'9' -> {
+          var index = indent
+          while (index < line.length && line[index] in '0'..'9' && index - indent < 9) index++
+          if (index >= line.length || (line[index] != '.' && line[index] != ')')) return -1
+          index + 1
+        }
+        else -> return -1
       }
-      if (index >= line.length || (line[index] != '.' && line[index] != ')')) return null
-      ordered = true
-      symbol = line[index]
-      markerEnd = index + 1
-    } else {
-      return null
-    }
-    if (markerEnd < line.length && line[markerEnd] != ' ') return null
+    if (markerEnd < line.length && line[markerEnd] != ' ') return -1
+    return markerEnd
+  }
+
+  private fun listMarkerNumber(line: String, indent: Int, symbolIndex: Int): Int {
+    var number = 0
+    for (i in indent until symbolIndex) number = number * 10 + (line[i] - '0')
+    return number
+  }
+
+  private fun listMarker(line: String, indent: Int = indentOf(line)): ListMarker? {
+    val markerEnd = listMarkerEnd(line, indent)
+    if (markerEnd < 0) return null
+    val ordered = line[indent] in '0'..'9'
+    val symbol = line[markerEnd - 1]
+    val number = if (ordered) listMarkerNumber(line, indent, markerEnd - 1) else 0
     var spaces = 0
     while (markerEnd + spaces < line.length && line[markerEnd + spaces] == ' ') spaces++
     val rest = line.substring(markerEnd + spaces)
@@ -312,12 +377,21 @@ private class BlockParser(private val lines: List<String>, private val blockStar
     return ListMarker(ordered, symbol, number, indent, markerEnd + padding, content)
   }
 
+  private fun isListMarker(line: String, indent: Int, paragraphInterrupt: Boolean): Boolean {
+    val markerEnd = listMarkerEnd(line, indent)
+    if (markerEnd < 0) return false
+    if (!paragraphInterrupt) return true
+    if (line[indent] in '0'..'9' && listMarkerNumber(line, indent, markerEnd - 1) != 1) return false
+    for (i in markerEnd until line.length) if (!line[i].isWhitespace()) return true
+    return false
+  }
+
   private fun parseList(start: Int, first: ListMarker, out: MutableList<MdBlock>): Int {
     val items = ArrayList<MdListItem>()
     var index = start
     var marker: ListMarker? = first
     while (marker != null) {
-      val itemLines = ArrayList<String>()
+      val itemLines = ArrayList<String>(4)
       itemLines.add(marker.content)
       var cursor = index + 1
       while (cursor < lines.size) {
@@ -365,7 +439,8 @@ private class BlockParser(private val lines: List<String>, private val blockStar
 
   private fun lastLineIsFenceOpen(itemLines: List<String>): Boolean {
     var open: Fence? = null
-    for (line in itemLines) {
+    for (i in itemLines.indices) {
+      val line = itemLines[i]
       val current = open
       if (current == null) {
         open = fence(line)
@@ -377,67 +452,111 @@ private class BlockParser(private val lines: List<String>, private val blockStar
   }
 
   private fun tableAt(start: Int): kotlin.Pair<MdTable, Int>? {
-    val header = splitRow(lines[start])
     val delimiter = lines.getOrNull(start + 1) ?: return null
-    if (!isDelimiterRow(delimiter)) return null
-    if (splitRow(delimiter).size != header.size) return null
+    val delimCells = delimiterRowCells(delimiter) ?: return null
+    val header = splitRow(lines[start])
+    if (delimCells.size != header.size) return null
     val rows = ArrayList<List<dev.deepu.fast.core.model.MdInline>>()
     var index = start + 2
     while (index < lines.size) {
       val line = lines[index]
       if (isBlank(line) || startsBlock(line)) break
       val cells = splitRow(line)
-      rows.add(List(header.size) { InlineParser.parse(cells.getOrNull(it) ?: "") })
+      rows.add(List(header.size) { InlineParser.parse(if (it < cells.size) cells[it] else "") })
       index++
     }
     return MdTable(header.map(InlineParser::parse), rows) to index
   }
 
-  private fun isDelimiterRow(line: String): Boolean {
-    if (indentOf(line) > 3 || !line.contains('-')) return false
+  private fun delimiterRowCells(line: String): List<String>? {
+    if (indentOf(line) > 3 || line.indexOf('-') < 0) return null
     val cells = splitRow(line)
-    if (cells.isEmpty()) return false
-    return cells.all { cell ->
-      val trimmed = cell.trim()
-      trimmed.isNotEmpty() && trimmed.trim(':').let { it.isNotEmpty() && it.all { char -> char == '-' } }
-    } && (line.contains('|') || cells.size > 1)
-  }
-
-  private fun splitRow(line: String): List<String> {
-    var content = line.trim()
-    if (content.startsWith('|')) content = content.substring(1)
-    if (content.endsWith('|') && !content.endsWith("\\|")) content = content.substring(0, content.length - 1)
-    val cells = ArrayList<String>()
-    val cell = StringBuilder()
-    var inCode = false
-    var index = 0
-    while (index < content.length) {
-      val char = content[index]
-      when {
-        char == '\\' && index + 1 < content.length && content[index + 1] == '|' -> {
-          cell.append('|')
-          index++
-        }
-        char == '`' -> {
-          inCode = !inCode
-          cell.append(char)
-        }
-        char == '|' && !inCode -> {
-          cells.add(cell.toString().trim())
-          cell.setLength(0)
-        }
-        else -> cell.append(char)
-      }
-      index++
+    if (cells.isEmpty()) return null
+    if (cells.size <= 1 && line.indexOf('|') < 0) return null
+    for (i in cells.indices) {
+      val cell = cells[i]
+      var s = 0
+      var e = cell.length
+      while (s < e && cell[s].isWhitespace()) s++
+      while (e > s && cell[e - 1].isWhitespace()) e--
+      if (s == e) return null
+      if (cell[s] == ':') s++
+      if (e > s && cell[e - 1] == ':') e--
+      if (s == e) return null
+      for (j in s until e) if (cell[j] != '-') return null
     }
-    cells.add(cell.toString().trim())
     return cells
   }
 
+  private fun splitRow(line: String): List<String> {
+    var s = 0
+    var e = line.length
+    while (s < e && line[s].isWhitespace()) s++
+    while (e > s && line[e - 1].isWhitespace()) e--
+    if (s < e && line[s] == '|') s++
+    if (e > s && line[e - 1] == '|' && !(e - 2 >= s && line[e - 2] == '\\')) e--
+    val cells = ArrayList<String>(4)
+    var cellBuf: StringBuilder? = null
+    var usingBuf = false
+    var sliceStart = s
+    var inCode = false
+    var index = s
+    while (index < e) {
+      val char = line[index]
+      when {
+        char == '\\' && index + 1 < e && line[index + 1] == '|' -> {
+          val b = cellBuf ?: StringBuilder(32).also { cellBuf = it }
+          if (!usingBuf) {
+            b.setLength(0)
+            b.append(line, sliceStart, index)
+            usingBuf = true
+          }
+          b.append('|')
+          index += 2
+          continue
+        }
+        char == '`' -> {
+          inCode = !inCode
+          if (usingBuf) cellBuf!!.append(char)
+        }
+        char == '|' && !inCode -> {
+          if (usingBuf) {
+            cells.add(trimmedString(cellBuf!!))
+            usingBuf = false
+          } else {
+            cells.add(trimmedSlice(line, sliceStart, index))
+          }
+          sliceStart = index + 1
+        }
+        else -> if (usingBuf) cellBuf!!.append(char)
+      }
+      index++
+    }
+    cells.add(if (usingBuf) trimmedString(cellBuf!!) else trimmedSlice(line, sliceStart, e))
+    return cells
+  }
+
+  private fun trimmedString(buf: StringBuilder): String {
+    var s = 0
+    var e = buf.length
+    while (s < e && buf[s].isWhitespace()) s++
+    while (e > s && buf[e - 1].isWhitespace()) e--
+    return if (s == e) "" else buf.substring(s, e)
+  }
+
+  private fun trimmedSlice(line: String, start: Int, end: Int): String {
+    var s = start
+    var e = end
+    while (s < e && line[s].isWhitespace()) s++
+    while (e > s && line[e - 1].isWhitespace()) e--
+    return if (s == e) "" else line.substring(s, e)
+  }
+
   private fun parseParagraph(start: Int, out: MutableList<MdBlock>): Int {
-    val text = StringBuilder(lines[start].trim())
+    val firstTrimmed = lines[start].trim()
     var index = start + 1
     var setextLevel = 0
+    var multi: StringBuilder? = null
     while (index < lines.size) {
       val line = lines[index]
       if (isBlank(line)) break
@@ -447,16 +566,16 @@ private class BlockParser(private val lines: List<String>, private val blockStar
         index++
         break
       }
-      if (line.contains('|') && index + 1 < lines.size && isDelimiterRow(lines[index + 1]) &&
-        splitRow(lines[index + 1]).size == splitRow(line).size
-      ) {
-        break
+      if (line.indexOf('|') >= 0 && index + 1 < lines.size) {
+        val delim = delimiterRowCells(lines[index + 1])
+        if (delim != null && delim.size == splitRow(line).size) break
       }
-      if (interruptsParagraph(line)) break
-      text.append('\n').append(line.trim())
+      if (startsBlock(line, paragraphInterrupt = true)) break
+      val sb = multi ?: StringBuilder(firstTrimmed.length + line.length + 1).also { it.append(firstTrimmed); multi = it }
+      sb.append('\n').append(line.trim())
       index++
     }
-    val content = text.toString()
+    val content = multi?.toString() ?: firstTrimmed
     if (setextLevel > 0) {
       out.add(MdHeading(setextLevel, InlineParser.parse(content)))
       return index
@@ -466,41 +585,48 @@ private class BlockParser(private val lines: List<String>, private val blockStar
   }
 
   private fun setextLevel(line: String): Int {
-    if (indentOf(line) > 3) return 0
-    val trimmed = line.trim()
-    if (trimmed.isEmpty()) return 0
-    return when {
-      trimmed.all { it == '=' } -> 1
-      trimmed.all { it == '-' } -> 2
-      else -> 0
-    }
+    val indent = indentOf(line)
+    if (indent > 3 || indent >= line.length) return 0
+    val first = line[indent]
+    if (first != '=' && first != '-') return 0
+    var end = line.length
+    while (end > indent && line[end - 1].isWhitespace()) end--
+    for (i in indent until end) if (line[i] != first) return 0
+    return if (first == '=') 1 else 2
   }
 
   private fun standaloneImage(content: String): MdImage? {
-    if (!content.startsWith("![") || !content.endsWith(")")) return null
+    if (content.length < 5 || content[0] != '!' || content[1] != '[' || content[content.length - 1] != ')') return null
     val labelEnd = content.indexOf("](")
     if (labelEnd < 0 || content.indexOf('\n') >= 0) return null
     val url = content.substring(labelEnd + 2, content.length - 1).trim().substringBefore(' ').removeSurrounding("<", ">")
-    if (url.isEmpty() || url.contains(')')) return null
+    if (url.isEmpty() || url.indexOf(')') >= 0) return null
     return MdImage(url, content.substring(2, labelEnd))
   }
 
-  private fun interruptsParagraph(line: String): Boolean {
-    if (indentOf(line) > 3) return false
-    if (fence(line) != null || atxHeading(line) != null || isThematicBreak(line) || isQuote(line)) return true
-    val marker = listMarker(line) ?: return false
-    return marker.content.isNotBlank() && (!marker.ordered || marker.start == 1)
+  private fun startsBlock(line: String, paragraphInterrupt: Boolean = false): Boolean {
+    val indent = indentOf(line)
+    if (indent > 3 || indent >= line.length) return false
+    return when (line[indent]) {
+      '`', '~' -> fenceEnd(line, indent) >= 0
+      '#' -> atxLevel(line, indent) > 0
+      '>' -> true
+      '*', '-' -> isThematicBreak(line, indent) || isListMarker(line, indent, paragraphInterrupt)
+      '_' -> isThematicBreak(line, indent)
+      '+', in '0'..'9' -> isListMarker(line, indent, paragraphInterrupt)
+      else -> false
+    }
   }
-
-  private fun startsBlock(line: String): Boolean =
-    indentOf(line) <= 3 &&
-      (fence(line) != null || atxHeading(line) != null || isThematicBreak(line) || isQuote(line) || listMarker(line) != null)
 
   private fun indentOf(line: String): Int {
     var index = 0
-    while (index < line.length && line[index] == ' ') index++
+    val len = line.length
+    while (index < len && line[index] == ' ') index++
     return index
   }
 
-  private fun isBlank(line: String): Boolean = line.isBlank()
+  private fun isBlank(line: String): Boolean {
+    for (i in 0 until line.length) if (!line[i].isWhitespace()) return false
+    return true
+  }
 }

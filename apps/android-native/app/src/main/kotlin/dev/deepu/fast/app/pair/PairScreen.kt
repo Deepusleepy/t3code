@@ -98,8 +98,8 @@ fun PairScreen(client: FastClient, initialLink: String?, pairImmediately: Boolea
               .background(colors.card, shape)
               .border(theme.size.hairline, colors.border, shape)
               .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
-          textStyle = remember(type, colors) { type.body.copy(color = colors.foreground) },
-          cursorBrush = SolidColor(colors.primary),
+          textStyle = theme.composerTextStyle,
+          cursorBrush = theme.cursorBrush,
           lineLimits = TextFieldLineLimits.MultiLine(1, 4),
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
           decorator = { field ->

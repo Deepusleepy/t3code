@@ -82,7 +82,9 @@ internal class Activity(
         .also { settledCopy = it }
   }
 
-  val rowLabel: String by lazy(LazyThreadSafetyMode.NONE) { computeRowLabel() }
+  private var cachedRowLabel: String? = null
+  val rowLabel: String
+    get() = cachedRowLabel ?: computeRowLabel().also { cachedRowLabel = it }
 
   private fun computeRowLabel(): String {
     if (item is TurnItem.Fork) return summary
