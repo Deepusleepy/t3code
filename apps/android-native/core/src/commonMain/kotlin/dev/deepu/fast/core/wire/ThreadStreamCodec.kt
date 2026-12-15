@@ -201,6 +201,24 @@ internal val deltaTargets = Tokens<DeltaTarget?>(null, "message" to DeltaTarget.
 
 internal const val ABSENT = -1
 
+internal object KindKey : KeyTable("stream value") {
+  init {
+    key("kind")
+  }
+}
+
+private object EventTypeKey : KeyTable("event") {
+  init {
+    key("type")
+  }
+}
+
+private object IdsKey : KeyTable("history") {
+  init {
+    key("ids")
+  }
+}
+
 /**
  * Decodes one `subscribeThread` stream, one value at a time, straight into typed records. One codec
  * serves one subscription; it is not safe to share between threads.
@@ -247,8 +265,9 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
   private fun value(): ThreadStreamValue {
     val r = reader
     var kind = ABSENT
-    r.prescan(ThreadItemKeys) { key ->
-      (key == ThreadItemKeys.kind).also { found -> if (found) kind = r.readToken(ThreadItemKinds) }
+    r.prescan(KindKey) {
+      kind = r.readToken(ThreadItemKinds)
+      true
     }
     return when (kind) {
       ThreadItemKinds.textDelta -> textDelta()
@@ -509,17 +528,14 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     val r = reader
     var type = ABSENT
     var futureType: String? = null
-    r.prescan(EventKeys) { key ->
-      (key == EventKeys.type).also { found ->
-        if (found) {
-          val start = r.pos
-          type = r.readToken(EventTypes)
-          if (type < 0) {
-            r.pos = start
-            futureType = r.readString()
-          }
-        }
+    r.prescan(EventTypeKey) {
+      val start = r.pos
+      type = r.readToken(EventTypes)
+      if (type < 0) {
+        r.pos = start
+        futureType = r.readString()
       }
+      true
     }
     futureType?.let { name ->
       r.skipValue()
@@ -683,9 +699,9 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     r.reset(text, start, end)
     try {
       var ids: Array<String?>? = null
-      r.prescan(HistoryPageKeys) { key ->
-        if (key == HistoryPageKeys.ids && r.isArray()) ids = RecordReader.idTable(r)
-        false
+      r.prescan(IdsKey) {
+        if (r.isArray()) ids = RecordReader.idTable(r)
+        true
       }
       val envelope = envelope(ids)
       val records = envelope.records

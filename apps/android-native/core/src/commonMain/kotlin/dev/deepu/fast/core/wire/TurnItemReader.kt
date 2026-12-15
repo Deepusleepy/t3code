@@ -452,6 +452,12 @@ internal object ItemTokens {
   val declined = Tokens(false, "declined" to true)
 }
 
+private object ItemTypeKey : KeyTable("item") {
+  init {
+    key("type")
+  }
+}
+
 /** One decoded item and the bodies it arrived without, which its caller restores from the records it holds. */
 internal class ItemRead(val item: TurnItem, val omission: Omission)
 
@@ -464,20 +470,17 @@ internal class TurnItemReader(private val records: RecordReader) {
     var tagged = false
     var type = JsonReader.UNKNOWN
     var futureType: String? = null
-    r.prescan(UnknownItemFields) { key ->
-      (key == ItemFields.TYPE).also { found ->
-        if (found) {
-          tagged = true
-          if (r.isString()) {
-            val start = r.pos
-            type = r.readToken(ItemTypes)
-            if (type < 0) {
-              r.pos = start
-              futureType = r.readString()
-            }
-          }
+    r.prescan(ItemTypeKey) {
+      tagged = true
+      if (r.isString()) {
+        val start = r.pos
+        type = r.readToken(ItemTypes)
+        if (type < 0) {
+          r.pos = start
+          futureType = r.readString()
         }
       }
+      true
     }
     if (!tagged) records.missing("item.type")
     if (type < 0) {
