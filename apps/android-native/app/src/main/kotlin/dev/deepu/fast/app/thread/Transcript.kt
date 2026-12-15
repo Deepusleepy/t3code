@@ -134,18 +134,19 @@ private const val END_OFFSET = 1_000_000
 private class ComposeHandle(val list: LazyListState) : TranscriptHandle {
   var followedKey: String? = null
   var followedRevision: Long = -1
-  var forceFollow = false
+  var following = true
   var lastHeight = -1
   var lastIndex = -1
 
   override val atEnd: Boolean by derivedStateOf { !list.canScrollForward }
 
   override fun scrollToEnd() {
+    following = true
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
 
   override fun followNextAppend() {
-    forceFollow = true
+    following = true
   }
 }
 
@@ -176,13 +177,14 @@ object ComposeTranscript : TranscriptRenderer {
       compose.lastIndex = items.count - 1 + headerCount
         if (last != null) {
         val endChanged = last.key != compose.followedKey || last.revision != compose.followedRevision
-        val wasAtEnd = !list.canScrollForward || compose.followedKey == null
-        if (endChanged && (wasAtEnd || compose.forceFollow)) {
-          list.requestScrollToItem(compose.lastIndex, END_OFFSET)
-          compose.forceFollow = false
-        }
+        if (endChanged && compose.following) list.requestScrollToItem(compose.lastIndex, END_OFFSET)
         compose.followedKey = last.key
         compose.followedRevision = last.revision
+      }
+    }
+    LaunchedEffect(list) {
+      snapshotFlow { list.isScrollInProgress }.distinctUntilChanged().collect { scrolling ->
+        compose.following = !scrolling && !list.canScrollForward
       }
     }
     val loadOlder by rememberUpdatedState(actions.onLoadOlder)
@@ -197,7 +199,7 @@ object ComposeTranscript : TranscriptRenderer {
         modifier.layout { measurable, constraints ->
           val height = constraints.maxHeight
           if (compose.lastHeight != height) {
-            if (compose.lastHeight >= 0 && !list.canScrollForward && compose.lastIndex >= 0) {
+            if (compose.lastHeight >= 0 && compose.following && compose.lastIndex >= 0) {
               list.requestScrollToItem(compose.lastIndex, END_OFFSET)
             }
             compose.lastHeight = height
