@@ -1,7 +1,10 @@
 package dev.deepu.fast.core.net
 
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -15,14 +18,32 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
-class OkHttpTransport(
-  val client: OkHttpClient =
-    OkHttpClient.Builder()
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(60, TimeUnit.SECONDS)
-      .pingInterval(0, TimeUnit.SECONDS)
-      .build()
-) : HttpTransport, WireSocketFactory {
+/**
+ * Sockets that send every write at once. An acknowledgement, a ping or a subscribe is a few dozen
+ * bytes, and with Nagle's algorithm on it waits for the previous packet to be acknowledged.
+ */
+class NoDelaySocketFactory(private val delegate: SocketFactory = SocketFactory.getDefault()) : SocketFactory() {
+  private fun Socket.noDelay(): Socket = apply { tcpNoDelay = true }
+
+  override fun createSocket(): Socket = delegate.createSocket().noDelay()
+
+  override fun createSocket(host: String, port: Int): Socket = delegate.createSocket(host, port).noDelay()
+
+  override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = delegate.createSocket(host, port, localHost, localPort).noDelay()
+
+  override fun createSocket(host: InetAddress, port: Int): Socket = delegate.createSocket(host, port).noDelay()
+
+  override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = delegate.createSocket(address, port, localAddress, localPort).noDelay()
+}
+
+private fun defaultClient(): OkHttpClient.Builder = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).pingInterval(0, TimeUnit.SECONDS)
+
+class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : HttpTransport, WireSocketFactory {
+  companion object {
+    /** The transport of the sync engine: the default client with [NoDelaySocketFactory], so its socket and its fills share one pool. */
+    fun noDelay(): OkHttpTransport = OkHttpTransport(defaultClient().socketFactory(NoDelaySocketFactory()).build())
+  }
+
   override suspend fun execute(request: HttpRequest): HttpResponse {
     val builder = Request.Builder().url(request.url)
     for ((name, value) in request.headers) builder.addHeader(name, value)

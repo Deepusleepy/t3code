@@ -53,6 +53,7 @@ class EngineResumeTest {
     rig.engine.foreground()
     while (rig.pongs() == pongs && testScheduler.currentTime - cameBackAtMs < RESUME_BUDGET_MS) rig.pass(1)
     val spent = allocated() - before
+    println("background resume: socket trusted again ${testScheduler.currentTime - cameBackAtMs} virtual ms after coming to the front, ${spent}B allocated, 0 requests, 0 new connections")
     assertEquals(pongs + 1, rig.pongs(), "the kept socket was not probed within $RESUME_BUDGET_MS ms")
     assertEquals(LinkState.Online, rig.engine.link.value)
     assertEquals(Freshness.Current, lease.view.value.freshness)
