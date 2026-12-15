@@ -61,7 +61,7 @@ class EngineProofTest {
     rig.pass(1_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
     rig.build = "0.9.1"
-    thread.script = { stream ->
+    thread.answerSubscribe = { stream ->
       val fresh = stream.request.payload.long("afterSequence") == null
       if (fresh) {
         stream.emit(HostWire.threadSynchronized)
@@ -84,7 +84,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     rig.markers = false
     val thread = rig.thread(lifecycle, through = 113)
-    thread.marker = false
+    thread.sendsCompletionMarker = false
     rig.start()
     rig.engine.open(T1)
     rig.pass(2_000)
@@ -106,7 +106,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     rig.markers = false
     val thread = rig.thread(lifecycle, through = 60)
-    thread.marker = false
+    thread.sendsCompletionMarker = false
     rig.host.faults.delay(100) { it.tag == "Chunk" }
     rig.start()
     val lease = rig.engine.open(T1)
@@ -166,6 +166,25 @@ class EngineProofTest {
     rig.pass(1_000)
     assertEquals(rows, lease.view.value.state?.timeline?.refs()?.size)
     assertEquals(Freshness.Deleted, lease.view.value.freshness)
+  }
+
+  @Test
+  fun aPageStillOnItsWayWhenItsThreadLeavesMemoryIsGivenUp() = runTest {
+    val rig = EngineRig(this)
+    rig.bounds = EngineBounds(retainedMs = 1_000)
+    rig.thread(window, through = 90, shaped = true)
+    rig.pages = { HttpResponse(200, window.page("cursor-1")) }
+    rig.start()
+    val lease = rig.engine.open(T1)
+    rig.pass(2_000)
+    rig.fills.gate = CompletableDeferred()
+    lease.loadOlder()
+    rig.pass(100)
+    assertEquals(listOf(1, 0), listOf(rig.fills.asked, rig.fills.abandoned))
+    lease.release()
+    rig.pass(5_000)
+    assertEquals(1, rig.fills.abandoned)
+    rig.assertQuiet()
   }
 
   @Test

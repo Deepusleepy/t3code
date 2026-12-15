@@ -105,7 +105,6 @@ internal interface SubscriptionHost {
   fun nowMs(): Long
 }
 
-/** What moved inside a subscription since its owner last looked. */
 @JvmInline
 internal value class Changes(private val bits: Int) {
   val isEmpty: Boolean
@@ -113,13 +112,11 @@ internal value class Changes(private val bits: Int) {
 
   operator fun plus(other: Changes): Changes = Changes(bits or other.bits)
 
-  /** True when any change of [other] is among these. */
   fun any(other: Changes): Boolean = bits and other.bits != 0
 
   companion object {
     val None = Changes(0)
 
-    /** The stream moved the state. */
     val Content = Changes(1)
     val Replaced = Changes(2)
 
@@ -127,7 +124,6 @@ internal value class Changes(private val bits: Int) {
     val Restored = Changes(4)
     val Freshness = Changes(8)
 
-    /** The resource is gone for good. */
     val Terminal = Changes(16)
     val Completed = Changes(32)
 
@@ -159,26 +155,21 @@ internal class Subscription<S : Any, V>(
   private val ids: AttemptIds,
   private val limits: StreamLimits,
 ) {
-  /** The base a resume was asked from, on its way to being proven the exact one the host replays onto. */
   private sealed interface ResumeBase<out S> {
     data object Loading : ResumeBase<Nothing>
 
     class Loaded<S>(val stored: StoredBase<S>) : ResumeBase<S>
 
-    /** The state in memory, waiting for the host to say which host it is. */
     data object Resident : ResumeBase<Nothing>
 
     data object Proven : ResumeBase<Nothing>
   }
 
   private sealed interface Phase<out S, out V> {
-    /** Asked without a cursor. Nothing applies and nothing completes until the host's own snapshot arrives. */
     data object AwaitingReplacement : Phase<Nothing, Nothing>
 
-    /** This attempt's snapshot is the state. Events apply at once; the catch-up is not over yet. */
     data object Replaced : Phase<Nothing, Nothing>
 
-    /** Asked from a cursor. Replay is held until the base is proven and the catch-up is over. */
     class Resuming<S, V>(var base: ResumeBase<S>) : Phase<S, V> {
       val held = ArrayList<V>()
     }
@@ -194,7 +185,6 @@ internal class Subscription<S : Any, V>(
     var faulted = false
   }
 
-  /** Why the stream asks for nothing more. None of these is left by a retry. */
   private sealed interface Stop {
     val shown: Freshness
 
@@ -209,7 +199,6 @@ internal class Subscription<S : Any, V>(
     class GaveUp(override val shown: Freshness.Failed) : Stop
   }
 
-  /** Which host the held state came from. Only the session that delivered a snapshot can say. */
   private sealed interface Identity {
     class Known(val build: String, val migration: Int?) : Identity
 
@@ -273,7 +262,6 @@ internal class Subscription<S : Any, V>(
     return CacheBasis(owner, known.build, known.migration, representation, spec.schema, receivedAtMs)
   }
 
-  /** The changes since the last call. */
   fun takeChanges(): Changes {
     var moved = changes
     changes = Changes.None
@@ -480,7 +468,7 @@ internal class Subscription<S : Any, V>(
     val held = state
     val requested = forms.requested(spec.stream)
     val known = info
-    val next = Attempt(ids.next(), resumeFrom(held, requested, known), requested, Phase.AwaitingReplacement as Phase<S, V>)
+    val next = Attempt<S, V>(ids.next(), resumeFrom(held, requested, known), requested, Phase.AwaitingReplacement)
     if (next.after.isKnown) next.phase = Phase.Resuming(if (held == null) ResumeBase.Loading else if (known == null) ResumeBase.Resident else ResumeBase.Proven)
     attempt = next
     next.handle = host.subscribe(next.id, spec.payload(next.after, requested))
@@ -489,7 +477,6 @@ internal class Subscription<S : Any, V>(
     if (held == null && next.after.isKnown) host.loadBase(next.id, baseGen, next.after)
   }
 
-  /** The cursor the next attempt may resume from, or [Seq.None] when it must ask for a fresh state. A host known to send no completion marker is always asked fresh: nothing else would say when its replay is over. */
   private fun resumeFrom(held: S?, requested: OptInSet, known: ServerInfo?): Seq {
     if (known != null && !spec.markerExpected(known)) return Seq.None
     if (held == null) return if (spec.storesBase) durable else Seq.None

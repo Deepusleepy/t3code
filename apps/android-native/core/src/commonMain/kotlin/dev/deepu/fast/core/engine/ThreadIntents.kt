@@ -45,7 +45,6 @@ enum class IntentRefusal {
   RequestClosed,
   RequestChanged,
 
-  /** No operation of this thread has that id. */
   UnknownOperation,
 }
 

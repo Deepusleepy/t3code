@@ -32,6 +32,7 @@ import dev.deepu.fast.core.wire.ShellStreamCodec
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -69,13 +70,10 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
   var poison: JsonObject? = null
   var refusal: JsonObject? = null
 
-  /** False for a host that never says a catch-up is complete. */
-  var marker = true
+  var sendsCompletionMarker = true
 
-  /** Answers a subscribe in place of the usual reply when it returns true. */
-  var script: ((HostStream) -> Boolean)? = null
+  var answerSubscribe: ((HostStream) -> Boolean)? = null
 
-  /** What the host holds now as one snapshot, which is how a real host answers a fresh subscribe. */
   var current: JsonObject? = null
   private val streams = ArrayList<HostStream>()
 
@@ -93,7 +91,7 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
     }
     streams.removeAll { !it.open }
     streams += stream
-    if (script?.invoke(stream) == true) return
+    if (answerSubscribe?.invoke(stream) == true) return
     val values = ArrayList<JsonElement>()
     if (after == null || !replays) {
       val base = current ?: snapshot
@@ -105,7 +103,7 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
       poison = null
       for (event in happened) if (event.long("sequence")!! > after) values += event
     }
-    if (marker) values += HostWire.threadSynchronized
+    if (sendsCompletionMarker) values += HostWire.threadSynchronized
     send(stream, values)
   }
 
@@ -180,7 +178,6 @@ internal class Trace(name: String) {
   private val trace = Golden.json("trace/$name")
   val snapshot = trace.getValue("snapshot") as JsonObject
 
-  /** The snapshot a host holding the whole trace sends. */
   val expected = trace.getValue("expected") as JsonObject
   private val steps = (trace.getValue("steps") as JsonArray).map { it as JsonObject }
 
@@ -203,11 +200,17 @@ internal fun json(text: String): JsonObject = WireJson.parseToJsonElement(text) 
 internal class GatedFills(private val inner: FillPort) : FillPort {
   var gate: CompletableDeferred<Unit>? = null
   var asked = 0
+  var abandoned = 0
 
   override suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String {
     asked++
     val body = inner.history(thread, cursor, optIns)
-    gate?.await()
+    try {
+      gate?.await()
+    } catch (cancelled: CancellationException) {
+      abandoned++
+      throw cancelled
+    }
     return body
   }
 }
@@ -333,7 +336,6 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   }
 }
 
-/** Counts the hand-offs to the engine's pools that have started running. */
 @kotlin.OptIn(InternalCoroutinesApi::class)
 internal class CountedDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (inner as Delay) {
   var ran = 0

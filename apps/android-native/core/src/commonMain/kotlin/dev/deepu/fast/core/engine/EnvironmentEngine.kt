@@ -132,8 +132,9 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
 
     class FromCache(val event: CacheEvent) : Call
 
-    /** [manifests] is null when the read failed. */
-    class MirrorRead(val manifests: Map<ThreadId, ThreadManifest>?) : Call
+    class MirrorRead(val manifests: Map<ThreadId, ThreadManifest>) : Call
+
+    data object MirrorUnreadable : Call
 
     class Receipts(val receipts: Map<OperationId, Receipt>) : Call
 
@@ -295,7 +296,11 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
       is Call.FromOwner -> fromOwner(call.message)
       is Call.FromCache -> fromCache(call.event)
       is Call.MirrorRead -> {
-        mirror.load(call.manifests ?: emptyMap())
+        mirror.load(call.manifests)
+        reconcile(trim = false)
+      }
+      Call.MirrorUnreadable -> {
+        mirror.load(emptyMap())
         reconcile(trim = false)
       }
       is Call.Receipts -> for (entry in residents.values) entry.owner.receipts(call.receipts)
@@ -319,15 +324,14 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
 
   private fun leased(owner: ThreadOwner) {
     if (closing) return
-    val isNew = admit(owner)
+    val isNew = admitIfNew(owner)
     config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
     reconcile(trim = false)
     owner.opened()
     if (isNew) owner.receipts(outbox.receipts.value)
   }
 
-  /** Makes [owner] the resident of its thread. True when it was not. A thread this grant was refused is told so before anything can ask for it. */
-  private fun admit(owner: ThreadOwner): Boolean {
+  private fun admitIfNew(owner: ThreadOwner): Boolean {
     val thread = owner.thread
     if (residents[thread]?.owner === owner) return false
     residents[thread] = Entry(owner)
@@ -335,7 +339,6 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     return true
   }
 
-  /** Threads a message waits on become resident and subscribed with no screen open; one that is no longer waited on stays for a while like any thread viewed a moment ago. */
   private fun awaited(now: Set<ThreadId>) {
     if (closing) return
     for (thread in awaited) if (thread !in now) residents[thread]?.let { if (!it.owner.isLeased) it.idleSinceMs = config.nowMs() }
@@ -343,7 +346,7 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     val admitted = ArrayList<ThreadOwner>()
     for (thread in now) {
       val owner = ownerOf(thread)
-      if (admit(owner)) admitted += owner
+      if (admitIfNew(owner)) admitted += owner
     }
     reconcile(trim = false)
     for (owner in admitted) owner.receipts(outbox.receipts.value)
@@ -452,16 +455,16 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
   private fun readMirror() {
     mirror.reading()
     scope.launch {
-      val manifests =
+      val read =
         try {
-          config.storage.cache.manifests(config.owner)
+          Call.MirrorRead(config.storage.cache.manifests(config.owner))
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (failure: Exception) {
           config.onError(failure)
-          null
+          Call.MirrorUnreadable
         }
-      mailbox.post(Call.MirrorRead(manifests))
+      mailbox.post(read)
     }
   }
 
@@ -535,7 +538,6 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     reconcile(trim = false)
   }
 
-  /** One probe per session at a time: coming to the front again while it is out waits for the same answer. */
   private fun probed(held: SessionPort, alive: Boolean) {
     if (probing === held) probing = null
     if (alive || session !== held) return

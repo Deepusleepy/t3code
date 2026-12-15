@@ -93,7 +93,6 @@ internal sealed interface EngineMessage {
   /** The stored base of [thread] cannot be used: unreadable, or not that thread's. */
   class BaseUnusable(val thread: ThreadId) : EngineMessage
 
-  /** The host refused this grant [thread]. It is not asked for again under the grant. */
   class Forbidden(val thread: ThreadId) : EngineMessage
 }
 

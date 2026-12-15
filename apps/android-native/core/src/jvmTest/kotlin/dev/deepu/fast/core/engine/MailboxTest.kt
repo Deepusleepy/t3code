@@ -52,7 +52,7 @@ class MailboxTest {
     assertEquals(emptyList(), owner.handled)
     runCurrent()
     assertEquals(listOf("posted"), owner.handled)
-    assertTrue(owner.box.deliver("delivered"))
+    assertTrue(owner.box.deliverOffMain("delivered"))
     assertEquals(listOf("posted", "delivered"), owner.handled)
     assertEquals(listOf(1, 1), owner.turns)
   }
@@ -63,12 +63,12 @@ class MailboxTest {
     owner =
       Recorded(backgroundScope + StandardTestDispatcher(testScheduler)) { message ->
         if (message == "first") {
-          box.deliver("second")
+          box.deliverOffMain("second")
           box.post("third")
           assertEquals(listOf("first"), owner.handled)
         }
       }
-    owner.box.deliver("first")
+    owner.box.deliverOffMain("first")
     assertEquals(listOf("first"), owner.handled)
     runCurrent()
     assertEquals(listOf("first", "second", "third"), owner.handled)
@@ -103,7 +103,7 @@ class MailboxTest {
         thread {
           for (index in 0 until each) {
             val message = (sender.toLong() shl 32) or index.toLong()
-            if (sender % 2 == 0) box.deliver(message) else box.post(message)
+            if (sender % 2 == 0) box.deliverOffMain(message) else box.post(message)
           }
         }
       }
@@ -124,7 +124,7 @@ class MailboxTest {
     runCurrent()
     assertEquals(listOf("before", "stop"), owner.handled)
     assertFalse(owner.box.post("late"))
-    assertFalse(owner.box.deliver("later"))
+    assertFalse(owner.box.deliverOffMain("later"))
     assertEquals(listOf<Pair<String, String?>>("waiting" to null, "late" to null, "later" to null), owner.unanswered)
   }
 

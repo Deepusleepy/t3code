@@ -75,7 +75,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
    * of the base on disk, or [Seq.None].
    */
   fun attach(session: SessionPort, epoch: Long, info: ServerInfo?, durable: Seq = Seq.None) {
-    mailbox.deliver(Turn.Attach(session, epoch, info, durable))
+    mailbox.deliverOffMain(Turn.Attach(session, epoch, info, durable))
   }
 
   fun detach() {
@@ -155,7 +155,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private fun later(afterMs: Long, message: Turn<V, M>): Job =
     scope.launch {
       delay(afterMs)
-      mailbox.deliver(message)
+      mailbox.deliverOffMain(message)
     }
 
   private fun closeLane() {
@@ -177,22 +177,21 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     }
   }
 
-  /** The lane calls from the socket's reader or a decode worker, never from the main thread, so an idle owner takes the work where it stands. */
   private inner class Output(private val attempt: Long) : LaneOutput<V> {
     override fun decoded(values: List<V>, chars: Int) {
-      mailbox.deliver(Turn.Decoded(attempt, values, chars))
+      mailbox.deliverOffMain(Turn.Decoded(attempt, values, chars))
     }
 
     override fun undecodable(detail: String, form: OptIn?) {
-      mailbox.deliver(Turn.Undecodable(attempt, detail, form))
+      mailbox.deliverOffMain(Turn.Undecodable(attempt, detail, form))
     }
 
     override fun overflow(pendingChars: Long) {
-      mailbox.deliver(Turn.Overflowed(attempt, pendingChars))
+      mailbox.deliverOffMain(Turn.Overflowed(attempt, pendingChars))
     }
 
     override fun ended(end: StreamEnd) {
-      mailbox.deliver(Turn.Ended(attempt, end))
+      mailbox.deliverOffMain(Turn.Ended(attempt, end))
     }
   }
 

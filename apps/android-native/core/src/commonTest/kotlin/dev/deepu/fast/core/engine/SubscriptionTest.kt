@@ -561,6 +561,22 @@ class SubscriptionTest {
   }
 
   @Test
+  fun aSnapshotThatReplacesALiveStateIsAWholeBaseAtOnce() {
+    val machine = machine()
+    machine.attach(1, info)
+    machine.values(host.attempt, listOf(Value.Snapshot(5, 10), Value.Marker()))
+    machine.takeChanges()
+    machine.values(host.attempt, listOf(Value.Snapshot(8, 40)))
+    assertEquals(Sum(Seq(8), 40), machine.state)
+    assertEquals(Freshness.Current, machine.freshness)
+    assertTrue(machine.isStorable)
+    assertTrue(machine.takeChanges().any(Changes.Replaced))
+    machine.sessionLost(1)
+    machine.attach(2, info)
+    assertTrue(host.payloads.last().startsWith("after=8"))
+  }
+
+  @Test
   fun theSessionAStateIsCurrentOnIsNamedOnlyWhileItIsCurrent() {
     val machine = machine()
     machine.attach(4, info)

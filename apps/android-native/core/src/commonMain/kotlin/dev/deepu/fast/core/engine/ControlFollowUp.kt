@@ -7,13 +7,14 @@ import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.OperationId
 
-/**
- * What became of one thread's stops and decisions that did not go through. It holds nothing of its
- * own about them: which are open, what each decided and what the user saw all come from the
- * outbox's receipts, so a thread that left memory and came back follows them exactly as before.
- */
 internal class ControlFollowUp(private val thread: ThreadId) {
-  private class Open(val kind: OperationKind.Control, val checkAfter: Long)
+  private sealed interface Verdict {
+    data object RefusedByHost : Verdict
+
+    class UnknownUntilCaughtUp(val pastCompletions: Long) : Verdict
+  }
+
+  private class Open(val kind: OperationKind.Control, val verdict: Verdict)
 
   private val open = LinkedHashMap<OperationId, Open>()
 
@@ -37,7 +38,7 @@ internal class ControlFollowUp(private val thread: ThreadId) {
       val kind = receipt.kind as? OperationKind.Control ?: continue
       if (receipt.thread != thread || receipt.id in open || !isOpen(receipt.status)) continue
       val refused = receipt.status is ReceiptStatus.Rejected
-      open[receipt.id] = Open(kind, if (refused) NOTHING_TO_LEARN else completions)
+      open[receipt.id] = Open(kind, if (refused) Verdict.RefusedByHost else Verdict.UnknownUntilCaughtUp(completions))
       if (refused) continue
       outcomes = outcomes + (receipt.id to ControlOutcome.Checking)
       unknown = true
@@ -54,7 +55,9 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     var moved = false
     for ((operation, control) in open) {
       val earlier = outcomes[operation]
-      if (completions <= control.checkAfter || earlier == ControlOutcome.Superseded) continue
+      val verdict = control.verdict
+      if (verdict is Verdict.UnknownUntilCaughtUp && completions <= verdict.pastCompletions) continue
+      if (earlier == ControlOutcome.Superseded) continue
       val outcome = if (ThreadIntents.refusal(control.kind.command, control.kind.shown, state, Freshness.Current) == null) ControlOutcome.RetryOffered else ControlOutcome.Superseded
       if (outcome == earlier) continue
       outcomes = outcomes + (operation to outcome)
@@ -69,9 +72,4 @@ internal class ControlFollowUp(private val thread: ThreadId) {
 
   private fun isOpen(status: ReceiptStatus?): Boolean =
     status == ReceiptStatus.Uncertain || status == ReceiptStatus.Failed || status == ReceiptStatus.NotSent || status is ReceiptStatus.Rejected
-
-  private companion object {
-    /** The host proved it refused the control, so the thread as it stands already says whether the tap may go again. */
-    const val NOTHING_TO_LEARN = Long.MIN_VALUE
-  }
 }

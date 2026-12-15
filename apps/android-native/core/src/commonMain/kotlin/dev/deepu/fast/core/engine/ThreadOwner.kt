@@ -37,7 +37,6 @@ import kotlinx.coroutines.launch
 internal sealed interface ThreadMessage {
   data object Opened : ThreadMessage
 
-  /** This grant was refused the thread earlier. It is not asked for again. */
   data object Refused : ThreadMessage
 
   class PaintLoaded(val paint: ThreadState?) : ThreadMessage
@@ -305,7 +304,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     outbox.retry(operation, thread, subscription.currentOn).answer(reply, IntentResult::Retried)
   }
 
-  /** The outbox answers when storage has, on whatever thread that is, and the caller hears it there: the owner never waits for it. */
   private fun <T> Deferred<T>.answer(reply: CompletableDeferred<IntentResult>, result: (T) -> IntentResult) {
     invokeOnCompletion { failure -> if (failure == null) reply.complete(result(getCompleted())) else reply.completeExceptionally(failure) }
   }
@@ -357,7 +355,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  /** The state a reply to the fill at [cursor] may still change, or null when the thread moved on from the base it was asked under. */
   private fun awaitedFill(gen: Long, cursor: String): ThreadState? {
     val asked = fillCursor == cursor && fillGen == gen
     if (asked) fillCursor = null
@@ -412,7 +409,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (writes.encoded(result.failure)) measured(result.bytes * HEAP_PER_BLOB_BYTE)
   }
 
-  /** The engine hears of a thread's size when it is measured and again whenever it grew by [REPORT_GROWTH_BYTES], so a thread that streams for a long time cannot outgrow the budget unseen. */
   private fun grew(bytes: Long) {
     approxBytes += bytes
     if (approxBytes - reportedBytes >= REPORT_GROWTH_BYTES) measured(approxBytes)

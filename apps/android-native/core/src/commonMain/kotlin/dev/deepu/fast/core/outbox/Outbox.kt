@@ -89,8 +89,7 @@ private constructor(
     var dispatch = 0L
   }
 
-  /** [left] is true once a send of the current command id may have reached the host. */
-  private class Message(row: StoredOperation, override val kind: OperationKind.Message, var left: Boolean) : Op(row.id, row.thread, row.commandId, row.payload, row.status) {
+  private class Message(row: StoredOperation, override val kind: OperationKind.Message, var mayHaveLeft: Boolean) : Op(row.id, row.thread, row.commandId, row.payload, row.status) {
     var gen = row.gen
     val target = CommandWire.targetRun(row.payload)
     var order = row.order
@@ -105,7 +104,6 @@ private constructor(
     }
   }
 
-  /** [superseded] is set once the thread showed that the decision no longer applies. It is never sent after that. */
   private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?) : Op(id, command.thread, commandId, payload, ReceiptStatus.NotSent) {
     override val kind = OperationKind.Control(command, shown)
     var superseded = false
@@ -159,7 +157,7 @@ private constructor(
       val sendNow = port?.takeIf { ops.values.none { op -> op.thread == command.thread && blocksThread(op) } && (target == null || holds(command.thread, target)) }
       val result = store.submit(NewSubmission(OperationId(newId()), env, gen, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = sendNow?.let { now }))
       if (result is SubmitResult.Submitted) {
-        val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), left = false)
+        val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), mayHaveLeft = false)
         ops[op.id] = op
         when {
           sendNow == null -> Unit
@@ -324,12 +322,12 @@ private constructor(
 
   private suspend fun reopen(op: Message): Boolean {
     when (op.phase) {
-      is ReceiptStatus.Rejected -> rekey(op)
+      is ReceiptStatus.Rejected -> rekeyRefused(op)
       ReceiptStatus.Failed, ReceiptStatus.NotSent -> store.reopen(op.id)
       else -> return false
     }
     op.resetAttempts()
-    op.phase = if (op.left) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+    op.phase = if (op.mayHaveLeft) ReceiptStatus.Uncertain else ReceiptStatus.Saved
     return true
   }
 
@@ -337,21 +335,21 @@ private constructor(
     val port = live(session) ?: return false
     when (op.phase) {
       ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.NotSent -> Unit
-      is ReceiptStatus.Rejected -> rekey(op)
+      is ReceiptStatus.Rejected -> rekeyRefused(op)
       else -> return false
     }
     start(op, port)
     return true
   }
 
-  /** Only for an operation the host proved it refused: nothing of the old command was committed, so a new one cannot double it. */
-  private suspend fun rekey(op: Op) {
+  private suspend fun rekeyRefused(op: Op) {
+    check(op.phase is ReceiptStatus.Rejected) { "only a command the host refused may get a new id" }
     val commandId = newId()
     val payload = CommandWire.rekey(op.payload, commandId)
     if (op is Message) {
       op.order = store.requeue(op.id, commandId, payload)
       op.resetAttempts()
-      op.left = false
+      op.mayHaveLeft = false
     }
     op.commandId = commandId
     op.payload = payload
@@ -382,7 +380,7 @@ private constructor(
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
-      for (op in starting) op.phase = if (op.left || op.attempts > 0) ReceiptStatus.Failed else ReceiptStatus.NotSent
+      for (op in starting) op.phase = if (op.mayHaveLeft || op.attempts > 0) ReceiptStatus.Failed else ReceiptStatus.NotSent
       onError(failure)
       return
     }
@@ -393,19 +391,17 @@ private constructor(
         op.attempts++
         dispatch(op, port)
       } else {
-        returned += AttemptRefund(op.id, op.attempts, neverLeft = !op.left && op.attempts == 0)
+        returned += AttemptRefund(op.id, op.attempts, neverLeft = !op.mayHaveLeft && op.attempts == 0)
         if (evidence is TargetEvidence.Gone) stopForGood(op, evidence)
       }
     }
     if (returned.isNotEmpty()) store.refundAttempts(returned)
   }
 
-  /** Whether [op] may leave now. A message the host may place itself always may. */
   private fun evidence(op: Message): TargetEvidence = if (op.target == null) TargetEvidence.Holds else guard.target(op.thread, op.target, session)
 
-  /** A message into a run that is gone is never sent again. Which way it stops says whether it may have reached the host. */
   private fun stopForGood(op: Message, gone: TargetEvidence.Gone) {
-    op.phase = if (op.left || op.attempts > 0) ReceiptStatus.Unconfirmed(gone.reason) else ReceiptStatus.Withheld(gone.reason)
+    op.phase = if (op.mayHaveLeft || op.attempts > 0) ReceiptStatus.Unconfirmed(gone.reason) else ReceiptStatus.Withheld(gone.reason)
   }
 
   private fun forgetOldSettled() {
@@ -419,7 +415,6 @@ private constructor(
     }
   }
 
-  /** True when nothing more can happen to [op] and the user has nothing left to do about it. */
   private fun isSettled(op: Op): Boolean =
     when (op) {
       is Message -> op.phase == ReceiptStatus.Echoed || op.phase == ReceiptStatus.Accepted
@@ -433,10 +428,10 @@ private constructor(
     val refunding = ops.values.filterIsInstance<Message>().filter { it.refunds > 0 }
     if (refunding.isEmpty()) return
     try {
-      store.refundAttempts(refunding.map { AttemptRefund(it.id, it.attempts - it.refunds, neverLeft = !it.left && it.attempts == it.refunds) })
+      store.refundAttempts(refunding.map { AttemptRefund(it.id, it.attempts - it.refunds, neverLeft = !it.mayHaveLeft && it.attempts == it.refunds) })
       for (op in refunding) {
         op.attempts -= op.refunds
-        if (op.attempts == 0 && !op.left && (op.phase == ReceiptStatus.Uncertain || op.phase is ReceiptStatus.Unconfirmed)) op.phase = ReceiptStatus.Saved
+        if (op.attempts == 0 && !op.mayHaveLeft && (op.phase == ReceiptStatus.Uncertain || op.phase is ReceiptStatus.Unconfirmed)) op.phase = ReceiptStatus.Saved
       }
     } finally {
       for (op in refunding) op.refunds = 0
@@ -477,7 +472,7 @@ private constructor(
         op.refunds++
         refundsDue = true
       } else {
-        op.left = true
+        op.mayHaveLeft = true
       }
     }
     if (op.dispatch != token || (op.phase != ReceiptStatus.Sending && op.phase != ReceiptStatus.Uncertain)) return
@@ -515,7 +510,7 @@ private constructor(
 
   private fun restore(row: StoredOperation): Op =
     when (val kind = row.kind) {
-      is OperationKind.Message -> Message(row, kind, left = row.firstSentAtMs != null || row.attempts > 0)
+      is OperationKind.Message -> Message(row, kind, mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0)
       is OperationKind.Control, OperationKind.ImportedControl -> Imported(row)
     }
 

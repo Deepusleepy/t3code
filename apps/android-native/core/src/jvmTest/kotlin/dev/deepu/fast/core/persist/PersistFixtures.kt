@@ -14,7 +14,6 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
   val opens = HashMap<String, Int>()
   var writes = 0
 
-  /** Every statement run, reads included. */
   var statements = 0
   val commits = HashMap<String, Int>()
   var failNextWrite: Throwable? = null

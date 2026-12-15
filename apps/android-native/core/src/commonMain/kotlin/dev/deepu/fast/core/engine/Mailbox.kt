@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
  * waits (a timer, a read, the network) runs elsewhere and comes back as a message.
  *
  * [post] leaves the turn to the pool of [scope], which is what a caller on the main thread needs.
- * [deliver] is for a worker thread that already holds the message's data, as the socket reader does
+ * [deliverOffMain] is for a worker thread that already holds the message's data, as the socket reader does
  * with a token: when the owner is idle it handles that one message where it stands, which saves the
  * wake of a parked pool thread, and leaves whatever else is waiting to the pool.
  */
@@ -49,7 +49,7 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
   }
 
   /** As [post], but an idle owner handles the message on the calling thread, which must not be the main thread. */
-  fun deliver(message: M): Boolean {
+  fun deliverOffMain(message: M): Boolean {
     when (enqueue(message)) {
       Queued.Closed -> return false
       Queued.Idle -> turn(inPlace = true, owed = 1)
@@ -146,15 +146,16 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
   private fun next(): M? {
     var node = taken
     if (node == null) {
-      var newest = inbox.exchange(null) ?: return null
-      var oldest: Node<M>? = null
-      while (true) {
-        val older = newest.next
-        newest.next = oldest
-        oldest = newest
-        newest = older ?: break
+      var oldestFirst = inbox.exchange(null) ?: return null
+      var rest = oldestFirst.next
+      oldestFirst.next = null
+      while (rest != null) {
+        val older = rest.next
+        rest.next = oldestFirst
+        oldestFirst = rest
+        rest = older
       }
-      node = oldest!!
+      node = oldestFirst
     }
     taken = node.next
     return node.message

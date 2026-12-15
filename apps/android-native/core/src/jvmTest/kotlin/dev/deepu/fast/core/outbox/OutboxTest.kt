@@ -108,7 +108,6 @@ class OutboxTest {
 
   private suspend fun Outbox.issue(command: ControlCommand): OperationId = control(command, null, SESSION).await()
 
-  /** One more tap on [id], through the thread it belongs to. */
   private suspend fun Outbox.tap(id: OperationId): Boolean = retry(id, receipts.value[id]?.thread ?: t1, SESSION).await()
 
   private fun dispatches(host: FakeHost) = host.requestsFor(CommandLedger.DISPATCH)
