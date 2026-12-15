@@ -32,4 +32,10 @@ tasks.withType<Test>().configureEach {
   } else {
     filter.excludeTestsMatching("*LiveServerTest")
   }
+  if (providers.gradleProperty("bench").isPresent) {
+    outputs.upToDateWhen { false }
+  } else {
+    filter.excludeTestsMatching("*PerfTest")
+    filter.excludeTestsMatching("*FeedBenchmarkTest")
+  }
 }

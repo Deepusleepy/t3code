@@ -6,6 +6,8 @@ import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -23,6 +25,7 @@ data class Liveness(
   val inboundTimeoutMs: Long = 15_000,
   val pongGraceMs: Long = 5_000,
   val openTimeoutMs: Long = 15_000,
+  val replyTimeoutMs: Long = 30_000,
 )
 
 sealed interface SessionEnd {
@@ -36,6 +39,9 @@ sealed interface SessionEnd {
 }
 
 class ConnectionLost(val end: SessionEnd) : RuntimeException("connection lost: $end")
+
+/** The socket stayed up but no reply came; the server may or may not have acted. */
+class ReplyTimeout(val tag: String) : RuntimeException("$tag got no reply")
 
 class RpcFailed(val tag: String, val failure: ExitResult.Failure) : RuntimeException("$tag failed: ${failure.describe()}") {
   val typedError: JsonObject? = failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.error as? JsonObject }
@@ -100,7 +106,8 @@ private constructor(
       val router = scope.launch { session.routeInbox() }
       val ok = withTimeoutOrNull(liveness.openTimeoutMs) { session.opened.await() }
       if (ok == null) {
-        session.socket.close()
+        session.closing = true
+        session.socket.cancel()
         session.inbox.trySend(Inbound.Closed(SessionEnd.Closed(TransportUnreachable("open timeout"), null)))
       }
       if (session.closing) {
@@ -128,11 +135,12 @@ private constructor(
       ended.takeIf { it.isCompleted }?.let { throw ConnectionLost(it.getCompleted()) }
       unary[id] = tag to result
     }
-    if (!socket.send(RpcFrames.request(id, tag, payload))) {
-      lock.withLock { unary.remove(id) }
-      throw ConnectionLost(SessionEnd.Closed(TransportUnreachable("send refused"), null))
+    try {
+      if (!socket.send(RpcFrames.request(id, tag, payload))) throw ConnectionLost(SessionEnd.Closed(TransportUnreachable("send refused"), null))
+      return withTimeoutOrNull(liveness.replyTimeoutMs) { result.await() } ?: throw ReplyTimeout(tag)
+    } finally {
+      if (!result.isCompleted) withContext(NonCancellable) { lock.withLock { unary.remove(id) } }
     }
-    return result.await()
   }
 
   suspend fun stream(tag: String, payload: JsonObject): RpcStream {
@@ -195,7 +203,7 @@ private constructor(
               RpcFrames.parse(inbound.text)
             } catch (error: Exception) {
               closing = true
-              socket.close()
+              socket.cancel()
               finish(SessionEnd.Closed(error, null))
               return
             }
@@ -226,7 +234,7 @@ private constructor(
       }
       is ServerFrame.Defect -> {
         closing = true
-        socket.close()
+        socket.cancel()
         finish(SessionEnd.ProtocolDefect(frame.defect))
         return false
       }
@@ -270,7 +278,7 @@ private constructor(
         if (now >= deadline) {
           closing = true
           inbox.trySend(Inbound.Closed(SessionEnd.LivenessTimeout))
-          socket.close()
+          socket.cancel()
           return
         }
       }

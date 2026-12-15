@@ -40,7 +40,13 @@ class OkHttpTransport(
           }
 
           override fun onResponse(call: Call, response: Response) {
-            val result = response.use { HttpResponse(it.code, it.body?.string().orEmpty()) }
+            val result =
+              try {
+                response.use { HttpResponse(it.code, it.body?.string().orEmpty()) }
+              } catch (e: IOException) {
+                continuation.resumeWithException(TransportUnreachable(e.message ?: "response body failed", e))
+                return
+              }
             continuation.resume(result)
           }
         }
@@ -76,6 +82,10 @@ class OkHttpTransport(
 
       override fun close() {
         socket.close(1000, null)
+      }
+
+      override fun cancel() {
+        socket.cancel()
       }
     }
   }

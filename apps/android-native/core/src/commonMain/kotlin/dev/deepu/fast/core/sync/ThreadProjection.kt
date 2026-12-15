@@ -39,6 +39,10 @@ class RecordList {
   private var nextOrdinal = 0L
   val dirty = HashSet<String>()
   val removed = HashSet<String>()
+  private val journal = ArrayList<Change>()
+
+  /** One mutation in order, so a consumer can mirror this list's contents and insertion order. */
+  class Change(val id: String, val removed: Boolean)
 
   val size: Int
     get() = records.size
@@ -59,12 +63,14 @@ class RecordList {
     if (records.put(id, record) == null) ordinals[id] = nextOrdinal++
     dirty.add(id)
     removed.remove(id)
+    journal.add(Change(id, removed = false))
   }
 
   fun restore(id: String, ordinal: Long, record: JsonObject) {
     records[id] = record
     ordinals[id] = ordinal
     if (ordinal >= nextOrdinal) nextOrdinal = ordinal + 1
+    journal.add(Change(id, removed = false))
   }
 
   fun remove(id: String) {
@@ -72,7 +78,22 @@ class RecordList {
       ordinals.remove(id)
       dirty.remove(id)
       removed.add(id)
+      journal.add(Change(id, removed = true))
     }
+  }
+
+  /** Hands every mutation since the last drain to [consumer], oldest first. One consumer per list. */
+  inline fun drainJournal(consumer: (Change) -> Unit) {
+    val changes = takeJournal() ?: return
+    for (change in changes) consumer(change)
+  }
+
+  @PublishedApi
+  internal fun takeJournal(): List<Change>? {
+    if (journal.isEmpty()) return null
+    val changes = ArrayList(journal)
+    journal.clear()
+    return changes
   }
 
   fun clearChanges() {

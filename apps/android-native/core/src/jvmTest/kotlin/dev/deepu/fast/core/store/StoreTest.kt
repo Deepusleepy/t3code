@@ -45,6 +45,7 @@ class StoreTest {
     val store = ThreadStore(db)
     val projection = ThreadReducer.snapshot(Golden.values("detail/snapshot-bounded").single())
     db.write { store.saveProjection(this, ref, projection, 40, replace = true, screen = screen) }
+    projection.clearChanges()
     val trace = (Golden.json("detail/trace-stream")["chunks"] as kotlinx.serialization.json.JsonArray)
     val run = ((trace[3] as kotlinx.serialization.json.JsonObject)["values"] as kotlinx.serialization.json.JsonArray)[0] as kotlinx.serialization.json.JsonObject
     ThreadReducer.apply(projection, run.obj("event")!!)
@@ -61,7 +62,7 @@ class StoreTest {
     val db = tempDatabase()
     val ledger = FeedRowLedger(ref)
     val rows = syntheticRows(500)
-    db.write { ledger.save(this, rows) }
+    ledger.commit(db.write { ledger.save(this, rows) })
     val tail = ThreadStore(db).readTail(ref, 60)
     assertEquals(rows.takeLast(60).map { it.key }, tail.rows.map { it.key })
     assertTrue(tail.hasOlderRows)
@@ -79,9 +80,9 @@ class StoreTest {
     val db = tempDatabase()
     val ledger = FeedRowLedger(ref)
     val rows = syntheticRows(300)
-    db.write { ledger.save(this, rows.subList(100, 200)) }
+    ledger.commit(db.write { ledger.save(this, rows.subList(100, 200)) })
     val before = db.read { query("SELECT key, sort_key FROM feed_rows") { it.getText(0) to it.getLong(1) }.toMap() }
-    db.write { ledger.save(this, rows) }
+    ledger.commit(db.write { ledger.save(this, rows) })
     val after = db.read { query("SELECT key, sort_key FROM feed_rows ORDER BY sort_key") { it.getText(0) to it.getLong(1) } }
     assertEquals(rows.map { it.key }, after.map { it.first })
     for ((key, sortKey) in before) assertEquals(sortKey, after.toMap()[key], key)
@@ -99,7 +100,7 @@ class StoreTest {
     val ledger = FeedRowLedger(ref)
     val projection = ThreadReducer.snapshot(Golden.values("detail/snapshot-bounded").single())
     val output = TestFeedDeriver().derive(FeedInputBuilder().build(projection), null)
-    db.write { ledger.save(this, output.rows) }
+    ledger.commit(db.write { ledger.save(this, output.rows) })
     val changes = db.write {
       val before = queryOne("SELECT total_changes()") { it.getLong(0) }!!
       ledger.save(this, output.rows)

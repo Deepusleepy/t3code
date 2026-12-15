@@ -432,11 +432,15 @@ object ThreadReducer {
         if (message.bool("streaming") != true || text.length.toLong() != offset) throw DeltaMismatch("message $id at ${text.length} not $offset")
         val messageUpdatedAt = delta.string("updatedAt") ?: occurredAt
         val mirror = mirrorId?.let { checkItemDelta(projection, it, "assistant_message", id, offset) }
-        val updates = linkedMapOf<String, JsonElement>("text" to JsonPrimitive(text + chunk), "updatedAt" to JsonPrimitive(messageUpdatedAt))
+        val joined = text + chunk
+        val updates = linkedMapOf<String, JsonElement>("text" to JsonPrimitive(joined), "updatedAt" to JsonPrimitive(messageUpdatedAt))
         if (done) updates["streaming"] = JsonPrimitive(false)
         projection.messages.put(id, message.withAll(updates))
         setUpdatedAt(projection, occurredAt)
-        if (mirror != null) commitItemDelta(projection, mirror, chunk, delta.string("mirrorUpdatedAt") ?: messageUpdatedAt, done)
+        if (mirror != null) {
+          val shared = if (mirror.string("text") == text) joined else null
+          commitItemDelta(projection, mirror, chunk, delta.string("mirrorUpdatedAt") ?: messageUpdatedAt, done, shared)
+        }
       }
       "turn-item" -> {
         val item = checkItemDelta(projection, id, null, null, offset)
@@ -452,9 +456,13 @@ object ThreadReducer {
           throw DeltaMismatch("plan $id at ${markdown.length} not $offset")
         }
         val mirror = mirrorId?.let { checkItemDelta(projection, it, "proposed_plan", id, offset) }
-        plans.put(id, plan.with("markdown", JsonPrimitive(markdown + chunk)))
+        val joined = markdown + chunk
+        plans.put(id, plan.with("markdown", JsonPrimitive(joined)))
         setUpdatedAt(projection, occurredAt)
-        if (mirror != null) commitItemDelta(projection, mirror, chunk, delta.string("mirrorUpdatedAt") ?: occurredAt, done = false)
+        if (mirror != null) {
+          val shared = if (mirror.string("markdown") == markdown) joined else null
+          commitItemDelta(projection, mirror, chunk, delta.string("mirrorUpdatedAt") ?: occurredAt, done = false, shared)
+        }
       }
       else -> throw DeltaMismatch("unknown delta target $target")
     }
@@ -473,9 +481,9 @@ object ThreadReducer {
     return item
   }
 
-  private fun commitItemDelta(projection: ThreadProjection, item: JsonObject, chunk: String, updatedAt: String, done: Boolean) {
+  private fun commitItemDelta(projection: ThreadProjection, item: JsonObject, chunk: String, updatedAt: String, done: Boolean, joined: String? = null) {
     val textKey = if (item.string("type") == "proposed_plan") "markdown" else "text"
-    val updates = linkedMapOf<String, JsonElement>(textKey to JsonPrimitive(item.string(textKey).orEmpty() + chunk), "updatedAt" to JsonPrimitive(updatedAt))
+    val updates = linkedMapOf<String, JsonElement>(textKey to JsonPrimitive(joined ?: (item.string(textKey).orEmpty() + chunk)), "updatedAt" to JsonPrimitive(updatedAt))
     if (done) {
       updates["status"] = JsonPrimitive("completed")
       updates["streaming"] = JsonPrimitive(false)
