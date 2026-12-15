@@ -219,6 +219,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     changed = false
     val live = subscription.state
     published.value = ThreadView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, controls)
+    if (changes and Change.FRESHNESS != 0 && subscription.freshness != Freshness.Syncing) outbox.recheck()
   }
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) {

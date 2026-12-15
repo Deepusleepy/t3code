@@ -217,10 +217,7 @@ internal class Subscription<S : Any, V>(
     resyncedForRejections = false
     gaveUp = false
     host.disarmDeadline()
-    val offline = Freshness.Stale(StaleReason.Offline)
-    if (freshness == Freshness.Deleted || freshness == Freshness.Forbidden || freshness == offline) return
-    freshness = offline
-    changes = changes or Change.FRESHNESS
+    if (wanted) settle(StaleReason.Offline)
   }
 
   fun serverInfo(epoch: Long, info: ServerInfo) {

@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.outbox.DispatchGuard
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.TargetRun
 import dev.deepu.fast.core.persist.CacheEvent
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.OperationId
@@ -79,7 +80,7 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
     suspend fun open(config: EngineConfig): EnvironmentEngine {
       val job = SupervisorJob(config.scope.coroutineContext[Job])
       val threads = AtomicReference<Map<ThreadId, ThreadOwner>>(emptyMap())
-      val guard = DispatchGuard { thread, run -> runIsActive(threads.load()[thread], run) }
+      val guard = DispatchGuard { thread, run -> targetRun(threads.load()[thread], run) }
       val outbox =
         try {
           Outbox.open(config.owner.env, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, guard = guard)
@@ -90,11 +91,21 @@ class EnvironmentEngine private constructor(private val config: EngineConfig, pr
       return EnvironmentEngine(config, threads, outbox, job).also { it.start() }
     }
 
-    /** Null when the thread is not held live or does not hold [run]. A run only ever ends, so a held one that ended is proof. */
-    private fun runIsActive(owner: ThreadOwner?, run: RunId): Boolean? {
-      val view = owner?.view?.value ?: return null
-      if (view.source != ViewSource.Live) return null
-      return view.state?.runs?.get(run.value)?.status?.isActive
+    /**
+     * What the thread's owner can say about [run] right now. A wanted thread that is not current yet is
+     * about to be: the outbox only asks while a session is up, and every wanted thread is asked for on it.
+     */
+    private fun targetRun(owner: ThreadOwner?, run: RunId): TargetRun {
+      val view = owner?.view?.value ?: return TargetRun.Unknown
+      val freshness = view.freshness
+      if (freshness == Freshness.Deleted) return TargetRun.Ended
+      val active = if (view.source == ViewSource.Live) view.state?.runs?.get(run.value)?.status?.isActive else null
+      return when {
+        active == false -> TargetRun.Ended
+        freshness == Freshness.Syncing || (freshness is Freshness.Stale && freshness.reason != StaleReason.Paused) -> TargetRun.Unsettled
+        active == true && freshness == Freshness.Current -> TargetRun.Active
+        else -> TargetRun.Unknown
+      }
     }
 
     private const val NO_EPOCH = 0L

@@ -55,7 +55,7 @@ private constructor(
       onError: (Throwable) -> Unit,
       newId: () -> String = { Uuid.random().toString() },
       maxAttempts: Int = 3,
-      guard: DispatchGuard = DispatchGuard { _, _ -> null },
+      guard: DispatchGuard = DispatchGuard { _, _ -> TargetRun.Unknown },
     ): Outbox = Outbox(env, store, scope, nowMs, newId, maxAttempts, onError, guard, store.registration(env)?.owner?.gen ?: 0L, store.operations(env))
 
     /** The local refusal of a message whose target run ended while it waited. */
@@ -214,6 +214,9 @@ private constructor(
       op.phase = ReceiptStatus.Echoed
     }
 
+  /** Something a [DispatchGuard] answer depends on changed, so messages that waited on it are looked at again. */
+  fun recheck() = post {}
+
   /** Drops settled receipts of a thread that left residency. */
   fun forget(thread: ThreadId) =
     post { ops.values.removeAll { it.thread == thread && (it.phase == ReceiptStatus.Echoed || (it !is Message && it.phase == ReceiptStatus.Accepted)) } }
@@ -304,10 +307,19 @@ private constructor(
     val starting = ArrayList<Message>()
     for (op in messages) {
       if (op.thread in blocked) continue
-      if ((op.phase == ReceiptStatus.Saved || op.phase == ReceiptStatus.Uncertain) && targetEnded(op)) {
-        op.phase = ReceiptStatus.Rejected(TARGET_RUN_ENDED)
-        store.markRejected(op.id, TARGET_RUN_ENDED)
-        continue
+      if ((op.phase == ReceiptStatus.Saved || op.phase == ReceiptStatus.Uncertain) && op.target != null) {
+        when (guard.target(op.thread, op.target)) {
+          TargetRun.Ended -> {
+            op.phase = ReceiptStatus.Rejected(TARGET_RUN_ENDED)
+            store.markRejected(op.id, TARGET_RUN_ENDED)
+            continue
+          }
+          TargetRun.Unsettled -> {
+            blocked += op.thread
+            continue
+          }
+          TargetRun.Active, TargetRun.Unknown -> Unit
+        }
       }
       if (blocksThread(op)) blocked += op.thread
       if (op.phase != ReceiptStatus.Saved && op.phase != ReceiptStatus.Uncertain) continue
@@ -334,8 +346,6 @@ private constructor(
       dispatch(op, port)
     }
   }
-
-  private fun targetEnded(op: Message): Boolean = op.target != null && guard.targetIsActive(op.thread, op.target) == false
 
   /** Operations that wait for nothing, on the wire or from the user's store, are dropped oldest first past the cap. */
   private fun forgetOldSettled() {

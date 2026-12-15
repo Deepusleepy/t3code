@@ -31,16 +31,30 @@ sealed interface DispatchOutcome {
   data class Ambiguous(val reason: String) : DispatchOutcome
 }
 
-/** One session's way to the host. A lost reply is never a failure. */
+/** What this device knows about the run a targeted message names, at the moment the message is about to leave. */
+enum class TargetRun {
+  /** The thread is current here and shows the run active. */
+  Active,
+
+  /** The thread shows the run ended. A run only ever ends, so this holds even when the thread is behind. */
+  Ended,
+
+  /** The thread is held here and is catching up, so the answer is on its way. The message waits for [Outbox.recheck]. */
+  Unsettled,
+
+  /** This device cannot tell. The message goes and the host decides. */
+  Unknown,
+}
+
 /**
  * Asked before a targeted message leaves late: after waiting behind another message, for a session,
  * or for a second attempt. The run it names may have ended since the user chose it.
  */
 fun interface DispatchGuard {
-  /** False when [run] is known to have ended, true when it is known active, null when this device cannot tell. */
-  fun targetIsActive(thread: ThreadId, run: RunId): Boolean?
+  fun target(thread: ThreadId, run: RunId): TargetRun
 }
 
+/** One session's way to the host. A lost reply is never a failure. */
 fun interface CommandPort {
   suspend fun dispatch(payload: String): DispatchOutcome
 }

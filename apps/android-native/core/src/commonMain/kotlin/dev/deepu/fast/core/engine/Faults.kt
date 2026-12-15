@@ -54,6 +54,8 @@ fun interface FaultSink {
 enum class StaleReason {
   /** Nothing asks for this stream right now. */
   Paused,
+
+  /** The stream is wanted and there is no session to ask on. */
   Offline,
 
   /** A fault ended the last attempt and another is on its way. */

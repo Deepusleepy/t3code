@@ -29,14 +29,20 @@ import dev.deepu.fast.core.testing.decodeSnapshot
 import dev.deepu.fast.core.testing.decodeThread
 import dev.deepu.fast.core.testing.reduced
 import dev.deepu.fast.core.wire.ShellStreamCodec
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -196,7 +202,7 @@ internal class GatedFills(private val inner: FillPort) : FillPort {
  * engine, with nothing replaced but the socket and the clock. [restart] is a new process over the
  * same files.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
   val temp = TempStorage()
   val driver = CountingDriver()
@@ -220,7 +226,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   lateinit var fills: GatedFills
   private lateinit var feed: CacheFeed
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
-  var decode: CoroutineDispatcher = dispatcher
+  val decode = HeldDispatcher(dispatcher)
 
   init {
     host.onCall(SubscribeWire.CONFIG) { Reply.Success(config()) }
@@ -229,11 +235,14 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     host.onHttp { request -> pages(request) }
   }
 
-  fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread =
-    HostThread(id, trace.snapshot, shaped).also { thread ->
-      thread.happened += trace.through(through)
+  /** A thread of the host that replays [trace] under [id]. */
+  fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread {
+    fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
+    return HostThread(id, renamed(trace.snapshot), shaped).also { thread ->
+      for (event in trace.through(through)) thread.happened += renamed(event)
       threads[id.value] = thread
     }
+  }
 
   fun config(): JsonObject =
     json(
@@ -291,10 +300,40 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     test.runCurrent()
   }
 
+  fun testRunCurrent() = test.runCurrent()
+
+  /** Every view [lease] publishes from now on, none skipped. */
+  fun watch(lease: ThreadLease): List<ThreadView> {
+    val seen = ArrayList<ThreadView>()
+    test.backgroundScope.launch(UnconfinedTestDispatcher(test.testScheduler)) { lease.view.collect { seen += it } }
+    return seen
+  }
+
   fun faultsOf(thread: ThreadId): List<StreamFault> = faults.filter { it.first == StreamKey.Thread(thread) }.map { it.second }
 
   fun assertQuiet() {
     assertEquals(emptyList(), errors.map { it.toString() })
+  }
+}
+
+/**
+ * A dispatcher that can keep what is handed to it waiting, to put a late result after whatever the
+ * test does meanwhile. It keeps the virtual clock of the dispatcher it wraps, so a delay on it never
+ * falls back to real time.
+ */
+@kotlin.OptIn(InternalCoroutinesApi::class)
+internal class HeldDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (inner as Delay) {
+  private val held = ArrayList<Pair<CoroutineContext, Runnable>>()
+  var holding = false
+
+  override fun dispatch(context: CoroutineContext, block: Runnable) {
+    if (holding) held += context to block else inner.dispatch(context, block)
+  }
+
+  fun release() {
+    holding = false
+    for ((context, block) in held) inner.dispatch(context, block)
+    held.clear()
   }
 }
 
