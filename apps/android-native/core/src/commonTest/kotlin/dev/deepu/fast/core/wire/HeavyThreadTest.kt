@@ -18,7 +18,7 @@ class HeavyThreadTest {
     val expected = decodeSnapshot(plain.toString(), thread)
     assertSameThread(expected, decodeSnapshot(compact.toString(), thread))
     assertEquals(208, expected.items.size)
-    assertEquals(208, expected.timeline.rowCount)
+    assertEquals(208, expected.timeline.refs().size)
     assertEquals(26, expected.items.toMap().values.count { it is TurnItem.Reasoning })
     assertTrue(compact.toString().length < plain.toString().length / 2)
   }

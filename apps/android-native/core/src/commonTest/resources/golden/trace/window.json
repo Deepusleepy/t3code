@@ -1143,6 +1143,223 @@
       "i-dynamic_tool"
     ]
   },
+  "digest": {
+    "thread": {
+      "sequence": 90,
+      "cursor": "cursor-1",
+      "title": "Fix scroll",
+      "deleted": false
+    },
+    "rows": {
+      "order": [
+        "inherited:t0:i-parent",
+        "local:t1:i-notification",
+        "local:t1:i-user_message",
+        "local:t1:i-assistant_message",
+        "local:t1:i-reasoning",
+        "local:t1:i-proposed_plan",
+        "local:t1:i-todo_list",
+        "local:t1:i-user_input_request",
+        "local:t1:i-file_change",
+        "local:t1:i-command_execution",
+        "local:t1:i-file_search",
+        "local:t1:i-web_search",
+        "local:t1:i-approval_request",
+        "local:t1:i-checkpoint",
+        "local:t1:i-run_interrupt_request",
+        "local:t1:i-run_interrupt_result",
+        "local:t1:i-system_notice",
+        "local:t1:i-error",
+        "local:t1:i-compaction",
+        "local:t1:i-handoff",
+        "local:t1:i-fork",
+        "local:t1:i-thread_created",
+        "local:t1:i-secret_request",
+        "local:t1:i-link_request",
+        "local:t1:i-feedback_request",
+        "local:t1:i-handoff_request",
+        "local:t1:i-subagent",
+        "local:t1:i-dynamic_tool"
+      ]
+    },
+    "shown": {
+      "t0:i-parent": [
+        1,
+        "completed",
+        "Earlier, in the parent thread."
+      ],
+      "t1:i-notification": [
+        3,
+        "completed",
+        null
+      ],
+      "t1:i-user_message": [
+        4,
+        "completed",
+        "Fix the scroll jank in the feed"
+      ],
+      "t1:i-assistant_message": [
+        5,
+        "completed",
+        "The list now keeps its scroll position.\n\n```kotlin\nstate.scrollToItem(index)\n```"
+      ],
+      "t1:i-reasoning": [
+        6,
+        "completed",
+        "Check the layout."
+      ],
+      "t1:i-proposed_plan": [
+        7,
+        "completed",
+        "## Plan\n1. Measure"
+      ],
+      "t1:i-todo_list": [
+        8,
+        "completed",
+        null
+      ],
+      "t1:i-user_input_request": [
+        9,
+        "waiting",
+        null
+      ],
+      "t1:i-file_change": [
+        10,
+        "completed",
+        null
+      ],
+      "t1:i-command_execution": [
+        11,
+        "completed",
+        null
+      ],
+      "t1:i-file_search": [
+        12,
+        "completed",
+        null
+      ],
+      "t1:i-web_search": [
+        13,
+        "completed",
+        null
+      ],
+      "t1:i-approval_request": [
+        14,
+        "waiting",
+        null
+      ],
+      "t1:i-checkpoint": [
+        15,
+        "completed",
+        2
+      ],
+      "t1:i-run_interrupt_request": [
+        16,
+        "completed",
+        null
+      ],
+      "t1:i-run_interrupt_result": [
+        17,
+        "completed",
+        null
+      ],
+      "t1:i-system_notice": [
+        18,
+        "completed",
+        null
+      ],
+      "t1:i-error": [
+        19,
+        "failed",
+        null
+      ],
+      "t1:i-compaction": [
+        20,
+        "completed",
+        null
+      ],
+      "t1:i-handoff": [
+        21,
+        "completed",
+        null
+      ],
+      "t1:i-fork": [
+        22,
+        "completed",
+        null
+      ],
+      "t1:i-thread_created": [
+        23,
+        "completed",
+        null
+      ],
+      "t1:i-secret_request": [
+        24,
+        "completed",
+        null
+      ],
+      "t1:i-link_request": [
+        25,
+        "completed",
+        null
+      ],
+      "t1:i-feedback_request": [
+        26,
+        "completed",
+        null
+      ],
+      "t1:i-handoff_request": [
+        27,
+        "completed",
+        null
+      ],
+      "t1:i-subagent": [
+        28,
+        "completed",
+        [
+          "Read Feed.kt and list every scroll write.",
+          "Three writes, one racing the layout pass."
+        ]
+      ],
+      "t1:i-dynamic_tool": [
+        29,
+        "completed",
+        null
+      ]
+    },
+    "messages": {
+      "m1": [
+        "Fix the scroll jank in the feed",
+        false
+      ],
+      "m2": [
+        "The list now keeps its scroll position.\n\n```kotlin\nstate.scrollToItem(index)\n```",
+        false
+      ],
+      "m3": [
+        "Now add a test",
+        false
+      ]
+    },
+    "runs": {
+      "r1": "completed",
+      "r2": "running"
+    },
+    "requests": {
+      "rq1": [
+        "pending",
+        "live",
+        false
+      ]
+    },
+    "subagents": {
+      "sa1": [
+        "completed",
+        "Read Feed.kt and list every scroll write.",
+        "Three writes, one racing the layout pass."
+      ]
+    }
+  },
   "steps": [
     {
       "value": {
@@ -1173,6 +1390,11 @@
             "outputOmitted": true,
             "exitCode": 0
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 91
         }
       }
     },
@@ -1206,6 +1428,51 @@
             "exitCode": 0
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 92
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command"
+          ]
+        },
+        "shown": {
+          "t1:i-new-command": [
+            30,
+            "running",
+            null
+          ]
+        }
       }
     },
     {
@@ -1231,6 +1498,17 @@
             "createdAt": "2026-12-15T08:00:00.000Z",
             "updatedAt": "2026-12-15T08:00:00.000Z"
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 93
+        },
+        "messages": {
+          "m4": [
+            "Added FeedScrollTest.",
+            false
+          ]
         }
       }
     },
@@ -1265,6 +1543,52 @@
             "streaming": false
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 94
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply"
+          ]
+        },
+        "shown": {
+          "t1:i-reply": [
+            31,
+            "completed",
+            "Added FeedScrollTest."
+          ]
+        }
       }
     },
     {
@@ -1297,6 +1621,18 @@
             "completedAt": null,
             "updatedAt": "2026-12-15T08:00:00.000Z"
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 95
+        },
+        "subagents": {
+          "sa2": [
+            "running",
+            "Write FeedScrollTest.",
+            null
+          ]
         }
       }
     },
@@ -1331,6 +1667,18 @@
             "updatedAt": "2026-12-15T08:00:00.000Z",
             "promptOmitted": true
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 96
+        },
+        "subagents": {
+          "sa2": [
+            "completed",
+            "Write FeedScrollTest.",
+            "FeedScrollTest passes."
+          ]
         }
       }
     },
@@ -1369,6 +1717,56 @@
             "promptOmitted": true,
             "resultOmitted": true
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 97
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent"
+          ]
+        },
+        "shown": {
+          "t1:i-agent": [
+            32,
+            "completed",
+            [
+              "Write FeedScrollTest.",
+              "FeedScrollTest passes."
+            ]
+          ]
         }
       }
     },
@@ -1409,6 +1807,11 @@
             "capturedAt": "2026-12-15T08:00:00.000Z"
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 98
+        }
       }
     },
     {
@@ -1442,6 +1845,54 @@
             "filesOmitted": true
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 99
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2"
+          ]
+        },
+        "shown": {
+          "t1:i-checkpoint-2": [
+            33,
+            "completed",
+            2
+          ]
+        }
       }
     },
     {
@@ -1473,6 +1924,55 @@
             "streaming": true
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 100
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking"
+          ]
+        },
+        "shown": {
+          "t1:i-thinking": [
+            34,
+            "running",
+            ""
+          ]
+        }
       }
     },
     {
@@ -1484,6 +1984,18 @@
         "offset": 0,
         "chunk": "Reading the scroll handler to see which write wins.\nThe layout pass runs after the first write, so the second write lands on a stale index.",
         "occurredAt": "2026-12-15T09:21:00.000Z"
+      },
+      "digest": {
+        "thread": {
+          "sequence": 101
+        },
+        "shown": {
+          "t1:i-thinking": [
+            34,
+            "running",
+            "Reading the scroll handler to see which write wins.\nThe layout pass runs after the first write, so the second write lands on a stale index."
+          ]
+        }
       }
     },
     {
@@ -1515,6 +2027,18 @@
             "textOmitted": true,
             "streaming": false
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 102
+        },
+        "shown": {
+          "t1:i-thinking": [
+            34,
+            "completed",
+            "Reading the scroll handler to see which write wins.\nThe layout pass runs after the first write, so the second write lands on a stale index."
+          ]
         }
       }
     },
@@ -1554,6 +2078,14 @@
             "contextHandoffId": null
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 103
+        },
+        "runs": {
+          "r3": "queued"
+        }
       }
     },
     {
@@ -1588,6 +2120,11 @@
             "text": "Then update the docs",
             "attachments": []
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 104
         }
       }
     },
@@ -1627,6 +2164,14 @@
             "contextHandoffId": null
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 105
+        },
+        "runs": {
+          "r2": "completed"
+        }
       }
     },
     {
@@ -1665,6 +2210,59 @@
             "contextHandoffId": null
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 106
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued"
+          ]
+        },
+        "shown": {
+          "t1:i-queued": [
+            35,
+            "completed",
+            "Then update the docs"
+          ]
+        },
+        "runs": {
+          "r3": "running"
+        }
       }
     },
     {
@@ -1695,6 +2293,57 @@
             "message": "sample"
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 107
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued",
+            "local:t1:i-stop"
+          ]
+        },
+        "shown": {
+          "t1:i-stop": [
+            36,
+            "completed",
+            null
+          ]
+        }
       }
     },
     {
@@ -1719,6 +2368,11 @@
             "startedAt": null,
             "completedAt": null
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 108
         }
       }
     },
@@ -1750,6 +2404,58 @@
             "message": "sample"
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 109
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued",
+            "local:t1:i-stop",
+            "local:t1:i-stopped"
+          ]
+        },
+        "shown": {
+          "t1:i-stopped": [
+            37,
+            "completed",
+            null
+          ]
+        }
       }
     },
     {
@@ -1780,6 +2486,62 @@
             "message": "sample"
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 110
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued",
+            "local:t1:i-stop"
+          ]
+        },
+        "shown": {
+          "t1:i-stop": [
+            36,
+            "cancelled",
+            null
+          ]
+        }
+      },
+      "removed": {
+        "shown": [
+          "t1:i-stopped"
+        ]
       }
     },
     {
@@ -1794,6 +2556,11 @@
           "payload": {
             "lastVisitedAt": "2026-12-15T09:24:00.000Z"
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 111
         }
       }
     },
@@ -1828,6 +2595,11 @@
             "updatedAt": "2026-12-15T08:00:00.000Z"
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 112
+        }
       }
     },
     {
@@ -1847,6 +2619,11 @@
               }
             ]
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 190
         }
       }
     },
@@ -1886,6 +2663,14 @@
             "contextHandoffId": null
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 191
+        },
+        "runs": {
+          "r4": "running"
+        }
       }
     },
     {
@@ -1923,6 +2708,58 @@
               }
             ]
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 192
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued",
+            "local:t1:i-stop",
+            "local:t1:i-undone"
+          ]
+        },
+        "shown": {
+          "t1:i-undone": [
+            38,
+            "completed",
+            null
+          ]
         }
       }
     },
@@ -1962,6 +2799,58 @@
             "contextHandoffId": null
           }
         }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 193
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued",
+            "local:t1:i-stop"
+          ]
+        },
+        "runs": {
+          "r4": "rolled_back"
+        }
+      },
+      "removed": {
+        "shown": [
+          "t1:i-undone"
+        ]
       }
     },
     {
@@ -1993,6 +2882,58 @@
             "outputOmitted": true,
             "exitCode": 0
           }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 194
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-notification",
+            "local:t1:i-late-loaded",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued",
+            "local:t1:i-stop"
+          ]
+        },
+        "shown": {
+          "t1:i-late-loaded": [
+            4,
+            "completed",
+            null
+          ]
         }
       }
     },
@@ -2156,7 +3097,8 @@
             }
           ]
         }
-      }
+      },
+      "digest": {}
     },
     {
       "history": {
@@ -2336,12 +3278,137 @@
             "sample"
           ]
         }
+      },
+      "digest": {
+        "thread": {
+          "cursor": null
+        },
+        "rows": {
+          "order": [
+            "inherited:t0:i-parent",
+            "local:t1:i-old-user",
+            "local:t1:i-old-agent",
+            "local:t1:i-old-command",
+            "local:t1:i-notification",
+            "local:t1:i-late-loaded",
+            "local:t1:i-user_message",
+            "local:t1:i-assistant_message",
+            "local:t1:i-reasoning",
+            "local:t1:i-proposed_plan",
+            "local:t1:i-todo_list",
+            "local:t1:i-user_input_request",
+            "local:t1:i-file_change",
+            "local:t1:i-command_execution",
+            "local:t1:i-file_search",
+            "local:t1:i-web_search",
+            "local:t1:i-approval_request",
+            "local:t1:i-checkpoint",
+            "local:t1:i-run_interrupt_request",
+            "local:t1:i-run_interrupt_result",
+            "local:t1:i-system_notice",
+            "local:t1:i-error",
+            "local:t1:i-compaction",
+            "local:t1:i-handoff",
+            "local:t1:i-fork",
+            "local:t1:i-thread_created",
+            "local:t1:i-secret_request",
+            "local:t1:i-link_request",
+            "local:t1:i-feedback_request",
+            "local:t1:i-handoff_request",
+            "local:t1:i-subagent",
+            "local:t1:i-dynamic_tool",
+            "local:t1:i-new-command",
+            "local:t1:i-reply",
+            "local:t1:i-agent",
+            "local:t1:i-checkpoint-2",
+            "local:t1:i-thinking",
+            "local:t1:i-queued",
+            "local:t1:i-stop"
+          ]
+        },
+        "shown": {
+          "t1:i-old-user": [
+            1,
+            "completed",
+            "Where is the feed built?"
+          ],
+          "t1:i-old-agent": [
+            2,
+            "completed",
+            [
+              "Find the feed builder.",
+              "It is in FeedDeriver."
+            ]
+          ],
+          "t1:i-old-command": [
+            2,
+            "completed",
+            null
+          ]
+        },
+        "messages": {
+          "m-old": [
+            "Where is the feed built?",
+            false
+          ]
+        },
+        "subagents": {
+          "sa-old": [
+            "completed",
+            "Find the feed builder.",
+            "It is in FeedDeriver."
+          ]
+        }
+      }
+    },
+    {
+      "value": {
+        "kind": "event",
+        "sequence": 195,
+        "event": {
+          "id": "e195",
+          "threadId": "t1",
+          "occurredAt": "2026-12-15T09:20:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "i-old-command",
+            "threadId": "t1",
+            "runId": "r0",
+            "nodeId": "n1",
+            "providerThreadId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2,
+            "status": "failed",
+            "title": null,
+            "startedAt": "2026-12-15T08:00:00.000Z",
+            "completedAt": "2026-12-15T08:00:00.000Z",
+            "updatedAt": "2026-12-15T08:00:00.000Z",
+            "type": "command_execution",
+            "input": "pnpm test",
+            "outputOmitted": true,
+            "exitCode": 0
+          }
+        }
+      },
+      "digest": {
+        "thread": {
+          "sequence": 195
+        },
+        "shown": {
+          "t1:i-old-command": [
+            2,
+            "failed",
+            null
+          ]
+        }
       }
     }
   ],
   "expected": {
     "kind": "snapshot",
-    "snapshotSequence": 194,
+    "snapshotSequence": 195,
     "projection": {
       "thread": {
         "createdBy": "user",
@@ -3609,8 +4676,7 @@
           "type": "user_message",
           "messageId": "m-old",
           "inputIntent": "turn_start",
-          "text": "",
-          "textOmitted": true,
+          "text": "Where is the feed built?",
           "attachments": []
         },
         {
@@ -3634,10 +4700,8 @@
           "driver": "codex",
           "providerInstanceId": "codex",
           "childThreadId": null,
-          "prompt": "",
-          "result": null,
-          "promptOmitted": true,
-          "resultOmitted": true
+          "prompt": "Find the feed builder.",
+          "result": "It is in FeedDeriver."
         },
         {
           "id": "i-old-command",
@@ -3649,7 +4713,7 @@
           "nativeItemRef": null,
           "parentItemId": null,
           "ordinal": 2,
-          "status": "completed",
+          "status": "failed",
           "title": null,
           "startedAt": "2026-12-15T08:00:00.000Z",
           "completedAt": "2026-12-15T08:00:00.000Z",
@@ -3771,8 +4835,7 @@
             "type": "user_message",
             "messageId": "m-old",
             "inputIntent": "turn_start",
-            "text": "",
-            "textOmitted": true,
+            "text": "Where is the feed built?",
             "attachments": []
           }
         },
@@ -3802,10 +4865,8 @@
             "driver": "codex",
             "providerInstanceId": "codex",
             "childThreadId": null,
-            "prompt": "",
-            "result": null,
-            "promptOmitted": true,
-            "resultOmitted": true
+            "prompt": "Find the feed builder.",
+            "result": "It is in FeedDeriver."
           }
         },
         {
@@ -3823,7 +4884,7 @@
             "nativeItemRef": null,
             "parentItemId": null,
             "ordinal": 2,
-            "status": "completed",
+            "status": "failed",
             "title": null,
             "startedAt": "2026-12-15T08:00:00.000Z",
             "completedAt": "2026-12-15T08:00:00.000Z",
@@ -4843,6 +5904,5 @@
     "historyCursor": null,
     "hasMoreHistory": false,
     "latestLocalTurnOrdinal": 38
-  },
-  "partial": true
+  }
 }

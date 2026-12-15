@@ -1025,7 +1025,7 @@
       "name": "trace/lifecycle",
       "method": "orchestration.subscribeThread",
       "direction": "value",
-      "expect": "every event and item type, then a streamed reply"
+      "expect": "every item type, a streamed reply, then every event ending in deletion"
     },
     {
       "name": "trace/window-live",
@@ -1044,6 +1044,12 @@
       "method": null,
       "direction": "value",
       "expect": "field names per decoder table"
+    },
+    {
+      "name": "contract/required",
+      "method": null,
+      "direction": "value",
+      "expect": "keys every variant of a shape must carry"
     }
   ]
 }

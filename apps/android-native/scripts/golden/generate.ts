@@ -9,7 +9,7 @@ import * as v from "./src/orchestrationV2.ts";
 import { WsRpcGroup } from "./src/rpc.ts";
 import { applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState } from "../client-runtime/src/state/threadStream.ts";
 import { omitLocalVisibleTurnItems } from "../shared/src/orchestrationV2BoundedSnapshot.ts";
-import { dedupeHistoryPageBodies, dedupeSnapshotBodies, dedupeSubagentBodies, dedupeTurnItemBodies } from "../shared/src/orchestrationV2DedupedBodies.ts";
+import { dedupeHistoryPageBodies, dedupeSnapshotBodies, dedupeSubagentBodies, dedupeTurnItemBodies, restoreHistoryPageBodies } from "../shared/src/orchestrationV2DedupedBodies.ts";
 
 const out = process.env.OUT!;
 const seedsDir = process.env.SEEDS!;
@@ -305,23 +305,65 @@ const threadCodec = Schema.toCodecJson(threadOut) as any;
 const decodeThreadItem = Schema.decodeUnknownSync(threadCodec);
 const encodeThreadItem = Schema.encodeSync(threadCodec);
 const pageCodec = Schema.toCodecJson(v.OrchestrationV2ThreadHistoryPage) as any;
-type Step = { value: any } | { history: { cursor: string; page: any } };
+type Digest = Record<string, Record<string, unknown>>;
+type Change = { digest: Digest; removed?: Record<string, string[]> };
+type Step = ({ value: any } | { history: { cursor: string; page: any } }) & Change;
+const byId = (list: any[], value: (entry: any) => unknown) => Object.fromEntries(list.map((entry) => [entry.id, value(entry)]));
+const body = (item: any) =>
+  item.type === "subagent" ? [item.prompt, item.result ?? null] : item.type === "checkpoint" ? item.files.length : item.text ?? item.markdown ?? null;
+function digest(state: any): Digest {
+  const projection = state.projection;
+  const shown = (row: any) => (row.visibility === "local" ? projection.turnItems.find((item: any) => item.id === row.sourceItemId) : row.item);
+  return {
+    thread: { sequence: state.sequence, cursor: state.historyCursor, title: projection.thread.title, deleted: projection.thread.deletedAt !== null },
+    rows: { order: projection.visibleTurnItems.map((row: any) => row.visibility + ":" + row.sourceThreadId + ":" + row.sourceItemId) },
+    shown: Object.fromEntries(projection.visibleTurnItems.map((row: any) => [row.sourceThreadId + ":" + row.sourceItemId, ((item) => [item.ordinal, item.status, body(item)])(shown(row))])),
+    messages: byId(projection.messages, (message) => [message.text, message.streaming]),
+    runs: byId(projection.runs, (run) => run.status),
+    requests: byId(projection.runtimeRequests, (request) => [request.status, request.responseCapability.type, request.responseCapability.type === "live" ? request.responseCapability.supportsFeedback ?? false : null]),
+    subagents: byId(projection.subagents, (subagent) => [subagent.status, subagent.prompt, subagent.result]),
+  };
+}
+// Each step records only the digest entries that changed and the keys that went away.
+function changes(before: Digest, after: Digest): Change {
+  const digest: Digest = {};
+  const removed: Record<string, string[]> = {};
+  for (const [section, entries] of Object.entries(after)) {
+    const previous = before[section] ?? {};
+    const changed: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(entries)) if (JSON.stringify(previous[key]) !== JSON.stringify(value)) changed[key] = value;
+    const gone = Object.keys(previous).filter((key) => !(key in entries));
+    if (Object.keys(changed).length > 0) digest[section] = changed;
+    if (gone.length > 0) removed[section] = gone;
+  }
+  return Object.keys(removed).length > 0 ? { digest, removed } : { digest };
+}
 const event = (type: string, payload: object, extra: object = {}) => ({ kind: "event", sequence: 0, event: { id: "e", threadId: "t1", occurredAt: at(20), type, payload, ...extra } });
 const itemEvent = (type: string, patch: object) => event("turn-item.updated", turnItem(type, patch));
 function trace(name: string, snapshot: any, script: Array<any>, expect: string) {
   let sequence = snapshot.snapshotSequence;
   let state = applyThreadStreamItem(initialThreadStreamState, decodeThreadItem(clone(snapshot)));
+  // The live client (client-runtime threads.ts) stops applying events once the thread is deleted; only the sequence moves.
+  let deleted = false;
+  const initial = digest(state);
+  let shown = initial;
   const steps: Step[] = [];
   for (const entry of script) {
     if (entry.history) {
-      state = applyThreadHistoryPage(state, entry.history.cursor, Schema.decodeUnknownSync(pageCodec)(clone(entry.history.page)) as any);
-      steps.push(entry);
-      continue;
+      const page = restoreHistoryPageBodies(Schema.decodeUnknownSync(pageCodec)(clone(entry.history.page)) as any);
+      state = applyThreadHistoryPage(state, entry.history.cursor, page as any);
+    } else {
+      const value = entry.raw ?? encode(threadOut, entry.kind === "synchronized" ? entry : { ...entry, sequence: (sequence += 1), ...(entry.event ? { event: { ...entry.event, id: "e" + sequence } } : {}) });
+      if (entry.raw) sequence = entry.raw.sequence;
+      const decoded = decodeThreadItem(clone(value)) as any;
+      state = deleted ? { ...state, sequence: decoded.sequence ?? state.sequence } : applyThreadStreamItem(state, decoded);
+      deleted ||= decoded.kind === "event" && decoded.event.type === "thread.deleted";
+      steps.push({ value, digest: {} });
     }
-    const value = entry.raw ?? encode(threadOut, entry.kind === "synchronized" ? entry : { ...entry, sequence: (sequence += 1), ...(entry.event ? { event: { ...entry.event, id: "e" + sequence } } : {}) });
-    if (entry.raw) sequence = entry.raw.sequence;
-    state = applyThreadStreamItem(state, decodeThreadItem(clone(value)));
-    steps.push({ value });
+    const next = digest(state);
+    if (entry.history) steps.push({ history: entry.history, ...changes(shown, next) });
+    else Object.assign(steps[steps.length - 1]!, changes(shown, next));
+    shown = next;
   }
   const expected = encodeThreadItem({
     kind: "snapshot",
@@ -331,12 +373,16 @@ function trace(name: string, snapshot: any, script: Array<any>, expect: string) 
     hasMoreHistory: state.historyCursor !== null,
     latestLocalTurnOrdinal: state.partial?.latestLocalTurnOrdinal ?? null,
   } as any);
-  write("trace/" + name, { snapshot, steps, expected, partial: state.partial !== null }, { method: M.subscribeThread, direction: "value", expect });
+  write("trace/" + name, { snapshot, digest: initial, steps, expected }, { method: M.subscribeThread, direction: "value", expect });
 }
 
-const everyEvent = (lines("appendix-A.jsonl") as any[]).map((seed) => seed);
+const appendixA = lines("appendix-A.jsonl") as any[];
+const deletion = appendixA.filter((seed) => seed.event?.type === "thread.deleted");
+const renamed = appendixA.find((seed) => seed.event?.type === "thread.metadata-updated");
+const afterDeletion = { ...renamed, event: { ...renamed.event, payload: { ...renamed.event.payload, title: "Renamed after deletion" } } };
+const everyEvent = [...appendixA.filter((seed) => !deletion.includes(seed)), ...deletion];
 const everyItem = [...itemSeeds.keys()].map((type, index) => itemEvent(type, { id: "i-" + type, ordinal: index + 1 }));
-trace("lifecycle", encode(threadOut, emptySnapshot), [...everyEvent, ...everyItem, ...s6.slice(7, 13)], "every event and item type, then a streamed reply");
+trace("lifecycle", encode(threadOut, emptySnapshot), [...everyItem, ...s6.slice(7, 13), ...everyEvent, afterDeletion], "every item type, a streamed reply, then every event ending in deletion");
 
 const held = (source: any): any => ({
   messageText: (id: string) => source.messages.find((message: any) => message.id === id)?.text,
@@ -377,6 +423,7 @@ const windowScript = [
   itemEvent("command_execution", { id: "i-late-loaded", runId: "r1", ordinal: 4 }),
   { history: { cursor: "stale-cursor", page: historyPage } },
   { history: { cursor: "cursor-1", page: encodeMarked(v.OrchestrationV2ThreadHistoryPage, dedupeHistoryPageBodies(historyPage as any), { idTable: true }) } },
+  itemEvent("command_execution", { id: "i-old-command", runId: "r0", ordinal: 2, status: "failed" }),
 ];
 trace("window-live", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript.filter((entry: any) => !entry.history), "bounded window with live updates, still partial");
 trace("window", encodeMarked(threadOut, dialects.all, { idTable: true }), windowScript, "bounded window through every compact form, live updates, then an older page");
@@ -405,59 +452,91 @@ function shapes(schema: Schema.Top, path: string, where?: [string, string]): any
 const fieldsOf = (nodes: any[], wireOnly: Record<string, string> = {}) =>
   [...new Set(nodes.flatMap((node) => Object.keys(node.properties ?? {})).map((name) => wireOnly[name] ?? name))].sort();
 const valuesOf = (nodes: any[], field: string) => [...new Set(nodes.flatMap((node) => node.properties?.[field]?.enum ?? []))].sort();
+const literalsOf = (...groups: any[][]) => [...new Set(groups.flat().flatMap((node) => node.enum ?? (typeof node.const === "string" ? [node.const] : [])))].sort();
+const requiredOf = (nodes: any[], wireOnly: Record<string, string> = {}) =>
+  nodes
+    .filter((node) => node.properties !== undefined)
+    .map((node) => new Set<string>((node.required ?? []).map((name: string) => wireOnly[name] ?? name)))
+    .reduce((all, next) => new Set([...all].filter((name) => next.has(name))))
+    .values()
+    .toArray()
+    .sort();
 const idTable = { idTable: "ids" };
 const projection = (path: string) => shapes(v.OrchestrationV2ThreadProjection, path);
 const shell = (path: string) => shapes(v.OrchestrationV2ShellSnapshot, path);
+const itemVariants = Object.fromEntries(
+  valuesOf(projection("turnItems.[]"), "type").map((type) => ["item." + type, shapes(v.OrchestrationV2ThreadProjection, "turnItems.[]", ["type", type])]),
+);
+const objects: Record<string, any[]> = {
+  threadItem: shapes(v.OrchestrationV2ThreadStreamItem, ""),
+  historyPage: shapes(v.OrchestrationV2ThreadHistoryPage, ""),
+  projection: projection(""),
+  thread: projection("thread"),
+  modelSelection: projection("thread.modelSelection"),
+  lineage: projection("thread.lineage"),
+  run: projection("runs.[]"),
+  attempt: projection("attempts.[]"),
+  message: projection("messages.[]"),
+  attachment: projection("messages.[].attachments.[]"),
+  request: projection("runtimeRequests.[]"),
+  capability: projection("runtimeRequests.[].responseCapability"),
+  subagent: projection("subagents.[]"),
+  plan: projection("plans.[]"),
+  checkpoint: projection("checkpoints.[]"),
+  checkpointFile: projection("checkpoints.[].files.[]"),
+  fileTotals: projection("checkpoints.[].filesTotal"),
+  providerThread: projection("providerThreads.[]"),
+  row: projection("visibleTurnItems.[]"),
+  ...itemVariants,
+  itemDeferredWork: projection("turnItems.[].deferredWork"),
+  itemModelSwitch: projection("turnItems.[].modelSwitch"),
+  itemSteps: projection("turnItems.[].steps.[]"),
+  itemQuestions: projection("turnItems.[].questions.[]"),
+  itemQuestionOptions: projection("turnItems.[].questions.[].options.[]"),
+  itemOptions: projection("turnItems.[].options.[]"),
+  itemChanges: projection("turnItems.[].changes.[]"),
+  itemFailure: projection("turnItems.[].failure"),
+  itemPreview: projection("turnItems.[].preview"),
+  itemSource: projection("turnItems.[].source"),
+  event: shapes(v.OrchestrationV2StoredEvent, "event"),
+  visit: shapes(v.OrchestrationV2StoredEvent, "event", ["type", "thread.visit-recorded"]).flatMap((node) => [node.properties.payload]),
+  shellItem: shapes(v.OrchestrationV2ShellStreamItemBase, ""),
+  shellSnapshot: shell(""),
+  olderSettled: shell("olderSettled"),
+  settledCount: shell("olderSettled.counts.[]"),
+  shellThread: shell("threads.[]"),
+  pendingRequest: shell("threads.[].pendingRuntimeRequest"),
+  visibleMessage: shell("threads.[].latestVisibleMessage"),
+  backgroundTask: shell("threads.[].pendingBackgroundTasks.[]"),
+  group: shell("threads.[].group"),
+  project: shell("projects.[]"),
+};
+const idTables: Record<string, Record<string, string>> = { threadItem: idTable, historyPage: idTable, shellItem: idTable };
+const turnItems = (field: string) => projection("turnItems.[]." + field);
 const contract: Record<string, string[]> = {
-  threadItem: fieldsOf(shapes(v.OrchestrationV2ThreadStreamItem, ""), idTable),
+  ...Object.fromEntries(Object.entries(objects).map(([name, nodes]) => [name, fieldsOf(nodes, idTables[name])])),
   threadItemKinds: valuesOf(shapes(v.OrchestrationV2ThreadStreamItem, ""), "kind"),
-  historyPage: fieldsOf(shapes(v.OrchestrationV2ThreadHistoryPage, ""), idTable),
-  projection: fieldsOf(projection("")),
-  thread: fieldsOf(projection("thread")),
-  modelSelection: fieldsOf(projection("thread.modelSelection")),
-  lineage: fieldsOf(projection("thread.lineage")),
-  run: fieldsOf(projection("runs.[]")),
-  attempt: fieldsOf(projection("attempts.[]")),
-  message: fieldsOf(projection("messages.[]")),
-  attachment: fieldsOf(projection("messages.[].attachments.[]")),
-  request: fieldsOf(projection("runtimeRequests.[]")),
-  capability: fieldsOf(projection("runtimeRequests.[].responseCapability")),
-  subagent: fieldsOf(projection("subagents.[]")),
-  plan: fieldsOf(projection("plans.[]")),
-  checkpoint: fieldsOf(projection("checkpoints.[]")),
-  checkpointFile: fieldsOf(projection("checkpoints.[].files.[]")),
-  fileTotals: fieldsOf(projection("checkpoints.[].filesTotal")),
-  providerThread: fieldsOf(projection("providerThreads.[]")),
-  row: fieldsOf(projection("visibleTurnItems.[]")),
-  item: fieldsOf(projection("turnItems.[]")),
   itemTypes: valuesOf(projection("turnItems.[]"), "type"),
-  itemDeferredWork: fieldsOf(projection("turnItems.[].deferredWork")),
-  itemModelSwitch: fieldsOf(projection("turnItems.[].modelSwitch")),
-  itemSteps: fieldsOf(projection("turnItems.[].steps.[]")),
-  itemQuestions: fieldsOf(projection("turnItems.[].questions.[]")),
-  itemQuestionOptions: fieldsOf(projection("turnItems.[].questions.[].options.[]")),
-  itemOptions: fieldsOf(projection("turnItems.[].options.[]")),
-  itemChanges: fieldsOf(projection("turnItems.[].changes.[]")),
-  itemFailure: fieldsOf(projection("turnItems.[].failure")),
-  itemPreview: fieldsOf(projection("turnItems.[].preview")),
-  itemSource: fieldsOf(projection("turnItems.[].source")),
-  event: fieldsOf(shapes(v.OrchestrationV2StoredEvent, "event")),
   eventTypes: valuesOf(shapes(v.OrchestrationV2StoredEvent, "event"), "type"),
-  visit: fieldsOf(shapes(v.OrchestrationV2StoredEvent, "event", ["type", "thread.visit-recorded"]).flatMap((node) => [node.properties.payload])),
-  shellItem: fieldsOf(shapes(v.OrchestrationV2ShellStreamItemBase, ""), idTable),
   shellItemKinds: valuesOf(shapes(v.OrchestrationV2ShellStreamItemBase, ""), "kind"),
-  shellSnapshot: fieldsOf(shell("")),
-  olderSettled: fieldsOf(shell("olderSettled")),
-  settledCount: fieldsOf(shell("olderSettled.counts.[]")),
-  shellThread: fieldsOf(shell("threads.[]")),
-  pendingRequest: fieldsOf(shell("threads.[].pendingRuntimeRequest")),
-  visibleMessage: fieldsOf(shell("threads.[].latestVisibleMessage")),
-  backgroundTask: fieldsOf(shell("threads.[].pendingBackgroundTasks.[]")),
-  group: fieldsOf(shell("threads.[].group")),
-  project: fieldsOf(shell("projects.[]")),
   runStatuses: valuesOf([...projection("runs.[]"), ...shell("threads.[]")], "status"),
-  itemStatuses: valuesOf(projection("turnItems.[]"), "status"),
+  itemStatuses: literalsOf(projection("turnItems.[].status"), projection("subagents.[].status")),
   requestStatuses: valuesOf(projection("runtimeRequests.[]"), "status"),
+  runtimeModes: literalsOf(projection("thread.runtimeMode"), shell("threads.[].runtimeMode")),
+  interactionModes: literalsOf(projection("thread.interactionMode"), shell("threads.[].interactionMode")),
+  settledOverrides: literalsOf(projection("thread.settledOverride"), shell("threads.[].settledOverride")),
+  attemptStatuses: literalsOf(projection("attempts.[].status")),
+  requestKinds: literalsOf(projection("runtimeRequests.[].kind"), shell("threads.[].pendingRuntimeRequest.kind"), turnItems("requestKind")),
+  planKinds: literalsOf(projection("plans.[].kind")),
+  planStatuses: literalsOf(projection("plans.[].status")),
+  attachmentTypes: literalsOf(projection("messages.[].attachments.[].type")),
+  providerThreadStatuses: literalsOf(projection("providerThreads.[].status")),
+  stepStatuses: literalsOf(turnItems("steps.[].status")),
+  inputIntents: literalsOf(turnItems("inputIntent")),
+  noticeLevels: literalsOf(turnItems("level")),
+  assistantPhases: literalsOf(turnItems("phase")),
+  deliveries: literalsOf(turnItems("delivery")),
+  responseModes: literalsOf(turnItems("responseMode")),
   messageRoles: valuesOf(projection("messages.[]"), "role"),
   capabilityTypes: valuesOf(projection("runtimeRequests.[].responseCapability"), "type"),
   rowVisibilities: valuesOf(projection("visibleTurnItems.[]"), "visibility"),
@@ -466,6 +545,8 @@ const contract: Record<string, string[]> = {
 };
 for (const [name, fields] of Object.entries(contract)) if (fields.length === 0) throw Error("contract shape " + name + " resolved to nothing");
 write("contract/fields", contract, { method: null, direction: "value", expect: "field names per decoder table" });
+const required = Object.fromEntries(Object.entries(objects).map(([name, nodes]) => [name, requiredOf(nodes, idTables[name])]));
+write("contract/required", required, { method: null, direction: "value", expect: "keys every variant of a shape must carry" });
 
 writeFileSync(join(out, "manifest.json"), JSON.stringify({ pin: "6f0bb52a577378040423710ce49b3ff32d26a387", fixtures: manifest }, null, 2) + "\n");
 console.log(manifest.length + " fixtures");

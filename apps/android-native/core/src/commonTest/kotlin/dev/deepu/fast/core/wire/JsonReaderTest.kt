@@ -119,4 +119,44 @@ class JsonReaderTest {
     assertFailsWith<WireFault> { JsonReader("{} trailing").apply { skipValue(); expectEnd() } }
     assertFailsWith<WireFault> { JsonReader("tru").readBoolean() }
   }
+  private fun drain(json: String) {
+    val reader = JsonReader(json)
+    reader.beginArray()
+    var steps = 0
+    while (reader.nextElement()) {
+      reader.skipValue()
+      check(++steps < 8) { "stalled at ${reader.pos}" }
+    }
+    reader.expectEnd()
+  }
+
+  @Test
+  fun everyStepConsumesTextOrFaults() {
+    assertFailsWith<WireFault> { drain("[1}") }
+    assertFailsWith<WireFault> { drain("[1,}") }
+    assertFailsWith<WireFault> { drain("[,]") }
+    assertFailsWith<WireFault> { JsonReader("""{"name":}""").apply { beginObject(); nextKey(Keys); skipValue() } }
+    assertFailsWith<WireFault> { JsonReader("""{"name":1]""").apply { beginObject(); nextKey(Keys); readInt(); nextKey(Keys) } }
+  }
+
+  @Test
+  fun skippedContainersMustCloseWithTheirOwnBracket() {
+    assertFailsWith<WireFault> { JsonReader("[{]}").skipValue() }
+    assertFailsWith<WireFault> { JsonReader("""{"a":[1,2}}""").skipValue() }
+    JsonReader("""{"a":[1,"]}",{"b":[]}]}""").apply {
+      skipValue()
+      expectEnd()
+    }
+  }
+
+  @Test
+  fun integersOutsideTheirRangeOrWithAFractionFault() {
+    assertFailsWith<WireFault> { JsonReader("4294967296").readInt() }
+    assertFailsWith<WireFault> { JsonReader("-2147483649").readInt() }
+    assertFailsWith<WireFault> { JsonReader("99999999999999999999").readLong() }
+    assertFailsWith<WireFault> { JsonReader("1.5").readLong() }
+    assertFailsWith<WireFault> { JsonReader("1e400").readLong() }
+    assertEquals(Int.MAX_VALUE, JsonReader("2147483647").readInt())
+    assertEquals(Long.MIN_VALUE, JsonReader("-9223372036854775808").readLong())
+  }
 }

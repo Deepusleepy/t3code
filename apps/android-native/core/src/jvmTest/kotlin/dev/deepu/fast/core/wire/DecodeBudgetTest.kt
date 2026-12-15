@@ -20,13 +20,18 @@ class DecodeBudgetTest {
   private val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
   private val thread = ThreadId(HeavyThread.THREAD)
   private val slicer = FrameSlicer()
-  private val discard: (ThreadStreamValue) -> Unit = {}
+  private var retained: ThreadStreamValue? = null
+  private val retain: (ThreadStreamValue) -> Unit = { retained = it }
 
   private fun allocatedBy(work: () -> Unit): Long {
+    check(threads.isThreadAllocatedMemorySupported) { "this JVM cannot count allocated bytes, so the budget cannot be measured" }
+    threads.isThreadAllocatedMemoryEnabled = true
     val self = Thread.currentThread().id
     val before = threads.getThreadAllocatedBytes(self)
     work()
-    return threads.getThreadAllocatedBytes(self) - before
+    val after = threads.getThreadAllocatedBytes(self)
+    check(before >= 0 && after >= before) { "allocation counter read $before then $after" }
+    return after - before
   }
 
   private fun worstAllocation(work: () -> Unit): Long {
@@ -42,7 +47,7 @@ class DecodeBudgetTest {
       frame,
       object : FrameSink {
         override fun chunk(requestId: String, text: String, start: Int, end: Int) {
-          codec.decodeValues(text, start, end, discard)
+          codec.decodeValues(text, start, end, retain)
         }
 
         override fun exit(requestId: String, text: String, start: Int, end: Int) = Unit
@@ -84,6 +89,7 @@ class DecodeBudgetTest {
     val jsonBytes = frame.encodeToByteArray().size
     val shipped = worstAllocation { shippedDecode(frame) }
     val streaming = worstAllocation { decode(frame) }
+    assertTrue(retained is ThreadStreamValue.Snapshot)
     println("decode budget shipped runtime, plain: ${"%.2f".format(shipped.toDouble() / jsonBytes)} allocated bytes per JSON byte, ${"%.1f".format(shipped.toDouble() / streaming)}x the streaming codec")
     assertTrue(streaming * 2 <= shipped, "streaming decode allocated $streaming bytes, shipped runtime $shipped")
   }

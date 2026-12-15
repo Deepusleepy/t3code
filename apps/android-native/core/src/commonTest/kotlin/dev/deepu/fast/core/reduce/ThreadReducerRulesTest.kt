@@ -42,9 +42,36 @@ class ThreadReducerRulesTest {
   }
 
   @Test
-  fun eventOfAnotherThreadIsRejectedAndTheSequenceStays() {
-    val foreign = event("events/A-run.created").replacing("event", "threadId", value = "t9")
-    assertEquals(Rejection.WrongThread(T1, ThreadId("t9")), rejection(window, foreign.toString()))
+  fun eventOfAnotherThreadIsConsumedAndChangesNothingElse() {
+    val foreign = event("events/A-run.created").replacing("event", "threadId", value = "t9").replacing("event", "payload", "threadId", value = "t9")
+    val next = window.reduced(decodeThread(foreign.toString()))
+    assertEquals(Seq(91), next.cursor)
+    assertSameThread(window.copy(cursor = Seq(91)), next)
+    assertSame(window.runs, next.runs)
+    val stale = foreign.replacing("sequence", value = 90L)
+    assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(window, decodeThread(stale.toString()), T1))
+    val deletion = event("events/A-thread.deleted").replacing("event", "threadId", value = "t9").replacing("event", "payload", "id", value = "t9")
+    assertSameThread(window.copy(cursor = Seq(91)), window.reduced(decodeThread(deletion.toString())))
+  }
+
+  @Test
+  fun deletedThreadConsumesLaterEventsWithoutApplyingThem() {
+    val deleted = window.reduced(decodeThread(event("events/A-thread.deleted").toString()))
+    assertTrue(deleted.isDeleted)
+    val renamed = event("events/A-thread.metadata-updated", sequence = 92).replacing("event", "payload", "title", value = "Renamed")
+    val next = deleted.reduced(decodeThread(renamed.toString()))
+    assertEquals(Seq(92), next.cursor)
+    assertSameThread(deleted.copy(cursor = Seq(92)), next)
+  }
+
+  @Test
+  fun afterTheLastPageAnItemBelowTheOldWatermarkLands() {
+    val merged = assertIs<ThreadReduction.Applied>(ThreadReducer.mergeHistory(window, decodePage(Golden.wire("dialect/history-plain")), "cursor-1")).state
+    assertFalse(merged.timeline.isPartial)
+    val late = event("events/B-command_execution").replacing("event", "payload", "id", value = "i-late").replacing("event", "payload", "runId", value = "r0").replacing("event", "payload", "ordinal", value = 2L)
+    val next = merged.reduced(decodeThread(late.toString()))
+    assertTrue(next.items["i-late"] != null)
+    assertTrue(next.timeline.refs().any { it.item.value == "i-late" })
   }
 
   @Test

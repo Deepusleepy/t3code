@@ -13,6 +13,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import dev.deepu.fast.core.testing.replacing
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 
 class ThreadDialectTest {
   private val forms = listOf("ids", "turn-items", "deduped", "all")
@@ -88,5 +91,35 @@ class ThreadDialectTest {
     assertEquals("It is in FeedDeriver.", assertIs<TurnItem.Subagent>(plain.items["i-old-agent"]).result)
     assertTrue("i-parent" in plain.inherited)
     assertNull(plain.nextCursor)
+  }
+  @Test
+  fun everyHistoryRowRestoresAnOmittedTextFromThePageMessages() {
+    val page = Golden.json("dialect/history-plain")
+    val items = page.getValue("items") as JsonArray
+    val parentRow = (items[0] as JsonObject).replacing("item", "text", value = "").replacing("item", "textOmitted", value = true)
+    val messages = page.getValue("messages") as JsonArray
+    val parentMessage =
+      (messages[0] as JsonObject).replacing("id", value = "m0").replacing("threadId", value = "t0").replacing("role", value = "assistant").replacing("text", value = "Earlier, in the parent thread.")
+    val probe = page.replacing("items", value = JsonArray(listOf(parentRow) + items.drop(1))).replacing("messages", value = JsonArray(messages + parentMessage))
+    val decoded = decodePage(probe.toString())
+    assertEquals("Earlier, in the parent thread.", assertIs<TurnItem.AssistantMessage>(decoded.inherited["i-parent"]).text.toString())
+  }
+
+  @Test
+  fun syntheticRowOfTheHeldThreadRestoresAnOmittedTextFromTheSnapshotMessages() {
+    val plain = Golden.json("dialect/thread-plain")
+    val rows = (plain.getValue("projection") as JsonObject).getValue("visibleTurnItems") as JsonArray
+    val synthetic =
+      (rows[3] as JsonObject)
+        .replacing("visibility", value = "synthetic")
+        .replacing("sourceItemId", value = "i-synthetic")
+        .replacing("item", "id", value = "i-synthetic")
+        .replacing("item", "ordinal", value = 30L)
+        .replacing("item", "text", value = "")
+        .replacing("item", "textOmitted", value = true)
+    val state = decodeSnapshot(plain.replacing("projection", "visibleTurnItems", value = JsonArray(rows + synthetic)).toString())
+    val ref = state.timeline.refs().single { it.item.value == "i-synthetic" }
+    assertEquals(Visibility.Synthetic, ref.visibility)
+    assertEquals(state.messages["m2"]!!.text.toString(), assertIs<TurnItem.AssistantMessage>(state.item(ref)).text.toString())
   }
 }

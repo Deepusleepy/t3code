@@ -30,9 +30,6 @@ data class Timeline(val olderCursor: String?, val olderLoad: LoadState, val page
   val isPartial: Boolean
     get() = olderCursor != null || gap != null
 
-  val rowCount: Int
-    get() = pages.sumOf { it.refs.size }
-
   inline fun forEachRef(action: (ItemRef) -> Unit) {
     for (page in pages) for (ref in page.refs) action(ref)
   }
@@ -43,10 +40,6 @@ data class Timeline(val olderCursor: String?, val olderLoad: LoadState, val page
   }
 
   fun refs(): List<ItemRef> = pages.flatMap { it.refs }
-
-  companion object {
-    val Empty = Timeline(null, LoadState.Idle, emptyList(), null)
-  }
 }
 
 /** Typed records reductions need beyond the four main maps. Eviction prunes these with the pages it drops. */
@@ -56,11 +49,7 @@ data class ThreadDeps(
   val plans: RecordMap<Plan>,
   val checkpoints: RecordMap<Checkpoint>,
   val inherited: RecordMap<TurnItem>,
-) {
-  companion object {
-    val Empty = ThreadDeps(RecordMap.empty(), RecordMap.empty(), RecordMap.empty(), RecordMap.empty(), RecordMap.empty())
-  }
-}
+) {}
 
 /**
  * The sparse live model of one thread. [watermark] is the highest local ordinal the server has
@@ -78,6 +67,9 @@ data class ThreadState(
   val watermark: Long,
   val cursor: Seq,
 ) {
+  val isDeleted: Boolean
+    get() = meta.deletedAt.isPresent
+
   fun item(ref: ItemRef): TurnItem? = if (ref.isLocal && ref.source == meta.id) items[ref.item.value] else deps.inherited[ref.item.value]
 
   companion object {

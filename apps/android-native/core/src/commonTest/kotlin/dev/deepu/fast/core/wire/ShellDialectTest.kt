@@ -1,7 +1,9 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellStreamValue
@@ -36,8 +38,8 @@ class ShellDialectTest {
   fun compactRowsGetTheirDefaultsAndDerivedFieldsBack() {
     val compact = assertIs<ShellStreamValue.Snapshot>(decode("dialect/shell-all"))
     val settled = compact.threads["t3"]!!
-    assertEquals("full-access", settled.runtimeMode)
-    assertEquals("default", settled.interactionMode)
+    assertEquals(RuntimeMode.FullAccess, settled.runtimeMode)
+    assertEquals(InteractionMode.Default, settled.interactionMode)
     assertEquals(RunStatus.Idle, settled.status)
     assertEquals("codex", settled.providerInstanceId)
     assertEquals(settled.settledAt, settled.updatedAt)
@@ -48,6 +50,16 @@ class ShellDialectTest {
     assertEquals(waiting.createdAt, waiting.updatedAt)
     assertEquals("feature/scroll", waiting.branch)
     assertEquals(compact.projects["p1"]!!.createdAt, compact.projects["p1"]!!.updatedAt)
+  }
+
+  @Test
+  fun shellRowPermissionModeIsTheCompactDefaultOrUnknownButNeverAGuess() {
+    val compact = Golden.json("dialect/shell-thread-updated-compact")
+    assertEquals(RuntimeMode.FullAccess, assertIs<ShellStreamValue.ThreadUpdated>(ShellStreamCodec().decode(compact.toString())).thread.runtimeMode)
+    val future = compact.replacing("thread", "runtimeMode", value = "future-mode")
+    assertEquals(RuntimeMode.Unknown, assertIs<ShellStreamValue.ThreadUpdated>(ShellStreamCodec().decode(future.toString())).thread.runtimeMode)
+    val plain = Golden.json("dialect/shell-thread-updated-plain")
+    assertFailsWith<WireFault> { ShellStreamCodec().decode(plain.replacing("thread", "runtimeMode", value = null).toString()) }
   }
 
   @Test

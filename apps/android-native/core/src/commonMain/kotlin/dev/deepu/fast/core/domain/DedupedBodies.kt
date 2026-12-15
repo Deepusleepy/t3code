@@ -29,6 +29,14 @@ value class Omission(val bits: Int) {
     const val PROMPT = 4
     const val RESULT = 8
     val None = Omission(0)
+
+    /** A clipped prompt left empty or a clipped result left null is a body the host deduplicated, not a preview. */
+    fun of(prompt: String, promptDetail: Detail, result: String?, resultDetail: Detail): Omission =
+      Omission((if (promptDetail != Detail.Full && prompt.isEmpty()) PROMPT else 0) or (if (resultDetail != Detail.Full && result == null) RESULT else 0))
+
+    fun of(item: TurnItem.Subagent): Omission = of(item.prompt, item.promptDetail, item.result, item.resultDetail)
+
+    fun of(record: Subagent): Omission = of(record.prompt, record.promptDetail, record.result, record.resultDetail)
   }
 }
 
@@ -63,19 +71,16 @@ object DedupedBodies {
 
   private fun restoreSubagentItem(item: TurnItem.Subagent, omission: Omission, record: Subagent?): TurnItem.Subagent {
     if (record == null) return item
-    val restorePrompt = omission.prompt && record.prompt.isNotEmpty()
-    val restoreResult = omission.result && record.result != null
-    if (!restorePrompt && !restoreResult) return item
-    return item.copy(
-      prompt = if (restorePrompt) record.prompt else item.prompt,
-      promptDetail = if (restorePrompt) record.promptDetail else item.promptDetail,
-      result = if (restoreResult) record.result else item.result,
-      resultDetail = if (restoreResult) record.resultDetail else item.resultDetail,
-    )
+    val bodies = Subagent(item.subagentId, null, item.header.status, item.childThreadId, item.prompt, item.promptDetail, item.result, item.resultDetail)
+    val restored = restore(bodies, omission, record)
+    if (restored === bodies) return item
+    return item.copy(prompt = restored.prompt, promptDetail = restored.promptDetail, result = restored.result, resultDetail = restored.resultDetail)
   }
 
   /** A repeated `subagent.updated` blanks bodies equal to the record the client already holds. */
-  fun restore(value: Subagent, omission: Omission, previous: Subagent?): Subagent {
+  fun restore(value: Subagent, previous: Subagent?): Subagent = restore(value, Omission.of(value), previous)
+
+  private fun restore(value: Subagent, omission: Omission, previous: Subagent?): Subagent {
     if (previous == null) return value
     val restorePrompt = omission.prompt && previous.prompt.isNotEmpty()
     val restoreResult = omission.result && previous.result != null

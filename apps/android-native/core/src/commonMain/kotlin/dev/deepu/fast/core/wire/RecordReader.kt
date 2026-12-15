@@ -7,34 +7,48 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Attachment
 import dev.deepu.fast.core.domain.Attempt
+import dev.deepu.fast.core.domain.AttemptStatus
 import dev.deepu.fast.core.domain.Checkpoint
 import dev.deepu.fast.core.domain.CheckpointFile
 import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.FileTotals
+import dev.deepu.fast.core.domain.InteractionMode
+import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.MessageRole
-import dev.deepu.fast.core.domain.Omission
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Plan
+import dev.deepu.fast.core.domain.PlanKind
+import dev.deepu.fast.core.domain.PlanStatus
+import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.ResponseCapability
 import dev.deepu.fast.core.domain.Run
 import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.RuntimeRequest
+import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.domain.Subagent
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadMeta
 import dev.deepu.fast.core.domain.Timestamp
 
-/** Wire literals of one enum. A literal this build does not know reads as [unknown]. */
+/**
+ * Wire literals of one enum. A literal this build does not know reads as [unknown], and so does any
+ * upstream literal named only in [ignoring], which keeps the drift test honest about the full set.
+ */
 internal class Tokens<E>(private val unknown: E, vararg literals: Pair<String, E>) : KeyTable() {
   private val values = literals.map { (literal, value) -> value.also { key(literal) } }
 
-  fun read(reader: JsonReader): E {
+  fun ignoring(vararg literals: String): Tokens<E> = apply { skip(*literals) }
+
+  fun readFrom(reader: JsonReader): E {
     val index = reader.readToken(this)
     return if (index < 0) unknown else values[index]
   }
+
+  fun readOrNull(reader: JsonReader): E? = if (reader.readNull()) null else readFrom(reader)
 }
 
 internal object WireTokens {
@@ -46,6 +60,20 @@ internal object WireTokens {
       "interrupted" to RunStatus.Interrupted, "failed" to RunStatus.Failed, "cancelled" to RunStatus.Cancelled,
       "rolled_back" to RunStatus.RolledBack,
     )
+  val itemStatus =
+    Tokens(
+      ItemStatus.Unknown,
+      "idle" to ItemStatus.Idle, "pending" to ItemStatus.Pending, "running" to ItemStatus.Running, "waiting" to ItemStatus.Waiting,
+      "completed" to ItemStatus.Completed, "failed" to ItemStatus.Failed, "cancelled" to ItemStatus.Cancelled,
+      "interrupted" to ItemStatus.Interrupted,
+    )
+  val attemptStatus =
+    Tokens(
+      AttemptStatus.Unknown,
+      "pending" to AttemptStatus.Pending, "running" to AttemptStatus.Running, "completed" to AttemptStatus.Completed,
+      "failed" to AttemptStatus.Failed, "interrupted" to AttemptStatus.Interrupted, "cancelled" to AttemptStatus.Cancelled,
+      "superseded" to AttemptStatus.Superseded,
+    )
   val role = Tokens(MessageRole.Unknown, "user" to MessageRole.User, "assistant" to MessageRole.Assistant, "system" to MessageRole.System)
   val requestStatus =
     Tokens(
@@ -53,33 +81,56 @@ internal object WireTokens {
       "pending" to RequestStatus.Pending, "resolved" to RequestStatus.Resolved, "expired" to RequestStatus.Expired,
       "cancelled" to RequestStatus.Cancelled,
     )
-  val capability =
+  val requestKind =
     Tokens(
-      ResponseCapability.Unknown,
-      "live" to ResponseCapability.Live, "message" to ResponseCapability.Message, "not_resumable" to ResponseCapability.NotResumable,
+      RequestKind.Unknown,
+      "command" to RequestKind.Command, "file-change" to RequestKind.FileChange, "file-read" to RequestKind.FileRead,
+      "permission" to RequestKind.Permission, "mcp-elicitation" to RequestKind.McpElicitation, "user_input" to RequestKind.UserInput,
+      "dynamic_tool_call" to RequestKind.DynamicToolCall, "auth_refresh" to RequestKind.AuthRefresh,
     )
-  val superseded = Tokens(false, "superseded" to true)
+  val capability = Tokens(CapabilityType.Unknown, "live" to CapabilityType.Live, "message" to CapabilityType.Message, "not_resumable" to CapabilityType.NotResumable)
+  val planKind = Tokens(PlanKind.Unknown, "proposed_plan" to PlanKind.ProposedPlan, "todo_list" to PlanKind.TodoList)
+  val planStatus =
+    Tokens(PlanStatus.Unknown, "draft" to PlanStatus.Draft, "active" to PlanStatus.Active, "completed" to PlanStatus.Completed, "superseded" to PlanStatus.Superseded)
+  val runtimeMode =
+    Tokens(
+      RuntimeMode.Unknown,
+      "approval-required" to RuntimeMode.ApprovalRequired, "auto-accept-edits" to RuntimeMode.AutoAcceptEdits, "auto" to RuntimeMode.Auto,
+      "full-access" to RuntimeMode.FullAccess,
+    )
+  val interactionMode = Tokens(InteractionMode.Unknown, "default" to InteractionMode.Default, "plan" to InteractionMode.Plan)
+  val settledOverride = Tokens(SettledOverride.Unknown, "active" to SettledOverride.Active, "settled" to SettledOverride.Settled)
+  val image = Tokens(false, "image" to true).ignoring("file")
+  val notLoaded = Tokens(false, "not_loaded" to true).ignoring("active", "archived", "closed", "error", "idle")
 }
 
-internal object ThreadKeys : KeyTable() {
-  val id = key("id")
-  val projectId = key("projectId")
-  val title = key("title")
-  val providerInstanceId = key("providerInstanceId")
-  val modelSelection = key("modelSelection")
-  val runtimeMode = key("runtimeMode")
-  val interactionMode = key("interactionMode")
-  val branch = key("branch")
-  val worktreePath = key("worktreePath")
-  val activeProviderThreadId = key("activeProviderThreadId")
-  val lineage = key("lineage")
-  val createdAt = key("createdAt")
-  val updatedAt = key("updatedAt")
-  val archivedAt = key("archivedAt")
+/** The capability type literal; the [ResponseCapability] it reads as also depends on its other members. */
+internal enum class CapabilityType {
+  Live,
+  Message,
+  NotResumable,
+  Unknown,
+}
+
+internal object ThreadKeys : KeyTable("thread") {
+  val id = required("id")
+  val projectId = required("projectId")
+  val title = required("title")
+  val providerInstanceId = required("providerInstanceId")
+  val modelSelection = required("modelSelection")
+  val runtimeMode = required("runtimeMode")
+  val interactionMode = required("interactionMode")
+  val branch = required("branch")
+  val worktreePath = required("worktreePath")
+  val activeProviderThreadId = required("activeProviderThreadId")
+  val lineage = required("lineage")
+  val createdAt = time("createdAt")
+  val updatedAt = time("updatedAt")
+  val archivedAt = time("archivedAt")
   val settledAt = key("settledAt")
   val settledOverride = key("settledOverride")
   val lastVisitedAt = key("lastVisitedAt")
-  val deletedAt = key("deletedAt")
+  val deletedAt = time("deletedAt")
 
   init {
     skip(
@@ -92,34 +143,44 @@ internal object ThreadKeys : KeyTable() {
   }
 }
 
-internal object ModelSelectionKeys : KeyTable() {
+internal object ModelSelectionKeys : KeyTable("modelSelection") {
   val instanceId = key("instanceId")
-  val model = key("model")
+  val model = required("model")
 
   init {
     skip("options", "provider")
   }
 }
 
-internal object LineageKeys : KeyTable() {
-  val parentThreadId = key("parentThreadId")
-  val relationshipToParent = key("relationshipToParent")
-  val rootThreadId = key("rootThreadId")
+internal object LineageKeys : KeyTable("lineage") {
+  val parentThreadId = required("parentThreadId")
+  val relationshipToParent = required("relationshipToParent")
+  val rootThreadId = required("rootThreadId")
 
   init {
     skip("sideChat", "workflowStep")
   }
 }
 
-internal object RunKeys : KeyTable() {
-  val id = key("id")
-  val ordinal = key("ordinal")
-  val status = key("status")
-  val userMessageId = key("userMessageId")
-  val providerInstanceId = key("providerInstanceId")
-  val requestedAt = key("requestedAt")
-  val startedAt = key("startedAt")
-  val completedAt = key("completedAt")
+internal object CompactLineageKeys : KeyTable("lineage") {
+  val parentThreadId = key("parentThreadId")
+  val relationshipToParent = key("relationshipToParent")
+  val rootThreadId = key("rootThreadId")
+
+  init {
+    check(parentThreadId == LineageKeys.parentThreadId && relationshipToParent == LineageKeys.relationshipToParent && rootThreadId == LineageKeys.rootThreadId)
+  }
+}
+
+internal object RunKeys : KeyTable("run") {
+  val id = required("id")
+  val ordinal = required("ordinal")
+  val status = required("status")
+  val userMessageId = required("userMessageId")
+  val providerInstanceId = required("providerInstanceId")
+  val requestedAt = time("requestedAt")
+  val startedAt = time("startedAt")
+  val completedAt = time("completedAt")
 
   init {
     skip(
@@ -131,11 +192,11 @@ internal object RunKeys : KeyTable() {
   }
 }
 
-internal object AttemptKeys : KeyTable() {
-  val id = key("id")
-  val runId = key("runId")
-  val rootNodeId = key("rootNodeId")
-  val status = key("status")
+internal object AttemptKeys : KeyTable("attempt") {
+  val id = required("id")
+  val runId = required("runId")
+  val rootNodeId = required("rootNodeId")
+  val status = required("status")
 
   init {
     skip(
@@ -145,15 +206,15 @@ internal object AttemptKeys : KeyTable() {
   }
 }
 
-internal object MessageKeys : KeyTable() {
-  val id = key("id")
-  val runId = key("runId")
-  val role = key("role")
-  val text = key("text")
-  val streaming = key("streaming")
-  val attachments = key("attachments")
-  val createdAt = key("createdAt")
-  val updatedAt = key("updatedAt")
+internal object MessageKeys : KeyTable("message") {
+  val id = required("id")
+  val runId = required("runId")
+  val role = required("role")
+  val text = required("text")
+  val streaming = required("streaming")
+  val attachments = required("attachments")
+  val createdAt = time("createdAt")
+  val updatedAt = time("updatedAt")
 
   init {
     skip(
@@ -163,46 +224,47 @@ internal object MessageKeys : KeyTable() {
   }
 }
 
-internal object AttachmentKeys : KeyTable() {
-  val id = key("id")
-  val name = key("name")
-  val mimeType = key("mimeType")
-  val type = key("type")
+internal object AttachmentKeys : KeyTable("attachment") {
+  val id = required("id")
+  val name = required("name")
+  val mimeType = required("mimeType")
+  val type = required("type")
 
   init {
     skip("fullSizeBytes", "sizeBytes", "source")
   }
 }
 
-internal object RequestKeys : KeyTable() {
-  val id = key("id")
-  val kind = key("kind")
-  val status = key("status")
-  val responseCapability = key("responseCapability")
-  val providerTurnId = key("providerTurnId")
-  val createdAt = key("createdAt")
+internal object RequestKeys : KeyTable("request") {
+  val id = required("id")
+  val kind = required("kind")
+  val status = required("status")
+  val responseCapability = required("responseCapability")
+  val providerTurnId = required("providerTurnId")
+  val createdAt = time("createdAt")
 
   init {
     skip("answers", "decision", "feedback", "nativeRequestRef", "nodeId", "resolvedAt")
   }
 }
 
-internal object CapabilityKeys : KeyTable() {
-  val type = key("type")
+internal object CapabilityKeys : KeyTable("capability") {
+  val type = required("type")
+  val supportsFeedback = key("supportsFeedback")
 
   init {
-    skip("providerSessionId", "reason", "supportsFeedback")
+    skip("providerSessionId", "reason")
   }
 }
 
-internal object SubagentKeys : KeyTable() {
-  val id = key("id")
-  val title = key("title")
-  val status = key("status")
-  val childThreadId = key("childThreadId")
-  val prompt = key("prompt")
+internal object SubagentKeys : KeyTable("subagent") {
+  val id = required("id")
+  val title = required("title")
+  val status = required("status")
+  val childThreadId = required("childThreadId")
+  val prompt = required("prompt")
   val promptOmitted = key("promptOmitted")
-  val result = key("result")
+  val result = required("result")
   val resultOmitted = key("resultOmitted")
 
   init {
@@ -214,10 +276,10 @@ internal object SubagentKeys : KeyTable() {
   }
 }
 
-internal object PlanKeys : KeyTable() {
-  val id = key("id")
-  val kind = key("kind")
-  val status = key("status")
+internal object PlanKeys : KeyTable("plan") {
+  val id = required("id")
+  val kind = required("kind")
+  val status = required("status")
   val markdown = key("markdown")
 
   init {
@@ -225,9 +287,9 @@ internal object PlanKeys : KeyTable() {
   }
 }
 
-internal object CheckpointKeys : KeyTable() {
-  val id = key("id")
-  val files = key("files")
+internal object CheckpointKeys : KeyTable("checkpoint") {
+  val id = required("id")
+  val files = required("files")
   val filesTotal = key("filesTotal")
 
   init {
@@ -238,26 +300,26 @@ internal object CheckpointKeys : KeyTable() {
   }
 }
 
-internal object CheckpointFileKeys : KeyTable() {
-  val path = key("path")
-  val kind = key("kind")
-  val additions = key("additions")
-  val deletions = key("deletions")
+internal object CheckpointFileKeys : KeyTable("checkpointFile") {
+  val path = required("path")
+  val kind = required("kind")
+  val additions = required("additions")
+  val deletions = required("deletions")
 }
 
-internal object FileTotalsKeys : KeyTable() {
-  val count = key("count")
-  val additions = key("additions")
-  val deletions = key("deletions")
+internal object FileTotalsKeys : KeyTable("fileTotals") {
+  val count = required("count")
+  val additions = required("additions")
+  val deletions = required("deletions")
 }
 
-internal object ProviderThreadKeys : KeyTable() {
-  val id = key("id")
-  val appThreadId = key("appThreadId")
-  val status = key("status")
-  val firstRunOrdinal = key("firstRunOrdinal")
-  val nativeThreadRef = key("nativeThreadRef")
-  val providerSessionId = key("providerSessionId")
+internal object ProviderThreadKeys : KeyTable("providerThread") {
+  val id = required("id")
+  val appThreadId = required("appThreadId")
+  val status = required("status")
+  val firstRunOrdinal = required("firstRunOrdinal")
+  val nativeThreadRef = required("nativeThreadRef")
+  val providerSessionId = required("providerSessionId")
 
   init {
     skip(
@@ -271,62 +333,54 @@ internal object ProviderThreadKeys : KeyTable() {
  * Reads typed records off a [JsonReader] in one pass. [ids] is the envelope's id table when the
  * compact-id form is in use: at record level a number under an id key is an index into it.
  */
-internal class RecordReader(val reader: JsonReader) {
-  val pool = StringPool(1024)
-  var ids: Array<String?>? = null
-
-  /** Set by [subagent]: the [Omission] bits of the bodies the record left blank. */
-  var omitted: Int = 0
-
+internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
   fun missing(what: String): Nothing = throw WireFault("missing $what")
 
+  /** An entity id: a non-blank string, or under the compact-id form an index into the envelope's table. */
   fun id(): String {
-    if (!reader.isNumber()) return reader.readPooled(pool)
-    val table = ids ?: throw WireFault("id index without an id table", OptIn.ThreadCompactIds)
-    val index = reader.readLong()
-    if (index < 0 || index >= table.size) throw WireFault("id index $index outside the table", OptIn.ThreadCompactIds)
-    return table[index.toInt()] ?: throw WireFault("id table entry $index is not a string", OptIn.ThreadCompactIds)
+    val id =
+      if (reader.isNumber()) {
+        val table = ids ?: throw WireFault("id index without an id table", OptIn.ThreadCompactIds)
+        val index = reader.readLong()
+        if (index < 0 || index >= table.size) throw WireFault("id index $index outside the table", OptIn.ThreadCompactIds)
+        table[index.toInt()] ?: throw WireFault("id table entry $index is not a string", OptIn.ThreadCompactIds)
+      } else reader.readPooled(pool)
+    if (id.isBlank()) reader.fail("blank id")
+    return id
   }
 
   fun idOrNull(): String? = if (reader.readNull()) null else id()
+
+  /** An id, or null when the value cannot be one. For records whose shape this build does not know. */
+  fun idIfUsable(): String? {
+    val r = reader
+    if (r.isString()) return r.readPooled(pool).ifBlank { null }
+    val index = r.readWholeOrNull() ?: return null
+    val table = ids ?: return null
+    return if (index >= 0 && index < table.size) table[index.toInt()] else null
+  }
 
   fun pooled(): String = reader.readPooled(pool)
 
   fun pooledOrNull(): String? = if (reader.readNull()) null else reader.readPooled(pool)
 
-  fun idTable(): Array<String?> {
-    val entries = ArrayList<String?>()
-    reader.beginArray()
-    while (reader.nextElement()) {
-      if (reader.isString()) entries.add(reader.readString())
-      else {
-        reader.skipValue()
-        entries.add(null)
-      }
-    }
-    return entries.toTypedArray()
-  }
-
   fun strings(): List<String> {
-    if (!reader.isArray()) return emptyList<Nothing>().also { reader.skipValue() }
-    reader.beginArray()
+    val r = reader
+    r.beginArray()
     var out: ArrayList<String>? = null
-    while (reader.nextElement()) {
-      if (reader.isString()) (out ?: ArrayList<String>().also { out = it }).add(reader.readString()) else reader.skipValue()
-    }
+    while (r.nextElement()) (out ?: ArrayList<String>().also { out = it }).add(r.readString())
     return out ?: emptyList()
   }
 
   fun threadMeta(): ThreadMeta {
     val r = reader
-    var id: String? = null
-    var projectId: String? = null
-    var title: String? = null
-    var providerInstanceId: String? = null
-    var selectionInstanceId: String? = null
-    var model: String? = null
-    var runtimeMode = "full-access"
-    var interactionMode = "default"
+    var id = ""
+    var projectId = ""
+    var title = ""
+    var providerInstanceId = ""
+    var model = ""
+    var runtimeMode = RuntimeMode.Unknown
+    var interactionMode = InteractionMode.Unknown
     var branch: String? = null
     var worktreePath: String? = null
     var activeProviderThreadId: String? = null
@@ -335,58 +389,43 @@ internal class RecordReader(val reader: JsonReader) {
     var updatedAt = Timestamp.None
     var archivedAt = Timestamp.None
     var settledAt = Timestamp.None
-    var settledOverride: String? = null
+    var settledOverride: SettledOverride? = null
     var lastVisitedAt = Timestamp.None
     var deletedAt = Timestamp.None
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(ThreadKeys)) {
-        JsonReader.END -> break
+    r.readMembers(ThreadKeys) { key ->
+      when (key) {
         ThreadKeys.id -> id = id()
         ThreadKeys.projectId -> projectId = id()
         ThreadKeys.title -> title = r.readString()
-        ThreadKeys.providerInstanceId -> providerInstanceId = idOrNull()
-        ThreadKeys.modelSelection ->
-          if (!r.readNull()) {
-            r.beginObject()
-            while (true) {
-              when (r.nextKey(ModelSelectionKeys)) {
-                JsonReader.END -> break
-                ModelSelectionKeys.instanceId -> selectionInstanceId = pooledOrNull()
-                ModelSelectionKeys.model -> model = pooledOrNull()
-                else -> r.skipValue()
-              }
-            }
-          }
-        ThreadKeys.runtimeMode -> runtimeMode = pooled()
-        ThreadKeys.interactionMode -> interactionMode = pooled()
+        ThreadKeys.providerInstanceId -> providerInstanceId = id()
+        ThreadKeys.modelSelection -> model = modelSelection()
+        ThreadKeys.runtimeMode -> runtimeMode = WireTokens.runtimeMode.readFrom(r)
+        ThreadKeys.interactionMode -> interactionMode = WireTokens.interactionMode.readFrom(r)
         ThreadKeys.branch -> branch = r.readStringOrNull()
         ThreadKeys.worktreePath -> worktreePath = r.readStringOrNull()
         ThreadKeys.activeProviderThreadId -> activeProviderThreadId = idOrNull()
-        ThreadKeys.lineage -> lineage = if (r.readNull()) null else lineage(null)
+        ThreadKeys.lineage -> lineage = lineage(null, LineageKeys) { idOrNull() }
         ThreadKeys.createdAt -> createdAt = r.readTimestamp()
         ThreadKeys.updatedAt -> updatedAt = r.readTimestamp()
         ThreadKeys.archivedAt -> archivedAt = r.readTimestamp()
         ThreadKeys.settledAt -> settledAt = r.readTimestamp()
-        ThreadKeys.settledOverride -> settledOverride = pooledOrNull()
+        ThreadKeys.settledOverride -> settledOverride = WireTokens.settledOverride.readOrNull(r)
         ThreadKeys.lastVisitedAt -> lastVisitedAt = r.readTimestamp()
         ThreadKeys.deletedAt -> deletedAt = r.readTimestamp()
-        else -> r.skipValue()
       }
     }
-    val threadId = ThreadId(id ?: missing("thread.id"))
     return ThreadMeta(
-      id = threadId,
-      projectId = ProjectId(projectId ?: missing("thread.projectId")),
-      title = title ?: missing("thread.title"),
-      providerInstanceId = providerInstanceId ?: selectionInstanceId,
+      id = ThreadId(id),
+      projectId = ProjectId(projectId),
+      title = title,
+      providerInstanceId = providerInstanceId,
       model = model,
       runtimeMode = runtimeMode,
       interactionMode = interactionMode,
       branch = branch,
       worktreePath = worktreePath,
       activeProviderThreadId = activeProviderThreadId,
-      lineage = lineage ?: Lineage(null, null, threadId),
+      lineage = lineage!!,
       createdAt = createdAt,
       updatedAt = updatedAt.orElse(createdAt),
       archivedAt = archivedAt,
@@ -397,20 +436,31 @@ internal class RecordReader(val reader: JsonReader) {
     )
   }
 
-  /** Reads a lineage whose root falls back to [self], the way the compact shell form omits it. */
-  fun lineage(self: ThreadId?, resolve: (JsonReader) -> String? = { it.readStringOrNull() }): Lineage {
-    val r = reader
+  /** The model a selection names. */
+  fun modelSelection(): String {
+    var model = ""
+    reader.readMembers(ModelSelectionKeys) { key ->
+      when (key) {
+        ModelSelectionKeys.instanceId -> reader.skipValue()
+        ModelSelectionKeys.model -> model = pooled()
+      }
+    }
+    return model
+  }
+
+  /**
+   * Reads a lineage under [keys]: [LineageKeys] for a full record, or [CompactLineageKeys] for a compact
+   * shell row, which leaves out null links and a root equal to [self].
+   */
+  fun lineage(self: ThreadId?, keys: KeyTable, resolve: () -> String?): Lineage {
     var parent: String? = null
     var relationship: String? = null
     var root: String? = null
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(LineageKeys)) {
-        JsonReader.END -> break
-        LineageKeys.parentThreadId -> parent = resolve(r)
+    reader.readMembers(keys) { key ->
+      when (key) {
+        LineageKeys.parentThreadId -> parent = resolve()
         LineageKeys.relationshipToParent -> relationship = pooledOrNull()
-        LineageKeys.rootThreadId -> root = resolve(r)
-        else -> r.skipValue()
+        LineageKeys.rootThreadId -> root = resolve()
       }
     }
     return Lineage(parent?.let(::ThreadId), relationship, root?.let(::ThreadId) ?: self ?: missing("lineage.rootThreadId"))
@@ -418,112 +468,86 @@ internal class RecordReader(val reader: JsonReader) {
 
   fun run(): Run {
     val r = reader
-    var id: String? = null
+    var id = ""
     var ordinal = 0L
     var status = RunStatus.Unknown
-    var userMessageId: String? = null
-    var providerInstanceId: String? = null
+    var userMessageId = ""
+    var providerInstanceId = ""
     var requestedAt = Timestamp.None
     var startedAt = Timestamp.None
     var completedAt = Timestamp.None
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(RunKeys)) {
-        JsonReader.END -> break
+    r.readMembers(RunKeys) { key ->
+      when (key) {
         RunKeys.id -> id = id()
-        RunKeys.ordinal -> ordinal = r.readLong()
-        RunKeys.status -> status = WireTokens.runStatus.read(r)
-        RunKeys.userMessageId -> userMessageId = idOrNull()
-        RunKeys.providerInstanceId -> providerInstanceId = idOrNull()
+        RunKeys.ordinal -> ordinal = r.readCount()
+        RunKeys.status -> status = WireTokens.runStatus.readFrom(r)
+        RunKeys.userMessageId -> userMessageId = id()
+        RunKeys.providerInstanceId -> providerInstanceId = id()
         RunKeys.requestedAt -> requestedAt = r.readTimestamp()
         RunKeys.startedAt -> startedAt = r.readTimestamp()
         RunKeys.completedAt -> completedAt = r.readTimestamp()
-        else -> r.skipValue()
       }
     }
-    return Run(RunId(id ?: missing("run.id")), ordinal, status, userMessageId?.let(::MessageId), providerInstanceId, requestedAt, startedAt, completedAt)
+    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt)
   }
 
   fun attempt(): Attempt {
     val r = reader
-    var id: String? = null
-    var runId: String? = null
+    var id = ""
+    var runId = ""
     var rootNodeId: String? = null
-    var superseded = false
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(AttemptKeys)) {
-        JsonReader.END -> break
+    var status = AttemptStatus.Unknown
+    r.readMembers(AttemptKeys) { key ->
+      when (key) {
         AttemptKeys.id -> id = id()
         AttemptKeys.runId -> runId = id()
         AttemptKeys.rootNodeId -> rootNodeId = idOrNull()
-        AttemptKeys.status -> superseded = WireTokens.superseded.read(r)
-        else -> r.skipValue()
+        AttemptKeys.status -> status = WireTokens.attemptStatus.readFrom(r)
       }
     }
-    return Attempt(id ?: missing("attempt.id"), RunId(runId ?: missing("attempt.runId")), rootNodeId, superseded)
+    return Attempt(id, RunId(runId), rootNodeId, status)
   }
 
   fun message(): Message {
     val r = reader
-    var id: String? = null
+    var id = ""
     var runId: String? = null
     var role = MessageRole.Unknown
-    var text: String? = null
+    var text = ""
     var streaming = false
     var attachments: List<Attachment> = emptyList()
     var createdAt = Timestamp.None
     var updatedAt = Timestamp.None
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(MessageKeys)) {
-        JsonReader.END -> break
+    r.readMembers(MessageKeys) { key ->
+      when (key) {
         MessageKeys.id -> id = id()
         MessageKeys.runId -> runId = idOrNull()
-        MessageKeys.role -> role = WireTokens.role.read(r)
+        MessageKeys.role -> role = WireTokens.role.readFrom(r)
         MessageKeys.text -> text = r.readString()
         MessageKeys.streaming -> streaming = r.readBoolean()
         MessageKeys.attachments -> attachments = attachments()
         MessageKeys.createdAt -> createdAt = r.readTimestamp()
         MessageKeys.updatedAt -> updatedAt = r.readTimestamp()
-        else -> r.skipValue()
       }
     }
-    return Message(
-      id = MessageId(id ?: missing("message.id")),
-      runId = runId?.let(::RunId),
-      role = role,
-      text = TextChunks.of(text ?: missing("message.text")),
-      complete = !streaming,
-      attachments = attachments,
-      createdAt = createdAt,
-      updatedAt = updatedAt,
-    )
+    return Message(MessageId(id), runId?.let(::RunId), role, TextChunks.of(text), !streaming, attachments, createdAt, updatedAt)
   }
 
   fun attachments(): List<Attachment> {
     val r = reader
-    if (!r.isArray()) return emptyList<Nothing>().also { r.skipValue() }
     r.beginArray()
     var out: ArrayList<Attachment>? = null
     while (r.nextElement()) {
-      if (!r.isObject()) {
-        r.skipValue()
-        continue
-      }
       var id = ""
       var name = ""
       var mimeType = ""
       var image = false
-      r.beginObject()
-      while (true) {
-        when (r.nextKey(AttachmentKeys)) {
-          JsonReader.END -> break
-          AttachmentKeys.id -> id = r.readStringOrNull().orEmpty()
-          AttachmentKeys.name -> name = r.readStringOrNull().orEmpty()
-          AttachmentKeys.mimeType -> mimeType = pooledOrNull().orEmpty()
-          AttachmentKeys.type -> image = pooledOrNull() == "image"
-          else -> r.skipValue()
+      r.readMembers(AttachmentKeys) { key ->
+        when (key) {
+          AttachmentKeys.id -> id = r.readString()
+          AttachmentKeys.name -> name = r.readString()
+          AttachmentKeys.mimeType -> mimeType = pooled()
+          AttachmentKeys.type -> image = WireTokens.image.readFrom(r)
         }
       }
       (out ?: ArrayList<Attachment>().also { out = it }).add(Attachment(id, name, mimeType, image))
@@ -533,117 +557,101 @@ internal class RecordReader(val reader: JsonReader) {
 
   fun request(): RuntimeRequest {
     val r = reader
-    var id: String? = null
-    var kind: String? = null
+    var id = ""
+    var kind = RequestKind.Unknown
     var status = RequestStatus.Unknown
-    var capability = ResponseCapability.Unknown
+    var capability: ResponseCapability = ResponseCapability.Unknown
     var providerTurnId: String? = null
     var createdAt = Timestamp.None
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(RequestKeys)) {
-        JsonReader.END -> break
+    r.readMembers(RequestKeys) { key ->
+      when (key) {
         RequestKeys.id -> id = id()
-        RequestKeys.kind -> kind = pooled()
-        RequestKeys.status -> status = WireTokens.requestStatus.read(r)
-        RequestKeys.responseCapability ->
-          if (!r.readNull()) {
-            r.beginObject()
-            while (true) {
-              when (r.nextKey(CapabilityKeys)) {
-                JsonReader.END -> break
-                CapabilityKeys.type -> capability = WireTokens.capability.read(r)
-                else -> r.skipValue()
-              }
-            }
-          }
+        RequestKeys.kind -> kind = WireTokens.requestKind.readFrom(r)
+        RequestKeys.status -> status = WireTokens.requestStatus.readFrom(r)
+        RequestKeys.responseCapability -> capability = capability()
         RequestKeys.providerTurnId -> providerTurnId = idOrNull()
         RequestKeys.createdAt -> createdAt = r.readTimestamp()
-        else -> r.skipValue()
       }
     }
-    return RuntimeRequest(RuntimeRequestId(id ?: missing("request.id")), kind ?: missing("request.kind"), status, capability, providerTurnId, createdAt)
+    return RuntimeRequest(RuntimeRequestId(id), kind, status, capability, providerTurnId, createdAt)
+  }
+
+  private fun capability(): ResponseCapability {
+    val r = reader
+    var type = CapabilityType.Unknown
+    var supportsFeedback = false
+    r.readMembers(CapabilityKeys) { key ->
+      when (key) {
+        CapabilityKeys.type -> type = WireTokens.capability.readFrom(r)
+        CapabilityKeys.supportsFeedback -> supportsFeedback = !r.readNull() && r.readBoolean()
+      }
+    }
+    return when (type) {
+      CapabilityType.Live -> ResponseCapability.Live(supportsFeedback)
+      CapabilityType.Message -> ResponseCapability.Message
+      CapabilityType.NotResumable -> ResponseCapability.NotResumable
+      CapabilityType.Unknown -> ResponseCapability.Unknown
+    }
   }
 
   fun subagent(): Subagent {
     val r = reader
-    var id: String? = null
+    var id = ""
     var title: String? = null
-    var status = ""
+    var status = ItemStatus.Unknown
     var childThreadId: String? = null
     var prompt = ""
     var promptOmitted = false
     var result: String? = null
     var resultOmitted = false
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(SubagentKeys)) {
-        JsonReader.END -> break
+    r.readMembers(SubagentKeys) { key ->
+      when (key) {
         SubagentKeys.id -> id = id()
         SubagentKeys.title -> title = r.readStringOrNull()
-        SubagentKeys.status -> status = pooled()
+        SubagentKeys.status -> status = WireTokens.itemStatus.readFrom(r)
         SubagentKeys.childThreadId -> childThreadId = idOrNull()
-        SubagentKeys.prompt -> prompt = r.readStringOrNull().orEmpty()
+        SubagentKeys.prompt -> prompt = r.readString()
         SubagentKeys.promptOmitted -> promptOmitted = r.readBoolean()
         SubagentKeys.result -> result = r.readStringOrNull()
         SubagentKeys.resultOmitted -> resultOmitted = r.readBoolean()
-        else -> r.skipValue()
       }
     }
-    omitted = (if (promptOmitted && prompt.isEmpty()) Omission.PROMPT else 0) or (if (resultOmitted && result == null) Omission.RESULT else 0)
-    return Subagent(
-      id = id ?: missing("subagent.id"),
-      title = title,
-      status = status,
-      childThreadId = childThreadId?.let(::ThreadId),
-      prompt = prompt,
-      promptDetail = if (promptOmitted) Detail.ClippedIdle else Detail.Full,
-      result = result,
-      resultDetail = if (resultOmitted) Detail.ClippedIdle else Detail.Full,
-    )
+    return Subagent(id, title, status, childThreadId?.let(::ThreadId), prompt, clipped(promptOmitted), result, clipped(resultOmitted))
   }
 
   fun plan(): Plan {
     val r = reader
-    var id: String? = null
-    var kind = ""
-    var status = ""
+    var id = ""
+    var kind = PlanKind.Unknown
+    var status = PlanStatus.Unknown
     var markdown = ""
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(PlanKeys)) {
-        JsonReader.END -> break
+    r.readMembers(PlanKeys) { key ->
+      when (key) {
         PlanKeys.id -> id = id()
-        PlanKeys.kind -> kind = pooled()
-        PlanKeys.status -> status = pooled()
-        PlanKeys.markdown -> markdown = r.readStringOrNull().orEmpty()
-        else -> r.skipValue()
+        PlanKeys.kind -> kind = WireTokens.planKind.readFrom(r)
+        PlanKeys.status -> status = WireTokens.planStatus.readFrom(r)
+        PlanKeys.markdown -> markdown = r.readString()
       }
     }
-    return Plan(id ?: missing("plan.id"), kind, status, TextChunks.of(markdown))
+    return Plan(id, kind, status, TextChunks.of(markdown))
   }
 
   fun checkpoint(): Checkpoint {
-    val r = reader
-    var id: String? = null
+    var id = ""
     var files: List<CheckpointFile> = emptyList()
     var total: FileTotals? = null
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(CheckpointKeys)) {
-        JsonReader.END -> break
+    reader.readMembers(CheckpointKeys) { key ->
+      when (key) {
         CheckpointKeys.id -> id = id()
         CheckpointKeys.files -> files = checkpointFiles()
         CheckpointKeys.filesTotal -> total = fileTotals()
-        else -> r.skipValue()
       }
     }
-    return Checkpoint(id ?: missing("checkpoint.id"), files, total)
+    return Checkpoint(id, files, total)
   }
 
   fun checkpointFiles(): List<CheckpointFile> {
     val r = reader
-    if (!r.isArray()) return emptyList<Nothing>().also { r.skipValue() }
     r.beginArray()
     var out: ArrayList<CheckpointFile>? = null
     while (r.nextElement()) {
@@ -651,15 +659,12 @@ internal class RecordReader(val reader: JsonReader) {
       var kind = ""
       var additions = 0
       var deletions = 0
-      r.beginObject()
-      while (true) {
-        when (r.nextKey(CheckpointFileKeys)) {
-          JsonReader.END -> break
+      r.readMembers(CheckpointFileKeys) { key ->
+        when (key) {
           CheckpointFileKeys.path -> path = r.readString()
           CheckpointFileKeys.kind -> kind = pooled()
-          CheckpointFileKeys.additions -> additions = r.readInt()
-          CheckpointFileKeys.deletions -> deletions = r.readInt()
-          else -> r.skipValue()
+          CheckpointFileKeys.additions -> additions = r.readIndex()
+          CheckpointFileKeys.deletions -> deletions = r.readIndex()
         }
       }
       (out ?: ArrayList<CheckpointFile>().also { out = it }).add(CheckpointFile(path, kind, additions, deletions))
@@ -667,22 +672,30 @@ internal class RecordReader(val reader: JsonReader) {
     return out ?: emptyList()
   }
 
-  fun fileTotals(): FileTotals? {
+  fun fileTotals(): FileTotals {
     val r = reader
-    if (!r.isObject()) return null.also { r.skipValue() }
     var count = 0
     var additions = 0
     var deletions = 0
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(FileTotalsKeys)) {
-        JsonReader.END -> break
-        FileTotalsKeys.count -> count = r.readInt()
-        FileTotalsKeys.additions -> additions = r.readInt()
-        FileTotalsKeys.deletions -> deletions = r.readInt()
-        else -> r.skipValue()
+    r.readMembers(FileTotalsKeys) { key ->
+      when (key) {
+        FileTotalsKeys.count -> count = r.readIndex()
+        FileTotalsKeys.additions -> additions = r.readIndex()
+        FileTotalsKeys.deletions -> deletions = r.readIndex()
       }
     }
     return FileTotals(count, additions, deletions)
+  }
+
+  companion object {
+    fun clipped(omitted: Boolean): Detail = if (omitted) Detail.ClippedIdle else Detail.Full
+
+    /** Reads the `ids` table of an envelope. Each entry is a string, or a placeholder that faults only if an id names it. */
+    fun idTable(reader: JsonReader): Array<String?> {
+      val entries = ArrayList<String?>()
+      reader.beginArray()
+      while (reader.nextElement()) entries.add(if (reader.isString()) reader.readString() else null.also { reader.skipValue() })
+      return entries.toTypedArray()
+    }
   }
 }

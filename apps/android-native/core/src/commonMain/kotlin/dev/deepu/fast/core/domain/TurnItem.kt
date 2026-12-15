@@ -59,7 +59,36 @@ data class QuestionOption(val label: String, val description: String?, val value
 
 data class ApprovalOption(val decision: String, val label: String?, val warning: String?)
 
-data class TodoStep(val text: String, val status: String)
+enum class TodoStepStatus {
+  Pending,
+  Running,
+  Completed,
+  Unknown,
+}
+
+data class TodoStep(val text: String, val status: TodoStepStatus)
+
+enum class InputIntent {
+  TurnStart,
+  Steer,
+  QueuedTurn,
+  PromotedQueuedToSteer,
+  Unknown,
+}
+
+enum class AssistantPhase {
+  Commentary,
+  PartialAnswer,
+  FinalAnswer,
+  Unknown,
+}
+
+enum class NoticeLevel {
+  Info,
+  Warning,
+  Error,
+  Unknown,
+}
 
 sealed interface TurnItem {
   val header: ItemHeader
@@ -69,7 +98,7 @@ sealed interface TurnItem {
   data class Notification(
     override val header: ItemHeader,
     val sourceKind: String?,
-    val outcome: String?,
+    val outcome: String,
     val summary: String,
     val detail: String?,
     val detailTruncated: Boolean,
@@ -82,21 +111,16 @@ sealed interface TurnItem {
     val messageId: MessageId,
     val text: String,
     val attachments: List<Attachment>,
-    val inputIntent: String,
-    val createdBy: String?,
-    val creationSource: String?,
+    val inputIntent: InputIntent,
+    val createdBy: String,
+    val creationSource: String,
     val freshContext: Boolean,
     val modelSwitchTo: String?,
   ) : TurnItem {
     val isQueuedTurn: Boolean
-      get() = inputIntent == QUEUED_TURN
+      get() = inputIntent == InputIntent.QueuedTurn
 
     override fun withHeader(header: ItemHeader) = copy(header = header)
-
-    companion object {
-      const val QUEUED_TURN = "queued_turn"
-      const val TURN_START = "turn_start"
-    }
   }
 
   data class AssistantMessage(
@@ -104,7 +128,7 @@ sealed interface TurnItem {
     val messageId: MessageId,
     val text: TextChunks,
     val streaming: Boolean,
-    val phase: String?,
+    val phase: AssistantPhase?,
     val asyncDelivery: Boolean,
     val attachmentCount: Int,
   ) : TurnItem {
@@ -119,7 +143,7 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class TodoList(override val header: ItemHeader, val planId: String?, val steps: List<TodoStep>) : TurnItem {
+  data class TodoList(override val header: ItemHeader, val planId: String, val steps: List<TodoStep>) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
@@ -166,7 +190,7 @@ sealed interface TurnItem {
   data class ApprovalRequest(
     override val header: ItemHeader,
     val requestId: RuntimeRequestId,
-    val requestKind: String,
+    val requestKind: RequestKind,
     val prompt: String?,
     val reason: String?,
     val appName: String?,
@@ -188,19 +212,19 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class RunInterruptRequest(override val header: ItemHeader, val message: String?) : TurnItem {
+  data class RunInterruptRequest(override val header: ItemHeader, val message: String) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class RunInterruptResult(override val header: ItemHeader, val message: String?) : TurnItem {
+  data class RunInterruptResult(override val header: ItemHeader, val message: String) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class SystemNotice(override val header: ItemHeader, val message: String, val level: String?) : TurnItem {
+  data class SystemNotice(override val header: ItemHeader, val message: String, val level: NoticeLevel?) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class Error(override val header: ItemHeader, val failureClass: String?, val message: String, val code: String?) : TurnItem {
+  data class Error(override val header: ItemHeader, val failureClass: String, val message: String, val code: String?) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
@@ -212,23 +236,23 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class Fork(override val header: ItemHeader, val targetThreadId: ThreadId?) : TurnItem {
+  data class Fork(override val header: ItemHeader, val targetThreadId: ThreadId) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class ThreadCreated(override val header: ItemHeader, val targetThreadId: ThreadId?) : TurnItem {
+  data class ThreadCreated(override val header: ItemHeader, val targetThreadId: ThreadId) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class SecretRequest(override val header: ItemHeader, val label: String?, val reason: String?) : TurnItem {
+  data class SecretRequest(override val header: ItemHeader, val label: String, val reason: String) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class LinkRequest(override val header: ItemHeader, val reason: String?) : TurnItem {
+  data class LinkRequest(override val header: ItemHeader, val reason: String) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class FeedbackRequest(override val header: ItemHeader, val subject: String?) : TurnItem {
+  data class FeedbackRequest(override val header: ItemHeader, val subject: String) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
@@ -239,8 +263,8 @@ sealed interface TurnItem {
   data class Subagent(
     override val header: ItemHeader,
     val subagentId: String,
-    val origin: String?,
-    val providerInstanceId: String?,
+    val origin: String,
+    val providerInstanceId: String,
     val childThreadId: ThreadId?,
     val prompt: String,
     val promptDetail: Detail,
@@ -255,7 +279,6 @@ sealed interface TurnItem {
     override val header: ItemHeader,
     val toolName: String?,
     val input: RawJson?,
-    val outputIndicatesFailure: Boolean,
     val detail: Detail,
   ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)

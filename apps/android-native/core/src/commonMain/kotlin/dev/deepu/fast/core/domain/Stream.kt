@@ -18,6 +18,9 @@ sealed interface ThreadEvent {
 
   data class ThreadReplaced(override val meta: EventMeta, val thread: ThreadMeta, val activity: ThreadActivity) : ThreadEvent
 
+  /** The thread is gone. Every later value only advances the sequence. */
+  data class ThreadDeleted(override val meta: EventMeta, val thread: ThreadMeta) : ThreadEvent
+
   data class VisitRecorded(override val meta: EventMeta, val lastVisitedAt: Timestamp) : ThreadEvent
 
   data class RunUpdated(override val meta: EventMeta, val run: Run) : ThreadEvent
@@ -31,7 +34,7 @@ sealed interface ThreadEvent {
     val queuedPlaceholder: Boolean,
   ) : ThreadEvent
 
-  data class SubagentUpdated(override val meta: EventMeta, val subagent: Subagent, val omission: Omission) : ThreadEvent
+  data class SubagentUpdated(override val meta: EventMeta, val subagent: Subagent) : ThreadEvent
 
   data class RequestUpdated(override val meta: EventMeta, val request: RuntimeRequest) : ThreadEvent
 
@@ -45,9 +48,6 @@ sealed interface ThreadEvent {
 
   /** A known event whose payload the model does not hold. [touches] says whether it still counts as activity. */
   data class Unreduced(override val meta: EventMeta, val type: String, val touches: Boolean) : ThreadEvent
-
-  /** An event type this build does not know. It still consumes its sequence. */
-  data class Unknown(override val meta: EventMeta, val type: String) : ThreadEvent
 }
 
 enum class DeltaTarget {
@@ -61,6 +61,9 @@ sealed interface ThreadStreamValue {
   data class Snapshot(val state: ThreadState, val gapCursor: String?) : ThreadStreamValue
 
   data class Event(val sequence: Seq, val event: ThreadEvent) : ThreadStreamValue
+
+  /** An event this build cannot read: a type it does not know, or an item of one without a usable header. It only consumes its sequence. */
+  data class UnknownEvent(val sequence: Seq, val type: String) : ThreadStreamValue
 
   data class TextDelta(
     val sequence: Seq,
@@ -88,9 +91,11 @@ data class HistoryPage(
   val nextCursor: String?,
 )
 
+/** Where a shell delta places its thread. Anything but [Active] takes the thread off the active list. */
 enum class ShellLocation {
   Active,
   Archive,
+  Unknown,
 }
 
 sealed interface ShellStreamValue {
@@ -101,7 +106,7 @@ sealed interface ShellStreamValue {
     val olderSettled: OlderSettled?,
   ) : ShellStreamValue
 
-  /** Repository identities resolved after the list was sent. It enriches held projects and replaces nothing. */
+  /** Repository identities resolved after the list was sent. It enriches held projects and changes nothing else. */
   data class IdentityRefresh(val roots: List<String>, val projects: List<Project>) : ShellStreamValue
 
   data class ThreadUpdated(val sequence: Seq, val location: ShellLocation, val thread: ThreadSummary) : ShellStreamValue

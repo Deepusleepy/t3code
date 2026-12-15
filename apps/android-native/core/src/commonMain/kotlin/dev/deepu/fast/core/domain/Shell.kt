@@ -18,7 +18,7 @@ enum class ThreadField {
     get() = 1L shl ordinal
 }
 
-data class PendingRequest(val id: RuntimeRequestId?, val kind: String, val createdAt: Timestamp)
+data class PendingRequest(val id: RuntimeRequestId, val kind: RequestKind, val createdAt: Timestamp)
 
 data class ThreadGroup(val id: String?, val name: String?)
 
@@ -28,8 +28,8 @@ data class ThreadSummary(
   val title: String,
   val providerInstanceId: String?,
   val model: String?,
-  val runtimeMode: String,
-  val interactionMode: String,
+  val runtimeMode: RuntimeMode,
+  val interactionMode: InteractionMode,
   val branch: String?,
   val worktreePath: String?,
   val lineage: Lineage,
@@ -57,7 +57,7 @@ data class ThreadSummary(
   val updatedAt: Timestamp,
   val archivedAt: Timestamp,
   val settledAt: Timestamp,
-  val settledOverride: String?,
+  val settledOverride: SettledOverride?,
   val unsettledAt: Timestamp,
   val snoozedUntil: Timestamp,
   val pinnedAt: Timestamp,
@@ -72,66 +72,18 @@ data class ThreadSummary(
   }
 }
 
-/** The fields one `thread.patched` carried. Fields outside [present] hold placeholders and are never applied. */
-class ThreadPatch(private val values: ThreadSummary, val present: Long) {
-  fun has(field: ThreadField): Boolean = present and field.bit != 0L
+/** The fields one `thread.patched` carried. A field it left out keeps the held value, so absent and null stay distinct. */
+interface ThreadPatch {
+  fun has(field: ThreadField): Boolean
 
-  fun applyTo(base: ThreadSummary): ThreadSummary {
-    val next = values
-    return ThreadSummary(
-      id = base.id,
-      projectId = if (has(ThreadField.ProjectId)) next.projectId else base.projectId,
-      title = if (has(ThreadField.Title)) next.title else base.title,
-      providerInstanceId = if (has(ThreadField.ProviderInstanceId)) next.providerInstanceId else base.providerInstanceId,
-      model = if (has(ThreadField.ModelSelection)) next.model else base.model,
-      runtimeMode = if (has(ThreadField.RuntimeMode)) next.runtimeMode else base.runtimeMode,
-      interactionMode = if (has(ThreadField.InteractionMode)) next.interactionMode else base.interactionMode,
-      branch = if (has(ThreadField.Branch)) next.branch else base.branch,
-      worktreePath = if (has(ThreadField.WorktreePath)) next.worktreePath else base.worktreePath,
-      lineage = if (has(ThreadField.Lineage)) next.lineage else base.lineage,
-      latestRunId = if (has(ThreadField.LatestRunId)) next.latestRunId else base.latestRunId,
-      activeRunId = if (has(ThreadField.ActiveRunId)) next.activeRunId else base.activeRunId,
-      status = if (has(ThreadField.Status)) next.status else base.status,
-      blockedOnThreadWait = if (has(ThreadField.BlockedOnThreadWait)) next.blockedOnThreadWait else base.blockedOnThreadWait,
-      latestRunRequestedAt = if (has(ThreadField.LatestRunRequestedAt)) next.latestRunRequestedAt else base.latestRunRequestedAt,
-      latestRunStartedAt = if (has(ThreadField.LatestRunStartedAt)) next.latestRunStartedAt else base.latestRunStartedAt,
-      latestRunCompletedAt = if (has(ThreadField.LatestRunCompletedAt)) next.latestRunCompletedAt else base.latestRunCompletedAt,
-      latestRunCompletedAtKnown = has(ThreadField.LatestRunCompletedAt) || base.latestRunCompletedAtKnown,
-      latestRunQuiet = if (has(ThreadField.LatestRunQuiet)) next.latestRunQuiet else base.latestRunQuiet,
-      activityRunStartedAt = if (has(ThreadField.ActivityRunStartedAt)) next.activityRunStartedAt else base.activityRunStartedAt,
-      lastError = if (has(ThreadField.LastError)) next.lastError else base.lastError,
-      lastErrorClass = if (has(ThreadField.LastErrorClass)) next.lastErrorClass else base.lastErrorClass,
-      pendingRequest = if (has(ThreadField.PendingRuntimeRequest)) next.pendingRequest else base.pendingRequest,
-      pendingGuestMessageCount = if (has(ThreadField.PendingGuestMessageCount)) next.pendingGuestMessageCount else base.pendingGuestMessageCount,
-      preview = if (has(ThreadField.LatestVisibleMessage)) next.preview else base.preview,
-      latestUserMessageAt = if (has(ThreadField.LatestUserMessageAt)) next.latestUserMessageAt else base.latestUserMessageAt,
-      backgroundTaskCount = if (has(ThreadField.PendingBackgroundTasks)) next.backgroundTaskCount else base.backgroundTaskCount,
-      backgroundTaskNeedsUser = if (has(ThreadField.PendingBackgroundTasks)) next.backgroundTaskNeedsUser else base.backgroundTaskNeedsUser,
-      itemCount = if (has(ThreadField.ItemCount)) next.itemCount else base.itemCount,
-      createdAt = if (has(ThreadField.CreatedAt)) next.createdAt else base.createdAt,
-      updatedAt = if (has(ThreadField.UpdatedAt)) next.updatedAt else base.updatedAt,
-      archivedAt = if (has(ThreadField.ArchivedAt)) next.archivedAt else base.archivedAt,
-      settledAt = if (has(ThreadField.SettledAt)) next.settledAt else base.settledAt,
-      settledOverride = if (has(ThreadField.SettledOverride)) next.settledOverride else base.settledOverride,
-      unsettledAt = if (has(ThreadField.UnsettledAt)) next.unsettledAt else base.unsettledAt,
-      snoozedUntil = if (has(ThreadField.SnoozedUntil)) next.snoozedUntil else base.snoozedUntil,
-      pinnedAt = if (has(ThreadField.PinnedAt)) next.pinnedAt else base.pinnedAt,
-      pinOrderKey = if (has(ThreadField.PinOrderKey)) next.pinOrderKey else base.pinOrderKey,
-      activeOrderKey = if (has(ThreadField.ActiveOrderKey)) next.activeOrderKey else base.activeOrderKey,
-      group = if (has(ThreadField.Group)) next.group else base.group,
-      lastVisitedAt = if (has(ThreadField.LastVisitedAt)) next.lastVisitedAt else base.lastVisitedAt,
-      deletedAt = if (has(ThreadField.DeletedAt)) next.deletedAt else base.deletedAt,
-    )
-  }
+  fun applyTo(base: ThreadSummary): ThreadSummary
 }
 
-/** [identityKnown] is false when the row left `repositoryIdentity` out, so a held identity may carry over. */
 data class Project(
   val id: ProjectId,
   val title: String,
   val workspaceRoot: String,
   val repositoryIdentity: RawJson?,
-  val identityKnown: Boolean,
   val createdAt: Timestamp,
   val updatedAt: Timestamp,
 )

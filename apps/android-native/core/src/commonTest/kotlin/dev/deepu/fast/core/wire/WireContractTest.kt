@@ -4,13 +4,13 @@ import dev.deepu.fast.core.testing.Golden
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonPrimitive
 
 class WireContractTest {
-  private val tables: Map<String, KeyTable> =
+  private val records: Map<String, KeyTable> =
     mapOf(
       "threadItem" to ThreadItemKeys,
-      "threadItemKinds" to ThreadItemKinds,
       "historyPage" to HistoryPageKeys,
       "projection" to ProjectionKeys,
       "thread" to ThreadKeys,
@@ -29,8 +29,6 @@ class WireContractTest {
       "fileTotals" to FileTotalsKeys,
       "providerThread" to ProviderThreadKeys,
       "row" to RowKeys,
-      "item" to ItemKeys,
-      "itemTypes" to ItemTypes,
       "itemDeferredWork" to DeferredKeys,
       "itemModelSwitch" to ModelSwitchKeys,
       "itemSteps" to StepKeys,
@@ -42,10 +40,8 @@ class WireContractTest {
       "itemPreview" to PreviewKeys,
       "itemSource" to SourceKeys,
       "event" to EventKeys,
-      "eventTypes" to EventTypes,
       "visit" to VisitKeys,
       "shellItem" to ShellItemKeys,
-      "shellItemKinds" to ShellItemKinds,
       "shellSnapshot" to ShellSnapshotKeys,
       "olderSettled" to OlderSettledKeys,
       "settledCount" to SettledCountKeys,
@@ -55,9 +51,32 @@ class WireContractTest {
       "backgroundTask" to BackgroundTaskKeys,
       "group" to GroupKeys,
       "project" to ProjectKeys,
+    ) + ItemTypes.variants.associateBy { "item.${it.type}" }
+
+  private val literals: Map<String, KeyTable> =
+    mapOf(
+      "threadItemKinds" to ThreadItemKinds,
+      "itemTypes" to ItemTypes,
+      "eventTypes" to EventTypes,
+      "shellItemKinds" to ShellItemKinds,
       "runStatuses" to WireTokens.runStatus,
-      "itemStatuses" to itemStatus,
+      "itemStatuses" to WireTokens.itemStatus,
       "requestStatuses" to WireTokens.requestStatus,
+      "runtimeModes" to WireTokens.runtimeMode,
+      "interactionModes" to WireTokens.interactionMode,
+      "settledOverrides" to WireTokens.settledOverride,
+      "attemptStatuses" to WireTokens.attemptStatus,
+      "requestKinds" to WireTokens.requestKind,
+      "planKinds" to WireTokens.planKind,
+      "planStatuses" to WireTokens.planStatus,
+      "attachmentTypes" to WireTokens.image,
+      "providerThreadStatuses" to WireTokens.notLoaded,
+      "stepStatuses" to ItemTokens.stepStatus,
+      "inputIntents" to ItemTokens.inputIntent,
+      "noticeLevels" to ItemTokens.level,
+      "assistantPhases" to ItemTokens.phase,
+      "deliveries" to ItemTokens.asyncDelivery,
+      "responseModes" to ItemTokens.messageResponse,
       "messageRoles" to WireTokens.role,
       "capabilityTypes" to WireTokens.capability,
       "rowVisibilities" to visibilities,
@@ -65,9 +84,12 @@ class WireContractTest {
       "shellLocations" to locations,
     )
 
+  private fun names(value: JsonElement): Set<String> = (value as JsonArray).map { it.jsonPrimitive.content }.toSet()
+
   @Test
   fun everyUpstreamFieldAndLiteralIsReadOrDeliberatelySkipped() {
     val contract = Golden.json("contract/fields")
+    val tables = records + literals
     val drift = ArrayList<String>()
     for ((shape, fields) in contract) {
       val table = tables[shape]
@@ -75,7 +97,7 @@ class WireContractTest {
         drift.add("$shape has no decoder table")
         continue
       }
-      val upstream = (fields as JsonArray).map { it.jsonPrimitive.content }.toSet()
+      val upstream = names(fields)
       val known = (table.read + table.skipped).toSet()
       val unseen = (upstream - known).sorted()
       val gone = (known - upstream).sorted()
@@ -85,6 +107,24 @@ class WireContractTest {
       if (both.isNotEmpty()) drift.add("$shape both reads and skips $both")
     }
     for (shape in tables.keys - contract.keys) drift.add("$shape is not in the upstream contract")
+    assertEquals("", drift.joinToString("\n"))
+  }
+
+  @Test
+  fun everyReadFieldUpstreamRequiresIsRequiredHereUnlessDeliberatelyTolerated() {
+    val contract = Golden.json("contract/required")
+    val drift = ArrayList<String>()
+    for ((shape, table) in records) {
+      val upstream = names(contract[shape] ?: error("$shape is not in the upstream contract"))
+      val expected = upstream.intersect(table.read.toSet()) - table.toleratedNames.toSet()
+      val declared = table.requiredNames.toSet()
+      val missing = (expected - declared).sorted()
+      val extra = (declared - upstream).sorted()
+      val looseTolerance = (table.toleratedNames.toSet() - upstream).sorted()
+      if (missing.isNotEmpty()) drift.add("$shape reads required $missing leniently")
+      if (extra.isNotEmpty()) drift.add("$shape requires optional $extra")
+      if (looseTolerance.isNotEmpty()) drift.add("$shape tolerates optional $looseTolerance")
+    }
     assertEquals("", drift.joinToString("\n"))
   }
 }

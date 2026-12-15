@@ -31,8 +31,8 @@ import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.domain.Visibility
 
-internal object ThreadItemKeys : KeyTable() {
-  val kind = key("kind")
+internal object ThreadItemKeys : KeyTable("thread stream value") {
+  val kind = required("kind")
   val sequence = key("sequence")
   val snapshotSequence = key("snapshotSequence")
   val projection = key("projection")
@@ -61,18 +61,18 @@ internal object ThreadItemKinds : KeyTable() {
   val synchronized = key("synchronized")
 }
 
-internal object ProjectionKeys : KeyTable() {
-  val thread = key("thread")
-  val updatedAt = key("updatedAt")
-  val runs = key("runs")
-  val attempts = key("attempts")
-  val subagents = key("subagents")
-  val runtimeRequests = key("runtimeRequests")
-  val messages = key("messages")
-  val plans = key("plans")
-  val turnItems = key("turnItems")
-  val checkpoints = key("checkpoints")
-  val visibleTurnItems = key("visibleTurnItems")
+internal object ProjectionKeys : KeyTable("projection") {
+  val thread = required("thread")
+  val updatedAt = time("updatedAt")
+  val runs = required("runs")
+  val attempts = required("attempts")
+  val subagents = required("subagents")
+  val runtimeRequests = required("runtimeRequests")
+  val messages = required("messages")
+  val plans = required("plans")
+  val turnItems = required("turnItems")
+  val checkpoints = required("checkpoints")
+  val visibleTurnItems = required("visibleTurnItems")
 
   init {
     skip(
@@ -81,30 +81,30 @@ internal object ProjectionKeys : KeyTable() {
   }
 }
 
-internal object RowKeys : KeyTable() {
-  val visibility = key("visibility")
-  val sourceThreadId = key("sourceThreadId")
-  val sourceItemId = key("sourceItemId")
-  val item = key("item")
+internal object RowKeys : KeyTable("row") {
+  val visibility = required("visibility")
+  val sourceThreadId = required("sourceThreadId")
+  val sourceItemId = required("sourceItemId")
+  val item = required("item")
 
   init {
     skip("position")
   }
 }
 
-internal object EventKeys : KeyTable() {
-  val type = key("type")
-  val threadId = key("threadId")
-  val occurredAt = key("occurredAt")
+internal object EventKeys : KeyTable("event") {
+  val type = required("type")
+  val threadId = required("threadId")
+  val occurredAt = required("occurredAt")
   val cleanup = key("cleanup")
-  val payload = key("payload")
+  val payload = required("payload")
 
   init {
     skip("driver", "id", "nodeId", "providerInstanceId", "rawEventId", "runId")
   }
 }
 
-internal object VisitKeys : KeyTable() {
+internal object VisitKeys : KeyTable("visit") {
   val lastVisitedAt = key("lastVisitedAt")
 
   init {
@@ -112,10 +112,10 @@ internal object VisitKeys : KeyTable() {
   }
 }
 
-internal object HistoryPageKeys : KeyTable() {
-  val items = key("items")
-  val nextCursor = key("nextCursor")
-  val hasMoreHistory = key("hasMoreHistory")
+internal object HistoryPageKeys : KeyTable("history") {
+  val items = required("items")
+  val nextCursor = required("nextCursor")
+  val hasMoreHistory = required("hasMoreHistory")
   val messages = key("messages")
   val subagents = key("subagents")
   val ids = key("ids")
@@ -125,9 +125,10 @@ internal object HistoryPageKeys : KeyTable() {
   }
 }
 
-/** How the codec reduces each known domain event. Any other type is [ThreadEvent.Unknown]. */
+/** How the codec reduces each known domain event. Any other type is a [ThreadStreamValue.UnknownEvent]. */
 internal enum class EventRule {
   ThreadOccurred,
+  Deleted,
   ThreadOwnUpdatedAt,
   ThreadSilent,
   Visit,
@@ -159,11 +160,12 @@ internal object EventTypes : KeyTable() {
   init {
     rule(
       EventRule.ThreadOccurred,
-      "thread.created", "thread.archived", "thread.unarchived", "thread.deleted", "thread.settled", "thread.unsettled",
+      "thread.created", "thread.archived", "thread.unarchived", "thread.settled", "thread.unsettled",
       "thread.snoozed", "thread.unsnoozed", "thread.auto-settle-set", "thread.pinned", "thread.unpinned", "thread.pin-reordered",
       "thread.metadata-updated", "thread.runtime-mode-updated", "thread.interaction-mode-updated",
       "thread.model-selection-updated", "thread.provider-switched", "thread.guest-share-updated",
     )
+    rule(EventRule.Deleted, "thread.deleted")
     rule(EventRule.ThreadOwnUpdatedAt, "thread.active-reordered", "thread.pull-request-synced", "thread.issue-synced")
     rule(EventRule.ThreadSilent, "thread.visited", "thread.tags-updated", "thread.tool-overrides-updated", "thread.marked-unread")
     rule(EventRule.Visit, "thread.visit-recorded")
@@ -216,18 +218,28 @@ internal const val ABSENT = -1
  */
 class ThreadStreamCodec(private val threadId: ThreadId) {
   private val reader = JsonReader()
-  private val records = RecordReader(reader)
-  private val items = TurnItemReader(records)
+  private val pool = StringPool(1024)
+  private val plain = Records(RecordReader(reader, pool, null))
   private val members = IntArray(ThreadItemKeys.read.size)
   private val eventMembers = IntArray(EventKeys.read.size)
   private val pageMembers = IntArray(HistoryPageKeys.read.size)
 
+  /** The readers of one envelope: the shared plain pair, or a pair bound to the envelope's id table. */
+  private class Records(val records: RecordReader) {
+    val items = TurnItemReader(records)
+  }
+
   /** Decodes the stream value in `text[start, end)`. Throws [WireFault] when a known record is malformed. */
   fun decode(text: String, start: Int = 0, end: Int = text.length): ThreadStreamValue {
-    reader.reset(text, start, end)
-    val value = value()
-    reader.expectEnd()
-    return value
+    val r = reader
+    r.reset(text, start, end)
+    try {
+      val value = value()
+      r.expectEnd()
+      return value
+    } finally {
+      r.release()
+    }
   }
 
   /**
@@ -237,17 +249,22 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
   fun decodeValues(text: String, start: Int, end: Int, emit: (ThreadStreamValue) -> Unit) {
     val r = reader
     r.reset(text, start, end)
-    r.beginArray()
-    while (r.nextElement()) emit(value())
-    r.expectEnd()
+    try {
+      r.beginArray()
+      while (r.nextElement()) emit(value())
+      r.expectEnd()
+    } finally {
+      r.release()
+    }
   }
 
   private fun value(): ThreadStreamValue {
     val r = reader
     r.indexMembers(ThreadItemKeys, members)
     val resume = r.pos
+    if (!seek(ThreadItemKeys.kind)) throw WireFault("stream value without kind")
     val value =
-      when (kind()) {
+      when (r.readToken(ThreadItemKinds)) {
         ThreadItemKinds.snapshot -> snapshot()
         ThreadItemKinds.event -> event()
         ThreadItemKinds.textDelta -> textDelta()
@@ -256,11 +273,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       }
     r.pos = resume
     return value
-  }
-
-  private fun kind(): Int {
-    if (!seek(ThreadItemKeys.kind)) throw WireFault("stream value without kind")
-    return reader.readToken(ThreadItemKinds)
   }
 
   private fun seek(key: Int): Boolean {
@@ -274,28 +286,33 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     if (!seek(key)) throw WireFault("stream value without ${ThreadItemKeys.nameOf(key)}")
   }
 
+  /** The readers for this envelope: bound to its `ids` table when it carries one. */
+  private fun envelope(hasTable: Boolean): Records =
+    if (hasTable && reader.isArray()) Records(RecordReader(reader, pool, RecordReader.idTable(reader))) else plain
+
   private fun snapshot(): ThreadStreamValue.Snapshot {
     val r = reader
     require(ThreadItemKeys.snapshotSequence)
-    val sequence = Seq(r.readLong())
+    val sequence = Seq(r.readCount())
     val historyCursor = if (seek(ThreadItemKeys.historyCursor)) r.readStringOrNull() else null
     val hasMoreHistory = seek(ThreadItemKeys.hasMoreHistory) && r.readBoolean()
-    val watermark = if (seek(ThreadItemKeys.latestLocalTurnOrdinal) && !r.readNull()) r.readLong() else ThreadState.NO_WATERMARK
+    val watermark = if (seek(ThreadItemKeys.latestLocalTurnOrdinal) && !r.readNull()) r.readCount() else ThreadState.NO_WATERMARK
     val gapCursor = if (seek(ThreadItemKeys.historyGapCursor)) r.readStringOrNull() else null
     val omitsLocalVisible = seek(ThreadItemKeys.turnItemsOmitLocalVisible) && r.readBoolean()
     if (hasMoreHistory && historyCursor == null) throw WireFault("snapshot has more history but no cursor")
-    records.ids = if (seek(ThreadItemKeys.ids) && r.isArray()) records.idTable() else null
-    try {
-      require(ThreadItemKeys.projection)
-      return ThreadStreamValue.Snapshot(projection(sequence, if (hasMoreHistory) historyCursor else null, watermark, omitsLocalVisible), gapCursor)
-    } finally {
-      records.ids = null
-    }
+    val records = envelope(seek(ThreadItemKeys.ids))
+    require(ThreadItemKeys.projection)
+    return ThreadStreamValue.Snapshot(projection(records, sequence, historyCursor, watermark, omitsLocalVisible), gapCursor)
   }
 
-  private fun projection(sequence: Seq, olderCursor: String?, watermark: Long, omitsLocalVisible: Boolean): ThreadState {
+  /** An item that arrived without bodies, and the map that holds it until the records that carry them are read. */
+  private class PendingRestore(val id: String, val read: ItemRead)
+
+  private fun projection(envelope: Records, sequence: Seq, olderCursor: String?, watermark: Long, omitsLocalVisible: Boolean): ThreadState {
     val r = reader
-    var meta: ThreadMeta? = null
+    val records = envelope.records
+    val items = envelope.items
+    lateinit var meta: ThreadMeta
     var activityAt = Timestamp.None
     val runs = LinkedHashMap<String, Run>()
     val attempts = LinkedHashMap<String, Attempt>()
@@ -309,10 +326,8 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     val unlisted = ArrayList<TurnItem>()
     val refs = ArrayList<ItemRef>()
     val restores = ArrayList<PendingRestore>()
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(ProjectionKeys)) {
-        JsonReader.END -> break
+    r.readMembers(ProjectionKeys) { key ->
+      when (key) {
         ProjectionKeys.thread -> meta = records.threadMeta()
         ProjectionKeys.updatedAt -> activityAt = r.readTimestamp()
         ProjectionKeys.runs -> each { records.run().let { runs[it.id.value] = it } }
@@ -324,23 +339,25 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         ProjectionKeys.checkpoints -> each { records.checkpoint().let { checkpoints[it.id] = it } }
         ProjectionKeys.turnItems ->
           each {
-            val item = items.read()
-            if (items.omitted != 0) restores.add(PendingRestore(item.header.id.value, items.omitted))
-            if (omitsLocalVisible) unlisted.add(item) else local[item.header.id.value] = item
+            val read = items.read() ?: return@each
+            val id = read.item.header.id.value
+            if (!read.omission.isNone) restores.add(PendingRestore(id, read))
+            if (omitsLocalVisible) unlisted.add(read.item) else local[id] = read.item
           }
-        ProjectionKeys.visibleTurnItems -> each { row(local, inherited, refs, restores, omitsLocalVisible) }
-        else -> r.skipValue()
+        ProjectionKeys.visibleTurnItems -> each { row(envelope, local, inherited, refs, restores, omitsLocalVisible) }
       }
     }
     for (item in unlisted) local[item.header.id.value] = item
     for (restore in restores) {
-      val item = local[restore.itemId] ?: continue
-      local[restore.itemId] =
-        DedupedBodies.restore(item, Omission(restore.bits), { messages[it]?.text }, { checkpoints[it] }, { subagents[it] })
-          ?: throw WireFault("item ${restore.itemId} omits a text its message does not carry", OptIn.DedupedBodies)
+      val item = restore.read.item
+      val restored =
+        DedupedBodies.restore(item, restore.read.omission, { messages[it]?.text }, { checkpoints[it] }, { subagents[it] })
+          ?: throw WireFault("item ${restore.id} omits a text its message does not carry", OptIn.DedupedBodies)
+      if (local[restore.id] === item) local[restore.id] = restored
+      if (inherited[restore.id] === item) inherited[restore.id] = restored
     }
     return ThreadState(
-      meta = meta ?: throw WireFault("projection without thread"),
+      meta = meta,
       activityAt = activityAt,
       runs = RecordMap.owning(runs),
       messages = RecordMap.owning(messages),
@@ -353,64 +370,67 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     )
   }
 
-  private class PendingRestore(val itemId: String, val bits: Int)
-
   private inline fun each(element: () -> Unit) {
     reader.beginArray()
     while (reader.nextElement()) element()
   }
 
+  /**
+   * Reads one timeline row into [local] when it is this thread's own local item, otherwise into
+   * [inherited]. A row whose future item has no usable header is dropped.
+   */
   private fun row(
+    envelope: Records,
     local: MutableMap<String, TurnItem>,
     inherited: MutableMap<String, TurnItem>,
     refs: MutableList<ItemRef>,
-    restores: MutableList<PendingRestore>?,
+    restores: MutableList<PendingRestore>,
     adoptOwnRows: Boolean,
   ) {
     val r = reader
     var visibility = Visibility.Unknown
-    var source: String? = null
-    var itemId: String? = null
-    var item: TurnItem? = null
-    var omitted = 0
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(RowKeys)) {
-        JsonReader.END -> break
-        RowKeys.visibility -> visibility = visibilities.read(r)
-        RowKeys.sourceThreadId -> source = records.id()
-        RowKeys.sourceItemId -> itemId = records.id()
-        RowKeys.item ->
-          if (visibility == Visibility.Local && source == threadId.value && itemId != null && local.containsKey(itemId)) r.skipValue()
-          else {
-            item = items.read()
-            omitted = items.omitted
-          }
-        else -> r.skipValue()
+    var source = ""
+    var itemId = ""
+    var read: ItemRead? = null
+    var held: TurnItem? = null
+    r.readMembers(RowKeys) { key ->
+      when (key) {
+        RowKeys.visibility -> visibility = visibilities.readFrom(r)
+        RowKeys.sourceThreadId -> source = envelope.records.id()
+        RowKeys.sourceItemId -> itemId = envelope.records.id()
+        RowKeys.item -> {
+          val known = if (visibility == Visibility.Local && source == threadId.value) local[itemId] else null
+          if (known != null) {
+            held = known
+            r.skipValue()
+          } else read = envelope.items.read()
+        }
       }
     }
-    val sourceThread = source ?: records.missing("row.sourceThreadId")
-    val id = itemId ?: records.missing("row.sourceItemId")
-    val own = sourceThread == threadId.value
-    val held =
+    val own = source == threadId.value
+    val item: TurnItem
+    val kept = held
+    if (kept != null) {
+      item = kept
+    } else {
+      val fresh = read ?: return
+      item = fresh.item
       if (visibility == Visibility.Local && own) {
-        local[id] ?: (item ?: records.missing("row.item")).also {
-          local[id] = it
-          if (omitted != 0) restores?.add(PendingRestore(id, omitted))
-        }
+        local[itemId] = item
       } else {
-        val foreign = item ?: records.missing("row.item")
-        inherited[id] = foreign
-        if (adoptOwnRows && (own || visibility == Visibility.Local) && !local.containsKey(id)) local[id] = foreign
-        foreign
+        inherited[itemId] = item
+        if (adoptOwnRows && (own || visibility == Visibility.Local) && itemId !in local) local[itemId] = item
       }
-    refs.add(ItemRef(ThreadId(sourceThread), ItemId(id), visibility, held.header.ordinal))
+      if (!fresh.omission.isNone) restores.add(PendingRestore(itemId, fresh))
+    }
+    refs.add(ItemRef(ThreadId(source), ItemId(itemId), visibility, item.header.ordinal))
   }
 
-  private fun event(): ThreadStreamValue.Event {
+  private fun event(): ThreadStreamValue {
     val r = reader
     require(ThreadItemKeys.sequence)
-    val sequence = Seq(r.readLong())
+    val sequence = Seq(r.readCount())
+    val envelope = envelope(seek(ThreadItemKeys.ids))
     require(ThreadItemKeys.event)
     r.indexMembers(EventKeys, eventMembers)
     fun at(key: Int): Boolean {
@@ -419,95 +439,89 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       r.pos = offset
       return true
     }
-    if (!at(EventKeys.threadId)) records.missing("event.threadId")
-    val eventThread = ThreadId(records.pooled())
-    if (!at(EventKeys.occurredAt)) records.missing("event.occurredAt")
-    val meta = EventMeta(eventThread, r.readTimestamp(), at(EventKeys.cleanup) && r.readBoolean())
-    if (!at(EventKeys.type)) records.missing("event.type")
+    if (!at(EventKeys.type)) throw WireFault("missing event.type")
     val typeStart = r.pos
     val type = r.readToken(EventTypes)
     if (type < 0) {
       r.pos = typeStart
-      return ThreadStreamValue.Event(sequence, ThreadEvent.Unknown(meta, r.readString()))
+      return ThreadStreamValue.UnknownEvent(sequence, r.readString())
     }
-    val rule = EventTypes.ruleOf(type)
-    if (rule == EventRule.Touch || rule == EventRule.Ignore) {
-      return ThreadStreamValue.Event(sequence, ThreadEvent.Unreduced(meta, EventTypes.nameOf(type), rule == EventRule.Touch))
-    }
-    if (!at(EventKeys.payload)) records.missing("event.payload")
+    EventKeys.checkIndexed(eventMembers)
+    at(EventKeys.threadId)
+    val eventThread = ThreadId(envelope.records.id())
+    at(EventKeys.occurredAt)
+    val meta = EventMeta(eventThread, r.readTimestamp(), at(EventKeys.cleanup) && !r.readNull() && r.readBoolean())
+    at(EventKeys.payload)
+    val records = envelope.records
     val event =
-      when (rule) {
-        EventRule.ThreadOccurred -> ThreadEvent.ThreadReplaced(meta, records.threadMeta(), ThreadActivity.Occurred)
-        EventRule.ThreadOwnUpdatedAt -> ThreadEvent.ThreadReplaced(meta, records.threadMeta(), ThreadActivity.OwnUpdatedAt)
-        EventRule.ThreadSilent -> ThreadEvent.ThreadReplaced(meta, records.threadMeta(), ThreadActivity.Silent)
+      when (EventTypes.ruleOf(type)) {
+        EventRule.ThreadOccurred -> ThreadEvent.ThreadReplaced(meta, threadOf(meta, records), ThreadActivity.Occurred)
+        EventRule.ThreadOwnUpdatedAt -> ThreadEvent.ThreadReplaced(meta, threadOf(meta, records), ThreadActivity.OwnUpdatedAt)
+        EventRule.ThreadSilent -> ThreadEvent.ThreadReplaced(meta, threadOf(meta, records), ThreadActivity.Silent)
+        EventRule.Deleted -> ThreadEvent.ThreadDeleted(meta, threadOf(meta, records))
         EventRule.Visit -> ThreadEvent.VisitRecorded(meta, visit())
         EventRule.Run -> ThreadEvent.RunUpdated(meta, records.run())
         EventRule.Attempt -> ThreadEvent.AttemptUpdated(meta, records.attempt())
-        EventRule.ProviderThread -> providerThread(meta)
-        EventRule.Subagent -> records.subagent().let { ThreadEvent.SubagentUpdated(meta, it, Omission(records.omitted)) }
+        EventRule.ProviderThread -> providerThread(meta, records)
+        EventRule.Subagent -> ThreadEvent.SubagentUpdated(meta, records.subagent())
         EventRule.Request -> ThreadEvent.RequestUpdated(meta, records.request())
         EventRule.Message -> ThreadEvent.MessageUpdated(meta, records.message())
         EventRule.Plan -> ThreadEvent.PlanUpdated(meta, records.plan())
         EventRule.Checkpoint -> ThreadEvent.CheckpointCaptured(meta, records.checkpoint())
-        EventRule.Item -> items.read().let { ThreadEvent.ItemUpdated(meta, it, Omission(items.omitted)) }
-        EventRule.Touch, EventRule.Ignore -> throw WireFault("unreachable event rule")
+        EventRule.Item -> {
+          val read = envelope.items.read() ?: return ThreadStreamValue.UnknownEvent(sequence, EventTypes.nameOf(type))
+          ThreadEvent.ItemUpdated(meta, read.item, read.omission)
+        }
+        EventRule.Touch -> ThreadEvent.Unreduced(meta, EventTypes.nameOf(type), touches = true)
+        EventRule.Ignore -> ThreadEvent.Unreduced(meta, EventTypes.nameOf(type), touches = false)
       }
     return ThreadStreamValue.Event(sequence, event)
   }
 
+  /** A thread record must name the thread its event names; anything else would swap the held thread's identity. */
+  private fun threadOf(meta: EventMeta, records: RecordReader): ThreadMeta {
+    val thread = records.threadMeta()
+    if (thread.id != meta.threadId) throw WireFault("thread record ${thread.id.value} in an event of ${meta.threadId.value}")
+    return thread
+  }
+
   private fun visit(): Timestamp {
-    val r = reader
     var lastVisitedAt = Timestamp.None
-    var present = false
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(VisitKeys)) {
-        JsonReader.END -> break
-        VisitKeys.lastVisitedAt -> {
-          lastVisitedAt = r.readTimestamp()
-          present = true
-        }
-        else -> r.skipValue()
-      }
-    }
-    if (!present) records.missing("visit.lastVisitedAt")
+    reader.readMembers(VisitKeys) { lastVisitedAt = reader.readTimestamp() }
     return lastVisitedAt
   }
 
-  private fun providerThread(meta: EventMeta): ThreadEvent.ProviderThreadUpdated {
+  private fun providerThread(meta: EventMeta, records: RecordReader): ThreadEvent.ProviderThreadUpdated {
     val r = reader
-    var id: String? = null
+    var id = ""
     var appThreadId: String? = null
     var notLoaded = false
     var bound = false
-    r.beginObject()
-    while (true) {
-      when (r.nextKey(ProviderThreadKeys)) {
-        JsonReader.END -> break
+    r.readMembers(ProviderThreadKeys) { key ->
+      when (key) {
         ProviderThreadKeys.id -> id = records.id()
         ProviderThreadKeys.appThreadId -> appThreadId = records.idOrNull()
-        ProviderThreadKeys.status -> notLoaded = records.pooledOrNull() == "not_loaded"
+        ProviderThreadKeys.status -> notLoaded = WireTokens.notLoaded.readFrom(r)
         ProviderThreadKeys.firstRunOrdinal, ProviderThreadKeys.nativeThreadRef, ProviderThreadKeys.providerSessionId ->
           if (!r.readNull()) {
             bound = true
             r.skipValue()
           }
-        else -> r.skipValue()
       }
     }
-    return ThreadEvent.ProviderThreadUpdated(meta, id ?: records.missing("providerThread.id"), appThreadId?.let(::ThreadId), notLoaded && !bound)
+    return ThreadEvent.ProviderThreadUpdated(meta, id, appThreadId?.let(::ThreadId), notLoaded && !bound)
   }
 
   private fun textDelta(): ThreadStreamValue.TextDelta {
     val r = reader
     require(ThreadItemKeys.sequence)
-    val sequence = Seq(r.readLong())
+    val sequence = Seq(r.readCount())
     require(ThreadItemKeys.target)
-    val target = deltaTargets.read(r) ?: throw WireFault("unknown text delta target", OptIn.TextDeltas)
+    val target = deltaTargets.readFrom(r) ?: throw WireFault("unknown text delta target", OptIn.TextDeltas)
     require(ThreadItemKeys.id)
-    val id = records.pooled()
+    val id = r.readPooled(pool)
     require(ThreadItemKeys.offset)
-    val offset = r.readInt()
+    val offset = r.readIndex()
     require(ThreadItemKeys.chunk)
     val chunk = r.readString()
     require(ThreadItemKeys.occurredAt)
@@ -516,7 +530,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       sequence = sequence,
       target = target,
       id = id,
-      mirrorItemId = if (seek(ThreadItemKeys.mirrorItemId)) records.pooledOrNull()?.let(::ItemId) else null,
+      mirrorItemId = if (seek(ThreadItemKeys.mirrorItemId) && !r.readNull()) ItemId(r.readPooled(pool)) else null,
       offset = offset,
       chunk = chunk,
       occurredAt = occurredAt,
@@ -526,48 +540,53 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     )
   }
 
-  /** Decodes one `getThreadHistoryPage` reply. Bodies it deduplicated are restored from the page's own records. */
+  /**
+   * Decodes one `getThreadHistoryPage` reply. Bodies it deduplicated are restored from the page's own
+   * records, on every row the page carries. A page that says it has more but names no cursor has
+   * reached the start, as the reference merge reads it.
+   */
   fun decodeHistoryPage(text: String, start: Int = 0, end: Int = text.length): HistoryPage {
     val r = reader
     r.reset(text, start, end)
-    r.indexMembers(HistoryPageKeys, pageMembers)
-    val resume = r.pos
-    fun at(key: Int): Boolean {
-      val offset = pageMembers[key]
-      if (offset == ABSENT) return false
-      r.pos = offset
-      return true
-    }
-    records.ids = if (at(HistoryPageKeys.ids) && r.isArray()) records.idTable() else null
     try {
-      val messages = ArrayList<Message>()
-      if (at(HistoryPageKeys.messages) && r.isArray()) each { messages.add(records.message()) }
-      val subagents = ArrayList<Subagent>()
-      if (at(HistoryPageKeys.subagents) && r.isArray()) each { subagents.add(records.subagent()) }
+      r.indexMembers(HistoryPageKeys, pageMembers)
+      val resume = r.pos
+      fun at(key: Int): Boolean {
+        val offset = pageMembers[key]
+        if (offset == ABSENT) return false
+        r.pos = offset
+        return true
+      }
+      HistoryPageKeys.checkIndexed(pageMembers)
+      val envelope = envelope(at(HistoryPageKeys.ids))
+      val records = envelope.records
+      val messages = LinkedHashMap<String, Message>()
+      if (at(HistoryPageKeys.messages)) each { records.message().let { messages[it.id.value] = it } }
+      val subagents = LinkedHashMap<String, Subagent>()
+      if (at(HistoryPageKeys.subagents)) each { records.subagent().let { subagents[it.id] = it } }
       val local = LinkedHashMap<String, TurnItem>()
       val inherited = LinkedHashMap<String, TurnItem>()
       val refs = ArrayList<ItemRef>()
       val restores = ArrayList<PendingRestore>()
-      if (!at(HistoryPageKeys.items)) records.missing("history.items")
-      each { row(local, inherited, refs, restores, adoptOwnRows = false) }
+      at(HistoryPageKeys.items)
+      each { row(envelope, local, inherited, refs, restores, adoptOwnRows = false) }
       for (restore in restores) {
-        val item = local.getValue(restore.itemId)
-        local[restore.itemId] =
-          DedupedBodies.restore(
-            item,
-            Omission(restore.bits),
-            { id -> messages.firstOrNull { it.id.value == id }?.text },
-            { null },
-            { id -> subagents.firstOrNull { it.id == id } },
-          ) ?: throw WireFault("item ${restore.itemId} omits a text the page does not carry", OptIn.DedupedBodies)
+        val item = restore.read.item
+        val restored =
+          DedupedBodies.restore(item, restore.read.omission, { messages[it]?.text }, { null }, { subagents[it] })
+            ?: throw WireFault("item ${restore.id} omits a text the page does not carry", OptIn.DedupedBodies)
+        if (local[restore.id] === item) local[restore.id] = restored
+        if (inherited[restore.id] === item) inherited[restore.id] = restored
       }
-      val nextCursor = if (at(HistoryPageKeys.nextCursor)) r.readStringOrNull() else null
-      val hasMore = at(HistoryPageKeys.hasMoreHistory) && r.readBoolean()
+      at(HistoryPageKeys.nextCursor)
+      val nextCursor = r.readStringOrNull()
+      at(HistoryPageKeys.hasMoreHistory)
+      val hasMore = r.readBoolean()
       r.pos = resume
       r.expectEnd()
-      return HistoryPage(refs, local, inherited, messages, subagents, if (hasMore) nextCursor else null)
+      return HistoryPage(refs, local, inherited, messages.values.toList(), subagents.values.toList(), if (hasMore) nextCursor else null)
     } finally {
-      records.ids = null
+      r.release()
     }
   }
 }

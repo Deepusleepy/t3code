@@ -34,8 +34,8 @@ data class Run(
   val id: RunId,
   val ordinal: Long,
   val status: RunStatus,
-  val userMessageId: MessageId?,
-  val providerInstanceId: String?,
+  val userMessageId: MessageId,
+  val providerInstanceId: String,
   val requestedAt: Timestamp,
   val startedAt: Timestamp,
   val completedAt: Timestamp,
@@ -44,7 +44,18 @@ data class Run(
     get() = status == RunStatus.Queued || (status == RunStatus.Cancelled && !startedAt.isPresent)
 }
 
-data class Attempt(val id: String, val runId: RunId, val rootNodeId: String?, val superseded: Boolean)
+enum class AttemptStatus {
+  Pending,
+  Running,
+  Completed,
+  Failed,
+  Interrupted,
+  Cancelled,
+  Superseded,
+  Unknown,
+}
+
+data class Attempt(val id: String, val runId: RunId, val rootNodeId: String?, val status: AttemptStatus)
 
 enum class MessageRole {
   User,
@@ -74,16 +85,32 @@ enum class RequestStatus {
   Unknown,
 }
 
-enum class ResponseCapability {
-  Live,
-  Message,
-  NotResumable,
+/** How a pending request can still be answered. Only a live provider session can take a decline with feedback. */
+sealed interface ResponseCapability {
+  data class Live(val supportsFeedback: Boolean) : ResponseCapability
+
+  data object Message : ResponseCapability
+
+  data object NotResumable : ResponseCapability
+
+  data object Unknown : ResponseCapability
+}
+
+enum class RequestKind {
+  Command,
+  FileChange,
+  FileRead,
+  Permission,
+  McpElicitation,
+  UserInput,
+  DynamicToolCall,
+  AuthRefresh,
   Unknown,
 }
 
 data class RuntimeRequest(
   val id: RuntimeRequestId,
-  val kind: String,
+  val kind: RequestKind,
   val status: RequestStatus,
   val capability: ResponseCapability,
   val providerTurnId: String?,
@@ -93,7 +120,7 @@ data class RuntimeRequest(
 data class Subagent(
   val id: String,
   val title: String?,
-  val status: String,
+  val status: ItemStatus,
   val childThreadId: ThreadId?,
   val prompt: String,
   val promptDetail: Detail,
@@ -101,9 +128,23 @@ data class Subagent(
   val resultDetail: Detail,
 )
 
-data class Plan(val id: String, val kind: String, val status: String, val markdown: TextChunks) {
+enum class PlanKind {
+  ProposedPlan,
+  TodoList,
+  Unknown,
+}
+
+enum class PlanStatus {
+  Draft,
+  Active,
+  Completed,
+  Superseded,
+  Unknown,
+}
+
+data class Plan(val id: String, val kind: PlanKind, val status: PlanStatus, val markdown: TextChunks) {
   val acceptsDeltas: Boolean
-    get() = kind == "proposed_plan" && (status == "draft" || status == "active")
+    get() = kind == PlanKind.ProposedPlan && (status == PlanStatus.Draft || status == PlanStatus.Active)
 }
 
 data class CheckpointFile(val path: String, val kind: String, val additions: Int, val deletions: Int)
@@ -114,15 +155,36 @@ data class Checkpoint(val id: String, val files: List<CheckpointFile>, val total
 
 data class Lineage(val parent: ThreadId?, val relationship: String?, val root: ThreadId)
 
+/** The permission mode. [Unknown] is a mode this build cannot name, so no surface may treat it as full access. */
+enum class RuntimeMode {
+  ApprovalRequired,
+  AutoAcceptEdits,
+  Auto,
+  FullAccess,
+  Unknown,
+}
+
+enum class InteractionMode {
+  Default,
+  Plan,
+  Unknown,
+}
+
+enum class SettledOverride {
+  Active,
+  Settled,
+  Unknown,
+}
+
 /** The thread record as detail streams carry it. */
 data class ThreadMeta(
   val id: ThreadId,
   val projectId: ProjectId,
   val title: String,
-  val providerInstanceId: String?,
-  val model: String?,
-  val runtimeMode: String,
-  val interactionMode: String,
+  val providerInstanceId: String,
+  val model: String,
+  val runtimeMode: RuntimeMode,
+  val interactionMode: InteractionMode,
   val branch: String?,
   val worktreePath: String?,
   val activeProviderThreadId: String?,
@@ -131,7 +193,7 @@ data class ThreadMeta(
   val updatedAt: Timestamp,
   val archivedAt: Timestamp,
   val settledAt: Timestamp,
-  val settledOverride: String?,
+  val settledOverride: SettledOverride?,
   val lastVisitedAt: Timestamp,
   val deletedAt: Timestamp,
 )

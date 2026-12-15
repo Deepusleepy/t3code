@@ -1,7 +1,5 @@
 package dev.deepu.fast.core.domain
 
-import kotlin.jvm.JvmInline
-
 enum class OptInStream {
   Thread,
   Shell,
@@ -37,32 +35,3 @@ enum class OptIn(val wireKey: String, val stream: OptInStream, val support: OptI
   val bit: Int
     get() = 1 shl ordinal
 }
-
-@JvmInline
-value class OptInSet(val bits: Int) {
-  operator fun contains(optIn: OptIn): Boolean = bits and optIn.bit != 0
-
-  operator fun plus(optIn: OptIn): OptInSet = OptInSet(bits or optIn.bit)
-
-  /** What the set becomes after a fault tied to [optIn] disables it for the session. */
-  operator fun minus(optIn: OptIn): OptInSet = OptInSet(bits and optIn.bit.inv())
-
-  fun of(stream: OptInStream): List<OptIn> = OptIn.entries.filter { it.stream == stream && it in this }
-
-  companion object {
-    val None = OptInSet(0)
-
-    /** Every form whose native path has shipped. Partial forms are never sent from here. */
-    val Shipped = OptInSet(OptIn.entries.filter { it.support != OptInSupport.Partial }.fold(0) { bits, optIn -> bits or optIn.bit })
-  }
-}
-
-/** What a cached thread or shell was decoded from. A resume is valid only against the exact same basis. */
-data class CacheBasis(
-  val owner: Owner,
-  val serverBuild: String,
-  val migration: Int?,
-  val representation: OptInSet,
-  val schema: Int,
-  val receivedAt: Timestamp,
-)

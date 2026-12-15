@@ -11,9 +11,11 @@ class WireFault(message: String, val form: OptIn? = null) : RuntimeException(mes
  * The names one decoder matches without allocating. [read] and [skipped] together are the decoder's
  * whole view of a record, which the drift test compares against the upstream contract.
  */
-abstract class KeyTable {
+abstract class KeyTable(private val label: String = "") {
   private val names = ArrayList<String>()
   private val ignored = ArrayList<String>()
+  private val lenient = ArrayList<String>()
+  private var requiredKeys = 0L
 
   @Volatile private var index: Index? = null
 
@@ -23,13 +25,43 @@ abstract class KeyTable {
   val skipped: List<String>
     get() = ignored
 
+  /** The read keys a record must carry. The drift test holds them to upstream's required set. */
+  val requiredNames: List<String>
+    get() = names.filterIndexed { key, _ -> key < Long.SIZE_BITS && requiredKeys and (1L shl key) != 0L }
+
+  /** Required upstream but read leniently here: absent reads as a default instead of a fault. */
+  val toleratedNames: List<String>
+    get() = lenient
+
   protected fun key(name: String): Int {
     names.add(name)
     return names.size - 1
   }
 
+  protected fun required(name: String): Int {
+    val key = key(name)
+    check(key < Long.SIZE_BITS) { "$label.$name: a required key must be one of the first ${Long.SIZE_BITS}" }
+    requiredKeys = requiredKeys or (1L shl key)
+    return key
+  }
+
+  /** A timestamp the contract requires. Timestamps are lenient: absent or malformed is a value. */
+  protected fun time(name: String): Int = key(name).also { lenient.add(name) }
+
   protected fun skip(vararg skipped: String) {
     ignored.addAll(skipped)
+  }
+
+  /** Faults when a required key has no offset in [offsets], as [indexMembers] filled them. */
+  internal fun checkIndexed(offsets: IntArray) {
+    var seen = 0L
+    for (key in 0 until minOf(offsets.size, Long.SIZE_BITS)) if (offsets[key] != ABSENT) seen = seen or (1L shl key)
+    checkRequired(seen)
+  }
+
+  internal fun checkRequired(seen: Long) {
+    val missing = requiredKeys and seen.inv()
+    if (missing != 0L) throw WireFault("missing $label.${names[missing.countTrailingZeroBits()]}")
   }
 
   fun nameOf(key: Int): String = names[key]
@@ -74,6 +106,23 @@ abstract class KeyTable {
   }
 }
 
+/** Reads each member of the object at the reader that [keys] names, skips the rest, and faults when a required one is absent. */
+internal inline fun JsonReader.readMembers(keys: KeyTable, member: (key: Int) -> Unit) {
+  beginObject()
+  var seen = 0L
+  while (true) {
+    val key = nextKey(keys)
+    if (key == JsonReader.END) break
+    if (key < 0) {
+      skipValue()
+      continue
+    }
+    if (key < Long.SIZE_BITS) seen = seen or (1L shl key)
+    member(key)
+  }
+  keys.checkRequired(seen)
+}
+
 /** A bounded cache of recently read strings, so an id repeated across records is one object. */
 class StringPool(capacity: Int = 256) {
   private val entries = arrayOfNulls<String>(capacity)
@@ -104,11 +153,18 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   var limit: Int = end
     private set
 
+  private var start: Int = start
+  private var openers = CharArray(16)
+
   fun reset(text: String, start: Int = 0, end: Int = text.length) {
     this.text = text
+    this.start = start
     pos = start
     limit = end
   }
+
+  /** Drops the text so an idle reader does not keep the last frame alive. */
+  fun release() = reset("")
 
   fun fail(message: String): Nothing = throw WireFault("$message at $pos")
 
@@ -128,11 +184,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
 
   /** The next member's key in [keys], [UNKNOWN] for any other key, or [END] once the object closes. */
   fun nextKey(keys: KeyTable): Int {
-    var char = skipWhitespace()
-    if (char == ','.code) {
-      pos++
-      char = skipWhitespace()
-    }
+    val char = stepPastSeparator('{', '}')
     if (char == '}'.code) {
       pos++
       return END
@@ -164,17 +216,38 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   fun nextElement(): Boolean {
-    var char = skipWhitespace()
-    if (char == ','.code) {
-      pos++
-      char = skipWhitespace()
-    }
+    val char = stepPastSeparator('[', ']')
     if (char == ']'.code) {
       pos++
       return false
     }
     if (char == END_OF_TEXT) fail("unterminated array")
     return true
+  }
+
+  private fun stepPastSeparator(open: Char, close: Char): Int {
+    val char = skipWhitespace()
+    val first = previousSignificant() == open.code
+    if (first) {
+      if (char == ','.code) fail("expected value")
+      return char
+    }
+    if (char == close.code) return char
+    if (char != ','.code) fail(if (char == END_OF_TEXT) "unterminated container" else "expected comma")
+    pos++
+    val next = skipWhitespace()
+    if (next == close.code || next == ','.code) fail("expected value")
+    return next
+  }
+
+  private fun previousSignificant(): Int {
+    var index = pos - 1
+    while (index >= start) {
+      val char = text[index]
+      if (char != ' ' && char != '\n' && char != '\r' && char != '\t') return char.code
+      index--
+    }
+    return END_OF_TEXT
   }
 
   fun peek(): Int = skipWhitespace()
@@ -209,6 +282,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
       else -> fail("expected boolean")
     }
 
+  /** A JSON integer. A fraction, or a value past the range of a Long, is a fault; `3.0` and `2.5e2` are whole and read. */
   fun readLong(): Long {
     skipWhitespace()
     val start = pos
@@ -216,26 +290,61 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     val negative = index < limit && text[index] == '-'
     if (negative) index++
     val digits = index
-    var value = 0L
+    val bound = if (negative) Long.MIN_VALUE else -Long.MAX_VALUE
+    var accumulated = 0L
+    var overflow = false
     while (index < limit) {
       val digit = text[index] - '0'
       if (digit < 0 || digit > 9) break
-      value = value * 10 + digit
+      if (accumulated < bound / 10 || accumulated * 10 < bound + digit) overflow = true
+      accumulated = accumulated * 10 - digit
       index++
     }
     if (index == digits) fail("expected number")
     if (index < limit && (text[index] == '.' || text[index] == 'e' || text[index] == 'E')) {
       while (index < limit && text[index].isNumberTail()) index++
       pos = index
-      return text.substring(start, index).toDoubleOrNull()?.toLong() ?: fail("malformed number")
+      return wholeOf(text.substring(start, index).toDoubleOrNull() ?: fail("malformed number"))
     }
+    if (overflow) fail("integer out of range")
     pos = index
-    return if (negative) -value else value
+    return if (negative) accumulated else -accumulated
+  }
+
+  private fun wholeOf(value: Double): Long {
+    if (value.isNaN() || value.isInfinite() || value != kotlin.math.floor(value)) fail("expected an integer")
+    if (value < -9.223372036854776E18 || value >= 9.223372036854776E18) fail("integer out of range")
+    return value.toLong()
   }
 
   private fun Char.isNumberTail() = this in '0'..'9' || this == '.' || this == 'e' || this == 'E' || this == '+' || this == '-'
 
-  fun readInt(): Int = readLong().toInt()
+  /** A whole number, or null after skipping any other value. For records whose shape this build does not know. */
+  fun readWholeOrNull(): Long? {
+    if (!isNumber()) return null.also { skipValue() }
+    val start = pos
+    skipValue()
+    return text.substring(start, pos).toLongOrNull()
+  }
+
+  fun readInt(): Int {
+    val value = readLong()
+    if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) fail("integer out of range")
+    return value.toInt()
+  }
+
+  /** A sequence, offset or count: a whole number that is never negative. */
+  fun readCount(): Long {
+    val value = readLong()
+    if (value < 0) fail("expected a non-negative integer")
+    return value
+  }
+
+  fun readIndex(): Int {
+    val value = readInt()
+    if (value < 0) fail("expected a non-negative integer")
+    return value
+  }
 
   fun readString(): String {
     if (skipWhitespace() != '"'.code) fail("expected string")
@@ -359,11 +468,15 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   private fun skipScalar() {
+    val from = pos
+    val first = text[pos]
+    if (first != '-' && first != 't' && first != 'f' && first != 'n' && (first < '0' || first > '9')) fail("expected value")
     while (pos < limit) {
       val char = text[pos]
-      if (char == ',' || char == '}' || char == ']' || char == ' ' || char == '\n' || char == '\r' || char == '\t') return
+      if (char == ',' || char == '}' || char == ']' || char == ' ' || char == '\n' || char == '\r' || char == '\t') break
       pos++
     }
+    if (pos == from) fail("expected value")
   }
 
   private fun skipString() {
@@ -398,9 +511,13 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
         continue
       }
       if (char == '{' || char == '[') {
-        depth++
+        if (depth == openers.size) openers = openers.copyOf(depth * 2)
+        openers[depth++] = char
       } else if (char == '}' || char == ']') {
-        depth--
+        if (openers[--depth] != (if (char == '}') '{' else '[')) {
+          pos = index
+          fail("mismatched bracket")
+        }
         if (depth == 0) {
           pos = index + 1
           return
