@@ -96,24 +96,9 @@ internal class RowFactory {
     }
 
   fun finalize(draft: FeedRow): FeedRow {
-    val revision = revisionOf(draft)
-    val prior = previous[draft.key]
-    if (prior != null && prior.revision == revision && withRevision(prior, 0) == draft) return prior
-    return withRevision(draft, revision)
-  }
-
-  private fun revisionOf(draft: FeedRow): Long {
-    val shape =
-      when (draft) {
-        is UserMessageRow -> draft.text.length
-        is AssistantMessageRow -> draft.blocks.size * 1_000_003 + (if (draft.streaming) 1 else 0)
-        is ReasoningRow -> draft.text.length * 3 + (if (draft.streaming) 1 else 0)
-        is WorkGroupRow -> draft.entries.size * 7 + draft.summary.length
-        is PlanRow -> draft.blocks.size
-        else -> 0
-      }
-    val revision = (shape.toLong() shl 32) or (draft.hashCode().toLong() and 0xFFFF_FFFFL)
-    return if (revision == 0L) 1L else revision
+    val prior = previous[draft.key] ?: return withRevision(draft, 1)
+    val candidate = withRevision(draft, prior.revision)
+    return if (candidate == prior) prior else withRevision(draft, prior.revision + 1)
   }
 
   private fun withRevision(row: FeedRow, revision: Long): FeedRow =

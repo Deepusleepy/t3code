@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
-class SyntheticThread(turns: Int, private val liveTail: Boolean) {
+class SyntheticThread(turns: Int, private val liveTail: Boolean, private val liveRunExtraCommands: Int = 0) {
   private val items = ArrayList<JsonObject>()
   private val runs = LinkedHashMap<RunId, RunInfo>()
 
@@ -73,6 +73,7 @@ class SyntheticThread(turns: Int, private val liveTail: Boolean) {
     add("assistant_message", 9, mapOf("messageId" to "c$turn", "text" to "Tests pass, now updating docs.", "phase" to "commentary"))
     add("file_change", 10, mapOf("fileName" to "README.md", "changes" to JsonArray(listOf(buildJsonObject { put("path", JsonPrimitive("module$turn/README.md")) }))))
     add("command_execution", 12, mapOf("input" to "git diff --stat", "exitCode" to 0))
+    if (live) repeat(liveRunExtraCommands) { add("command_execution", 13, mapOf("input" to "rg -n item$it module$turn", "exitCode" to 0)) }
     val reply =
       "## Module $turn\n\nI removed the **dead code** in `Main.kt` and ran the suite.\n\n" +
         "- Deleted 3 unused helpers\n- Renamed `doThing` to `refresh`\n\n```kotlin\nfun refresh(x: Int) = x + $turn\n```\n"

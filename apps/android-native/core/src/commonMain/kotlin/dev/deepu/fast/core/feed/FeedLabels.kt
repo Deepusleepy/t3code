@@ -235,10 +235,14 @@ object FeedLabels {
     return words
   }
 
+  private val SUBAGENT_PREFIX = Regex("^Subagent:\\s*", RegexOption.IGNORE_CASE)
+  private val ROOT_AGENT_PATH = Regex("^/root/(?:[^/]+/)*([^/]+)/?$")
+  private val NAME_SEPARATORS = Regex("[_\\s]+")
+
   fun formatSubagentTitle(title: String): String {
-    val display = title.replace(Regex("^Subagent:\\s*", RegexOption.IGNORE_CASE), "")
-    val match = Regex("^/root/(?:[^/]+/)*([^/]+)/?$").find(display) ?: return display
-    val name = match.groupValues[1].replace(Regex("[_\\s]+"), " ").trim()
+    val display = title.replace(SUBAGENT_PREFIX, "")
+    val match = ROOT_AGENT_PATH.find(display) ?: return display
+    val name = match.groupValues[1].replace(NAME_SEPARATORS, " ").trim()
     return name.split(' ').joinToString(" ") { word -> word.replaceFirstChar { it.uppercaseChar() } }.ifEmpty { display }
   }
 

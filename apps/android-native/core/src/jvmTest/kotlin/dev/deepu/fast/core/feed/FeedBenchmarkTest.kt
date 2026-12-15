@@ -38,6 +38,17 @@ class FeedBenchmarkTest {
     }
     report("tail delta re-derive", deltas)
 
+    val longRun = SyntheticThread(turns = 200, liveTail = true, liveRunExtraCommands = 1_000)
+    assertEquals(3_000, longRun.size)
+    val longDeriver = DefaultFeedDeriver()
+    var longOutput = longDeriver.derive(longRun.input(), null)
+    repeat(200) { longOutput = longDeriver.derive(longRun.appendToTail(" tok"), longOutput) }
+    val longDeltas = List(200) { index ->
+      val next = longRun.appendToTail(if (index % 25 == 0) "\n\nNew paragraph" else " word")
+      timeMicros { longOutput = longDeriver.derive(next, longOutput) }
+    }
+    report("tail delta, 1000-item live run", longDeltas)
+
     val reply = buildString {
       var section = 0
       while (length < 20_000) {

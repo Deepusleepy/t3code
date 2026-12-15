@@ -31,14 +31,16 @@ object MarkdownParser {
     if (previous != null && previous.text.length <= text.length && previous.blocks.isNotEmpty()) {
       if (previous.text.length == text.length && previous.text == text) return previous
       if (text.startsWith(previous.text)) {
-        val reuse = previous.blocks.size - 1
+        val last = previous.blocks.size - 1
+        val reuse = if (last > 0 && lastBlockMayJoinPrevious(previous, previous.blockStarts[last])) last - 1 else last
         val from = previous.blockStarts[reuse]
         val tail = parseFrom(text, from)
         val blocks = ArrayList<MdBlock>(reuse + tail.blocks.size)
         for (index in 0 until reuse) blocks.add(previous.blocks[index])
-        val oldLast = previous.blocks[reuse]
         tail.blocks.forEachIndexed { index, block ->
-          blocks.add(if (index == 0 && block == oldLast && tail.blockStarts[0] == from) oldLast else block)
+          val old = previous.blocks.getOrNull(reuse + index)
+          val sameStart = reuse + index < previous.blockStarts.size && tail.blockStarts[index] == previous.blockStarts[reuse + index]
+          blocks.add(if (old != null && sameStart && old == block) old else block)
         }
         val starts = IntArray(reuse + tail.blockStarts.size)
         previous.blockStarts.copyInto(starts, 0, 0, reuse)
@@ -47,6 +49,15 @@ object MarkdownParser {
       }
     }
     return parseFrom(text, 0)
+  }
+
+  private fun lastBlockMayJoinPrevious(previous: MarkdownDocument, start: Int): Boolean {
+    val before = previous.blocks[previous.blocks.size - 2]
+    if (before is MdCode || before is MdHeading || before == MdRule) return false
+    val text = previous.text
+    if (text.indexOf('\n', start) >= 0 || start < 2) return false
+    val lineStart = text.lastIndexOf('\n', start - 2) + 1
+    return text.substring(lineStart, start - 1).isNotBlank()
   }
 
   private fun parseFrom(text: String, from: Int): MarkdownDocument {
