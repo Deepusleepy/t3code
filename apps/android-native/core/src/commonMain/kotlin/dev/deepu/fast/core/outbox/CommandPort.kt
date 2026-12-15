@@ -35,20 +35,23 @@ fun interface CommandPort {
 }
 
 class RpcCommandPort(private val session: RpcSession) : CommandPort {
-  override suspend fun dispatch(payload: String): DispatchOutcome =
-    try {
-      session.call(CommandWire.DISPATCH, WireJson.parseToJsonElement(payload) as JsonObject)
-      DispatchOutcome.Accepted
-    } catch (notSent: RequestNotSent) {
-      DispatchOutcome.NotSent
-    } catch (lost: ConnectionLost) {
-      DispatchOutcome.SessionLost
-    } catch (timeout: ReplyTimeout) {
-      DispatchOutcome.NoReply
-    } catch (failed: RpcFailed) {
-      if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
-    }
+  override suspend fun dispatch(payload: String): DispatchOutcome = dispatchOutcome { session.call(CommandWire.DISPATCH, WireJson.parseToJsonElement(payload) as JsonObject) }
 }
+
+/** Runs one dispatch call and reads its end the way every session must: only a proven refusal is a refusal, and a lost reply is never a failure. */
+internal inline fun dispatchOutcome(call: () -> Unit): DispatchOutcome =
+  try {
+    call()
+    DispatchOutcome.Accepted
+  } catch (notSent: RequestNotSent) {
+    DispatchOutcome.NotSent
+  } catch (lost: ConnectionLost) {
+    DispatchOutcome.SessionLost
+  } catch (timeout: ReplyTimeout) {
+    DispatchOutcome.NoReply
+  } catch (failed: RpcFailed) {
+    if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
+  }
 
 /**
  * True only when the host proved it refused the command before committing anything: one of the
@@ -60,7 +63,7 @@ internal fun isProvenRefusal(failed: RpcFailed): Boolean {
   return refusalTag(failed) in REFUSAL_TAGS
 }
 
-private fun refusalTag(failed: RpcFailed): String {
+internal fun refusalTag(failed: RpcFailed): String {
   val error = failed.typedError ?: return ""
   val tag = error.string("_tag").orEmpty()
   if (tag != DISPATCH_FAILURE_TAG) return tag
