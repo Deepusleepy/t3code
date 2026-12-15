@@ -34,7 +34,7 @@ class FastApp : Application() {
     created ?: create(requested ?: ClientKind.parse(BuildConfig.DEFAULT_CLIENT) ?: ClientKind.Fake).also { created = it }
 
   fun wake() {
-    (created as? DefaultFastClient)?.wake()
+    created?.onForeground()
   }
 
   private fun create(kind: ClientKind): FastClient =
@@ -46,7 +46,7 @@ class FastApp : Application() {
   private fun realClient(): DefaultFastClient {
     val transport = OkHttpTransport()
     return DefaultFastClient(
-      db = Database.open(AndroidSQLiteDriver(), getDatabasePath("fast.db").also { it.parentFile?.mkdirs() }.path),
+      openDatabase = { Database.open(AndroidSQLiteDriver(), getDatabasePath("fast.db").also { it.parentFile?.mkdirs() }.path) },
       credentials = KeystoreCredentialStore(File(noBackupFilesDir, "credentials.bin")),
       http = transport,
       sockets = transport,

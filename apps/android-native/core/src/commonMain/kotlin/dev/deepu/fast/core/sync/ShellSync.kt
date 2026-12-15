@@ -228,6 +228,8 @@ class ShellSync(
     }
   }
 
+  suspend fun flushNow() = withContext(db.writer) { if (loaded) flush() }
+
   private fun scheduleFlush() {
     if (flushJob?.isActive == true) return
     flushJob = scope.launch(db.writer) {

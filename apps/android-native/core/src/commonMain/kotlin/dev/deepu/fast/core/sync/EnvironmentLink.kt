@@ -49,6 +49,7 @@ class EnvironmentLink(
   private val _status = MutableStateFlow(ConnectionStatus.Connecting)
   val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
   private val wakeups = Channel<Unit>(Channel.CONFLATED)
+  private val active = MutableStateFlow(true)
   private var job: Job? = null
   var lastEnd: SessionEnd? = null
     private set
@@ -60,6 +61,20 @@ class EnvironmentLink(
 
   /** Skips the current backoff, for app foreground or network change. */
   fun wake() {
+    wakeups.trySend(Unit)
+  }
+
+  /** Stops reconnecting and drops the socket until [resume]; subscriptions resume from their cursors. */
+  fun pause() {
+    active.value = false
+    _session.value?.close()
+  }
+
+  /** Reconnects now; a live socket quiet for longer than [maxQuietMs] is replaced, since it may be dead. */
+  fun resume(maxQuietMs: Long) {
+    active.value = true
+    val current = _session.value
+    if (current != null && current.quietForMs() > maxQuietMs) current.close()
     wakeups.trySend(Unit)
   }
 
@@ -81,6 +96,7 @@ class EnvironmentLink(
   private suspend fun run() = coroutineScope {
     var attempt = 0
     while (true) {
+      active.first { it }
       val current = credential()
       if (current == null) {
         _status.value = ConnectionStatus.AuthExpired

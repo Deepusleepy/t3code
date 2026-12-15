@@ -34,6 +34,8 @@ import dev.deepu.fast.core.sync.ThreadSync
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -54,7 +56,7 @@ import kotlinx.serialization.json.JsonObject
  * connection, all reduction and writes to the writer, and the UI only collects StateFlows.
  */
 class DefaultFastClient(
-  private val db: Database,
+  private val openDatabase: () -> Database,
   private val credentials: CredentialStore,
   private val http: HttpTransport,
   private val sockets: WireSocketFactory,
@@ -68,7 +70,10 @@ class DefaultFastClient(
   private val closeGraceMs: Long = 10_000,
   private val cachedRowLimit: Int = 60,
 ) : FastClient {
-  private val threadStore = ThreadStore(db)
+  private val opened = CompletableDeferred<Database>()
+  private lateinit var db: Database
+  private lateinit var threadStore: ThreadStore
+  private var backgroundDrop: Job? = null
   private val runtimes = MutableStateFlow<Map<EnvironmentId, EnvironmentRuntime>>(emptyMap())
   private val _environments = MutableStateFlow<List<EnvironmentSummary>>(emptyList())
   override val environments: StateFlow<List<EnvironmentSummary>> = _environments.asStateFlow()
@@ -83,7 +88,10 @@ class DefaultFastClient(
 
   /** Loads cached environments and list rows, then connects. Safe to call from the main thread. */
   fun start() {
-    scope.launch(db.reader) {
+    scope.launch(Dispatchers.IO) {
+      db = openDatabase()
+      threadStore = ThreadStore(db)
+      opened.complete(db)
       val stored = db.read {
         query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
           StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), WireJson.parseToJsonElement(it.getText(3)) as JsonObject)
@@ -208,7 +216,10 @@ class DefaultFastClient(
 
   override fun prefetch(ref: ThreadRef) {
     if (prefetched.value.containsKey(ref)) return
-    val read = scope.async(db.reader, start = kotlinx.coroutines.CoroutineStart.LAZY) { threadStore.readTail(ref, cachedRowLimit) }
+    val read = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+      opened.await()
+      threadStore.readTail(ref, cachedRowLimit)
+    }
     prefetched.update { if (it.containsKey(ref)) it else it + (ref to read) }
     if (prefetched.value[ref] === read) read.start() else read.cancel()
   }
@@ -221,12 +232,20 @@ class DefaultFastClient(
     }
     val ready = cached?.takeIf { it.isCompleted && !it.isCancelled }?.getCompleted()
     val session = DefaultThreadSession(ref, ready)
-    scope.launch(db.writer) {
+    scope.launch {
+      val db = opened.await()
+      withContext(db.writer) { openOnWriter(ref, session, cached, ready) }
+    }
+    return session
+  }
+
+  private suspend fun openOnWriter(ref: ThreadRef, session: DefaultThreadSession, cached: Deferred<CachedThread>?, ready: CachedThread?) {
+    run {
       closing.remove(ref)?.cancel()
       val runtime = runtimes.value[ref.environmentId] ?: run {
         started.await()
         runtimes.value[ref.environmentId]
-      } ?: return@launch
+      } ?: return
       val initial = ready ?: (cached ?: scope.async(db.reader) { threadStore.readTail(ref, cachedRowLimit) }).await()
       val existing = runtime.threads[ref.threadId.value]
       val sync = existing ?: ThreadSync(ref, runtime).also { runtime.threads[ref.threadId.value] = it }
@@ -234,7 +253,6 @@ class DefaultFastClient(
       session.attach(sync, runtime)
       sendVisit(runtime, ref)
     }
-    return session
   }
 
   private fun sendVisit(runtime: EnvironmentRuntime, ref: ThreadRef) {
@@ -249,7 +267,13 @@ class DefaultFastClient(
   private fun isoNow(): String = isoInstant(wallClockMs())
 
   private fun scheduleRelease(ref: ThreadRef) {
-    scope.launch(db.writer) {
+    scope.launch {
+      withContext(opened.await().writer) { releaseOnWriter(ref) }
+    }
+  }
+
+  private fun releaseOnWriter(ref: ThreadRef) {
+    run {
       closing.remove(ref)?.cancel()
       closing[ref] =
         scope.launch(db.writer) {
@@ -273,11 +297,43 @@ class DefaultFastClient(
     }
   }
 
-  /** Reconnects every environment now, for app foreground and network changes. */
+  /** Reconnects every environment now, for network changes. */
   fun wake() {
     for (runtime in runtimes.value.values) {
       runtime.link.wake()
       runtime.shell.refreshTime()
+    }
+  }
+
+  override fun onForeground() {
+    scope.launch {
+      val db = opened.await()
+      withContext(db.writer) {
+        backgroundDrop?.cancel()
+        backgroundDrop = null
+        for (runtime in runtimes.value.values) {
+          runtime.link.resume(maxQuietMs = FOREGROUND_QUIET_MS)
+          runtime.shell.refreshTime()
+        }
+      }
+    }
+  }
+
+  override fun onBackground() {
+    scope.launch {
+      val db = opened.await()
+      withContext(db.writer) {
+        for (runtime in runtimes.value.values) {
+          runtime.shell.flushNow()
+          for (sync in runtime.threads.values) sync.flushNow()
+        }
+        backgroundDrop?.cancel()
+        backgroundDrop =
+          scope.launch(db.writer) {
+            delay(BACKGROUND_GRACE_MS)
+            for (runtime in runtimes.value.values) runtime.link.pause()
+          }
+      }
     }
   }
 
@@ -310,10 +366,18 @@ class DefaultFastClient(
     }
 
     private fun withRuntime(block: (EnvironmentRuntime, ThreadSync) -> Unit) {
-      scope.launch(db.writer) {
+      scope.launch {
         val (runtime, sync) = attached.await()
-        block(runtime, sync)
+        withContext(runtime.db.writer) { block(runtime, sync) }
       }
+    }
+
+    override fun retry(messageId: MessageId) {
+      scope.launch { attached.await().first.outbox.retry(messageId.value) }
+    }
+
+    override fun discard(messageId: MessageId) {
+      scope.launch { attached.await().first.outbox.discard(messageId.value) }
     }
 
     override fun loadOlder() {
@@ -373,6 +437,9 @@ class DefaultFastClient(
     }
   }
 }
+
+private const val BACKGROUND_GRACE_MS = 5_000L
+private const val FOREGROUND_QUIET_MS = 5_000L
 
 internal fun isoInstant(epochMs: Long): String {
   val msOfDay = ((epochMs % 86_400_000L) + 86_400_000L) % 86_400_000L

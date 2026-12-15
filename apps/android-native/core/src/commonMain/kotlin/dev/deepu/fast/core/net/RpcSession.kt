@@ -116,6 +116,8 @@ private constructor(
 
   @Volatile private var closing = false
 
+  fun quietForMs(): Long = nowMs() - lastInboundMs
+
   val isOpen: Boolean
     get() = !closing && !ended.isCompleted
 

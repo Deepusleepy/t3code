@@ -378,6 +378,8 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   fun activeRunId(): String? = projection?.let { activeRun(it)?.requireString("id") }
 
+  suspend fun flushNow() = withContext(env.db.writer) { flush() }
+
   private fun scheduleFlush() {
     if (flushJob?.isActive == true) return
     flushJob = env.scope.launch(env.db.writer) {

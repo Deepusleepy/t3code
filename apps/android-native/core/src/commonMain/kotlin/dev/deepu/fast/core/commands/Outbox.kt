@@ -91,6 +91,20 @@ class Outbox(
     }
   }
 
+  /** Queues a failed send again with the same command and message ids. */
+  suspend fun retry(messageId: String) =
+    withContext(db.writer) {
+      val entry = _entries.value.firstOrNull { it.messageId == messageId && it.state == OutboxState.Failed } ?: return@withContext
+      update(entry.copy(state = OutboxState.Queued, attempts = 0, createdAtMs = nowMs()))
+      sessions.value?.let { session -> scope.launch { drain(session) } }
+    }
+
+  suspend fun discard(messageId: String) =
+    withContext(db.writer) {
+      val entry = _entries.value.firstOrNull { it.messageId == messageId && it.state == OutboxState.Failed } ?: return@withContext
+      remove(entry.commandId)
+    }
+
   /** Drops sends whose message the thread already shows, and fails ones unconfirmed for too long. */
   suspend fun reconcile(threadId: ThreadId, isSeen: (String) -> Boolean) =
     withContext(db.writer) {

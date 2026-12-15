@@ -68,7 +68,7 @@ class ClientTest {
 
   private fun client(db: Database, sockets: FakeSockets, credentials: InMemoryCredentialStore = InMemoryCredentialStore()) =
     DefaultFastClient(
-      db = db,
+      openDatabase = { db },
       credentials = credentials,
       http = http,
       sockets = sockets,
