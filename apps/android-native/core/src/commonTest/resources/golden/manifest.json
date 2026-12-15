@@ -918,6 +918,132 @@
       "method": "orchestration.dispatchCommand",
       "direction": "client",
       "expect": "defer_start"
+    },
+    {
+      "name": "dialect/thread-plain",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "same window as dialect/thread-plain"
+    },
+    {
+      "name": "dialect/thread-ids",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "same window as dialect/thread-plain"
+    },
+    {
+      "name": "dialect/thread-turn-items",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "same window as dialect/thread-plain"
+    },
+    {
+      "name": "dialect/thread-deduped",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "same window as dialect/thread-plain"
+    },
+    {
+      "name": "dialect/thread-all",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "same window as dialect/thread-plain"
+    },
+    {
+      "name": "dialect/history-plain",
+      "method": "GET history",
+      "direction": "http",
+      "expect": "same page as dialect/history-plain"
+    },
+    {
+      "name": "dialect/history-ids",
+      "method": "GET history",
+      "direction": "http",
+      "expect": "same page as dialect/history-plain"
+    },
+    {
+      "name": "dialect/history-deduped",
+      "method": "GET history",
+      "direction": "http",
+      "expect": "same page as dialect/history-plain"
+    },
+    {
+      "name": "dialect/history-all",
+      "method": "GET history",
+      "direction": "http",
+      "expect": "same page as dialect/history-plain"
+    },
+    {
+      "name": "dialect/shell-plain",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "same shell as dialect/shell-plain"
+    },
+    {
+      "name": "dialect/shell-compact",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "same shell as dialect/shell-plain"
+    },
+    {
+      "name": "dialect/shell-ids",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "same shell as dialect/shell-plain"
+    },
+    {
+      "name": "dialect/shell-all",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "same shell as dialect/shell-plain"
+    },
+    {
+      "name": "dialect/shell-thread-updated-plain",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "thread row"
+    },
+    {
+      "name": "dialect/shell-thread-updated-compact",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "same thread row"
+    },
+    {
+      "name": "dialect/shell-project-updated-plain",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "project row"
+    },
+    {
+      "name": "dialect/shell-project-updated-compact",
+      "method": "orchestration.subscribeShell",
+      "direction": "value",
+      "expect": "same project row"
+    },
+    {
+      "name": "trace/lifecycle",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "every event and item type, then a streamed reply"
+    },
+    {
+      "name": "trace/window-live",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "bounded window with live updates, still partial"
+    },
+    {
+      "name": "trace/window",
+      "method": "orchestration.subscribeThread",
+      "direction": "value",
+      "expect": "bounded window through every compact form, live updates, then an older page"
+    },
+    {
+      "name": "contract/fields",
+      "method": null,
+      "direction": "value",
+      "expect": "field names per decoder table"
     }
   ]
 }

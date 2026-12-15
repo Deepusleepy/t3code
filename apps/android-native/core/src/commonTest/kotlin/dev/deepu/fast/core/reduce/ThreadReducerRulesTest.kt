@@ -1,0 +1,171 @@
+package dev.deepu.fast.core.reduce
+
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.OptIn
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.ThreadStreamValue
+import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.testing.T1
+import dev.deepu.fast.core.testing.assertSameThread
+import dev.deepu.fast.core.testing.chunkValues
+import dev.deepu.fast.core.testing.decodePage
+import dev.deepu.fast.core.testing.decodeSnapshot
+import dev.deepu.fast.core.testing.decodeThread
+import dev.deepu.fast.core.testing.reduced
+import dev.deepu.fast.core.testing.replacing
+import dev.deepu.fast.core.testing.threadValues
+import dev.deepu.fast.core.wire.ThreadStreamCodec
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+class ThreadReducerRulesTest {
+  private val window: ThreadState = decodeSnapshot(Golden.wire("dialect/thread-plain"))
+
+  private fun event(name: String, sequence: Long = 91): JsonObject = Golden.values(name).single().replacing("sequence", value = sequence)
+
+  private fun rejection(state: ThreadState?, wire: String, thread: ThreadId = T1): Rejection =
+    assertIs<ThreadReduction.Rejected>(ThreadReducer.reduce(state, decodeThread(wire), thread)).reason
+
+  @Test
+  fun snapshotOfAnotherThreadIsRejected() {
+    val other = ThreadId("t2")
+    assertEquals(Rejection.WrongThread(other, T1), rejection(null, Golden.wire("dialect/thread-plain"), other))
+  }
+
+  @Test
+  fun eventOfAnotherThreadIsRejectedAndTheSequenceStays() {
+    val foreign = event("events/A-run.created").replacing("event", "threadId", value = "t9")
+    assertEquals(Rejection.WrongThread(T1, ThreadId("t9")), rejection(window, foreign.toString()))
+  }
+
+  @Test
+  fun valuesThatNeedABaseAreRejectedBeforeTheFirstSnapshot() {
+    assertEquals(Rejection.NoBase, rejection(null, event("events/A-run.created").toString()))
+    assertEquals(Rejection.NoBase, rejection(null, Golden.values("detail/delta-variants").first().toString()))
+    assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(null, ThreadStreamValue.Synchronized, T1))
+  }
+
+  @Test
+  fun valueAtOrBelowTheAppliedSequenceChangesNothing() {
+    assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(window, decodeThread(event("events/A-run.created", sequence = 90).toString()), T1))
+    val delta = Golden.values("detail/delta-variants").first().replacing("sequence", value = 12L)
+    assertEquals(ThreadReduction.Unchanged, ThreadReducer.reduce(window, decodeThread(delta.toString()), T1))
+  }
+
+  @Test
+  fun unknownEventConsumesItsSequenceAndNothingElse() {
+    val future = event("events/A-run.created", sequence = 97).replacing("event", "type", value = "future.thing")
+    val next = window.reduced(decodeThread(future.toString()))
+    assertEquals(Seq(97), next.cursor)
+    assertSameThread(window.copy(cursor = Seq(97)), next)
+    assertSame(window.items, next.items)
+    assertSame(window.timeline, next.timeline)
+  }
+
+  @Test
+  fun unknownItemTypeIsHeldAndShownAsUnknown() {
+    val future =
+      event("events/B-notification")
+        .replacing("event", "payload", "type", value = "future_item")
+        .replacing("event", "payload", "id", value = "i-future")
+        .replacing("event", "payload", "runId", value = "r2")
+        .replacing("event", "payload", "ordinal", value = 40L)
+    val next = window.reduced(decodeThread(future.toString()))
+    assertIs<TurnItem.Unknown>(next.items["i-future"])
+    assertEquals(ItemId("i-future"), next.timeline.refs().last().item)
+    assertEquals(40, next.watermark)
+  }
+
+  @Test
+  fun deltaThatDoesNotMatchHeldTextIsRejectedWholeAndNamesTextDeltas() {
+    for (value in Golden.values("detail/delta-variants").dropLast(1)) {
+      val reason = rejection(window, value.replacing("sequence", value = 95L).toString())
+      assertIs<Rejection.DeltaMismatch>(reason)
+      assertEquals(OptIn.TextDeltas, reason.form)
+    }
+    val stream = (Golden.json("detail/trace-stream").getValue("chunks") as JsonArray).map { it.toString() }
+    val codec = ThreadStreamCodec(T1)
+    var state: ThreadState? = null
+    for (value in chunkValues(stream[0], codec::decode) + chunkValues(stream[1], codec::decode)) state = state.reduced(value)
+    val delta = (Golden.json("detail/trace-stream").getValue("chunks") as JsonArray)[2].let { (it as JsonObject).getValue("values") as JsonArray }[0] as JsonObject
+    val held = state!!
+    assertIs<Rejection.DeltaMismatch>(rejection(held, delta.replacing("offset", value = 2L).toString()))
+    assertIs<Rejection.DeltaMismatch>(rejection(held, delta.replacing("mirrorItemId", value = "i-other").toString()))
+    val applied = held.reduced(decodeThread(delta.toString()))
+    assertEquals("Hi\uD83D\uDE00!", applied.messages["m2"]!!.text.toString())
+    assertSame(applied.messages["m2"]!!.text, assertIs<TurnItem.AssistantMessage>(applied.items["i2"]).text)
+    assertFalse(applied.messages["m2"]!!.complete)
+  }
+
+  @Test
+  fun streamedTextStaysInChunksUntilTheMessageCompletes() {
+    var state: ThreadState? = null
+    for (value in threadValues("detail/snapshot-full-empty")) state = state.reduced(value)
+    val stream = (Golden.json("detail/trace-stream").getValue("chunks") as JsonArray).map { it.toString() }
+    val codec = ThreadStreamCodec(T1)
+    for (value in chunkValues(stream[1], codec::decode)) state = state.reduced(value)
+    val chunk = "x".repeat(700)
+    var offset = state!!.messages["m2"]!!.text.length
+    for (index in 0 until 4) {
+      val delta = """{"kind":"text-delta","sequence":${60 + index},"target":"message","id":"m2","mirrorItemId":"i2","offset":$offset,"chunk":"$chunk","occurredAt":"2026-12-15T08:00:00.000Z"}"""
+      state = state.reduced(decodeThread(delta))
+      offset += chunk.length
+    }
+    val streaming = state!!.messages["m2"]!!
+    assertTrue(streaming.text.chunks.isNotEmpty())
+    assertEquals(offset, streaming.text.length)
+    val done = """{"kind":"text-delta","sequence":70,"target":"message","id":"m2","mirrorItemId":"i2","offset":$offset,"chunk":"","occurredAt":"2026-12-15T08:00:00.000Z","done":true}"""
+    val complete = state.reduced(decodeThread(done))
+    assertTrue(complete.messages["m2"]!!.complete)
+    assertTrue(complete.messages["m2"]!!.text.chunks.isEmpty())
+    assertFalse(assertIs<TurnItem.AssistantMessage>(complete.items["i2"]).streaming)
+  }
+
+  @Test
+  fun itemWhoseOmittedBodyIsNotHeldIsRejectedAndNamesDedupedBodies() {
+    val orphan =
+      event("events/B-assistant_message")
+        .replacing("event", "payload", "id", value = "i-orphan")
+        .replacing("event", "payload", "messageId", value = "m-missing")
+        .replacing("event", "payload", "text", value = "")
+        .replacing("event", "payload", "textOmitted", value = true)
+    val reason = rejection(window, orphan.toString())
+    assertEquals(Rejection.MissingBody(ItemId("i-orphan")), reason)
+    assertEquals(OptIn.DedupedBodies, reason.form)
+  }
+
+  @Test
+  fun snapshotWithAHistoryGapIsRefusedUntilThatFormIsSupported() {
+    val gapped = Golden.json("dialect/thread-plain").replacing("historyGapCursor", value = "gap-1")
+    assertEquals(Rejection.UnsupportedForm(OptIn.HistoryGap), rejection(null, gapped.toString()))
+  }
+
+  @Test
+  fun pageForACursorThatIsNoLongerOutstandingIsRejected() {
+    val page = decodePage(Golden.wire("dialect/history-plain"))
+    assertEquals(ThreadReduction.Rejected(Rejection.StaleFill("cursor-0")), ThreadReducer.mergeHistory(window, page, "cursor-0"))
+    val merged = assertIs<ThreadReduction.Applied>(ThreadReducer.mergeHistory(window, page, "cursor-1")).state
+    assertEquals(window.cursor, merged.cursor)
+    assertEquals(listOf("cursor-1", null), merged.timeline.pages.map { it.cursor })
+    assertFalse(merged.timeline.isPartial)
+    assertEquals(ThreadReduction.Rejected(Rejection.StaleFill("cursor-1")), ThreadReducer.mergeHistory(merged, page, "cursor-1"))
+  }
+
+  @Test
+  fun rowsNameItemsThatLiveOnceInTheMaps() {
+    for (ref in window.timeline.refs()) assertEquals(ref.item, window.item(ref)!!.header.id)
+    val update = event("events/B-command_execution").replacing("event", "payload", "id", value = "i-command_execution").replacing("event", "payload", "ordinal", value = 11L)
+    val next = window.reduced(decodeThread(update.toString()))
+    assertSame(window.timeline, next.timeline)
+    assertFalse(window.items["i-command_execution"] === next.items["i-command_execution"])
+  }
+}

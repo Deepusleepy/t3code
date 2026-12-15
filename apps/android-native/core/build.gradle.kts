@@ -15,10 +15,12 @@ kotlin {
     jvmMain.dependencies {
       implementation("com.squareup.okhttp3:okhttp:4.12.0")
     }
-    jvmTest.dependencies {
+    commonTest.dependencies {
       implementation(kotlin("test"))
-      implementation("androidx.sqlite:sqlite-bundled:2.5.2")
       implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    }
+    jvmTest.dependencies {
+      implementation("androidx.sqlite:sqlite-bundled:2.5.2")
     }
   }
 }

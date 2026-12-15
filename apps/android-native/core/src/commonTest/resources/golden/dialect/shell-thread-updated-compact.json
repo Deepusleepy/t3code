@@ -1,0 +1,25 @@
+{
+  "kind": "thread.updated",
+  "sequence": 51,
+  "location": "active",
+  "thread": {
+    "id": "t3",
+    "projectId": "p1",
+    "title": "Settled",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "gpt-5.4",
+      "options": [
+        {
+          "id": "reasoningEffort",
+          "value": "high"
+        }
+      ]
+    },
+    "createdAt": "2026-12-14T08:00:00.000Z",
+    "settledOverride": "settled",
+    "settledAt": "2026-12-14T08:00:00.000Z",
+    "group": null
+  },
+  "compactShell": true
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "project.updated",
+  "sequence": 52,
+  "project": {
+    "id": "p1",
+    "title": "App",
+    "workspaceRoot": "/work/app",
+    "createdAt": "2026-12-15T08:00:00.000Z"
+  },
+  "compactShell": true
+}

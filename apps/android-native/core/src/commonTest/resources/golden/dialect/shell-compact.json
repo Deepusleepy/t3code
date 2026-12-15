@@ -1,0 +1,137 @@
+{
+  "kind": "snapshot",
+  "snapshot": {
+    "schemaVersion": 2,
+    "snapshotSequence": 50,
+    "threads": [
+      {
+        "creationSource": "mobile",
+        "id": "t1",
+        "projectId": "p1",
+        "title": "Running",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.4",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "runtimeMode": "approval-required",
+        "branch": "feature/scroll",
+        "worktreePath": "/work/app-scroll",
+        "latestRunId": "r1",
+        "latestRunRequestedAt": "2026-12-15T08:04:00.000Z",
+        "latestRunStartedAt": "2026-12-15T08:04:01.000Z",
+        "activeRunId": "r1",
+        "status": "running",
+        "itemCount": 14,
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "updatedAt": "2026-12-15T08:05:00.000Z",
+        "group": {
+          "id": "g1",
+          "name": "Android"
+        }
+      },
+      {
+        "creationSource": "mobile",
+        "id": "t2",
+        "projectId": "p2",
+        "title": "Waiting",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.4",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "runtimeMode": "approval-required",
+        "branch": "feature/scroll",
+        "lineage": {
+          "parentThreadId": "t1",
+          "relationshipToParent": "fork",
+          "rootThreadId": "t1"
+        },
+        "status": "waiting",
+        "pendingRuntimeRequest": {
+          "id": "rq1",
+          "kind": "command",
+          "createdAt": "2026-12-15T08:00:00.000Z",
+          "blocking": true
+        },
+        "providerInstanceHistory": [
+          "codex",
+          "claude"
+        ],
+        "createdAt": "2026-12-15T08:00:00.000Z",
+        "group": {
+          "id": "g1",
+          "name": "Android"
+        }
+      },
+      {
+        "id": "t3",
+        "projectId": "p1",
+        "title": "Settled",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.4",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "createdAt": "2026-12-14T08:00:00.000Z",
+        "settledOverride": "settled",
+        "settledAt": "2026-12-14T08:00:00.000Z",
+        "group": null
+      }
+    ],
+    "projects": [
+      {
+        "id": "p1",
+        "title": "App",
+        "workspaceRoot": "/work/app",
+        "createdAt": "2026-12-15T08:00:00.000Z"
+      },
+      {
+        "id": "p2",
+        "title": "Site",
+        "workspaceRoot": "/work/site",
+        "defaultModelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-5.4",
+          "options": [
+            {
+              "id": "reasoningEffort",
+              "value": "high"
+            }
+          ]
+        },
+        "createdAt": "2026-12-15T08:00:00.000Z"
+      }
+    ],
+    "olderSettled": {
+      "before": "2026-12-01T00:00:00.000Z",
+      "asOfSequence": 50,
+      "counts": [
+        {
+          "projectId": "p1",
+          "count": 3
+        },
+        {
+          "projectId": "p2",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "compactShell": true
+}
