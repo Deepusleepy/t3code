@@ -1,6 +1,16 @@
 package dev.deepu.fast.core.engine
 
+import androidx.sqlite.execSQL
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.persist.CacheEvent
+import dev.deepu.fast.core.persist.CacheKey
+import dev.deepu.fast.core.persist.CacheResource
+import dev.deepu.fast.core.persist.withConnection
+import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import java.lang.management.ManagementFactory
@@ -8,11 +18,17 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineResumeTest {
@@ -160,5 +176,336 @@ class EngineResumeTest {
   private companion object {
     const val RESUME_BUDGET_MS = 65L
     const val RESUME_BUDGET_BYTES = 1L * 1024 * 1024
+  }
+
+  private val threadUpdated = Golden.values("shell/thread-updated").first()
+  private val unknownThreadPatched = json(Golden.values("shell/thread-patched").first().toString().replace("\"t1\"", "\"t9\""))
+  private val identityCleared = Golden.values("shell/refresh-only").first()
+  private val identitySet = json(identityCleared.toString().replace("\"workspaceRoot\":\"/work/app\"", "\"workspaceRoot\":\"/work/app\",\"repositoryIdentity\":{\"canonicalKey\":\"k1\"}"))
+
+  private fun EngineRig.listWrites(): Int = driver.stepped.count { it.first == "cache.db" && it.second.trimStart().startsWith("INSERT INTO shell_cache") }
+
+  private suspend fun EngineRig.rowState(): ShellState? = storage.cache.shell(owner)?.state?.let(ModelBlobs.shell::decode)
+
+  private suspend fun EngineRig.rowBasis(): CacheBasis? = storage.cache.shell(owner)?.basis?.let(ModelBlobs.basis::decode)
+
+  private fun EngineRig.configAnswer(delayMs: Long, connection: Int) =
+    host.faults.delay(delayMs) { it.connection == connection && it.tag == "Exit" && it.text.contains("serverVersion") }
+
+  private fun EngineRig.shellSubscribes(): List<Int> = host.requests.filter { it.tag == SubscribeWire.SHELL }.map { it.connection }
+
+  private suspend fun TestScope.storedList(): EngineRig {
+    val rig = EngineRig(this)
+    rig.start()
+    rig.pass(1_000)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertNotNull(rig.rowBasis(), "a fresh list from a known host is a resume base")
+    return rig
+  }
+
+  @Test
+  fun theStoredListIsTheFirstCacheReadOfAStart() = runTest {
+    val rig = storedList()
+    val stored = rig.engine.shell.value.state
+    rig.host.refuseUpgrades = 503
+    rig.restart()
+    rig.pass(100)
+    val opened = rig.driver.stepped.indexOfLast { it.first == "cache.db" && it.second.contains("MIN(gen)") }
+    val reads = rig.driver.stepped.drop(opened + 1).filter { it.first == "cache.db" && it.second.trimStart().startsWith("SELECT") }.map { it.second }
+    assertTrue(reads.first().contains("FROM shell_cache"), "$reads")
+    assertTrue(rig.engine.firstListPaint.isCompleted)
+    assertEquals(stored, rig.engine.shell.value.state)
+    assertEquals(ViewSource.Paint, rig.engine.shell.value.source)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aColdStartWithNothingNewReceivesOnlyTheMarkerAndWritesNothing() = runTest {
+    val rig = storedList()
+    val writes = rig.listWrites()
+    rig.restart()
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertEquals(rig.shell.expected(), rig.engine.shell.value.state)
+    assertEquals(writes, rig.listWrites())
+    assertTrue(rig.faults.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aResumeThatOnlyMovesTheCursorStoresTheNewCursor() = runTest {
+    val rig = storedList()
+    val writes = rig.listWrites()
+    rig.shell.through = 47
+    rig.restart()
+    rig.pass(2_000)
+    assertEquals(Seq(47), rig.engine.shell.value.state?.cursor)
+    assertEquals(writes + 1, rig.listWrites())
+    assertEquals(Seq(47), rig.rowState()?.cursor)
+    rig.restart()
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, 40, 47), rig.shell.asks)
+    assertEquals(writes + 1, rig.listWrites())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aStoredListOlderThanTwelveHoursIsShownAndAskedFresh() = runTest {
+    val rig = storedList()
+    val stored = rig.engine.shell.value.state
+    rig.wallAheadMs = 13L * 60 * 60 * 1000
+    rig.host.refuseUpgrades = 503
+    rig.restart()
+    rig.pass(100)
+    assertEquals(stored, rig.engine.shell.value.state)
+    assertEquals(ViewSource.Paint, rig.engine.shell.value.source)
+    rig.host.refuseUpgrades = null
+    rig.pass(60_000)
+    assertEquals(listOf<Long?>(null, null), rig.shell.asks)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertTrue(rig.faults.isEmpty(), "a base too old is never offered, so nothing is refused")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aStoredListFromAnotherBuildIsReplacedAndNeverMixedWithReplay() = runTest {
+    val rig = storedList()
+    rig.build = "1.0.0"
+    rig.shell.happened += threadUpdated
+    rig.restart()
+    val seen = ArrayList<ShellView>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.shell.collect { seen += it } }
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, 40, null), rig.shell.asks)
+    assertEquals<List<Pair<StreamKey, StreamFault>>>(listOf(StreamKey.Shell to StreamFault.BaseRefused(BaseMismatch.ServerIdentity)), rig.faults)
+    assertEquals(rig.shell.expected(), rig.engine.shell.value.state)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertTrue(seen.none { it.source == ViewSource.Live && it.state?.cursor == Seq(42) && it.state.threads != rig.shell.expected().threads }, "replay was never applied to the stored list")
+    assertEquals("1.0.0", rig.rowBasis()?.serverBuild)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aReplayNamingAThreadTheStoredListLacksAsksFresh() = runTest {
+    val rig = storedList()
+    rig.shell.resume = { stream, values ->
+      rig.shell.resume = null
+      stream.emit(values + unknownThreadPatched + rig.shell.marker())
+    }
+    rig.restart()
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, 40, null), rig.shell.asks)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertEquals<List<Pair<StreamKey, StreamFault>>>(listOf(StreamKey.Shell to StreamFault.BaseRefused(BaseMismatch.Sequence)), rig.faults)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aListWithARefusedValueIsStoredForDisplayOnly() = runTest {
+    val rig = storedList()
+    rig.shell.happen(unknownThreadPatched)
+    rig.shell.happened -= unknownThreadPatched
+    rig.pass(100)
+    assertNull(rig.rowBasis())
+    val shown = rig.engine.shell.value.state
+    rig.host.refuseUpgrades = 503
+    rig.restart()
+    rig.pass(100)
+    assertEquals(shown, rig.engine.shell.value.state)
+    assertEquals(ViewSource.Paint, rig.engine.shell.value.source)
+    rig.host.refuseUpgrades = null
+    rig.pass(60_000)
+    assertEquals(listOf<Long?>(null, null), rig.shell.asks)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertNotNull(rig.rowBasis(), "the replacement is a resume base again")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anEvictedListRowIsWrittenAgainAtTheNextWritePoint() = runTest {
+    val rig = storedList()
+    withConnection(rig.temp.paths.cache) { it.execSQL("DELETE FROM shell_cache") }
+    rig.storage.cacheEvents.emit(CacheEvent.Evicted(CacheKey(rig.owner, CacheResource.Shell)))
+    rig.pass(100)
+    assertNull(rig.rowState())
+    rig.background()
+    rig.pass(100)
+    assertEquals(rig.engine.shell.value.state, rig.rowState())
+    assertNotNull(rig.rowBasis())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aResumeTheHostAnswersWithAnErrorIsNotOfferedAgain() = runTest {
+    val rig = storedList()
+    rig.shell.resume = { stream, _ ->
+      rig.shell.resume = null
+      stream.fail(json("""{"_tag":"ShellUnavailable"}"""))
+    }
+    rig.restart()
+    rig.pass(60_000)
+    assertEquals(listOf<Long?>(null, 40, null), rig.shell.asks)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertNotNull(rig.engine.shell.value.state)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aColdListResumeKeepsTheIdentityRefreshThatArrivedBeforeTheHostWasKnown() = runTest {
+    val rig = storedList()
+    rig.shell.enrichment = identitySet
+    rig.shell.happened += threadUpdated
+    var resumed: dev.deepu.fast.core.fakehost.HostStream? = null
+    rig.shell.resume = { stream, values ->
+      resumed = stream
+      stream.emit(values)
+    }
+    rig.configAnswer(300, connection = 1)
+    rig.restart()
+    rig.pass(100)
+    assertNull(rig.engine.shell.value.state?.projects?.get("p1")?.repositoryIdentity, "nothing is proven yet")
+    rig.pass(1_000)
+    assertEquals(Freshness.Syncing, rig.engine.shell.value.freshness, "proven, and the marker has not come")
+    assertNotNull(resumed).emit(identityCleared, rig.shell.marker())
+    rig.pass(1_000)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    val shown = assertNotNull(rig.engine.shell.value.state)
+    assertNull(shown.projects["p1"]?.repositoryIdentity, "the later refresh wins")
+    assertEquals(Seq(42), shown.cursor)
+    assertEquals(shown, rig.rowState())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSessionThatComesUpBeforeTheStoredListIsReadStillResumesBySequence() = runTest {
+    for (ordering in listOf("socket, disk, answer", "socket, answer, disk", "socket lost, socket, disk")) {
+      val rig = storedList()
+      val before = rig.shellSubscribes().size
+      if (ordering == "socket, disk, answer") rig.configAnswer(2_000, connection = 1)
+      rig.restart()
+      rig.disk.holding = true
+      rig.pass(500)
+      assertEquals(LinkState.Online, rig.engine.link.value, ordering)
+      if (ordering == "socket lost, socket, disk") {
+        rig.host.killAll()
+        rig.pass(5_000)
+        assertEquals(LinkState.Online, rig.engine.link.value, ordering)
+      }
+      assertEquals(before, rig.shellSubscribes().size, "$ordering: nothing is asked before the row was read")
+      rig.disk.release()
+      rig.pass(5_000)
+      assertEquals(listOf<Long?>(null, 40), rig.shell.asks, ordering)
+      assertEquals(listOf(rig.host.connections.last().index), rig.shellSubscribes().drop(before), ordering)
+      assertEquals(Freshness.Current, rig.engine.shell.value.freshness, ordering)
+      rig.assertQuiet()
+      rig.engine.close()
+      rig.storage.close()
+    }
+  }
+
+  @Test
+  fun aStoredListReadAfterTheGrantWasRefusedIsNeverShown() = runTest {
+    val rig = storedList()
+    rig.restart()
+    val seen = ArrayList<ShellView>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.shell.collect { seen += it } }
+    rig.disk.holding = true
+    val forget = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { rig.storage.forgetHost(EnvironmentId("e1")) }
+    rig.pass(100)
+    rig.disk.release()
+    forget.join()
+    rig.pass(1_000)
+    assertTrue(seen.all { it.state == null }, "$seen")
+    assertTrue(rig.engine.firstListPaint.isCompleted)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aFreshSnapshotThatCompletesBeforeServerConfigStillStoresAResumeBaseWithOneWrite() = runTest {
+    val rig = EngineRig(this)
+    rig.configAnswer(500, connection = 0)
+    rig.start()
+    rig.pass(200)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertEquals(0, rig.listWrites(), "the host has not said who it is")
+    rig.pass(1_000)
+    assertEquals(1, rig.listWrites())
+    assertNotNull(rig.rowBasis())
+    rig.restart()
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
+    assertEquals(1, rig.listWrites())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aFlushBeforeTheHostIsKnownIsUpgradedToAResumeBaseWhenItAnswers() = runTest {
+    val rig = EngineRig(this)
+    rig.configAnswer(2_000, connection = 0)
+    rig.start()
+    rig.pass(200)
+    rig.background()
+    rig.pass(100)
+    assertEquals(1, rig.listWrites())
+    assertNotNull(rig.rowState())
+    assertNull(rig.rowBasis())
+    rig.pass(3_000)
+    assertEquals(2, rig.listWrites())
+    assertNotNull(rig.rowBasis())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aListThatLosesCompletenessWithNoNewContentIsNoLongerAResumeBase() = runTest {
+    val rig = storedList()
+    val writes = rig.listWrites()
+    val shown = rig.engine.shell.value.state
+    rig.shell.happen(unknownThreadPatched)
+    rig.shell.happened -= unknownThreadPatched
+    rig.pass(100)
+    assertEquals(shown, rig.engine.shell.value.state)
+    assertEquals(writes + 1, rig.listWrites())
+    assertNull(rig.rowBasis())
+    assertEquals(shown, rig.rowState())
+    rig.restart()
+    rig.pass(2_000)
+    assertEquals(listOf<Long?>(null, null), rig.shell.asks)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aResumeThatFailsAfterProofAndBeforeTheMarkerAsksFreshAndKeepsTheList() = runTest {
+    resumeCutAfterProof(byTheHost = true)
+  }
+
+  @Test
+  fun aResumeCutBySocketLossAfterProofAndBeforeTheMarkerOffersTheBaseAgain() = runTest {
+    resumeCutAfterProof(byTheHost = false)
+  }
+
+  private suspend fun TestScope.resumeCutAfterProof(byTheHost: Boolean) {
+    val rig = storedList()
+    rig.shell.happened += threadUpdated
+    var resumed: dev.deepu.fast.core.fakehost.HostStream? = null
+    rig.shell.resume = { stream, values: List<JsonElement> ->
+      rig.shell.resume = null
+      resumed = stream
+      stream.emit(values)
+    }
+    rig.restart()
+    rig.pass(1_000)
+    assertEquals(Freshness.Syncing, rig.engine.shell.value.freshness)
+    assertEquals(ViewSource.Live, rig.engine.shell.value.source, "proven from the stored list")
+    assertNotNull(rig.engine.shell.value.state)
+    val after = ArrayList<ShellView>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.shell.collect { after += it } }
+    if (byTheHost) assertNotNull(resumed).end() else rig.host.killAll()
+    rig.pass(60_000)
+    assertTrue(after.all { it.state != null }, "what is shown stays shown")
+    assertEquals(listOf<Long?>(null, 40, if (byTheHost) null else 40), rig.shell.asks)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertEquals(rig.shell.expected(), rig.engine.shell.value.state)
+    rig.assertQuiet()
   }
 }

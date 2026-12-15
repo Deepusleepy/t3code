@@ -80,7 +80,7 @@ internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override val stream = OptInStream.Shell
   override val tag = SubscribeWire.SHELL
   override val schema = ModelBlobs.FORMAT
-  override val storesBase = false
+  override val storesBase = true
 
   override fun payload(after: Seq, optIns: OptInSet): String = SubscribeWire.shell(after, optIns)
 

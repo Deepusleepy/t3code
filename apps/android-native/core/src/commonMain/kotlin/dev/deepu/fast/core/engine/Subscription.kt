@@ -184,7 +184,8 @@ internal class Subscription<S : Any, V>(
     data object Live : Phase<Nothing, Nothing>
   }
 
-  private class Attempt<S, V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<S, V>) {
+  /** [cold]: it resumes from a base on disk, with nothing resident when it started. */
+  private class Attempt<S, V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<S, V>, val cold: Boolean) {
     lateinit var handle: StreamHandle
     var marked = false
     var through = Seq.None
@@ -228,6 +229,10 @@ internal class Subscription<S : Any, V>(
   /** True while [state] is a complete, unfaulted base at its cursor from a known host: the only kind that is stored or resumed from. */
   val isStorable: Boolean
     get() = whole && identity is Identity.Known && stop == null
+
+  /** True while [state] is whole and unfaulted but its host has not said who it is yet: a fresh snapshot whose marker beat the host's answer. */
+  val isAwaitingIdentity: Boolean
+    get() = whole && identity is Identity.Awaiting && stop == null
 
   /** True once the resource is gone for this grant, deleted or refused. Nothing stored about it may be shown. */
   val isGone: Boolean
@@ -376,6 +381,7 @@ internal class Subscription<S : Any, V>(
       StreamEnd.Lost -> sessionGone()
       StreamEnd.Completed -> {
         host.report(StreamFault.PrematureEnd)
+        dropStoredBaseOf(current)
         retryAfterFault(current)
       }
       is StreamEnd.Refused -> {
@@ -383,7 +389,10 @@ internal class Subscription<S : Any, V>(
         when {
           end.kind == RefusalKind.Forbidden -> forbid()
           end.kind == RefusalKind.Projection && ledger.projectionError() >= limits.projectionErrors -> giveUp(current, "the host could not build this ${spec.key}")
-          else -> retryAfterFault(current)
+          else -> {
+            dropStoredBaseOf(current)
+            retryAfterFault(current)
+          }
         }
       }
     }
@@ -413,6 +422,7 @@ internal class Subscription<S : Any, V>(
     val current = current(attemptId) ?: return
     if (current.phase === Phase.Live) return
     host.report(StreamFault.Stalled)
+    dropStoredBaseOf(current)
     retryAfterFault(current)
   }
 
@@ -497,7 +507,8 @@ internal class Subscription<S : Any, V>(
     val held = state
     val requested = forms.requested(spec.stream)
     val known = info
-    val next = Attempt<S, V>(ids.next(), resumeFrom(held, requested, known), requested, Phase.AwaitingReplacement)
+    val after = resumeFrom(held, requested, known)
+    val next = Attempt<S, V>(ids.next(), after, requested, Phase.AwaitingReplacement, cold = held == null && after.isKnown)
     if (next.after.isKnown) next.phase = Phase.Resuming(if (held == null) ResumeBase.Loading else if (known == null) ResumeBase.Resident else ResumeBase.Proven)
     attempt = next
     next.handle = host.subscribe(next.id, spec.payload(next.after, requested))
@@ -528,7 +539,10 @@ internal class Subscription<S : Any, V>(
         tryComplete(current)
       }
       ValueKind.Replacement -> adopt(current, value)
-      ValueKind.Enrichment -> if (state != null) apply(current, value)
+      ValueKind.Enrichment -> {
+        val phase = current.phase
+        if (current.cold && phase is Phase.Resuming) hold(current, phase, value) else if (state != null) apply(current, value)
+      }
       ValueKind.FreshRequired -> freshRequired(current)
     }
   }
@@ -716,6 +730,11 @@ internal class Subscription<S : Any, V>(
     attempt = null
     dropBase()
     start()
+  }
+
+  /** A catch-up from a base on disk that the host failed on a socket still up: that base, and the state proven from it, is never offered again. */
+  private fun dropStoredBaseOf(current: Attempt<S, V>) {
+    if (current.cold && current.phase is Phase.Resuming) dropBase()
   }
 
   private fun resync(current: Attempt<S, V>) {

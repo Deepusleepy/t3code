@@ -12,6 +12,7 @@ import dev.deepu.fast.core.outbox.Seen
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.CacheEvent
+import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
@@ -243,6 +244,10 @@ private constructor(
   val shell: StateFlow<ShellView>
     get() = shellOwner.view
 
+  /** Completes once the stored list was read and published, with rows or without, or the engine closed. Local: it never waits on the network. */
+  val firstListPaint: Deferred<Unit>
+    get() = shellOwner.firstListPaint
+
   val link: StateFlow<LinkState>
     get() = wire.state
 
@@ -329,7 +334,7 @@ private constructor(
   private fun start() {
     wire.ackWindow = config.ackWindow
     config.cacheFeed.listen(config.owner) { event -> mailbox.post(Call.FromCache(event)) }
-    shellOwner.loadPaint()
+    readShell()
     readMirror()
     scope.launch { outbox.receipts.collect { receipts -> mailbox.post(Call.Receipts(receipts)) } }
     scope.launch { outbox.awaited.collect { threads -> mailbox.post(Call.Awaited(threads)) } }
@@ -527,10 +532,31 @@ private constructor(
   private fun fromCache(event: CacheEvent) {
     if (event == CacheEvent.Lagged) {
       readMirror()
+      shellOwner.writeLost()
       return
     }
     for (thread in mirror.event(event)) residents[thread]?.owner?.writeLost()
-    if (event is CacheEvent.WriteFailed && event.keys.any { it.owner == config.owner && it.resource == CacheResource.Shell }) shellOwner.writeLost()
+    val shellKey = CacheKey(config.owner, CacheResource.Shell)
+    val shellLost =
+      when (event) {
+        is CacheEvent.WriteFailed -> shellKey in event.keys
+        is CacheEvent.Evicted -> event.key == shellKey
+        is CacheEvent.Unreadable -> event.key == shellKey
+        else -> false
+      }
+    if (shellLost) shellOwner.writeLost()
+  }
+
+  private fun readShell() {
+    scope.launch {
+      try {
+        shellOwner.storedLoaded(config.storage.cache.shell(config.owner), null)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        shellOwner.storedLoaded(null, failure)
+      }
+    }
   }
 
   private fun readMirror() {

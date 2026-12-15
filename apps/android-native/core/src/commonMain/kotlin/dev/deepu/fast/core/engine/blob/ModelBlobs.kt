@@ -111,7 +111,7 @@ object ModelBlobs {
   private const val SHOWN_BYTES = 512
 }
 
-/** The stored thread list. It is paint only: the shell never resumes from it. */
+/** The stored thread list. Its cursor is a resume point only beside a basis that passes the local checks. */
 internal object ShellBlob {
   fun write(out: Out, state: ShellState) {
     out.records(state.projects) { project(out, it) }

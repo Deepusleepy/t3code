@@ -18,6 +18,9 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
   var statements = 0
   val commits = HashMap<String, Int>()
   var failNextWrite: Throwable? = null
+
+  /** Every statement stepped, in order, as the file it ran on and its SQL. */
+  val stepped = ArrayList<Pair<String, String>>()
   private val writeVerbs = listOf("INSERT", "UPDATE", "DELETE", "REPLACE")
 
   override fun open(fileName: String): SQLiteConnection {
@@ -38,6 +41,7 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
               counted = true
               synchronized(this@CountingDriver) {
                 statements++
+                stepped += name to sql
                 when {
                   verb == "BEGIN" -> inTransaction = true
                   verb == "COMMIT" || verb == "ROLLBACK" -> {

@@ -273,9 +273,9 @@ class CacheStoreTest {
   @Test
   fun shellsCountAgainstTheByteCapAndCanBeEvicted() = runTest {
     val s = opened(CacheBudget(maxBytes = 8, maxThreads = 100))
-    s.cache.submit(CacheChange.ShellPaint(s.owner, 1, sized(9, 1)))
+    s.cache.submit(CacheChange.Shell(s.owner, 1, sized(5, 1), sized(5, 2)))
     s.cache.flush()
-    assertNull(s.cache.shellPaint(s.owner))
+    assertNull(s.cache.shell(s.owner), "the basis counts toward the cap with the state")
     assertTrue(CacheEvent.Evicted(CacheKey(s.owner, CacheResource.Shell)) in s.events)
     s.storage.close()
   }

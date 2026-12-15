@@ -220,6 +220,20 @@ class SubscriptionTest {
   }
 
   @Test
+  fun aColdThreadResumeKeepsAnEnrichmentThatArrivedBeforeProof() {
+    val machine = machine()
+    machine.durable(Seq(5))
+    machine.attach(1, null)
+    machine.values(host.attempt, listOf(Value.Detail, Value.Add(6, 1)))
+    machine.baseLoaded(host.loads.single().first, host.loads.single().second, StoredBase(basis(), Sum(Seq(5), 10)), null)
+    machine.serverInfo(1, info)
+    assertEquals(Sum(Seq(5), 10), machine.state, "proven, and still holding what arrived")
+    machine.values(host.attempt, listOf(Value.Detail, Value.Marker()))
+    assertEquals(Sum(Seq(6), 2011), machine.state)
+    assertEquals(Freshness.Current, machine.freshness)
+  }
+
+  @Test
   fun aMarkerAloneOverAStoredBaseCompletesWithoutContent() {
     val machine = machine()
     machine.durable(Seq(5))

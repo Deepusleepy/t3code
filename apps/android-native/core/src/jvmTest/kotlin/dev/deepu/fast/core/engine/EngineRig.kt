@@ -142,6 +142,9 @@ internal class HostShell(private val snapshot: JsonObject) {
   /** What a resume is answered with ahead of the replay, as a host that refreshes identities first. */
   var enrichment: JsonObject? = null
   var through: Long? = null
+
+  /** Answers a resume in place of the usual reply, given what it would carry before its marker. */
+  var resume: ((HostStream, List<JsonElement>) -> Unit)? = null
   private val streams = ArrayList<HostStream>()
 
   fun subscribed(stream: HostStream) {
@@ -156,10 +159,16 @@ internal class HostShell(private val snapshot: JsonObject) {
     } else {
       enrichment?.let { values += it }
       for (event in happened) if (event.long("sequence")!! > after) values += event
+      resume?.let { answer ->
+        answer(stream, values)
+        return
+      }
     }
-    values += HostWire.shellSynchronized(through)
+    values += marker()
     stream.emit(values)
   }
+
+  fun marker(): JsonObject = HostWire.shellSynchronized(through)
 
   fun happen(vararg events: JsonObject) {
     happened += events

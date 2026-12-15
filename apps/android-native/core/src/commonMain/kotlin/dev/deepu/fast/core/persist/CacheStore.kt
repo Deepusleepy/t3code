@@ -55,7 +55,13 @@ sealed interface CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
-  class ShellPaint(override val owner: Owner, override val revision: Long, val paint: Blob) : CacheChange {
+  /** The list as one row: with a [basis] it is a resume base, without one it is shown and never resumed from. The cursor is inside [state]. */
+  class Shell(override val owner: Owner, override val revision: Long, val basis: Blob?, val state: Blob) : CacheChange {
+    override val key = CacheKey(owner, CacheResource.Shell)
+  }
+
+  /** Access to the list was refused: its row goes. */
+  class ShellGone(override val owner: Owner, override val revision: Long) : CacheChange {
     override val key = CacheKey(owner, CacheResource.Shell)
   }
 }
@@ -128,6 +134,8 @@ data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: I
 
 class ResumeBase(val basis: Blob, val seq: Long, val resume: Blob)
 
+class StoredShell(val basis: Blob?, val state: Blob)
+
 class ThreadManifest(val seq: Long?, val bytes: Long, val lastOpenMs: Long?)
 
 /**
@@ -152,7 +160,7 @@ private constructor(
   private val staleFlag: CacheStaleFlag,
 ) {
   companion object {
-    const val SCHEMA = 3
+    const val SCHEMA = 4
 
     internal const val MANIFEST =
       "SELECT seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open FROM thread_meta WHERE env = ? AND gen = ? AND thread = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
@@ -167,7 +175,7 @@ private constructor(
         "CREATE TABLE thread_meta(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, last_open INTEGER, seq INTEGER, paint_bytes INTEGER, resume_bytes INTEGER, PRIMARY KEY(env, gen, thread), CHECK ((seq IS NULL) = (resume_bytes IS NULL))) WITHOUT ROWID",
         "CREATE TABLE thread_paint(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
         "CREATE TABLE thread_resume(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, basis BLOB NOT NULL, resume BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
-        "CREATE TABLE shell_cache(env TEXT NOT NULL, gen INTEGER NOT NULL, bytes INTEGER NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen))",
+        "CREATE TABLE shell_cache(env TEXT NOT NULL, gen INTEGER NOT NULL, bytes INTEGER NOT NULL, basis BLOB, state BLOB NOT NULL, PRIMARY KEY(env, gen))",
         "CREATE TRIGGER thread_rows_follow_meta AFTER DELETE ON thread_meta BEGIN DELETE FROM thread_paint WHERE env = old.env AND gen = old.gen AND thread = old.thread; DELETE FROM thread_resume WHERE env = old.env AND gen = old.gen AND thread = old.thread; END",
       )
 
@@ -340,9 +348,9 @@ private constructor(
     }
   }
 
-  suspend fun shellPaint(owner: Owner): Blob? {
+  suspend fun shell(owner: Owner): StoredShell? {
     if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) return null
-    return read { queryOne("SELECT paint FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { it.blob(0) } }
+    return read { queryOne("SELECT basis, state FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), checkNotNull(it.blob(1))) } }
   }
 
   /** Stops taking writes, commits what is queued, and closes both connections. */
@@ -571,8 +579,12 @@ private constructor(
         exec("INSERT INTO thread_meta(env, gen, thread, paint_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint_bytes = excluded.paint_bytes", env, gen, thread, change.paint.size)
       }
       is CacheChange.ThreadDeleted -> deleteThread(change.owner, change.thread)
-      is CacheChange.ShellPaint ->
-        exec("INSERT INTO shell_cache(env, gen, bytes, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen) DO UPDATE SET bytes = excluded.bytes, paint = excluded.paint", env, gen, change.paint.size, change.paint)
+      is CacheChange.Shell ->
+        exec(
+          "INSERT INTO shell_cache(env, gen, bytes, basis, state) VALUES (?, ?, ?, ?, ?) ON CONFLICT(env, gen) DO UPDATE SET bytes = excluded.bytes, basis = excluded.basis, state = excluded.state",
+          env, gen, change.state.size + (change.basis?.size ?: 0), change.basis, change.state,
+        )
+      is CacheChange.ShellGone -> exec("DELETE FROM shell_cache WHERE env = ? AND gen = ?", env, gen)
     }
   }
 
