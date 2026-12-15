@@ -10,10 +10,13 @@ import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.SessionEnd
 import dev.deepu.fast.core.net.WireSocketFactory
+import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,23 +54,37 @@ class EnvironmentLink(
   val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
   private val wakeups = Channel<Unit>(Channel.CONFLATED)
   private val active = MutableStateFlow(true)
-  private var job: Job? = null
+  @Volatile private var job: Job? = null
   var lastEnd: SessionEnd? = null
     private set
 
   fun start() {
     if (job?.isActive == true) return
-    job = scope.launch { run() }
+    job = scope.launch { run(coroutineContext.job) }
   }
 
-  /** Drops the current connection and anything it was doing, then connects again with the stored credential. */
+  /**
+   * Ends the current connection so every subscription sees it lost, then connects again with the
+   * stored credential.
+   */
   fun restart() {
-    job?.cancel()
-    job = null
-    _session.value?.close()
-    _session.value = null
+    val old = job
+    val oldSession = _session.value
     _status.value = ConnectionStatus.Connecting
-    start()
+    job =
+      scope.launch {
+        retire(old, oldSession)
+        run(coroutineContext.job)
+      }
+  }
+
+  private suspend fun retire(old: Job?, session: RpcSession?) {
+    if (session != null) {
+      session.cancel()
+      withTimeoutOrNull(RETIRE_TIMEOUT_MS) { session.ended.await() }
+    }
+    old?.cancelAndJoin()
+    _session.value = null
   }
 
   /** Skips the current backoff, for app foreground or network change. */
@@ -85,23 +102,23 @@ class EnvironmentLink(
   fun resume(maxQuietMs: Long) {
     active.value = true
     val current = _session.value
-    if (current != null && current.quietForMs() > maxQuietMs) current.close()
+    if (current != null && current.quietForMs() > maxQuietMs) current.cancel()
     wakeups.trySend(Unit)
   }
 
   /** Drops the current socket so every subscription goes through its resume path. */
   fun dropConnection() {
-    _session.value?.close()
+    _session.value?.cancel()
   }
 
   suspend fun awaitSession(): RpcSession = session.filterNotNull().first { it.isOpen }
 
   fun stop() {
-    job?.cancel()
+    val old = job
+    val session = _session.value
     job = null
-    _session.value?.close()
-    _session.value = null
     _status.value = ConnectionStatus.Offline
+    scope.launch { retire(old, session) }
   }
 
   private suspend fun loadCredential(): Credential? =
@@ -113,9 +130,10 @@ class EnvironmentLink(
       null
     }
 
-  private suspend fun run() = coroutineScope {
+  private suspend fun run(owner: Job) = coroutineScope {
     var attempt = 0
     while (true) {
+      if (job !== owner) return@coroutineScope
       if (!active.value) {
         _status.value = ConnectionStatus.Offline
         active.first { it }
@@ -144,13 +162,26 @@ class EnvironmentLink(
           }
           null
         }
+      if (session != null && job !== owner) {
+        session.close()
+        return@coroutineScope
+      }
+      if (session != null && !active.value) {
+        session.close()
+        attempt = 0
+        continue
+      }
       if (session != null) {
         attempt = 0
         _session.value = session
         _status.value = ConnectionStatus.Connected
         lastEnd = session.ended.await()
         _session.value = null
-        if (lastEnd == SessionEnd.ClosedByClient && job == null) return@coroutineScope
+        if (job !== owner) return@coroutineScope
+        if (!active.value) {
+          attempt = 0
+          continue
+        }
         _status.value = ConnectionStatus.Reconnecting
       }
       val wait = backoff.delayFor(attempt++)
@@ -158,3 +189,5 @@ class EnvironmentLink(
     }
   }
 }
+
+private const val RETIRE_TIMEOUT_MS = 2_000L

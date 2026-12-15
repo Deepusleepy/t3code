@@ -53,6 +53,7 @@ class FastApp : Application() {
       scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + clientFailures),
       monotonicMs = SystemClock::elapsedRealtime,
       wallClockMs = System::currentTimeMillis,
+      reportError = { message, failure -> Log.e("FastClient", message, failure) },
     ).also { it.start() }
   }
 }

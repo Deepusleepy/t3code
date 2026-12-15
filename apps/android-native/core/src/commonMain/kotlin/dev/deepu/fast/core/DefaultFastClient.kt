@@ -74,11 +74,13 @@ class DefaultFastClient(
   private val backoff: Backoff = Backoff(),
   private val closeGraceMs: Long = 10_000,
   private val cachedRowLimit: Int = 60,
+  private val reportError: (String, Throwable) -> Unit = { _, _ -> },
 ) : FastClient {
   private val opened = CompletableDeferred<Database>()
   private lateinit var db: Database
   private lateinit var threadStore: ThreadStore
   private var backgroundDrop: Job? = null
+  @Volatile private var foreground = true
   private val runtimes = MutableStateFlow<Map<EnvironmentId, EnvironmentRuntime>>(emptyMap())
   private val _environments = MutableStateFlow<List<EnvironmentSummary>>(emptyList())
   override val environments: StateFlow<List<EnvironmentSummary>> = _environments.asStateFlow()
@@ -112,12 +114,12 @@ class DefaultFastClient(
     opened.complete(db)
     val stored = db.read {
       query("SELECT id, label, origin, descriptor FROM environments ORDER BY added_at") {
-        StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), WireJson.parseToJsonElement(it.getText(3)) as JsonObject)
+        StoredEnvironment(EnvironmentId(it.getText(0)), it.getText(1), it.getText(2), readDescriptor(it.getText(3)))
       }
     }
     val rows = db.read {
-      query("SELECT env, row FROM list_rows") { it.getText(0) to WireJson.decodeFromString(ThreadListRow.serializer(), it.getText(1)) }
-    }
+      query("SELECT env, row FROM list_rows") { it.getText(0) to readListRow(it.getText(1)) }
+    }.mapNotNull { (env, row) -> row?.let { env to it } }
     withContext(db.writer) {
       for (environment in stored) {
         val runtime = runtimeFor(environment)
@@ -132,6 +134,20 @@ class DefaultFastClient(
     started.complete(Unit)
     for (runtime in runtimes.value.values) runtime.start()
   }
+
+  private fun readDescriptor(text: String): JsonObject =
+    try {
+      WireJson.parseToJsonElement(text) as? JsonObject
+    } catch (unreadable: IllegalArgumentException) {
+      null
+    } ?: JsonObject(emptyMap())
+
+  private fun readListRow(text: String): ThreadListRow? =
+    try {
+      WireJson.decodeFromString(ThreadListRow.serializer(), text)
+    } catch (unreadable: IllegalArgumentException) {
+      null
+    }
 
   private data class StoredEnvironment(val id: EnvironmentId, val label: String, val origin: String, val descriptor: JsonObject)
 
@@ -155,6 +171,7 @@ class DefaultFastClient(
         wallClockMs = wallClockMs,
         backoff = backoff,
         liveness = liveness,
+        reportError = reportError,
       )
     runtimes.value = runtimes.value + (environment.id to runtime)
     observe()
@@ -333,9 +350,10 @@ class DefaultFastClient(
   override suspend fun webUrl(environmentId: EnvironmentId, path: String): String? {
     val runtime = runtimes.value[environmentId] ?: return null
     return try {
-      val body = runtime.authorized("POST", "/api/auth/pairing-token", """{"label":"Android web view"}""")
-      val credential = (WireJson.parseToJsonElement(body) as JsonObject).string("credential") ?: return null
-      runtime.origin + "/pair#token=" + credential
+      val stored = runtime.credential() ?: return null
+      val body = runtime.authorized(stored, "POST", "/api/auth/pairing-token", """{"label":"Android web view"}""")
+      val token = (WireJson.parseToJsonElement(body) as JsonObject).string("credential") ?: return null
+      stored.origin + "/pair#token=" + token
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
@@ -352,6 +370,7 @@ class DefaultFastClient(
   }
 
   override fun onForeground() {
+    foreground = true
     scope.launch {
       val db = opened.await()
       withContext(db.writer) {
@@ -366,6 +385,7 @@ class DefaultFastClient(
   }
 
   override fun onBackground() {
+    foreground = false
     scope.launch {
       val db = opened.await()
       withContext(db.writer) {
@@ -377,7 +397,7 @@ class DefaultFastClient(
         backgroundDrop =
           scope.launch(db.writer) {
             delay(BACKGROUND_GRACE_MS)
-            for (runtime in runtimes.value.values) runtime.link.pause()
+            if (!foreground) for (runtime in runtimes.value.values) runtime.link.pause()
           }
       }
     }
@@ -408,7 +428,7 @@ class DefaultFastClient(
 
     fun attach(sync: ThreadSync, runtime: EnvironmentRuntime) {
       attached.complete(runtime to sync)
-      if (!closed) forward = scope.launch { sync.state.collect { _state.value = it } }
+      forward = scope.launch { sync.state.collect { _state.value = it } }
     }
 
     fun fail() {
@@ -461,13 +481,16 @@ class DefaultFastClient(
     override fun close() {
       if (closed) return
       closed = true
-      forward?.cancel()
       val open = opening
       scope.launch {
         open?.join()
         if (!attached.isCompleted || attached.isCancelled) return@launch
         val (runtime, sync) = attached.getCompleted()
-        withContext(runtime.db.writer) { releaseOnWriter(ref, runtime, sync) }
+        withContext(runtime.db.writer) {
+          forward?.cancel()
+          forward = null
+          releaseOnWriter(ref, runtime, sync)
+        }
       }
     }
   }

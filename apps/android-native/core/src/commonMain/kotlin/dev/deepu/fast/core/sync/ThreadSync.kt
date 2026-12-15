@@ -29,6 +29,7 @@ import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.MalformedWire
+import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.RpcStream
 import dev.deepu.fast.core.net.StreamEvent
 import dev.deepu.fast.core.net.WireJson
@@ -90,6 +91,11 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   private var mismatches = 0
   private var textDeltas = true
   private var stopRequestedRun: String? = null
+  private var stopFailedRun: String? = null
+  private var streamSession: RpcSession? = null
+  private var liveSession: RpcSession? = null
+  private var syncedThisStream = false
+  private var flushFailureReported = false
   private var job: Job? = null
   private var watchers: List<Job> = emptyList()
   private var historyJob: Job? = null
@@ -173,12 +179,17 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           continue
         }
       setSync(SyncState.CatchingUp)
+      streamSession = session
+      syncedThisStream = false
       val end =
         try {
           consume(stream)
         } catch (cancelled: CancellationException) {
           withContext(NonCancellable) { stream.cancel() }
           throw cancelled
+        } finally {
+          streamSession = null
+          liveSession = null
         }
       when (end) {
         StreamEnd.Lost -> {
@@ -201,7 +212,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           delay(env.backoff.delayFor(attempt++))
         }
       }
-      if (sync == SyncState.Live) {
+      if (syncedThisStream && end != StreamEnd.Resync) {
         attempt = 0
         resyncs = 0
         projectionErrors = 0
@@ -260,6 +271,8 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
   }
 
   private fun adopt(next: ThreadProjection) {
+    historyJob?.cancel()
+    historyJob = null
     projection = next
     generation++
     history = if (next.hasMoreHistory) HistoryState.HasOlder else HistoryState.Complete
@@ -300,6 +313,8 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
           }
           if (synchronizedNow) {
             sync = SyncState.Live
+            syncedThisStream = true
+            liveSession = streamSession
             mismatches = 0
           }
           derive()
@@ -383,7 +398,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       }
   }
 
-  private val awaitingConfirmation = setOf(OutboxState.Sending, OutboxState.Uncertain, OutboxState.Accepted)
+  private val awaitingConfirmation = setOf(OutboxState.Sending, OutboxState.Uncertain)
 
   private fun isUserItemPresent(current: ThreadProjection, messageId: String): Boolean =
     current.visible.any { it.item.string("messageId") == messageId && it.item.string("type") == "user_message" }
@@ -468,11 +483,11 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       OutboxState.Queued -> if (sync == SyncState.Live) Delivery.Pending else Delivery.Queued
       OutboxState.Sending, OutboxState.Uncertain -> Delivery.Pending
       OutboxState.Accepted, OutboxState.Delivered -> Delivery.Sent
-      OutboxState.Failed -> Delivery.Failed
+      OutboxState.Failed, OutboxState.Rejected -> Delivery.Failed
     }
 
   private fun markInFlight(cards: List<PendingCard>): List<PendingCard> {
-    val inFlight = outbox.filter { it.state != OutboxState.Failed }.mapNotNullTo(HashSet()) { it.requestId }
+    val inFlight = outbox.filter { it.state != OutboxState.Failed && it.state != OutboxState.Rejected }.mapNotNullTo(HashSet()) { it.requestId }
     if (inFlight.isEmpty()) return cards
     return cards.map { card ->
       if (card.requestId.value !in inFlight) card
@@ -495,37 +510,50 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
 
   private fun executingRun(current: ThreadProjection): JsonObject? = current.runs.values.lastOrNull { it.string("status") in executingStatuses }
 
+  private fun displayedRun(current: ThreadProjection): JsonObject? = executingRun(current) ?: activeRun(current)
+
   private fun composer(current: ThreadProjection?, screen: ScreenCache?): ComposerState {
     val usable = credentialUsable && sync != SyncState.Failed
     if (current == null) return ComposerState(RunControl.Idle, screen?.modelLabel, canSend = usable)
-    val run = activeRun(current)
+    val run = displayedRun(current)
+    val runId = run?.requireString("id")
     val control =
       when {
-        run == null -> RunControl.Idle
-        stopRequestedRun == run.requireString("id") || run.bool("stopRequested") == true -> RunControl.Stopping(RunId(run.requireString("id")))
-        else -> RunControl.Running(RunId(run.requireString("id")), Timestamps.parseMs(run.string("startedAt")))
+        run == null || runId == null -> RunControl.Idle
+        stopRequestedRun == runId || run.bool("stopRequested") == true -> RunControl.Stopping(RunId(runId))
+        else -> RunControl.Running(RunId(runId), Timestamps.parseMs(run.string("startedAt")))
       }
-    return ComposerState(control, current.thread.obj("modelSelection")?.string("model"), canSend = usable && !isDeleted())
+    return ComposerState(
+      control,
+      current.thread.obj("modelSelection")?.string("model"),
+      canSend = usable && !isDeleted(),
+      stopFailed = runId != null && stopFailedRun == runId,
+    )
   }
 
   /**
-   * Stops the executing run on the live connection. Never queued or replayed: a stop that cannot
-   * reach the server now clears Stopping so the run shows as running again.
+   * Interrupts the run the composer shows, on the session that synchronized this thread. Never
+   * queued or replayed. A stop that cannot go through right now leaves the run showing as running
+   * and sets [ComposerState.stopFailed] so the screen can say so.
    */
   fun requestStop() {
     val current = projection ?: return
-    val run = executingRun(current) ?: activeRun(current) ?: return
+    val run = displayedRun(current) ?: return
     val runId = run.requireString("id")
-    val commandId = Ids.uuid()
-    val payload =
-      if (env.supports("threadStop")) CommandPayloads.stopThread(commandId, ref.threadId)
-      else CommandPayloads.interruptRun(commandId, ref.threadId, RunId(runId))
+    val session = liveSession?.takeIf { it.isOpen }
+    if (session == null || sync != SyncState.Live || run.string("status") !in executingStatuses) {
+      stopFailedRun = runId
+      publish()
+      return
+    }
+    val payload = CommandPayloads.interruptRun(Ids.uuid(), ref.threadId, RunId(runId))
     stopRequestedRun = runId
+    stopFailedRun = null
     publish()
     env.scope.launch(env.db.writer) {
       val failed =
         try {
-          env.callLive(DISPATCH_COMMAND, payload)
+          session.call(DISPATCH_COMMAND, payload)
           false
         } catch (cancelled: CancellationException) {
           throw cancelled
@@ -534,6 +562,7 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         }
       if (failed && stopRequestedRun == runId) {
         stopRequestedRun = null
+        stopFailedRun = runId
         publish()
       }
     }
@@ -567,8 +596,13 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (error: Exception) {
+        if (!flushFailureReported) {
+          flushFailureReported = true
+          env.reportError("Saving thread ${ref.threadId.value} failed; it stays in memory and saving retries", error)
+        }
         return
       }
+    flushFailureReported = false
     ledger.commit(saved)
     current.clearChanges()
     ledgerLoaded = true
