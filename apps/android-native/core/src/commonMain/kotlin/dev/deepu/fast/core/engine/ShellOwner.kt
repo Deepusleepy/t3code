@@ -81,7 +81,7 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     if (message is ShellMessage.Close) message.stored.complete(Unit)
   }
 
-  override fun turnEnded(changes: Changes) {
+  override fun turnEnded(changes: Changes, inPlace: Boolean) {
     if (changes.any(Changes.Content)) {
       paint = null
       unwritten = true

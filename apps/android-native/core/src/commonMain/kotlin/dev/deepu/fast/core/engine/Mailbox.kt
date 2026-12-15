@@ -63,8 +63,8 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
 
   protected abstract fun handle(message: M)
 
-  /** Runs after the messages of one turn, on the thread that handled them. */
-  protected open fun turnEnded() = Unit
+  /** Runs after the messages of one turn, on the thread that handled them. [inPlace]: that thread is the one that called [deliverOffMain]. */
+  protected open fun turnEnded(inPlace: Boolean) = Unit
 
   /** [message] will never be handled: the owner stopped first, or handling it threw [cause]. Whoever waits on it is answered here, on any thread. */
   protected open fun undelivered(message: M, cause: Throwable?) = Unit
@@ -117,7 +117,7 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
       remaining -= handled
       if (handled > 0) {
         try {
-          turnEnded()
+          turnEnded(inPlace)
         } catch (failure: Throwable) {
           onError(failure)
         }

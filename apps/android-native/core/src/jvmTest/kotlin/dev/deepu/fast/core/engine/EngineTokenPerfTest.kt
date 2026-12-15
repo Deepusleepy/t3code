@@ -1,5 +1,7 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.runtime.Front
+import dev.deepu.fast.core.runtime.Residents
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.Origin
@@ -177,12 +179,15 @@ class EngineTokenPerfTest {
                 scope = scope,
                 dispatchers = EngineDispatchers(dispatchers.getValue("engine"), dispatchers.getValue("owners"), dispatchers.getValue("decode")),
                 nowMs = now,
+                elapsedMs = { System.nanoTime() / 1_000_000 },
+                front = { Front(inFront = true, epoch = 0) },
+                residents = Residents(EngineBounds()) {},
                 faults = { _, fault -> faults += fault },
                 onError = errors::add,
               )
             )
         }
-      val lease = engine.open(thread)
+      val lease = engine.lease(thread)
       awaitTrue("the thread to be current") { lease.view.value.freshness == Freshness.Current }
       val opened = lease.view.value.live()
       assertEquals(ROWS + 1, opened.timeline.refs().size)

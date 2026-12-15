@@ -15,6 +15,8 @@ import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.ThreadManifest
+import dev.deepu.fast.core.runtime.Front
+import dev.deepu.fast.core.runtime.Residents
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -31,7 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class EngineConfig(
+class EngineConfig internal constructor(
   val owner: Owner,
   val storage: Storage,
   val cacheFeed: CacheFeed,
@@ -39,13 +41,19 @@ class EngineConfig(
   val fills: FillPort,
   /**
    * Where the engine runs. Cancelling it ends the engine like a crash: what its threads had not yet
-   * stored is lost, and a message whose acceptance was not yet recorded goes again, under the same
-   * command id, on the next start. The app ends an engine with [EnvironmentEngine.close], which
-   * first records every answer the host already gave.
+   * stored is lost, and a message with no stored outcome may go again, under the same command id, on
+   * the next start; one stored as unconfirmed never goes again by itself. The app ends an engine with
+   * [EnvironmentEngine.close], which first stores every outcome already queued.
    */
   val scope: CoroutineScope,
   val dispatchers: EngineDispatchers,
+  /** Wall time, only for what is stored or compared with what the host or the disk said. */
   val nowMs: () -> Long,
+  /** A monotonic clock shared by every engine of the process, for every interval. */
+  val elapsedMs: () -> Long,
+  /** The process's latch: read in the turn that handles [EnvironmentEngine.lifecycleChanged], and once at start. */
+  internal val front: () -> Front,
+  internal val residents: Residents,
   val faults: FaultSink,
   val onError: (Throwable) -> Unit,
   val bounds: EngineBounds = EngineBounds(),
@@ -70,6 +78,9 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
 
   fun loadOlder() = owner.loadOlder()
 
+  /** A frame showing this thread was drawn. From then on the thread stays in memory for a while after its last lease ends. */
+  internal fun markViewed() = owner.markViewed()
+
   fun release() {
     if (open.exchange(false)) released(owner)
   }
@@ -90,7 +101,7 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
 class EnvironmentEngine
 private constructor(
   private val config: EngineConfig,
-  private val threads: AtomicReference<Map<ThreadId, ThreadOwner>>,
+  private val threads: AtomicReference<Map<ThreadId, ThreadOwner>?>,
   private val outbox: Outbox,
   private val job: Job,
   private val grant: GrantLease,
@@ -105,9 +116,9 @@ private constructor(
       val grant = config.storage.hold(config.owner)
       val job = SupervisorJob(config.scope.coroutineContext[Job])
       job.invokeOnCompletion { grant.release() }
-      val threads = AtomicReference<Map<ThreadId, ThreadOwner>>(emptyMap())
+      val threads = AtomicReference<Map<ThreadId, ThreadOwner>?>(emptyMap())
       val gate = DispatchGate { departure, session ->
-        if (grant.isCurrent) ThreadGate.answer(threads.load()[departure.thread]?.view?.value, departure, session) else GRANT_REPLACED
+        if (grant.isCurrent) ThreadGate.answer(threads.load()?.get(departure.thread)?.view?.value, departure, session) else GRANT_REPLACED
       }
       val outbox =
         try {
@@ -117,8 +128,8 @@ private constructor(
           throw failure
         }
       val engine = EnvironmentEngine(config, threads, outbox, job, grant)
-      if (grant.isCurrent) engine.start()
       grant.onRevoked { engine.stop(Unwritten.Drop) }
+      if (grant.isCurrent) engine.start()
       return engine
     }
 
@@ -138,7 +149,9 @@ private constructor(
 
     class Released(val owner: ThreadOwner) : Call
 
-    class InFront(val inFront: Boolean) : Call
+    data object Lifecycle : Call
+
+    data object Shed : Call
 
     class FromOwner(val message: EngineMessage) : Call
 
@@ -187,12 +200,12 @@ private constructor(
   private val parts =
     EngineParts(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
-      CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills,
+      config.elapsedMs, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills,
     ) { message -> mailbox.post(Call.FromOwner(message)) }
   private val shellOwner = ShellOwner(parts)
   private val wire =
     Link(
-      config.connector, bounds, config.nowMs, scope,
+      config.connector, bounds, config.elapsedMs, scope,
       object : LinkEvents {
         override fun up(session: SessionPort) {
           mailbox.post(Call.SessionUp(session))
@@ -235,12 +248,11 @@ private constructor(
    * Makes [thread] resident and, when a session is up, puts its subscribe on the wire after one
    * hand-off to the engine's pool, before any storage work. Only the first open of a process can
    * wait on storage, for the one read of the grant's stored cursors that starts with the engine.
-   * It may be called from the main thread. A lease taken after [close] shows nothing and refuses
-   * every intent.
+   * It may be called from the main thread. Null once the engine is closing.
    */
-  fun open(thread: ThreadId): ThreadLease {
+  fun open(thread: ThreadId): ThreadLease? {
     while (true) {
-      val current = threads.load()
+      val current = threads.load() ?: return null
       var owner = current[thread]
       if (owner == null) {
         owner = ThreadOwner(thread, parts, outbox)
@@ -257,14 +269,19 @@ private constructor(
     }
   }
 
-  /** The app came to the front. A socket kept through the background is probed before it is trusted, and a wait before the next connect ends. */
-  fun foreground() {
-    mailbox.post(Call.InFront(true))
+  /**
+   * The app came to the front or left it; the engine reads which from [EngineConfig.front] in its own
+   * turn. In front, a socket kept through the background is probed before it is trusted, and a wait
+   * before the next connect ends. Behind, unwritten state is stored, recently viewed threads stop
+   * streaming, and the socket stays for a grace period.
+   */
+  internal fun lifecycleChanged() {
+    mailbox.post(Call.Lifecycle)
   }
 
-  /** The app left the front. Unwritten state is stored, recently viewed threads stop streaming, and the socket stays for a grace period. */
-  fun background() {
-    mailbox.post(Call.InFront(false))
+  /** Another engine's report found this one holding the process's oldest recently viewed thread. */
+  internal fun shed() {
+    mailbox.post(Call.Shed)
   }
 
   /**
@@ -303,6 +320,7 @@ private constructor(
     scope.launch { outbox.receipts.collect { receipts -> mailbox.post(Call.Receipts(receipts)) } }
     scope.launch { outbox.awaited.collect { threads -> mailbox.post(Call.Awaited(threads)) } }
     wire.start()
+    mailbox.post(Call.Lifecycle)
   }
 
   private fun offTurn(work: suspend () -> Call?): Job = scope.launch { work()?.let(mailbox::post) }
@@ -320,16 +338,17 @@ private constructor(
 
   private fun handle(call: Call) {
     when (call) {
-      is Call.Leased -> leased(call.owner)
-      is Call.Released -> {
+      is Call.Leased -> if (isCurrent(call.owner)) leased(call.owner)
+      is Call.Released -> if (isCurrent(call.owner)) {
         val entry = residents[call.owner.thread]
         if (entry != null && entry.owner === call.owner && !call.owner.isLeased) {
-          entry.idleSinceMs = config.nowMs()
+          entry.idleSinceMs = config.elapsedMs()
           call.owner.flush()
         }
         reconcile(trim = false)
       }
-      is Call.InFront -> if (call.inFront) cameToFront() else leftFront()
+      Call.Lifecycle -> if (config.front().inFront) cameToFront() else leftFront()
+      Call.Shed -> reconcile(trim = false)
       is Call.FromOwner -> fromOwner(call.message)
       is Call.FromCache -> fromCache(call.event)
       is Call.MirrorRead -> {
@@ -362,8 +381,9 @@ private constructor(
     }
   }
 
+  private fun isCurrent(owner: ThreadOwner): Boolean = threads.load()?.get(owner.thread) === owner
+
   private fun leased(owner: ThreadOwner) {
-    if (closing) return
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
@@ -381,20 +401,20 @@ private constructor(
 
   private fun awaited(now: Set<ThreadId>) {
     if (closing) return
-    for (thread in awaited) if (thread !in now) residents[thread]?.let { if (!it.owner.isLeased) it.idleSinceMs = config.nowMs() }
+    for (thread in awaited) if (thread !in now) residents[thread]?.let { if (!it.owner.isLeased) it.idleSinceMs = config.elapsedMs() }
     awaited = now
     val admitted = ArrayList<ThreadOwner>()
     for (thread in now) {
-      val owner = ownerOf(thread)
+      val owner = ownerOf(thread) ?: return
       if (admitIfNew(owner)) admitted += owner
     }
     reconcile(trim = false)
     for (owner in admitted) owner.receipts(outbox.receipts.value)
   }
 
-  private fun ownerOf(thread: ThreadId): ThreadOwner {
+  private fun ownerOf(thread: ThreadId): ThreadOwner? {
     while (true) {
-      val current = threads.load()
+      val current = threads.load() ?: return null
       current[thread]?.let { return it }
       val owner = ThreadOwner(thread, parts, outbox)
       if (threads.compareAndSet(current, current + (thread to owner))) return owner
@@ -403,9 +423,10 @@ private constructor(
   }
 
   private fun reconcile(trim: Boolean) {
-    val now = config.nowMs()
-    val plan = Demand.plan(residents.values.map { Resident(it.owner.thread, level(it), it.idleSinceMs, it.bytes) }, now, bounds)
-    for (thread in plan.evict) evict(thread)
+    if (closing) return
+    val now = config.elapsedMs()
+    for (entry in residents.values.filter { level(it) == null }) evict(entry.owner.thread)
+    val plan = Demand.settle(config.owner, config.residents, now, bounds, ::held, ::evict)
     if (trim && plan.trim != null) residents[plan.trim]?.owner?.trim(plan.trimToBytes)
     scheduleExpiry(plan.nextExpiryAtMs)
     val session = session
@@ -414,15 +435,18 @@ private constructor(
     for (entry in residents.values) if (!entry.owner.isLeased) stream(entry, session)
   }
 
-  private fun level(entry: Entry): DemandLevel =
+  private fun held(): List<Resident> = residents.values.mapNotNull { entry -> level(entry)?.let { Resident(entry.owner.thread, it, entry.idleSinceMs, entry.bytes) } }
+
+  private fun level(entry: Entry): DemandLevel? =
     when {
       entry.owner.isLeased -> DemandLevel.Foreground
       entry.owner.thread in awaited -> DemandLevel.Awaited
-      else -> DemandLevel.Retained
+      entry.owner.isViewed -> DemandLevel.Retained
+      else -> null
     }
 
   private fun stream(entry: Entry, session: SessionPort) {
-    val wanted = Demand.streams(level(entry), inFront)
+    val wanted = level(entry)?.let { Demand.streams(it, inFront) } ?: false
     if (wanted && entry.attachedEpoch != epoch) {
       entry.attachedEpoch = epoch
       entry.owner.attach(session, epoch, info, mirror.durable(entry.owner.thread))
@@ -432,18 +456,19 @@ private constructor(
     }
   }
 
-  private fun evict(thread: ThreadId) {
-    val entry = residents[thread] ?: return
-    if (!entry.owner.tryRetire()) return
+  private fun evict(thread: ThreadId): Boolean {
+    val entry = residents[thread] ?: return false
+    if (!entry.owner.tryRetire()) return false
     residents.remove(thread)
     forget(entry.owner)
     entry.owner.retire(null, Unwritten.Store)
     outbox.forget(thread)
+    return true
   }
 
   private fun forget(owner: ThreadOwner) {
     while (true) {
-      val current = threads.load()
+      val current = threads.load() ?: return
       if (current[owner.thread] !== owner || threads.compareAndSet(current, current - owner.thread)) return
     }
   }
@@ -456,7 +481,7 @@ private constructor(
     if (atMs == null) return
     expiry =
       offTurn {
-        delay(atMs - config.nowMs())
+        delay(atMs - config.elapsedMs())
         Call.Expired(atMs)
       }
   }
@@ -465,7 +490,9 @@ private constructor(
     when (message) {
       is EngineMessage.Write -> write(message.change, message.seq)
       is EngineMessage.ModelBytes -> {
-        val entry = residents[message.thread] ?: return
+        if (!isCurrent(message.owner)) return
+        val entry = residents[message.owner.thread] ?: return
+        if (entry.owner !== message.owner) return
         val grew = message.bytes > entry.bytes
         entry.bytes = message.bytes
         reconcile(trim = grew)
@@ -579,19 +606,20 @@ private constructor(
 
   private fun close(done: CompletableDeferred<Unit>, unwritten: Unwritten) {
     closing = true
+    config.residents.remove(config.owner)
     config.cacheFeed.leave(config.owner)
     expiry?.cancel()
     grace?.cancel()
     grace = null
     wire.pause()
-    val stored = ArrayList<CompletableDeferred<Unit>>(residents.size + 1)
-    for (entry in residents.values) {
-      entry.owner.tryRetire()
-      stored += CompletableDeferred<Unit>().also { entry.owner.retire(it, unwritten) }
+    val owners = threads.exchange(null).orEmpty()
+    val stored = ArrayList<CompletableDeferred<Unit>>(owners.size + 1)
+    for (owner in owners.values) {
+      owner.tryRetire()
+      stored += CompletableDeferred<Unit>().also { owner.retire(it, unwritten) }
     }
     stored += CompletableDeferred<Unit>().also { shellOwner.close(it, unwritten) }
     residents.clear()
-    threads.store(emptyMap())
     offTurn {
       stored.awaitAll()
       Call.Closed(done)

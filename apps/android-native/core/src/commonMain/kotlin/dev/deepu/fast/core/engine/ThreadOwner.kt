@@ -22,6 +22,7 @@ import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
 import dev.deepu.fast.core.wire.ThreadStreamCodec
 import dev.deepu.fast.core.wire.WireFault
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.fetchAndDecrement
@@ -75,6 +76,7 @@ internal sealed interface ThreadMessage {
 internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox) :
   StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
   private val leases = AtomicInt(0)
+  private val viewed = AtomicBoolean(false)
   private val published = MutableStateFlow(ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION))
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
@@ -95,6 +97,13 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   val isLeased: Boolean
     get() = leases.load() > 0
+
+  val isViewed: Boolean
+    get() = viewed.load()
+
+  fun markViewed() {
+    viewed.store(true)
+  }
 
   /** Takes a lease unless the engine already let the thread go. */
   fun tryLease(): Boolean {
@@ -204,7 +213,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  override fun turnEnded(changes: Changes) {
+  override fun turnEnded(changes: Changes, inPlace: Boolean) {
     if (changes.any(Changes.Terminal)) {
       paint = null
       writes.dropped()
@@ -402,7 +411,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun measured(bytes: Long) {
     approxBytes = bytes
     reportedBytes = bytes
-    parts.toEngine(EngineMessage.ModelBytes(thread, bytes))
+    parts.toEngine(EngineMessage.ModelBytes(this, bytes))
   }
 
   private companion object {

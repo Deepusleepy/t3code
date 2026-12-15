@@ -37,7 +37,7 @@ class MailboxTest {
           onHandle(message)
         }
 
-        override fun turnEnded() {
+        override fun turnEnded(inPlace: Boolean) {
           turns += inTurn
           inTurn = 0
         }

@@ -50,6 +50,8 @@ class SubscriptionTest {
         else -> ValueKind.Delta
       }
 
+    override fun isFastDelta(value: Value): Boolean = false
+
     override fun through(marker: Value): Seq = Seq((marker as Value.Marker).through)
 
     override fun reduce(state: Sum?, value: Value): Reduced<Sum> =
@@ -125,6 +127,8 @@ class SubscriptionTest {
     }
 
     override fun nowMs(): Long = now
+
+    override fun elapsedMs(): Long = now
   }
 
   private val owner = Owner(EnvironmentId("e1"), 1)

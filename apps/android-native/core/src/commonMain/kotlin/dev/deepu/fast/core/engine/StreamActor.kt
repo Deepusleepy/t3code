@@ -50,7 +50,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     object : Mailbox<Turn<V, M>>(scope, parts.onError) {
       override fun handle(message: Turn<V, M>) = dispatch(message)
 
-      override fun turnEnded() = turnEnded(subscription.takeChanges())
+      override fun turnEnded(inPlace: Boolean) = turnEnded(subscription.takeChanges(), inPlace)
 
       override fun undelivered(message: Turn<V, M>, cause: Throwable?) {
         if (message is Turn.Own) this@StreamActor.undelivered(message.message, cause)
@@ -121,8 +121,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   /** A message of the subclass. It runs inside the turn, alone, and never waits. */
   protected abstract fun receive(message: M)
 
-  /** Called once per turn with what the subscription collected in it. */
-  protected abstract fun turnEnded(changes: Changes)
+  /** Called once per turn with what the subscription collected in it. [inPlace]: the turn ran on the socket reader. */
+  protected abstract fun turnEnded(changes: Changes, inPlace: Boolean)
 
   /** [message] will never be handled. Whoever waits on it is answered here, on any thread. */
   protected open fun undelivered(message: M, cause: Throwable?) = Unit
@@ -193,7 +193,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     deadlineTimer = null
     val attempt = deadlineAttempt
     if (attempt == NO_ATTEMPT) return
-    val left = deadlineAtMs - parts.nowMs()
+    val left = deadlineAtMs - parts.elapsedMs()
     if (left > 0) {
       val next = ++deadlineToken
       deadlineTimer = later(left, Turn.DeadlineTick(next))
@@ -224,7 +224,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   private fun canDrainInPlace(values: List<V>, chars: Int): Boolean {
     if (!live || chars > DecodeLane.INLINE_CHARS || values.isEmpty() || values.size > INLINE_DRAIN_VALUES) return false
-    for (index in values.indices) if (spec.classify(values[index]) != ValueKind.Delta) return false
+    for (index in values.indices) if (!spec.isFastDelta(values[index])) return false
     return true
   }
 
@@ -240,7 +240,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   final override fun armDeadline(attempt: Long, afterMs: Long) {
     deadlineAttempt = attempt
-    deadlineAtMs = parts.nowMs() + afterMs
+    deadlineAtMs = parts.elapsedMs() + afterMs
     if (deadlineTimer == null) {
       val token = ++deadlineToken
       deadlineTimer = later(afterMs, Turn.DeadlineTick(token))
@@ -262,6 +262,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   final override fun report(fault: StreamFault) = parts.faults.report(spec.key, fault)
 
   final override fun nowMs(): Long = parts.nowMs()
+
+  final override fun elapsedMs(): Long = parts.elapsedMs()
 
   private companion object {
     const val NO_ATTEMPT = 0L

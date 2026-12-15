@@ -59,7 +59,7 @@ class EngineIntentTest {
     var unanswered = 1
     rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && unanswered-- > 0) Reply.Silent else null }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     return Triple(rig, thread, lease)
   }
@@ -117,7 +117,7 @@ class EngineIntentTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertTrue(lease.view.value.live().runs["r1"]!!.status.isActive)
     thread.happen(lifecycle.event(73), run("r2", "running", 74))
@@ -143,7 +143,7 @@ class EngineIntentTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
@@ -170,7 +170,7 @@ class EngineIntentTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
@@ -194,7 +194,7 @@ class EngineIntentTest {
     rig.thread(lifecycle, through = 60)
     rig.start()
     val env = EnvironmentId("e1")
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertTrue(rig.engine.saveDraft(T1, 5, "newer"))
     assertFalse(rig.engine.saveDraft(T1, 3, "older, saved late"))
@@ -290,7 +290,7 @@ class EngineIntentTest {
     rig.start()
     val env = EnvironmentId("e1")
     val old = rig.engine
-    val lease = old.open(T1)
+    val lease = old.lease(T1)
     rig.pass(2_000)
     rig.disk.holding = true
     val saving = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { old.saveDraft(T1, 1, "typed while forgetting") }
@@ -316,7 +316,7 @@ class EngineIntentTest {
     rig.thread(lifecycle, through = 70)
     rig.start()
     val env = EnvironmentId("e1")
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     rig.host.faults.delay(150) { it.tag == "Exit" && it.text.contains("\"sequence\"") }
     assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("delivered", emptyList(), SendMode.Auto, 1))).result)
@@ -362,7 +362,7 @@ class EngineIntentTest {
     rig.scope = backgroundScope + parent
     rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(5_000)
     val sending = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { runCatching { lease.submit(ThreadIntent.Send("draft", emptyList(), SendMode.Auto, 1)) } }
     backgroundScope.launch { parent.cancel() }

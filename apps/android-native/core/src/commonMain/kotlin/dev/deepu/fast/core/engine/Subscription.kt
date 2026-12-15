@@ -57,6 +57,9 @@ internal interface StreamSpec<S : Any, V> {
 
   fun classify(value: V): ValueKind
 
+  /** A value small and plain enough to be applied on the socket reader that decoded it. */
+  fun isFastDelta(value: V): Boolean
+
   /** The sequence a completion marker vouches for, or [Seq.None]. */
   fun through(marker: V): Seq
 
@@ -102,7 +105,11 @@ internal interface SubscriptionHost {
 
   fun report(fault: StreamFault)
 
+  /** Wall time, for what is stored or compared with what the host said. */
   fun nowMs(): Long
+
+  /** The monotonic clock, for every interval. */
+  fun elapsedMs(): Long
 }
 
 @JvmInline
@@ -669,7 +676,7 @@ internal class Subscription<S : Any, V>(
     completions++
     changes += Changes.Completed
     host.disarmDeadline()
-    ledger.completed(host.nowMs())
+    ledger.completed(host.elapsedMs())
   }
 
   private fun isWholeWithoutMarker(current: Attempt<S, V>): Boolean {
@@ -729,7 +736,7 @@ internal class Subscription<S : Any, V>(
     current.handle.cancel()
     attempt = null
     host.disarmDeadline()
-    val delayMs = ledger.nextDelayMs(host.nowMs())
+    val delayMs = ledger.nextDelayMs(host.elapsedMs())
     if (delayMs == FaultLedger.GIVE_UP) {
       giveUp(null, "the stream keeps failing")
       return

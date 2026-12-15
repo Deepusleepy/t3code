@@ -24,6 +24,8 @@ import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
+import dev.deepu.fast.core.runtime.Front
+import dev.deepu.fast.core.runtime.Residents
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.decodeSnapshot
 import dev.deepu.fast.core.testing.decodeThread
@@ -32,6 +34,7 @@ import dev.deepu.fast.core.wire.ShellStreamCodec
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -221,7 +224,7 @@ internal class GatedFills(private val inner: FillPort) : FillPort {
  * same files.
  */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
-internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
+internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope), private val env: String = "e1") {
   val temp = TempStorage()
   val driver = CountingDriver()
   val threads = LinkedHashMap<String, HostThread>()
@@ -238,6 +241,13 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   var bounds = EngineBounds()
   var limits = StreamLimits()
   var liveness = Liveness()
+
+  /** The process-wide cap the next engine opened reports to. Null: one of its own. */
+  var residents: Residents? = null
+
+  /** How far wall time runs ahead of the elapsed clock. */
+  var wallAheadMs = 0L
+  private var front = Front(inFront = true, epoch = 0)
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
@@ -278,7 +288,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   suspend fun start(): EngineRig {
     storage = temp.open(test.backgroundScope, disk, driver = driver)
-    owner = storage.user.registration(EnvironmentId("e1"))?.owner ?: storage.pair("e1").owner
+    owner = storage.user.registration(EnvironmentId(env))?.owner ?: storage.pair(env).owner
     feed = CacheFeed(storage.cacheEvents, test.backgroundScope + dispatcher)
     return open()
   }
@@ -286,7 +296,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   /** Pairs the host again and starts the engine of the new grant. */
   suspend fun repair(): EngineRig {
     engine.close()
-    owner = storage.pair("e1").owner
+    owner = storage.pair(env).owner
     return open()
   }
 
@@ -305,7 +315,8 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   /** Opens another engine for the grant without closing the current one. */
   suspend fun open(): EngineRig {
-    val now = { test.testScheduler.currentTime }
+    val elapsed = { test.testScheduler.currentTime }
+    val now = { test.testScheduler.currentTime + wallAheadMs }
     val origin = Origin("http", "host", null)
     fills = GatedFills(HttpFillPort(host, origin) { _, _ -> emptyList() })
     engine =
@@ -314,11 +325,14 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           owner = owner,
           storage = storage,
           cacheFeed = feed,
-          connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, now, liveness),
+          connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, elapsed, liveness),
           fills = fills,
           scope = scope,
           dispatchers = EngineDispatchers(pool, owners, decode),
           nowMs = now,
+          elapsedMs = elapsed,
+          front = { front },
+          residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,
           bounds = bounds,
@@ -326,6 +340,16 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
         )
       )
     return this
+  }
+
+  fun background() {
+    front = Front(inFront = false, epoch = front.epoch)
+    engine.lifecycleChanged()
+  }
+
+  fun foreground() {
+    front = Front(inFront = true, epoch = front.epoch + 1)
+    engine.lifecycleChanged()
   }
 
   fun pass(ms: Long = 100) {
@@ -382,6 +406,9 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
 }
 
 internal operator fun CoroutineScope.plus(dispatcher: CoroutineDispatcher): CoroutineScope = CoroutineScope(coroutineContext + dispatcher)
+
+/** A lease on [thread] whose screen has drawn it, so it stays in memory for a while after release. */
+internal fun EnvironmentEngine.lease(thread: ThreadId): ThreadLease = assertNotNull(open(thread)).also { it.markViewed() }
 
 internal fun ThreadView.live(): ThreadState {
   assertEquals(ViewSource.Live, source)

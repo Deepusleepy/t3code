@@ -88,7 +88,7 @@ internal sealed interface EngineMessage {
   /** A change on its way to the cache. [seq] is the cursor the change makes durable, or [Seq.None]. */
   class Write(val change: CacheChange, val seq: Seq) : EngineMessage
 
-  class ModelBytes(val thread: ThreadId, val bytes: Long) : EngineMessage
+  class ModelBytes(val owner: ThreadOwner, val bytes: Long) : EngineMessage
 
   /** The stored base of [thread] cannot be used: unreadable, or not that thread's. */
   class BaseUnusable(val thread: ThreadId) : EngineMessage
@@ -106,6 +106,7 @@ internal class EngineParts(
   val nowMs: () -> Long,
   val faults: FaultSink,
   val onError: (Throwable) -> Unit,
+  val elapsedMs: () -> Long,
   val scope: CoroutineScope,
   val dispatchers: EngineDispatchers,
   val storage: Storage,
