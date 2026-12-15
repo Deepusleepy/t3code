@@ -18,25 +18,15 @@ import kotlinx.coroutines.withContext
  */
 class Database private constructor(
   private val writeConnection: SQLiteConnection,
-  private val openReadConnection: () -> SQLiteConnection,
+  private val readConnection: SQLiteConnection,
   val writer: CoroutineDispatcher,
   val reader: CoroutineDispatcher,
 ) {
   private val writeStatements = Statements(writeConnection)
-  private var readConnection: SQLiteConnection? = null
-  private var readStatements: Statements? = null
-
-  private fun ensureReadStatements(): Statements {
-    readStatements?.let { return it }
-    val connection = openReadConnection()
-    val statements = Statements(connection)
-    readConnection = connection
-    readStatements = statements
-    return statements
-  }
+  private val readStatements = Statements(readConnection)
 
   companion object {
-    const val SCHEMA_VERSION = 3
+    const val SCHEMA_VERSION = 2
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun open(
@@ -51,22 +41,17 @@ class Database private constructor(
         write.execSQL("PRAGMA journal_mode=WAL")
         write.execSQL("PRAGMA synchronous=NORMAL")
         write.execSQL("PRAGMA foreign_keys=OFF")
-        write.execSQL("PRAGMA temp_store=MEMORY")
         val version = write.prepare("PRAGMA user_version").use { if (it.step()) it.getLong(0) else 0L }
         if (version != SCHEMA_VERSION.toLong()) Schema.migrate(write)
-        val openRead = {
-          val read = driver.open(path)
-          try {
-            read.execSQL("PRAGMA busy_timeout=$BUSY_TIMEOUT_MS")
-            read.execSQL("PRAGMA query_only=1")
-            read.execSQL("PRAGMA temp_store=MEMORY")
-            read
-          } catch (failure: Throwable) {
-            runCatching { read.close() }
-            throw failure
-          }
+        val read = driver.open(path)
+        try {
+          read.execSQL("PRAGMA busy_timeout=$BUSY_TIMEOUT_MS")
+          read.execSQL("PRAGMA query_only=1")
+        } catch (failure: Throwable) {
+          runCatching { read.close() }
+          throw failure
         }
-        return Database(write, openRead, writer, reader)
+        return Database(write, read, writer, reader)
       } catch (failure: Throwable) {
         runCatching { write.close() }
         throw failure
@@ -89,7 +74,7 @@ class Database private constructor(
     }
   }
 
-  suspend fun <T> read(block: ReadScope.() -> T): T = withContext(reader) { ReadScope(ensureReadStatements()).block() }
+  suspend fun <T> read(block: ReadScope.() -> T): T = withContext(reader) { ReadScope(readStatements).block() }
 
   /** Reads with the writer connection, for state the writer is about to mutate. Call on [writer]. */
   fun <T> readOnWriter(block: ReadScope.() -> T): T = ReadScope(writeStatements).block()
@@ -101,10 +86,8 @@ class Database private constructor(
       writeConnection.close()
     }
     withContext(reader + NonCancellable) {
-      readStatements?.close()
-      readStatements = null
-      readConnection?.close()
-      readConnection = null
+      readStatements.close()
+      readConnection.close()
     }
   }
 }
@@ -129,8 +112,6 @@ internal class Statements(private val connection: SQLiteConnection) {
 }
 
 open class ReadScope internal constructor(internal val statements: Statements) {
-  fun <T> prepare(sql: String, block: (SQLiteStatement) -> T): T = statements.use(sql, block)
-
   fun <T> query(sql: String, vararg args: Any?, row: (SQLiteStatement) -> T): List<T> =
     statements.use(sql) { statement ->
       bindAll(statement, args)
@@ -156,16 +137,15 @@ class WriteScope internal constructor(statements: Statements) : ReadScope(statem
 }
 
 internal fun bindAll(statement: SQLiteStatement, args: Array<out Any?>) {
-  for (index in args.indices) {
+  for ((index, value) in args.withIndex()) {
     val position = index + 1
-    when (val value = args[index]) {
+    when (value) {
       null -> statement.bindNull(position)
       is String -> statement.bindText(position, value)
       is Long -> statement.bindLong(position, value)
       is Int -> statement.bindLong(position, value.toLong())
       is Boolean -> statement.bindLong(position, if (value) 1 else 0)
       is Double -> statement.bindDouble(position, value)
-      is ByteArray -> statement.bindBlob(position, value)
       else -> throw IllegalArgumentException("cannot bind ${value::class}")
     }
   }
@@ -205,14 +185,14 @@ internal object Schema {
       for (statement in create) connection.execSQL(statement)
       connection.prepare("INSERT INTO environments(id, label, origin, descriptor, added_at) VALUES (?, ?, ?, ?, ?)").use { insert ->
         for (kept in environments) {
-          bindAll(insert, arrayOf<Any?>(kept.id, kept.label, kept.origin, kept.descriptor, kept.addedAt))
+          bindAll(insert, arrayOf(kept.id, kept.label, kept.origin, kept.descriptor, kept.addedAt))
           insert.step()
           insert.reset()
         }
       }
       connection.prepare("INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").use { insert ->
         for (kept in commands) {
-          bindAll(insert, arrayOf<Any?>(kept.commandId, kept.env, kept.thread, kept.kind, kept.messageId, kept.payload, kept.state, kept.createdAt, kept.attempts))
+          bindAll(insert, arrayOf(kept.commandId, kept.env, kept.thread, kept.kind, kept.messageId, kept.payload, kept.state, kept.createdAt, kept.attempts))
           insert.step()
           insert.reset()
         }
@@ -241,9 +221,9 @@ internal object Schema {
       "CREATE TABLE IF NOT EXISTS shell_projects(env TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS shell_threads(env TEXT NOT NULL, id TEXT NOT NULL, location TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, id)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS list_rows(env TEXT NOT NULL, thread TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS thread_state(env TEXT NOT NULL, thread TEXT NOT NULL, sequence INTEGER NOT NULL, meta TEXT NOT NULL, visible TEXT NOT NULL, screen BLOB NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS thread_state(env TEXT NOT NULL, thread TEXT NOT NULL, sequence INTEGER NOT NULL, meta TEXT NOT NULL, visible TEXT NOT NULL, screen TEXT NOT NULL, PRIMARY KEY(env, thread)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS thread_records(env TEXT NOT NULL, thread TEXT NOT NULL, coll INTEGER NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(env, thread, coll, id)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS feed_rows(env TEXT NOT NULL, thread TEXT NOT NULL, sort_key INTEGER NOT NULL, key TEXT NOT NULL, fold_key TEXT, revision INTEGER NOT NULL, row BLOB NOT NULL, PRIMARY KEY(env, thread, sort_key)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS feed_rows(env TEXT NOT NULL, thread TEXT NOT NULL, sort_key INTEGER NOT NULL, key TEXT NOT NULL, fold_key TEXT, revision INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY(env, thread, sort_key)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS outbox(command_id TEXT PRIMARY KEY, env TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL, message_id TEXT, payload TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, attempts INTEGER NOT NULL, first_sent_at INTEGER) WITHOUT ROWID",
       "CREATE INDEX IF NOT EXISTS outbox_thread ON outbox(env, thread)",
     )

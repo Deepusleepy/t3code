@@ -640,6 +640,8 @@ class ThreadSync(val ref: ThreadRef, private val env: EnvironmentRuntime) {
         flush()
       }
   }
+
+  internal fun encodeForTest(): String = WireJson.encodeToString(ThreadScreenState.serializer(), _state.value)
 }
 
 /** Wire data the reducers could not read: always a resync or a skipped page, never a crash. */

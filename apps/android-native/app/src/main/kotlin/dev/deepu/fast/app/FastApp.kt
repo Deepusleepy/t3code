@@ -33,28 +33,10 @@ private val clientFailures = CoroutineExceptionHandler { _, failure -> Log.e("Fa
 
 class FastApp : Application() {
   private var created: FastClient? = null
-  private var createdKind: ClientKind? = null
   private var clientScope: CoroutineScope? = null
 
-  override fun onCreate() {
-    super.onCreate()
-    if (ClientKind.parse(BuildConfig.DEFAULT_CLIENT) == ClientKind.Real) {
-      createdKind = ClientKind.Real
-      created = realClient()
-    }
-  }
-
-  fun client(requested: ClientKind?): FastClient {
-    val desired = requested ?: ClientKind.parse(BuildConfig.DEFAULT_CLIENT) ?: ClientKind.Fake
-    val existing = created
-    if (existing != null && createdKind == desired) return existing
-    if (existing != null) {
-      clientScope?.cancel()
-      clientScope = null
-    }
-    createdKind = desired
-    return create(desired).also { created = it }
-  }
+  fun client(requested: ClientKind?): FastClient =
+    created ?: create(requested ?: ClientKind.parse(BuildConfig.DEFAULT_CLIENT) ?: ClientKind.Fake).also { created = it }
 
   private fun create(kind: ClientKind): FastClient =
     when (kind) {
@@ -81,7 +63,6 @@ class FastApp : Application() {
     clientScope?.cancel()
     clientScope = null
     created = null
-    createdKind = null
     deleteDatabase(DATABASE_FILE)
   }
 

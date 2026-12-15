@@ -36,6 +36,6 @@ tasks.withType<Test>().configureEach {
     outputs.upToDateWhen { false }
   } else {
     filter.excludeTestsMatching("*PerfTest")
-    filter.excludeTestsMatching("*BenchmarkTest")
+    filter.excludeTestsMatching("*FeedBenchmarkTest")
   }
 }

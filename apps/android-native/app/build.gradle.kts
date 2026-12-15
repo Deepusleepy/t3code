@@ -45,7 +45,6 @@ android {
   androidResources {
     localeFilters += listOf("en")
   }
-  experimentalProperties["android.experimental.r8.dex-startup-optimization"] = true
   packaging {
     resources {
       excludes += setOf(
