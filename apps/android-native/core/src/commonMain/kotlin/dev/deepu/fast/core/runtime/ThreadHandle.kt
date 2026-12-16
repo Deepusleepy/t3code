@@ -17,7 +17,7 @@ interface ThreadHandle {
   val ref: ThreadRef
   val model: StateFlow<ThreadModel>
 
-  /** Goes up by one each time core holds new text the field has not taken: the stored draft at open, or a send that was not accepted. It never goes down. */
+  /** Goes up each time core holds text the field can take: the stored draft at open, a send that was not accepted, or older text a settled send no longer holds back. It never goes down. */
   val unclaimed: StateFlow<Int>
 
   /** A new operation. [text] is exactly what the field shows at the tap. Null: nothing was taken, keep the field. */
@@ -35,7 +35,7 @@ interface ThreadHandle {
   /** View state. None of these is an operation, so none returns an id. */
   fun edit(text: String)
 
-  /** Puts every piece of unclaimed text in front of [field] and returns the new field text. Null: there was none, keep the field. */
+  /** Puts the text core holds after the last unsettled send in front of [field] and returns the new field text. Null: there was none, keep the field. Text older than an unsettled send waits for it, so the draft stays in the order it was written. */
   fun claim(field: String): String?
 
   fun loadOlder()

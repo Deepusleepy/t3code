@@ -129,145 +129,106 @@ internal class Drafts(
 internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   class Bind(val slot: DraftSlot, val id: Long)
 
-  class Reservation(val operation: OperationId, val revision: Long, val text: String, val parked: ParkedSubmit?, val remainderLocal: Long = 0)
+  private class Send(val operation: OperationId, val revision: Long, val parked: ParkedSubmit?)
 
-  private class State(
-    val base: Long?,
-    val local: Long,
-    val text: String,
-    val waiting: List<String>,
-    val reserved: List<Reservation>,
-    val edited: Long,
-    val saved: Long,
-    val storing: Boolean,
-    val returns: Int,
-    val handles: Int,
-    val loading: Boolean,
-    val loadWanted: Boolean,
-    val due: Due,
-    val refused: Long,
-    val ended: Boolean,
-    val owner: Long,
+  private class Piece(val text: String, val send: Send? = null)
+
+  private sealed interface Load {
+    data object Pending : Load
+
+    data object Failed : Load
+
+    class Read(val base: Long) : Load
+
+    fun wanted(): Load = if (this == Failed) Pending else this
+  }
+
+  private enum class Due { None, Timed, Now }
+
+  private data class State(
+    val load: Load = Load.Pending,
+    val local: Long = 0,
+    val text: String = "",
+    val pieces: List<Piece> = emptyList(),
+    val edited: Long = 0,
+    val saved: Long = 0,
+    val busy: Boolean = false,
+    val handles: Int = 0,
+    val due: Due = Due.None,
+    val refused: Long = NOT_REFUSED,
+    val ended: Boolean = false,
+    val owner: Long = 0,
   ) {
     val dirty: Boolean
       get() = edited > saved
 
     val durable: String
-      get() = join(waiting + reserved.map { it.text } + text)
+      get() = join(pieces.map { it.text } + text)
 
-    fun copy(
-      base: Long? = this.base,
-      local: Long = this.local,
-      text: String = this.text,
-      waiting: List<String> = this.waiting,
-      reserved: List<Reservation> = this.reserved,
-      edited: Long = this.edited,
-      saved: Long = this.saved,
-      storing: Boolean = this.storing,
-      returns: Int = this.returns,
-      handles: Int = this.handles,
-      loading: Boolean = this.loading,
-      loadWanted: Boolean = this.loadWanted,
-      due: Due = this.due,
-      refused: Long = this.refused,
-      ended: Boolean = this.ended,
-      owner: Long = this.owner,
-    ) = State(base, local, text, waiting, reserved, edited, saved, storing, returns, handles, loading, loadWanted, due, refused, ended, owner)
+    val claimable: List<Piece>
+      get() = pieces.subList(pieces.indexOfLast { it.send != null } + 1, pieces.size)
   }
-
-  private enum class Due { None, Timed, Now }
 
   private sealed interface Work {
     data object Load : Work
 
-    class Release(val reservation: Reservation) : Work
+    class Release(val piece: Piece) : Work
 
     data object Save : Work
   }
 
-  private val state =
-    AtomicReference(State(null, 0, "", emptyList(), emptyList(), 0, 0, false, 0, 0, false, true, Due.None, NOT_REFUSED, false, 0))
-  private val returnCount = MutableStateFlow(0)
+  private val state = AtomicReference(State())
+  private val wakes = MutableStateFlow(0)
   private val running = AtomicBoolean(false)
   private val idle = MutableStateFlow(true)
   private val lane = AtomicReference<Job?>(null)
   private val timer = AtomicReference<Job?>(null)
 
-  val unclaimed: StateFlow<Int> = returnCount.asStateFlow()
+  val unclaimed: StateFlow<Int> = wakes.asStateFlow()
 
   val ended: Boolean
     get() = state.load().ended
 
   fun tryBind(): Bind? {
-    while (true) {
-      val current = state.load()
-      if (current.ended) return null
-      val bound = current.copy(handles = current.handles + 1, loadWanted = true, owner = current.owner + 1)
-      val next =
-        if (current.text.isBlank()) bound
-        else {
-          val local = current.local + 1
-          val moved = bound.copy(waiting = current.waiting + current.text, text = "", local = local, returns = current.returns + 1)
-          if (moved.durable != current.durable) moved.copy(edited = local) else moved
-        }
-      if (state.compareAndSet(current, next)) {
-        changed(next)
-        return Bind(this, next.owner)
-      }
-    }
+    val bound =
+      change {
+        val local = it.local + 1
+        val pieces = if (it.text.isBlank()) it.pieces else it.pieces + Piece(it.text)
+        it.copy(local = local, owner = local, handles = it.handles + 1, text = "", pieces = pieces, load = it.load.wanted())
+      } ?: return null
+    return Bind(this, bound.owner)
   }
 
-
   fun unbind() {
-    val next = update { it.copy(handles = it.handles - 1, due = if (it.handles == 1) Due.Now else it.due) } ?: return
-    changed(next)
+    val next = change { it.copy(handles = it.handles - 1, due = if (it.handles == 1) Due.Now else it.due) } ?: return
     if (next.handles == 0) drafts.removeIdle(this)
   }
 
   fun edit(bind: Long, text: String) {
-    while (true) {
-      val current = state.load()
-      if (current.ended || current.owner != bind || current.text == text) return
-      val local = current.local + 1
-      val next = current.copy(local = local, text = text, edited = local)
-      if (state.compareAndSet(current, next)) return changed(next)
-    }
+    change { if (it.owner != bind || it.text == text) null else it.copy(local = it.local + 1, text = text, edited = it.local + 1) }
   }
 
-  fun claim(bind: Long, field: String): String? {
-    while (true) {
-      val current = state.load()
-      if (current.ended || current.owner != bind || current.waiting.isEmpty()) return null
-      val text = join(current.waiting + field)
-      val local = current.local + 1
-      val moved = current.copy(local = local, text = text, waiting = emptyList())
-      val next = if (moved.durable != current.durable) moved.copy(edited = local) else moved
-      if (state.compareAndSet(current, next)) {
-        changed(next)
-        return text
-      }
-    }
-  }
+  fun claim(bind: Long, field: String): String? =
+    change {
+      val taken = it.claimable
+      if (it.owner != bind || taken.isEmpty()) return@change null
+      val local = it.local + 1
+      it.copy(local = local, text = join(taken.map(Piece::text) + field), pieces = it.pieces.dropLast(taken.size)).stamped(it, local)
+    }?.text
 
-  fun reserve(bind: Long, operation: OperationId, text: String, parked: ParkedSubmit): Boolean {
-    while (true) {
-      val current = state.load()
-      if (current.ended || current.owner != bind) return false
-      val local = current.local + 1
-      val next = current.copy(local = local, text = "", reserved = current.reserved + Reservation(operation, local, text, parked), loadWanted = true)
-      if (state.compareAndSet(current, next)) {
-        changed(next)
-        return true
-      }
-    }
-  }
+  fun reserve(bind: Long, operation: OperationId, text: String, parked: ParkedSubmit): Boolean =
+    change {
+      if (it.owner != bind) return@change null
+      val local = it.local + 1
+      it.copy(local = local, text = "", pieces = it.pieces + Piece(text, Send(operation, local, parked)), load = it.load.wanted()).stamped(it, local)
+    } != null
 
   fun hostChanged() {
-    update { it.copy(loadWanted = true, due = if (it.dirty) Due.Now else it.due) }?.let(::changed)
+    change { it.copy(load = it.load.wanted(), due = if (it.dirty) Due.Now else it.due) }
   }
 
   fun flush() {
-    update { it.copy(due = Due.Now) }?.let(::changed)
+    change { it.copy(due = Due.Now) }
   }
 
   suspend fun awaitIdle() {
@@ -275,50 +236,56 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   }
 
   suspend fun end() {
-    update { it.copy(ended = true) }
+    swap { it.copy(ended = true) }
     timer.exchange(null)?.cancelAndJoin()
     lane.load()?.cancelAndJoin()
   }
 
   internal fun tryRetire(): Boolean {
     val current = state.load()
-    val quiet = current.handles == 0 && current.reserved.isEmpty() && !current.dirty && !current.storing && !current.loading
+    val quiet = current.handles == 0 && current.pieces.none { it.send != null } && !current.dirty && !current.busy
     return quiet && state.compareAndSet(current, current.copy(ended = true))
   }
 
-  private fun update(change: (State) -> State): State? {
+  private fun State.stamped(before: State, local: Long): State = if (durable != before.durable) copy(edited = local) else this
+
+  private inline fun swap(transform: (State) -> State?): Pair<State, State>? {
     while (true) {
       val current = state.load()
       if (current.ended) return null
-      val next = change(current)
-      if (state.compareAndSet(current, next)) return next
+      val next = transform(current) ?: return null
+      if (state.compareAndSet(current, next)) return current to next
     }
   }
 
-  private fun changed(next: State) {
-    returnCount.update { maxOf(it, next.returns) }
+  private inline fun change(transform: (State) -> State?): State? = swap(transform)?.let { (current, next) -> changed(current, next) }
+
+  private fun changed(current: State, next: State): State {
+    val exposed = next.claimable
+    if (exposed.isNotEmpty() && exposed != current.claimable) wakes.update { it + 1 }
     if (next.dirty && next.edited > next.refused && next.due == Due.None && timer.load() == null) arm()
     if (work(next) != null) kick()
+    return next
   }
 
   private fun arm() {
     val job = drafts.launch {
       delay(drafts.delayMs)
       timer.store(null)
-      update { if (it.dirty && it.edited > it.refused && it.due == Due.None) it.copy(due = Due.Timed) else it }?.let(::changed)
+      change { if (it.dirty && it.edited > it.refused && it.due == Due.None) it.copy(due = Due.Timed) else null }
     }
     if (!timer.compareAndSet(null, job)) job.cancel()
   }
 
   private fun work(current: State): Work? {
-    if (current.ended || current.storing || current.loading) return null
-    if (current.base == null) return if (current.loadWanted) Work.Load else null
-    current.reserved.firstOrNull { it.parked != null }?.let { return Work.Release(it) }
+    if (current.ended || current.busy) return null
+    if (current.load !is Load.Read) return if (current.load == Load.Pending) Work.Load else null
+    current.pieces.firstOrNull { it.send?.parked != null }?.let { return Work.Release(it) }
     if (!current.dirty) return null
     return when (current.due) {
       Due.None -> null
       Due.Now -> Work.Save
-      Due.Timed -> if (current.reserved.isNotEmpty() && current.edited <= current.reserved.last().revision) null else Work.Save
+      Due.Timed -> if (current.edited <= (current.pieces.lastOrNull { it.send != null }?.send?.revision ?: -1)) null else Work.Save
     }
   }
 
@@ -343,18 +310,18 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
       val current = state.load()
       when (val next = work(current)) {
         null -> {
-          if (current.due == Due.Timed && current.dirty) update { if (it.due == Due.Timed) it.copy(due = Due.None) else it }
+          if (current.due == Due.Timed && current.dirty) swap { if (it.due == Due.Timed) it.copy(due = Due.None) else null }
           return
         }
         Work.Load -> if (!load(current)) return
-        is Work.Release -> release(current, next.reservation)
+        is Work.Release -> release(current, next.piece)
         Work.Save -> if (!save(current)) return
       }
     }
   }
 
   private suspend fun load(current: State): Boolean {
-    if (!state.compareAndSet(current, current.copy(loading = true, loadWanted = false))) return true
+    if (!state.compareAndSet(current, current.copy(busy = true))) return true
     val stored =
       try {
         drafts.read(ref)
@@ -362,81 +329,61 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
         throw cancelled
       } catch (failure: Exception) {
         drafts.report(failure)
-        var parked: List<Reservation> = emptyList()
-        update { current ->
-          parked = current.reserved.filter { it.parked != null }
-          returned(current.copy(loading = false), parked)
-        }?.let(::changed)
-        for (reservation in parked) checkNotNull(reservation.parked).unsent(reservation.operation, Refusal.Storage)
+        var returned: List<Send> = emptyList()
+        change { slot ->
+          returned = slot.pieces.mapNotNull { piece -> piece.send?.takeIf { it.parked != null } }
+          slot.copy(busy = false, load = Load.Failed, pieces = slot.pieces.map { if (it.send?.parked != null) Piece(it.text) else it })
+        }
+        for (send in returned) checkNotNull(send.parked).unsent(send.operation, Refusal.Storage)
         return false
       }
     val base = maxOf(stored?.revision ?: 0, stored?.sent?.revision ?: 0)
     val text = stored?.text.orEmpty()
-    update {
-      val loaded = it.copy(base = base, saved = 0, loading = false)
-      if (text.isBlank()) return@update loaded
-      val holds = it.text.isNotBlank() || it.reserved.isNotEmpty() || it.waiting.isNotEmpty()
-      val local = it.local + 1
-      val merged = loaded.copy(waiting = listOf(text) + it.waiting, returns = it.returns + 1, local = local)
-      if (holds) merged.copy(edited = local) else merged
-    }?.let(::changed)
+    change {
+      val loaded = it.copy(load = Load.Read(base), saved = 0, busy = false)
+      if (text.isBlank()) loaded else loaded.copy(local = it.local + 1, pieces = listOf(Piece(text)) + it.pieces).let { merged -> if (merged.durable != text) merged.copy(edited = merged.local) else merged }
+    }
     return true
   }
 
-  private suspend fun release(current: State, reservation: Reservation) {
-    val parked = checkNotNull(reservation.parked)
-    val base = checkNotNull(current.base)
+  private suspend fun release(current: State, piece: Piece) {
+    val send = checkNotNull(piece.send)
+    val parked = checkNotNull(send.parked)
+    val base = (current.load as Load.Read).base
     val local = current.local + 1
-    val remainder = join(current.waiting + current.reserved.filter { it !== reservation }.map { it.text } + current.text)
-    val released = Reservation(reservation.operation, reservation.revision, reservation.text, null, local)
-    val next = current.copy(local = local, reserved = current.reserved.map { if (it === reservation) released else it }, storing = true)
+    val released = Piece(piece.text, Send(send.operation, send.revision, null))
+    val remainder = join(current.pieces.filter { it !== piece }.map(Piece::text) + current.text)
+    val next = current.copy(local = local, pieces = current.pieces.map { if (it === piece) released else it }, busy = true)
     if (!state.compareAndSet(current, next)) return
-    val intent = ThreadIntent.Send(reservation.text, parked.attachments, parked.mode, base + reservation.revision, DraftRemainder(base + local, remainder), parked.messageId)
+    val intent = ThreadIntent.Send(piece.text, parked.attachments, parked.mode, base + send.revision, DraftRemainder(base + local, remainder), parked.messageId)
     val result =
       try {
-        parked.submit(reservation.operation, intent).await()
+        parked.submit(send.operation, intent).await()
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
         null
       }
-    update { resolved(it, released, result) }?.let(::changed)
-  }
-
-  private fun resolved(current: State, reservation: Reservation, result: IntentResult?): State {
-    val rest = current.reserved.filter { it !== reservation }
-    val idle = current.copy(reserved = rest, storing = false)
-    val sent = (result as? IntentResult.Sent)?.result
-    return when (sent) {
-      is SubmitResult.Submitted -> idle.copy(saved = maxOf(current.saved, reservation.remainderLocal))
-      is SubmitResult.Duplicate -> idle.copy(local = current.local + 1, edited = current.local + 1)
-      else -> returned(idle, listOf(reservation))
+    change {
+      val rest = it.pieces.filter { other -> other !== released }
+      when ((result as? IntentResult.Sent)?.result) {
+        is SubmitResult.Submitted -> it.copy(busy = false, pieces = rest, saved = maxOf(it.saved, local))
+        is SubmitResult.Duplicate -> it.copy(busy = false, pieces = rest, local = it.local + 1, edited = it.local + 1)
+        else -> it.copy(busy = false, pieces = it.pieces.map { other -> if (other === released) Piece(other.text) else other })
+      }
     }
-  }
-
-  private fun returned(current: State, reservations: List<Reservation>): State {
-    if (reservations.isEmpty()) return current
-    val texts = reservations.map { it.text }.filter { it.isNotBlank() }
-    val local = current.local + 1
-    return current.copy(
-      reserved = current.reserved.filter { it !in reservations },
-      waiting = current.waiting + texts,
-      returns = current.returns + 1,
-      local = local,
-      edited = local,
-    )
   }
 
   private suspend fun save(current: State): Boolean {
     val grant = drafts.grantFor(this)
     if (grant == null) {
-      update { it.copy(due = Due.None, refused = it.edited) }
+      swap { it.copy(due = Due.None, refused = it.edited) }
       return false
     }
-    val base = checkNotNull(current.base)
+    val base = (current.load as Load.Read).base
     val edited = current.edited
     val text = current.durable
-    if (!state.compareAndSet(current, current.copy(storing = true, due = Due.None))) return true
+    if (!state.compareAndSet(current, current.copy(busy = true, due = Due.None))) return true
     val stored =
       try {
         drafts.save(grant, ref, base + edited, text)
@@ -446,7 +393,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
         drafts.report(failure)
         false
       }
-    update { if (stored) it.copy(storing = false, saved = maxOf(it.saved, edited)) else it.copy(storing = false, refused = edited) }?.let(::changed)
+    change { if (stored) it.copy(busy = false, saved = maxOf(it.saved, edited)) else it.copy(busy = false, refused = edited) }
     return stored
   }
 
