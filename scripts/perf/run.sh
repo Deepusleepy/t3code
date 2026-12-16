@@ -78,4 +78,4 @@ for round in $(seq "$FIRST_ROUND" "$ROUNDS"); do
     fi
   done
 done
-node "$ROOT/scripts/perf/report.ts" --dir "$OUT"
+node "$ROOT/scripts/perf/report.ts" --dir "$OUT" --target emulator

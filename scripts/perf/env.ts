@@ -31,17 +31,19 @@ import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 
 import { userText } from "./fixtures.ts";
+import { findFreePort, startWsTapProxy, type WsTapProxy } from "./ws-tap.ts";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const EVAL_INSTANCE = ProviderInstanceId.make("evalbot");
 const EVAL_MODEL = "eval/scripted";
-const FIXTURE_VERSION = "2026-12-15.1";
+const FIXTURE_VERSION = "2026-12-16.1";
 
 export const PERF_THREADS = {
   short: "perf-4",
   rows400: "perf-400",
   rows3000: "perf-3000",
   stream: "perf-stream",
+  longReplies: "perf-long-replies",
 } as const;
 
 interface SeedThread {
@@ -53,6 +55,8 @@ interface SeedThread {
 const turnsOf = (count: number, offset: number) =>
   Array.from({ length: count }, (_, turn) => userText(offset + turn));
 
+const LONG_REPLY_SIZES = [5_000, 8_000, 12_000, 16_000, 20_000] as const;
+
 export function perfSeedThreads(): SeedThread[] {
   const home = Array.from({ length: 26 }, (_, index) => ({
     id: `perf-home-${String(index + 1).padStart(2, "0")}`,
@@ -62,8 +66,13 @@ export function perfSeedThreads(): SeedThread[] {
       .join(" ")}`,
     prompts: turnsOf(1 + (index % 3), 500 + index * 5),
   }));
+  const longPrompts = Array.from({ length: 20 }, (_, turn) => {
+    const bytes = LONG_REPLY_SIZES[turn % LONG_REPLY_SIZES.length]!;
+    return `${userText(4000 + turn)} [[eval:md:${bytes}:0:20000]]`;
+  });
   return [
     ...home.toReversed(),
+    { id: PERF_THREADS.longReplies, title: "Long markdown replies", prompts: longPrompts },
     { id: PERF_THREADS.rows3000, title: "3000-message chat", prompts: turnsOf(1500, 1000) },
     { id: PERF_THREADS.rows400, title: "400-message chat", prompts: turnsOf(200, 100) },
     { id: PERF_THREADS.stream, title: "Streaming chat", prompts: [userText(7)] },
@@ -155,7 +164,9 @@ function writeSettings(baseDir: string) {
 }
 
 const liveServers = new Set<NodeChildProcess.ChildProcess>();
+let activeProxy: WsTapProxy | null = null;
 const stopAllAndExit = async () => {
+  await activeProxy?.close().catch(() => {});
   await Promise.all([...liveServers].map(stopServer));
   process.exit(0);
 };
@@ -373,18 +384,23 @@ async function main() {
     NodeFS.readFileSync(NodePath.join(baseDir, "fixture.json"), "utf8"),
   ) as { projectId: string };
 
-  const server = startServer(baseDir, port);
-  await waitForPort(port);
-  const api = await connect(baseDir, port);
+  const internalPort = await findFreePort();
+  const server = startServer(baseDir, internalPort);
+  await waitForPort(internalPort);
+  const proxy = await startWsTapProxy(port, internalPort);
+  activeProxy = proxy;
+  const api = await connect(baseDir, internalPort);
   const counts: Record<string, number> = {};
   for (const [key, id] of Object.entries(PERF_THREADS))
     counts[key] = storedCounts(baseDir, id).messages;
   const info = {
     fixtureVersion: FIXTURE_VERSION,
     environmentId: api.environmentId,
-    origin: api.origin,
+    origin: `http://127.0.0.1:${port}`,
+    internalOrigin: api.origin,
     deviceOrigin,
     port,
+    internalPort,
     projectId,
     threads: PERF_THREADS,
     messageCounts: counts,
@@ -394,6 +410,7 @@ async function main() {
 
   let streamCount = 0;
   let liveCount = 0;
+  let mutateCount = 0;
   const control = NodeHttp.createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const reply = (status: number, body: unknown) => {
@@ -402,6 +419,13 @@ async function main() {
     };
     try {
       if (url.pathname === "/info") return reply(200, info);
+      if (url.pathname === "/ws-events" && request.method === "GET") {
+        const since = Number(url.searchParams.get("since") ?? "0");
+        return reply(200, { seq: proxy.seq(), events: proxy.events(since) });
+      }
+      if (url.pathname === "/ws-events/reset" && request.method === "POST") {
+        return reply(200, { ok: true, seq: proxy.reset() });
+      }
       if (url.pathname === "/pairing" && request.method === "POST") {
         const out = runCli(baseDir, [
           "auth",
@@ -417,6 +441,19 @@ async function main() {
         const pairing = /Pair URL:\s*(\S+)/.exec(out)?.[1];
         if (!pairing) return reply(500, { error: "no pairing url", out });
         return reply(200, { url: pairing });
+      }
+      if (url.pathname === "/mutate-thread" && request.method === "POST") {
+        const key = url.searchParams.get("thread") ?? "rows3000";
+        const threadId = key in PERF_THREADS ? PERF_THREADS[key as keyof typeof PERF_THREADS] : key;
+        mutateCount += 1;
+        const sentinel = `Stale sentinel ${mutateCount}`;
+        const before = storedCounts(baseDir, threadId).messages;
+        await api.send(
+          threadId,
+          `${sentinel}: ${userText(8000 + mutateCount)} [[eval:sentinel:${sentinel}]]`,
+        );
+        await api.settledWith(threadId, before + 2, 60_000);
+        return reply(200, { threadId, sentinel, messages: before + 2 });
       }
       if (url.pathname === "/stream" && request.method === "POST") {
         const ms = Number(url.searchParams.get("ms") ?? "25");
@@ -451,6 +488,7 @@ async function main() {
       }
       if (url.pathname === "/quit") {
         reply(200, { ok: true });
+        await proxy.close().catch(() => {});
         await stopServer(server);
         process.exit(0);
       }

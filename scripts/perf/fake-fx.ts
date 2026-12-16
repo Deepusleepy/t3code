@@ -107,6 +107,11 @@ function toolCalls(sessionId: string, turn: number) {
 
 async function runPrompt(sessionId: string, prompt: string, turn: number): Promise<object> {
   const messageId = `${sessionId}-m${turn}`;
+  const sentinel = /\[\[eval:sentinel:([^\]]+)\]\]/.exec(prompt);
+  if (sentinel) {
+    reply(sessionId, messageId, `Acknowledged ${sentinel[1]}. The cached thread is now current.`);
+    return { stopReason: "end_turn" };
+  }
   const md = /\[\[eval:md:(\d+):(\d+):(\d+)\]\]/.exec(prompt);
   if (md) {
     const text = longMarkdown(Number(md[1]));

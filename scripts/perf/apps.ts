@@ -23,6 +23,16 @@ export const PERF_APPS = {
   rn: { apk: "mobile.apk", pkg: "com.t3tools.t3code", ...standardLinks("t3code", true) },
   nitro: { apk: "nitro.apk", pkg: "com.t3tools.nitrotrial", ...standardLinks("t3nitro", false) },
   native: { apk: "native.apk", pkg: "dev.deepu.fast", ...standardLinks("deepufast", false) },
+  "native-base": {
+    apk: "native-base.apk",
+    pkg: "dev.deepu.fast",
+    ...standardLinks("deepufast", false),
+  },
+  "native-candidate": {
+    apk: "native-candidate.apk",
+    pkg: "dev.deepu.fast",
+    ...standardLinks("deepufast", false),
+  },
 } satisfies Record<string, PerfApp>;
 
 export type PerfAppName = keyof typeof PERF_APPS;

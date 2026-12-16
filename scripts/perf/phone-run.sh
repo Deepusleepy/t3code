@@ -23,6 +23,7 @@ SERVER_DIR="${PERF_SERVER_DIR:-$OUT/server}"
 PORT="${PERF_PORT:-47731}"
 CONTROL_PORT="${PERF_CONTROL_PORT:-47732}"
 ROUNDS="${PERF_ROUNDS:-3}"
+FIRST_ROUND="${PERF_FIRST_ROUND:-1}"
 read -r -a APPS <<< "${PERF_APPS:-rn nitro native}"
 mkdir -p "$OUT"
 echo "device $SERIAL: $(adb -s "$SERIAL" shell getprop ro.product.model | tr -d '\r'), Android $(adb -s "$SERIAL" shell getprop ro.build.version.release | tr -d '\r'); results in $OUT"
@@ -35,7 +36,7 @@ for app in "${APPS[@]}"; do
 done
 [ ${#present[@]} -eq 0 ] && { echo "no APKs found in $APK_DIR" >&2; exit 1; }
 
-for round in $(seq 1 "$ROUNDS"); do
+for round in $(seq "$FIRST_ROUND" "$ROUNDS"); do
   count=${#present[@]}
   for i in $(seq 0 $((count - 1))); do
     app="${present[$(( (i + round - 1) % count ))]}"
@@ -49,7 +50,7 @@ for round in $(seq 1 "$ROUNDS"); do
       kill -0 "$env_pid" 2>/dev/null || break
       sleep 1
     done
-    node "$ROOT/scripts/perf/bench.ts" --app "$app" --round "$round" --out "$dir" --serial "$SERIAL" \
+    node "$ROOT/scripts/perf/bench.ts" --app "$app" --label "$app" --round "$round" --out "$dir" --serial "$SERIAL" \
       --apk-dir "$APK_DIR" --server-port "$PORT" --control-port "$CONTROL_PORT" \
       ${PERF_ONLY:+--only "$PERF_ONLY"} ${PERF_COLD_REPS:+--cold-reps "$PERF_COLD_REPS"} \
       ${PERF_OPEN_REPS:+--open-reps "$PERF_OPEN_REPS"} || echo "bench $app round $round exited non-zero"
@@ -57,4 +58,4 @@ for round in $(seq 1 "$ROUNDS"); do
     wait "$env_pid" 2>/dev/null
   done
 done
-node "$ROOT/scripts/perf/report.ts" --dir "$OUT"
+node "$ROOT/scripts/perf/report.ts" --dir "$OUT" --target phone

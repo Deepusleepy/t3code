@@ -30,6 +30,7 @@ const serial = arg("serial", process.env.ANDROID_SERIAL ?? "");
 const controlPort = Number(arg("control-port", "47732"));
 const serverPort = Number(arg("server-port", "47731"));
 const apkDir = arg("apk-dir", process.env.PERF_APK_DIR ?? "");
+const apkOverride = arg("apk", "");
 const coldReps = Number(arg("cold-reps", "10"));
 const openReps = Number(arg("open-reps", "5"));
 const only = arg("only", "").split(",").filter(Boolean);
@@ -118,9 +119,105 @@ async function waitForLog(pattern: RegExp, from: number, timeoutMs: number) {
     await sleep(50);
   }
 }
-const startPattern = new RegExp(
-  `ActivityTaskManager: START u0 .*${app.pkg.replaceAll(".", "\\.")}`,
+const pkgEscaped = app.pkg.replaceAll(".", "\\.");
+const startPattern = new RegExp(`ActivityTaskManager: START u0 .*${pkgEscaped}`);
+const fullyDrawnPattern = new RegExp(
+  `ActivityTaskManager: Fully drawn ${pkgEscaped}/\\S+(?: for user \\d+)?: \\+([\\dhms]+)`,
 );
+
+function parseAndroidDurationMs(raw: string): number | null {
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(\d+)ms$/.exec(raw.trim());
+  if (!match) return null;
+  const h = Number(match[1] ?? 0);
+  const m = Number(match[2] ?? 0);
+  const s = Number(match[3] ?? 0);
+  const ms = Number(match[4] ?? 0);
+  return ((h * 60 + m) * 60 + s) * 1000 + ms;
+}
+
+interface PerfMarkerTiming {
+  readonly appTouchToSubscribeMs?: number;
+  readonly appStalePaintMs?: number;
+  readonly appCurrentMs?: number;
+  readonly appStaleToCurrentMs?: number;
+}
+
+function extractPerfMarkers(from: number, startUs: number, threadId?: string): PerfMarkerTiming {
+  const slice = logLines.slice(from);
+  const find = (event: string) =>
+    slice.find(
+      (line) =>
+        line.text.includes(`T3Perf: ${event}`) &&
+        (!threadId || line.text.includes(`thread=${threadId}`)),
+    ) ?? null;
+  const touchDown = find("touch_down");
+  const subSent = find("subscribe_sent");
+  const stalePaint = find("thread_paint_stale");
+  const current = find("thread_current");
+  const out: Record<string, number> = {};
+  if (touchDown && subSent && subSent.realtimeUs >= touchDown.realtimeUs)
+    out.appTouchToSubscribeMs = Math.round((subSent.realtimeUs - touchDown.realtimeUs) / 1000);
+  if (stalePaint && stalePaint.realtimeUs >= startUs)
+    out.appStalePaintMs = Math.round((stalePaint.realtimeUs - startUs) / 1000);
+  if (current && current.realtimeUs >= startUs)
+    out.appCurrentMs = Math.round((current.realtimeUs - startUs) / 1000);
+  if (stalePaint && current && current.realtimeUs >= stalePaint.realtimeUs)
+    out.appStaleToCurrentMs = Math.round((current.realtimeUs - stalePaint.realtimeUs) / 1000);
+  return out;
+}
+
+function calibrateClockOffsetUs(): { offsetUs: number; rttMs: number } {
+  let bestRttUs = Number.POSITIVE_INFINITY;
+  let bestOffsetUs = 0;
+  for (let i = 0; i < 5; i++) {
+    const t0 = Date.now() * 1000;
+    const raw = shell("date +%s%N").trim();
+    const t1 = Date.now() * 1000;
+    const rttUs = t1 - t0;
+    let deviceUs: number | null = null;
+    if (/^\d{16,}$/.test(raw)) {
+      deviceUs = Math.round(Number(BigInt(raw) / 1000n));
+    } else if (/^\d{10}$/.test(raw)) {
+      deviceUs = Number(raw) * 1_000_000;
+    }
+    if (deviceUs !== null && rttUs < bestRttUs) {
+      bestRttUs = rttUs;
+      bestOffsetUs = deviceUs - Math.round((t0 + t1) / 2);
+    }
+  }
+  return {
+    offsetUs: bestOffsetUs,
+    rttMs: Number.isFinite(bestRttUs) ? Math.round(bestRttUs / 1000) : -1,
+  };
+}
+
+interface WsObservedEvent {
+  readonly seq: number;
+  readonly epochUs: number;
+  readonly monoMs: number;
+  readonly tag: string;
+  readonly threadId: string | null;
+  readonly afterSequence: number | null;
+  readonly resume: boolean;
+}
+
+async function waitForWsEvent(
+  sinceSeq: number,
+  predicate: (event: WsObservedEvent) => boolean,
+  timeoutMs: number,
+): Promise<WsObservedEvent | null> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const res = (await control(`/ws-events?since=${sinceSeq}`)) as {
+      seq: number;
+      events: WsObservedEvent[];
+    };
+    const hit = res.events.find(predicate);
+    if (hit) return hit;
+    if (Date.now() > deadline) return null;
+    await sleep(100);
+  }
+}
 
 let component = "";
 const forceStop = () => shell(`am force-stop ${app.pkg}`);
@@ -150,12 +247,33 @@ function screenshot(name: string) {
     NodeFS.writeFileSync(NodePath.join(out, "evidence", `${name}.png`), result.stdout);
 }
 
-function textsOnScreen(): string[] | null {
+function dumpUiXml(): string | null {
   shell("uiautomator dump /data/local/tmp/perf-ui.xml >/dev/null 2>&1", 60_000);
   const xml = shell("cat /data/local/tmp/perf-ui.xml");
-  if (!xml.includes("<hierarchy")) return null;
-  const texts = [...xml.matchAll(/(?:text|content-desc)="([^"]+)"/g)].map((match) => match[1]!);
-  return texts;
+  return xml.includes("<hierarchy") ? xml : null;
+}
+function textsOnScreen(): string[] | null {
+  const xml = dumpUiXml();
+  if (xml === null) return null;
+  return [...xml.matchAll(/(?:text|content-desc)="([^"]+)"/g)].map((match) => match[1]!);
+}
+function findTextBounds(needle: string): { x: number; y: number } | null {
+  const xml = dumpUiXml();
+  if (xml === null) return null;
+  for (const match of xml.matchAll(/<node\s+[^>]+>/g)) {
+    const tag = match[0]!;
+    const text = /text="([^"]*)"/.exec(tag)?.[1] ?? "";
+    const desc = /content-desc="([^"]*)"/.exec(tag)?.[1] ?? "";
+    if (!text.includes(needle) && !desc.includes(needle)) continue;
+    const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(tag);
+    if (!bounds) continue;
+    const x1 = Number(bounds[1]);
+    const y1 = Number(bounds[2]);
+    const x2 = Number(bounds[3]);
+    const y2 = Number(bounds[4]);
+    if (x2 > x1 && y2 > y1) return { x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2) };
+  }
+  return null;
 }
 function contentCheck(expected: string): "pass" | "fail" | "unavailable" {
   const texts = textsOnScreen();
@@ -163,10 +281,31 @@ function contentCheck(expected: string): "pass" | "fail" | "unavailable" {
   return texts.some((text) => text.includes(expected)) ? "pass" : "fail";
 }
 
-function pssKb(): number | null {
+interface PssDetail {
+  readonly totalKb: number;
+  readonly javaHeapKb: number | null;
+  readonly nativeHeapKb: number | null;
+  readonly codeKb: number | null;
+  readonly graphicsKb: number | null;
+}
+function pssDetail(): PssDetail | null {
   const text = shell(`dumpsys meminfo ${app.pkg}`);
   const summary = /TOTAL PSS:\s+(\d+)/.exec(text)?.[1] ?? /^\s*TOTAL\s+(\d+)/m.exec(text)?.[1];
-  return summary ? Number(summary) : null;
+  if (!summary) return null;
+  const pick = (pattern: RegExp) => {
+    const v = pattern.exec(text)?.[1];
+    return v ? Number(v) : null;
+  };
+  return {
+    totalKb: Number(summary),
+    javaHeapKb: pick(/^\s*Java Heap:\s+(\d+)/m),
+    nativeHeapKb: pick(/^\s*Native Heap:\s+(\d+)/m),
+    codeKb: pick(/^\s*Code:\s+(\d+)/m),
+    graphicsKb: pick(/^\s*Graphics:\s+(\d+)/m),
+  };
+}
+function pssKb(): number | null {
+  return pssDetail()?.totalKb ?? null;
 }
 
 interface FrameRow {
@@ -284,18 +423,33 @@ const add = (sample: Sample) => {
     NodePath.join(out, "samples.jsonl"),
     `${JSON.stringify({ label, round, ...sample })}\n`,
   );
+  const extraParts: string[] = [];
+  if (sample.reportFullyDrawnMs !== undefined)
+    extraParts.push(`fd=${String(sample.reportFullyDrawnMs)}`);
+  if (sample.touchToSubscribeWireMs !== undefined)
+    extraParts.push(`sub=${String(sample.touchToSubscribeWireMs)}`);
   log(
-    `${sample.case}#${sample.rep} ${sample.ok ? "ok" : `FAILED (${sample.reason})`} vc=${String(sample.visualCompleteMs)} first=${String(sample.firstMatchMs)} am=${String(sample.amTotalTimeMs)}`,
+    `${sample.case}#${sample.rep} ${sample.ok ? "ok" : `FAILED (${sample.reason})`} vc=${String(sample.visualCompleteMs)} first=${String(sample.firstMatchMs)} am=${String(sample.amTotalTimeMs)}${extraParts.length ? ` ${extraParts.join(" ")}` : ""}`,
   );
 };
+
+interface TimedRunOptions {
+  readonly startMatch?: RegExp | undefined;
+  readonly startLabel?: string | undefined;
+  readonly threadId?: string | undefined;
+}
 
 /** Records the screen while `action` runs; returns visual-complete timing relative to its START line. */
 async function timedRun(
   caseName: string,
   rep: number,
   seconds: number,
-  action: () => ReturnType<typeof amStart>,
-  extra: () => Record<string, unknown> = () => ({}),
+  action: () => ReturnType<typeof amStart> | null,
+  extra: (ctx: {
+    startUs: number;
+    from: number;
+  }) => Record<string, unknown> | Promise<Record<string, unknown>> = () => ({}),
+  options: TimedRunOptions = {},
 ): Promise<Sample> {
   const local = NodePath.join(out, "video", `${caseName}-${rep}.mp4`);
   NodeFS.mkdirSync(NodePath.dirname(local), { recursive: true });
@@ -337,22 +491,45 @@ async function timedRun(
   await sleep(800);
   const from = cursor();
   const am = action();
-  const start = await waitForLog(startPattern, from, 5_000);
+  const start = await waitForLog(options.startMatch ?? startPattern, from, 5_000);
   const frameClock = await finish();
   const base = {
     case: caseName,
     rep,
-    amTotalTimeMs: am.totalTimeMs,
-    amWaitTimeMs: am.waitTimeMs,
-    launchState: am.launchState,
+    amTotalTimeMs: am?.totalTimeMs ?? null,
+    amWaitTimeMs: am?.waitTimeMs ?? null,
+    launchState: am?.launchState ?? null,
   };
-  if (!start) return { ...base, ok: false, reason: "no ActivityTaskManager START line" };
-  if (recorderKind === "none") return { ...base, ok: true, recorder: "none", ...extra() };
+  if (!start)
+    return {
+      ...base,
+      ok: false,
+      reason: `no ${options.startLabel ?? "ActivityTaskManager START"} line`,
+    };
+  const fdLine = logLines
+    .slice(from)
+    .find((line) => line.realtimeUs >= start.realtimeUs && fullyDrawnPattern.test(line.text));
+  const fdMatch = fdLine ? fullyDrawnPattern.exec(fdLine.text) : null;
+  const reportFullyDrawnFromStartMs = fdLine
+    ? Math.round((fdLine.realtimeUs - start.realtimeUs) / 1000)
+    : null;
+  const reportFullyDrawnMs = fdMatch
+    ? (parseAndroidDurationMs(fdMatch[1]!) ?? reportFullyDrawnFromStartMs)
+    : null;
+  const perfMarkers = extractPerfMarkers(from, start.realtimeUs, options.threadId);
+  const extraData = await extra({ startUs: start.realtimeUs, from });
+  const diag = {
+    ...(reportFullyDrawnMs !== null ? { reportFullyDrawnMs } : {}),
+    ...(reportFullyDrawnFromStartMs !== null ? { reportFullyDrawnFromStartMs } : {}),
+    ...perfMarkers,
+    ...extraData,
+  };
+  if (recorderKind === "none") return { ...base, ok: true, recorder: "none", ...diag };
   let visual: VisualResult;
   try {
     visual = analyzeRecording(local, start.realtimeUs, seconds * 1000, frameClock ?? undefined);
   } catch (error) {
-    return { ...base, ok: false, reason: `recording analysis failed: ${String(error)}` };
+    return { ...base, ...diag, ok: false, reason: `recording analysis failed: ${String(error)}` };
   }
   const reference = references.get(caseName);
   const saveFinal = (suffix: string) =>
@@ -378,7 +555,7 @@ async function timedRun(
     NodePath.join(out, "timelines.jsonl"),
     `${JSON.stringify({ label, round, case: caseName, rep, timeline })}\n`,
   );
-  const sample = { ...base, ...timing, referenceDiff: matchesReference, ...extra() };
+  const sample = { ...base, ...timing, referenceDiff: matchesReference, ...diag };
   if (!visual.settled)
     return { ...sample, ok: false, reason: "screen still changing at end of recording" };
   if (matchesReference > 0.03)
@@ -439,7 +616,8 @@ function prepareDevice() {
 }
 
 function install() {
-  const apk = NodePath.isAbsolute(app.apk) ? app.apk : NodePath.join(apkDir, app.apk);
+  const apk =
+    apkOverride || (NodePath.isAbsolute(app.apk) ? app.apk : NodePath.join(apkDir, app.apk));
   if (!NodeFS.existsSync(apk)) throw new Error(`no APK at ${apk}`);
   const installer = /installerPackageName=(\S+)/.exec(
     shell(`dumpsys package ${app.pkg} | grep -m1 installerPackageName`),
@@ -525,13 +703,20 @@ async function main() {
   };
   prepareDevice();
   await sleep(1_000);
+  const displayDump = shell("dumpsys display");
+  const rateMatches = [...displayDump.matchAll(/(renderFrameRate|vsyncRate)[ =]([\d.]+)/g)];
   meta.displayRates = [
-    ...new Set(
-      [...shell("dumpsys display").matchAll(/(renderFrameRate|vsyncRate)[ =]([\d.]+)/g)].map(
-        (match) => `${match[1]} ${Number(match[2]).toFixed(0)}`,
-      ),
-    ),
+    ...new Set(rateMatches.map((match) => `${match[1]} ${Number(match[2]).toFixed(0)}`)),
   ];
+  const activeRateNums = rateMatches
+    .map((match) => Number(match[2]))
+    .filter((value) => Number.isFinite(value));
+  const activeRefreshRateHz = activeRateNums.length ? Math.max(...activeRateNums) : null;
+  meta.activeRefreshRateHz = activeRefreshRateHz;
+  meta.verified120Hz = activeRefreshRateHz !== null && activeRefreshRateHz >= 115;
+  const clockCal = calibrateClockOffsetUs();
+  meta.clockOffsetUs = clockCal.offsetUs;
+  meta.clockRttMs = clockCal.rttMs;
   meta.install = install();
   const threads = info.threads as Record<string, string>;
   const env = info.environmentId as string;
@@ -540,6 +725,7 @@ async function main() {
 
   if (wants("cold")) {
     meta.pssIdleKb = [];
+    meta.pssIdleDetail = [];
     for (let rep = 1; rep <= coldReps; rep++) {
       forceStop();
       await sleep(2_000);
@@ -548,7 +734,9 @@ async function main() {
       if (rep === 1) screenshot("cold_list");
       if (rep <= 3) {
         await sleep(3_000);
-        (meta.pssIdleKb as Array<number | null>).push(pssKb());
+        const detail = pssDetail();
+        (meta.pssIdleKb as Array<number | null>).push(detail?.totalKb ?? null);
+        if (detail) (meta.pssIdleDetail as PssDetail[]).push(detail);
       }
     }
   }
@@ -576,8 +764,13 @@ async function main() {
     for (let rep = 1; rep <= openReps; rep++) {
       if (rep > 1) await pair(`first-${rep}`);
       for (const key of openKeys) {
-        const sample = await timedRun(`open_first_${key}`, rep, openWindow[key], () =>
-          openLink(link(key)),
+        const sample = await timedRun(
+          `open_first_${key}`,
+          rep,
+          openWindow[key],
+          () => openLink(link(key)),
+          () => ({}),
+          { threadId: threads[key] },
         );
         add(sample);
         if (rep === 1) screenshot(`open_${key}`);
@@ -596,7 +789,16 @@ async function main() {
       back();
       await sleep(2_000);
       for (let rep = 1; rep <= openReps; rep++) {
-        add(await timedRun(`open_cached_${key}`, rep, openWindow[key], () => openLink(link(key))));
+        add(
+          await timedRun(
+            `open_cached_${key}`,
+            rep,
+            openWindow[key],
+            () => openLink(link(key)),
+            () => ({}),
+            { threadId: threads[key] },
+          ),
+        );
         back();
         await sleep(2_000);
       }
@@ -609,19 +811,119 @@ async function main() {
         forceStop();
         await sleep(2_000);
         add(
-          await timedRun(`open_killed_${key}`, rep, openWindow[key] + 5, () => openLink(link(key))),
+          await timedRun(
+            `open_killed_${key}`,
+            rep,
+            openWindow[key] + 5,
+            () => openLink(link(key)),
+            () => ({}),
+            { threadId: threads[key] },
+          ),
         );
       }
     }
     meta.pss3000Kb = pssKb();
   }
 
+  const touchTargets: Array<{ key: "short" | "rows3000"; title: string; window: number }> = [
+    { key: "short", title: "Short chat with tools", window: 6 },
+    { key: "rows3000", title: "3000-message chat", window: 9 },
+  ];
+  if (wants("touch")) {
+    for (const target of touchTargets) {
+      const caseName = `touch_open_${target.key}`;
+      const threadId = threads[target.key]!;
+      for (let rep = 1; rep <= openReps; rep++) {
+        forceStop();
+        await sleep(1_500);
+        const reset = (await control("/ws-events/reset", "POST")) as { seq: number };
+        launchApp();
+        const shellSub = await waitForWsEvent(
+          reset.seq,
+          (event) => event.tag === "orchestration.subscribeShell",
+          12_000,
+        );
+        await sleep(1_500);
+        if (!shellSub) {
+          add({
+            case: caseName,
+            rep,
+            ok: false,
+            reason: "app did not subscribeShell before touch",
+          });
+          continue;
+        }
+        const bounds = findTextBounds(target.title);
+        if (!bounds) {
+          add({
+            case: caseName,
+            rep,
+            ok: false,
+            reason: `row "${target.title}" not visible on Home`,
+          });
+          continue;
+        }
+        const wsBefore = ((await control(`/ws-events?since=0`)) as { seq: number }).seq;
+        const mark = `touch_down:${caseName}:${rep}`;
+        const sample = await timedRun(
+          caseName,
+          rep,
+          target.window,
+          () => {
+            shell(`log -t perfmark ${mark} && input tap ${bounds.x} ${bounds.y}`);
+            return null;
+          },
+          async ({ startUs }) => {
+            const sub = await waitForWsEvent(
+              wsBefore,
+              (event) =>
+                event.tag === "orchestration.subscribeThread" && event.threadId === threadId,
+              3_000,
+            );
+            if (!sub) return { subscribeObserved: false };
+            const touchHostUs = startUs - clockCal.offsetUs;
+            return {
+              subscribeObserved: true,
+              touchToSubscribeWireMs: Math.round((sub.epochUs - touchHostUs) / 1000),
+              subscribeResume: sub.resume,
+              subscribeAfterSequence: sub.afterSequence,
+            };
+          },
+          {
+            startMatch: new RegExp(`perfmark\\s*:\\s*${mark}`),
+            startLabel: `perfmark ${mark}`,
+            threadId,
+          },
+        );
+        add(
+          sample.subscribeObserved === false
+            ? { ...sample, ok: false, reason: `no subscribeThread observed for ${threadId}` }
+            : sample,
+        );
+        if (rep === 1) screenshot(caseName);
+      }
+    }
+  }
+
   if (wants("fling")) {
     forceStop();
     await sleep(1_000);
     openLink(link("rows3000"));
-    await sleep(8_000);
-    meta.pssAfter3000Kb = pssKb();
+    meta.pss3000OpenKb = [];
+    meta.pss3000OpenDetail = [];
+    await sleep(4_000);
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) await sleep(2_000);
+      const detail = pssDetail();
+      (meta.pss3000OpenKb as Array<number | null>).push(detail?.totalKb ?? null);
+      if (detail) (meta.pss3000OpenDetail as PssDetail[]).push(detail);
+    }
+    const valid3000 = (meta.pss3000OpenKb as Array<number | null>).filter(
+      (v): v is number => typeof v === "number",
+    );
+    meta.pssAfter3000Kb = valid3000.length
+      ? [...valid3000].sort((a, b) => a - b)[Math.floor(valid3000.length / 2)]!
+      : null;
     shell(`dumpsys gfxinfo ${app.pkg} reset`);
     const rows = new Map<number, FrameRow>();
     for (let index = 0; index < 16; index++) {
@@ -641,6 +943,103 @@ async function main() {
       perFrame: frameSummary([...rows.values()]),
     });
     screenshot("fling_3000");
+  }
+
+  if (wants("fling_long") && threads.longReplies) {
+    forceStop();
+    await sleep(1_000);
+    openLink(link("longReplies"));
+    await sleep(6_000);
+    shell(`dumpsys gfxinfo ${app.pkg} reset`);
+    const rows = new Map<number, FrameRow>();
+    for (let index = 0; index < 16; index++) {
+      fling(index < 10 ? "older" : "newer");
+      readFramestats(rows);
+      await sleep(350);
+      readFramestats(rows);
+    }
+    await sleep(1_500);
+    readFramestats(rows);
+    add({
+      case: "fling_long",
+      rep: 1,
+      ok: rows.size > 0,
+      ...(rows.size ? {} : { reason: "no framestats rows" }),
+      aggregate: gfxAggregate(),
+      perFrame: frameSummary([...rows.values()]),
+    });
+    screenshot("fling_long");
+  }
+
+  if (wants("stale")) {
+    forceStop();
+    await sleep(1_000);
+    openLink(link("rows3000"));
+    await sleep(6_000);
+    const threadId = threads.rows3000!;
+    for (let rep = 1; rep <= openReps; rep++) {
+      forceStop();
+      await sleep(1_500);
+      const reset = (await control("/ws-events/reset", "POST")) as { seq: number };
+      launchApp();
+      const shellSub = await waitForWsEvent(
+        reset.seq,
+        (event) => event.tag === "orchestration.subscribeShell",
+        12_000,
+      );
+      await sleep(1_500);
+      if (!shellSub) {
+        add({
+          case: "reopen_stale_rows3000",
+          rep,
+          ok: false,
+          reason: "app did not subscribeShell before stale reopen",
+        });
+        continue;
+      }
+      const mutated = (await control("/mutate-thread?thread=rows3000", "POST")) as {
+        threadId: string;
+        sentinel: string;
+        messages: number;
+      };
+      await sleep(500);
+      const wsBefore = ((await control("/ws-events?since=0")) as { seq: number }).seq;
+      const sample = await timedRun(
+        "reopen_stale_rows3000",
+        rep,
+        10,
+        () => openLink(link("rows3000")),
+        async ({ startUs }) => {
+          const sub = await waitForWsEvent(
+            wsBefore,
+            (event) => event.tag === "orchestration.subscribeThread" && event.threadId === threadId,
+            3_000,
+          );
+          if (!sub) return { subscribeObserved: false };
+          const openHostUs = startUs - clockCal.offsetUs;
+          return {
+            subscribeObserved: true,
+            openToSubscribeWireMs: Math.round((sub.epochUs - openHostUs) / 1000),
+            subscribeResume: sub.resume,
+            subscribeAfterSequence: sub.afterSequence,
+          };
+        },
+        { threadId },
+      );
+      references.delete("reopen_stale_rows3000");
+      const check = contentCheck(mutated.sentinel);
+      add(
+        check === "fail"
+          ? {
+              ...sample,
+              ok: false,
+              reason: `stale sentinel "${mutated.sentinel}" not on screen`,
+              contentCheck: check,
+            }
+          : { ...sample, contentCheck: check },
+      );
+      if (rep === 1) screenshot("reopen_stale_rows3000");
+    }
   }
 
   if (wants("stream")) {
@@ -682,6 +1081,42 @@ async function main() {
       perFrame: frameSummary([...rows.values()]),
     });
     screenshot("stream_done");
+  }
+
+  if (wants("stream") || wants("pss_stream")) {
+    forceStop();
+    await sleep(1_000);
+    openLink(link("stream"));
+    await sleep(6_000);
+    meta.pssDuringStreamKb = [];
+    meta.pssDuringStreamDetail = [];
+    await control("/stream?bytes=20000&ms=25&chunk=24", "POST");
+    const started = Date.now();
+    let index = 0;
+    let lastPssAt = started;
+    while (Date.now() - started < 60_000) {
+      fling(index % 2 === 0 ? "older" : "newer");
+      index++;
+      await sleep(500);
+      const now = Date.now();
+      const status = await control("/stream-status");
+      if (!status.settled && now - lastPssAt >= 4_000) {
+        const detail = pssDetail();
+        if (detail) {
+          (meta.pssDuringStreamKb as number[]).push(detail.totalKb);
+          (meta.pssDuringStreamDetail as PssDetail[]).push(detail);
+        }
+        lastPssAt = Date.now();
+      }
+      if (status.settled) break;
+    }
+    if ((meta.pssDuringStreamKb as number[]).length === 0) {
+      const fallback = pssDetail();
+      if (fallback) {
+        (meta.pssDuringStreamKb as number[]).push(fallback.totalKb);
+        (meta.pssDuringStreamDetail as PssDetail[]).push(fallback);
+      }
+    }
   }
 
   meta.finishedAt = new Date().toISOString();

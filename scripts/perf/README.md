@@ -7,22 +7,38 @@ Measures Android clients of T3 Code the same way, with no help from the app: an 
 - **Start** is the system's `ActivityTaskManager: START u0` logcat line for the intent the harness sends (`am start` of the launcher activity, or a `VIEW` deep link).
 - **End** is visual complete: the first `screenrecord` frame after which the screen no longer changes. Each frame carries the device clock from screenrecord's Winscope metadata track, so start and end share one clock. Frames are compared as 192x422 grayscale thumbnails with the status bar cut off; a frame "matches" when at most 0.4% of pixels differ by more than 20 levels.
 - A run fails, and is listed in the report, when there is no START line, the screen still changes in the last 0.8 s of the recording, or its settled screen differs by more than 3% from the first run of the same case. Evidence PNGs of each case's settled screen land in `evidence/`; the first run's video is kept in `video/`.
-- `am start -W` TotalTime (first app frame, measured by the system) is kept as a diagnostic.
+- `am start -W` TotalTime (first app frame, measured by the system) and `ActivityTaskManager: Fully drawn` (`reportFullyDrawn`, parsed from logcat) are recorded on every launch.
+- Wire subscribe timing: `env.ts` fronts the server with a zero-delay passive TCP/WS observer (`ws-tap.ts`) so `touch_open_*` and `reopen_stale_rows3000` record when `orchestration.subscribeThread` actually hits the server on a connected socket (without decompressing server->client frames).
 - Frames: `dumpsys gfxinfo <pkg> framestats` is read every ~0.4 s and deduplicated, giving per-frame total (IntendedVsync to FrameCompleted), UI thread (HandleInputStart to SyncQueued) and RenderThread+GPU (IssueDrawCommandsStart to GpuCompleted). The aggregate `gfxinfo` histogram is kept too.
-- Memory: `dumpsys meminfo <pkg>` TOTAL PSS.
+- Memory: `dumpsys meminfo <pkg>` TOTAL PSS (plus Java/Native/Graphics/Code breakdown) is sampled at all three named states: idle after cold start (+3 s, 3 samples), 3,000-message thread open (+4/6/8 s, 3 samples), and during active 20 KB streaming while flinging (a dedicated `stream_pss` pass so `meminfo` never perturbs `stream_fling` frame timings).
 - After install the harness runs `cmd package compile -m speed -f <pkg>` and records its output.
 
 ## Cases
 
-| Case            | What happens                                                                                              |
-| --------------- | --------------------------------------------------------------------------------------------------------- |
-| `cold_list`     | Force-stop, launch from the launcher activity, until the cached thread list settles. 10 runs.             |
-| `cold_live`     | The server creates a thread while the app is dead; cold start until the list shows it.                    |
-| `open_first_*`  | `pm clear`, pair, sync, then open the 4-, 400- and 3,000-message threads by deep link for the first time. |
-| `open_cached_*` | Open the same thread again with the process alive.                                                        |
-| `open_killed_*` | Force-stop, then open the thread by deep link (cold start into the chat).                                 |
-| `fling_3000`    | 10 flings into history and 6 back in the 3,000-message thread.                                            |
-| `stream_fling`  | A 20 KB markdown reply streams (24 chars every 25 ms) while the harness flings.                           |
+| Case                    | What happens                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `cold_list`             | Force-stop, launch from the launcher activity, until the cached thread list settles. 10 runs.                     |
+| `cold_live`             | The server creates a thread while the app is dead; cold start until the list shows it.                            |
+| `open_first_*`          | `pm clear`, pair, sync, then open the 4-, 400- and 3,000-message threads by deep link for the first time.         |
+| `open_cached_*`         | Open the same thread again with the process alive.                                                                |
+| `open_killed_*`         | Force-stop, then open the thread by deep link (cold start into the chat).                                         |
+| `touch_open_*`          | Restart to Home, wait for live `subscribeShell`, tap the 4- or 3,000-message row; times wire subscribe and VC.    |
+| `reopen_stale_rows3000` | Warm disk cache, restart to connected Home, append a server sentinel to `rows3000`, reopen to current + verify.   |
+| `fling_3000`            | 10 flings into history and 6 back in the 3,000-message thread.                                                    |
+| `fling_long`            | 10 flings into history and 6 back in the 20-turn 5 to 20 KB rich-markdown replies thread.                         |
+| `stream_fling`          | A 20 KB markdown reply streams (24 chars every 25 ms) while the harness flings; followed by `stream_pss` for PSS. |
+
+## Base vs candidate A/B (unit 8, rows 8 to 12)
+
+```sh
+PERF_HEAVY_LOCK=/path/heavy.lock scripts/perf/ab-run.sh \
+  --target emulator --base /path/native-base.apk --candidate /path/native-candidate.apk --out /path/out-emu
+
+scripts/perf/ab-run.sh \
+  --target phone --base /path/native-base.apk --candidate /path/native-candidate.apk --out /path/out-phone
+```
+
+`ab-run.sh` runs 3 alternating rounds (`base, candidate; candidate, base; base, candidate`), records APK SHA-256 hashes in `ab-manifest.json`, and calls `report.ts` to print the thresholded cutover gate table (rows 8 to 12) and write `gate-summary.json`.
 
 ## Run on the emulator
 
