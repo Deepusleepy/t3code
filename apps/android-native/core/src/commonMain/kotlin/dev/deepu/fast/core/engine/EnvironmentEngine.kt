@@ -21,6 +21,7 @@ import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.ThreadManifest
+import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.Front
 import dev.deepu.fast.core.runtime.Residents
@@ -31,6 +32,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -68,6 +70,8 @@ class EngineConfig internal constructor(
   val limits: StreamLimits = StreamLimits(),
   /** The acknowledgement window the host's descriptor advertised, or 1 when it named none. */
   val ackWindow: Int = 1,
+  /** The host's name as the list shows it beside each of its threads. */
+  val label: String? = null,
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -185,6 +189,7 @@ private constructor(
   }
 
   private class Entry(val owner: ThreadOwner) {
+    var project: String? = null
     var idleSinceMs = 0L
     var bytes = 0L
     var attachedEpoch = NO_EPOCH
@@ -248,7 +253,7 @@ private constructor(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
       config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills,
     ) { message -> mailbox.post(Call.FromOwner(message)) }
-  private val shellOwner = ShellOwner(parts)
+  private val shellOwner = ShellOwner(parts, config.label)
   private val wire =
     Link(
       config.connector, bounds, config.elapsedMs, scope,
@@ -290,6 +295,10 @@ private constructor(
 
   val link: StateFlow<LinkState>
     get() = wire.state
+
+  /** This host's thread list, with a row for every unsent message even where the list has no thread. */
+  val list: StateFlow<ThreadListModel>
+    get() = shellOwner.list
 
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>
@@ -422,7 +431,10 @@ private constructor(
         mirror.load(emptyMap())
         reconcile(trim = false)
       }
-      is Call.Receipts -> for (entry in residents.values) entry.owner.receipts(call.receipts)
+      is Call.Receipts -> {
+        shellOwner.receipts(call.receipts.values)
+        for (entry in residents.values) entry.owner.receipts(call.receipts)
+      }
       is Call.Awaited -> awaited(call.threads)
       is Call.SessionUp -> sessionUp(call.session)
       is Call.SessionDown -> sessionDown(call.session)
@@ -451,6 +463,10 @@ private constructor(
     reconcile(trim = false)
     config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
     owner.opened()
+    residents[owner.thread]?.let { entry ->
+      entry.project = projectOf(owner.thread)
+      owner.project(entry.project)
+    }
     if (isNew) owner.receipts(outbox.receipts.value)
   }
 
@@ -563,6 +579,14 @@ private constructor(
       is EngineMessage.BaseUnusable -> mirror.forget(message.thread)
       is EngineMessage.Hurry -> if (isCurrent(message.owner) && session == null && wire.isRunning) wire.hurry()
       is EngineMessage.Visit -> visit(message.owner, message.request)
+      EngineMessage.ShellPublished ->
+        for (entry in residents.values) {
+          if (!entry.owner.isLeased) continue
+          val title = projectOf(entry.owner.thread)
+          if (title == entry.project) continue
+          entry.project = title
+          entry.owner.project(title)
+        }
       is EngineMessage.Forbidden -> {
         forbidden += message.thread
         write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
@@ -570,6 +594,13 @@ private constructor(
     }
   }
 
+  private fun projectOf(thread: ThreadId): String? {
+    val state = shellOwner.view.value.state ?: return null
+    val summary = state.threads[thread.value] ?: return null
+    return state.projects[summary.projectId.value]?.title
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
   private fun visit(owner: ThreadOwner, request: VisitRequest) {
     val live = session
     val goes =

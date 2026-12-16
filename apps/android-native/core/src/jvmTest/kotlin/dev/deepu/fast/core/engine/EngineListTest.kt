@@ -1,0 +1,88 @@
+package dev.deepu.fast.core.engine
+
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.present.RowStatus
+import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.present.ThreadListSection
+import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.testing.T1
+import dev.deepu.fast.core.testing.replacing
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
+class EngineListTest {
+  private val lifecycle = Trace("lifecycle")
+  private val eightAm = 1_797_321_600_000L
+
+  private fun EngineRig.row(thread: ThreadId): ThreadListRow? = engine.list.value.rows.firstOrNull { it.ref.threadId == thread }
+
+  private fun snoozed(until: String, sequence: Long): JsonObject {
+    val idle = ((Golden.values("shell/snapshot").first()["snapshot"] as JsonObject)["threads"] as JsonArray).first() as JsonObject
+    return Golden.values("shell/thread-updated").first().replacing("thread", value = idle).replacing("thread", "snoozedUntil", value = until).at(sequence)
+  }
+
+  private fun renamed(title: String, sequence: Long): JsonObject = Golden.values("shell/project-updated").first().replacing("project", "title", value = title).at(sequence)
+
+  @Test
+  fun aSnoozedThreadWakesWithNoShellEvent() = runTest {
+    val rig = EngineRig(this)
+    rig.wallAheadMs = eightAm
+    rig.start()
+    rig.pass(1_000)
+    rig.shell.happen(snoozed("2026-12-15T08:01:00.000Z", 41))
+    rig.pass(100)
+    assertEquals(ThreadListSection.Snoozed, assertNotNull(rig.row(T1)).section)
+    val asleep = rig.engine.list.value
+    rig.pass(30_000)
+    assertEquals(asleep, rig.engine.list.value, "nothing republished before the snooze ends")
+    rig.pass(31_000)
+    val woke = assertNotNull(rig.row(T1))
+    assertEquals(RowStatus.Woke, woke.status)
+    assertEquals(ThreadListSection.Active, woke.section)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aProjectRenameReachesItsRowsAndTheOpenThreadsHeader() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    rig.pass(1_000)
+    assertEquals("App", assertNotNull(rig.row(T1)).projectTitle)
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    assertEquals("App", lease.model.value.header.project, "opened after the list arrived")
+    rig.shell.happen(renamed("Web", 41))
+    rig.pass(100)
+    assertEquals("Web", assertNotNull(rig.row(T1)).projectTitle)
+    assertEquals("Web", lease.model.value.header.project)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anUnsentMessageForAThreadTheListDoesNotHoldGetsItsOwnRow() = runTest {
+    val rig = EngineRig(this)
+    val unlisted = ThreadId("t9")
+    rig.thread(lifecycle, through = 60, id = unlisted)
+    rig.start()
+    val lease = rig.engine.lease(unlisted)
+    rig.pass(1_000)
+    rig.host.killAll()
+    rig.pass(50)
+    assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("held", emptyList(), SendMode.Auto, 1)))
+    rig.pass(50)
+    val row = assertNotNull(rig.row(unlisted))
+    assertEquals(ThreadListSection.Unsent, row.section)
+    assertEquals("Unsent message", row.title)
+    assertEquals(ThreadListSection.Active, assertNotNull(rig.row(T1)).section)
+    rig.assertQuiet()
+  }
+}

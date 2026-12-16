@@ -104,6 +104,9 @@ internal sealed interface EngineMessage {
   class Hurry(val owner: ThreadOwner) : EngineMessage
 
   class Visit(val owner: ThreadOwner, val request: VisitRequest) : EngineMessage
+
+  /** The list published a new shell state: leased threads may show a renamed project. */
+  data object ShellPublished : EngineMessage
 }
 
 /** What every owner of one engine shares. */

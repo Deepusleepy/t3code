@@ -4,9 +4,13 @@ import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.StoredShell
+import dev.deepu.fast.core.present.Revisions
+import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadListPresenter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -27,6 +31,10 @@ internal sealed interface ShellMessage {
   data object WriteLost : ShellMessage
 
   class Close(val stored: CompletableDeferred<Unit>, val unwritten: Unwritten) : ShellMessage
+
+  class Receipts(val receipts: Collection<Receipt>) : ShellMessage
+
+  class Flip(val atMs: Long) : ShellMessage
 }
 
 /**
@@ -35,9 +43,18 @@ internal sealed interface ShellMessage {
  * once per catch-up that changed it, with a basis only while the list is a complete base from a
  * known host. It never touches a thread.
  */
-internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
+internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
+
+  private val lister = ThreadListPresenter(parts.owner.env, label)
+  private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
+
+  /** This environment's rows, published in the turn that changed them. A snoozed thread wakes on its own timer. */
+  val list: StateFlow<ThreadListModel> = lists.asStateFlow()
+  private var receipts: Collection<Receipt> = emptyList()
+  private var flip: Job? = null
+  private var flipAtMs: Long? = null
 
   /** Completes at the end of the turn that handled the stored row, after that turn's publication; also when that handler failed and when the owner closes. */
   val firstListPaint: Deferred<Unit>
@@ -71,6 +88,10 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     post(ShellMessage.WriteLost)
   }
 
+  fun receipts(receipts: Collection<Receipt>) {
+    post(ShellMessage.Receipts(receipts))
+  }
+
   /** Stops the stream and ends the owner. [stored] completes once the last write is on its way to the cache, or at once when it is dropped. */
   fun close(stored: CompletableDeferred<Unit>, unwritten: Unwritten) {
     post(ShellMessage.Close(stored, unwritten))
@@ -81,6 +102,15 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
       is ShellMessage.StoredLoaded -> storedLoaded(message)
       is ShellMessage.BaseLoaded -> subscription.baseLoaded(message.attempt, message.gen, stored, if (stored == null) BaseMismatch.Absent else null)
       ShellMessage.Flush -> if (isDue()) write()
+      is ShellMessage.Receipts -> {
+        receipts = message.receipts
+        presentList()
+      }
+      is ShellMessage.Flip ->
+        if (message.atMs == flipAtMs) {
+          flipAtMs = null
+          presentList()
+        }
       ShellMessage.WriteLost -> {
         unwritten = true
         rowHasBasis = false
@@ -164,11 +194,23 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     if (!changes.isEmpty || changed) {
       changed = false
       published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
+      presentList()
+      parts.toEngine(EngineMessage.ShellPublished)
     }
     if (paintHandled) {
       paintHandled = false
       firstPaint.complete(Unit)
     }
+  }
+
+  private fun presentList() {
+    val rows = lister.present(published.value.state, receipts, parts.nowMs())
+    if (rows !== lists.value.rows) lists.value = ThreadListModel(Revisions.next(), rows)
+    val at = lister.nextFlipAtMs
+    if (at == flipAtMs) return
+    flip?.cancel()
+    flipAtMs = at
+    flip = at?.let { postLater(maxOf(0L, it - parts.nowMs()), ShellMessage.Flip(it)) }
   }
 
   private fun writeOnCatchUp() {
