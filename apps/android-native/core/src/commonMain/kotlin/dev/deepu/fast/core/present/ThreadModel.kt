@@ -101,8 +101,10 @@ enum class Refusal {
 }
 
 /**
- * A pending request of the thread. [key] changes whenever what the card shows changes, so input
- * typed on one version never rides on another. [operation] is the live decision on this request.
+ * A pending request of the thread. [key] names the request and exactly what its card shows: it
+ * changes whenever that changes, and two cards share it only when they show the same thing, in any
+ * presenter or process. So input typed on one version never rides on another. [operation] is the
+ * live decision on this request.
  */
 sealed interface RequestCard {
   val key: String

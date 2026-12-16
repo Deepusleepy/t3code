@@ -139,13 +139,24 @@ class RequestCardsTest {
     val requests = RequestCards()
     val first = requests.derive(retained, true) { null }
     assertSame(first, requests.derive(retained, true) { null })
-    assertEquals("rq1#0", first.of("rq1").key)
 
     val changed = TypedFeed.state(edited("requests-retained.json", "i1", "prompt", "Delete everything?"))
     val second = requests.derive(changed, true) { null }
-    assertEquals("rq1#1", second.of("rq1").key)
+    assertNotEquals(first.of("rq1").key, second.of("rq1").key)
     assertEquals(first.of("rq2").key, second.of("rq2").key)
     assertNotEquals(first, second)
+  }
+
+  @Test
+  fun aNewPresenterKeysAnUnchangedCardAsBeforeAndAReplacedOneAnew() {
+    val before = RequestCards().derive(retained, true) { null }
+    val changed = TypedFeed.state(edited("requests-retained.json", "i1", "prompt", "Delete everything?"))
+
+    assertEquals(before.map { it.key }, cards(retained).map { it.key })
+    val replaced = cards(changed)
+    assertEquals(before.of("rq1").request, replaced.of("rq1").request)
+    assertNotEquals(before.of("rq1").key, replaced.of("rq1").key)
+    assertEquals(before.of("rq2").key, replaced.of("rq2").key)
   }
 
   @Test

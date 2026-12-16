@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.ResponseCapability
 import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.RequestRecord
@@ -28,7 +29,7 @@ import dev.deepu.fast.core.present.WaitingCard
 import dev.deepu.fast.core.present.freesItsCard
 
 internal class RequestCards {
-  private class Version(val shown: RequestShown, val n: Int, val key: String)
+  private class Version(val shown: RequestShown, val key: String)
 
   private var versions = HashMap<String, Version>()
   private var last: List<RequestCard> = emptyList()
@@ -46,12 +47,7 @@ internal class RequestCards {
     for (request in pending) {
       val record = RequestShown.find(state, request.id) ?: continue
       val prior = versions[request.id.value]
-      val version =
-        when {
-          prior == null -> Version(record.shown, 0, "${request.id.value}#0")
-          prior.shown == record.shown -> prior
-          else -> Version(record.shown, prior.n + 1, "${request.id.value}#${prior.n + 1}")
-        }
+      val version = if (prior != null && prior.shown == record.shown) prior else Version(record.shown, keyOf(record.shown))
       next[request.id.value] = version
       val operation = operations(request.id)
       val open = operation == null || operation.freesItsCard
@@ -102,6 +98,9 @@ internal class RequestCards {
   }
 
   companion object {
+    private const val FNV_OFFSET = 0xcbf29ce484222325uL
+    private const val FNV_PRIME = 0x100000001b3uL
+
     private val DEFAULT_DECISIONS = listOf(ApprovalDecision.Accept, ApprovalDecision.AcceptForSession, ApprovalDecision.Decline)
 
     fun answerable(record: RequestRecord): Boolean {
@@ -156,6 +155,12 @@ internal class RequestCards {
         out.add(ApprovalChoice(kindOf(decision), label(option), option.warning?.trim()?.ifEmpty { null }, request.id, shown, holder))
       }
       return out
+    }
+
+    private fun keyOf(shown: RequestShown): String {
+      var hash = FNV_OFFSET
+      for (byte in ModelBlobs.shown.encode(shown).shared()) hash = (hash xor byte.toUByte().toULong()) * FNV_PRIME
+      return "${shown.request.id.value}#${hash.toString(16)}"
     }
 
     private fun label(option: ApprovalOption): String? = option.label?.trim()?.ifEmpty { null }

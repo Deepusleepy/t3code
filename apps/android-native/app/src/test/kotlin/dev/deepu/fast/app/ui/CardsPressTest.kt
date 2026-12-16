@@ -10,12 +10,14 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -42,6 +44,7 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
@@ -78,14 +81,34 @@ class CardsPressTest {
   private val tokens = Channel<Unit>(Channel.UNLIMITED)
   private val world = FakeWorld(host, socketThread, pace = { tokens.receive() })
   private val ref = ThreadRef(EnvironmentId(world.environment), ThreadId(THREAD))
-  private lateinit var core: T3Core
+  private lateinit var core: ScreenCore
   private val counts = CompositionCounts()
   private val fontScale = mutableFloatStateOf(1f)
+  private val restoration = StateRestorationTester(compose)
+  private var away = false
+  private val returns = mutableIntStateOf(0)
+
+  private val screen: ThreadHandle
+    get() = core.opened
 
   @Before
   fun open() {
-    val dir = File(compose.activity.filesDir, "cards-press").apply { deleteRecursively() }
-    core = T3Core(corePlatform(dir, File(dir, "fast.db"), InMemoryVault(), null, host, host, scope, nowMs = ::realMs, elapsedMs = ::realMs))
+    core = pairedCore("cards-press")
+    restoration.setContent {
+      returns.intValue
+      if (away) return@setContent
+      val shownOn = core
+      FastThemeProvider {
+        CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
+          ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {})
+        }
+      }
+    }
+  }
+
+  private fun pairedCore(name: String): ScreenCore {
+    val dir = File(compose.activity.filesDir, name).apply { deleteRecursively() }
+    val core = ScreenCore(T3Core(corePlatform(dir, File(dir, "fast.db"), InMemoryVault(), null, host, host, scope, nowMs = ::realMs, elapsedMs = ::realMs)))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
     runBlocking {
@@ -94,13 +117,13 @@ class CardsPressTest {
         check(core.pair(world.pairingLink) is PairResult.Paired)
       }
     }
-    compose.setContent {
-      FastThemeProvider {
-        CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
-          ThreadScreen(core, WarmHandles(core), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {})
-        }
-      }
-    }
+    return core
+  }
+
+  private class ScreenCore(private val core: T3Core) : T3Core by core {
+    lateinit var opened: ThreadHandle
+
+    override fun thread(ref: ThreadRef): ThreadHandle = core.thread(ref).also { opened = it }
   }
 
   @After
@@ -130,9 +153,7 @@ class CardsPressTest {
     awaitNode(hasContentDescription("Stop"))
     press(hasContentDescription("Stop"))
     onHost { world.ask(THREAD, emptyList()) }
-    val probe = core.thread(ref)
-    runBlocking { withTimeout(WAIT_MS) { probe.model.first { it.stop?.run == RunId("$THREAD-run-7") } } }
-    probe.close()
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.stop?.run == RunId("$THREAD-run-7") } } }
     compose.waitForIdle()
     release()
 
@@ -221,6 +242,53 @@ class CardsPressTest {
   }
 
   @Test
+  fun declineFeedbackOutlivesADisconnect() {
+    onHost { world.ask(THREAD, listOf("rq-a" to "Run ls?"), feedback = true) }
+    awaitNode(hasText("Decline with feedback"))
+    compose.onNode(hasText("Decline with feedback")).performScrollTo().performClick()
+    feedbackField().performScrollTo().performTextInput("use staging")
+
+    host.refuseUpgrades = UNAVAILABLE
+    host.killAll()
+    awaitStatus { it != ThreadStatus.Current }
+    compose.waitForIdle()
+    compose.onNode(hasText("Send feedback")).assertDoesNotExist()
+    host.refuseUpgrades = null
+    awaitStatus { it == ThreadStatus.Current }
+    awaitNode(hasText("Allow"))
+    feedbackField().assert(hasText("use staging"))
+
+    compose.onNode(hasText("Send feedback")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf<String?>("use staging"), responses().map { it.string("feedback") })
+  }
+
+  @Test
+  fun answersOnAnUnchangedQuestionOutliveRestoringOnAFreshCore() {
+    onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A")) }
+    answerCardA()
+
+    restoreOnAFreshCore()
+    awaitNode(hasText("Card A"))
+    compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
+
+    compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf("""{"targets":["web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
+  }
+
+  @Test
+  fun answersOnAQuestionTheHostReplacedUnderTheSameIdAreNotRestored() {
+    onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A")) }
+    answerCardA()
+
+    restoreOnAFreshCore(whileAway = { onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A, reworded")) } })
+    awaitNode(hasText("Card A, reworded"))
+    compose.onNode(hasSetTextAction()).assert(hasText(""))
+    compose.onNode(hasText("Submit answers")).assertIsNotEnabled()
+  }
+
+  @Test
   fun anAnswerableCardThatArrivesTakesFocusFromAWaitingOne() {
     onHost { world.ask(THREAD, listOf("rq-waiting" to null)) }
     awaitNode(hasText("Waiting for the host to send this request"))
@@ -245,13 +313,11 @@ class CardsPressTest {
   fun aQuestionKeepsItsStepperAndAnswersInViewUnderManyOperationsInLandscapeWithLargeText() {
     fontScale.floatValue = 2f
     onHost { world.ask(THREAD, listOf("rq-old" to "Run ls?")) }
-    val probe = core.thread(ref)
-    val stale = runBlocking { withTimeout(WAIT_MS) { probe.model.first { model -> model.requests.any { it.answerable } } } }.requests.filterIsInstance<ApprovalCard>().single().choices.first()
+    val stale = runBlocking { withTimeout(WAIT_MS) { screen.model.first { model -> model.requests.any { it.answerable } } } }.requests.filterIsInstance<ApprovalCard>().single().choices.first()
     onHost { world.resolve(THREAD, "rq-old") }
-    runBlocking { withTimeout(WAIT_MS) { probe.model.first { it.requests.isEmpty() } } }
-    repeat(OPERATIONS) { probe.act(ThreadAction.Respond(stale)) }
-    runBlocking { withTimeout(WAIT_MS) { probe.model.first { it.operations.size == OPERATIONS } } }
-    probe.close()
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.requests.isEmpty() } } }
+    repeat(OPERATIONS) { screen.act(ThreadAction.Respond(stale)) }
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.operations.size == OPERATIONS } } }
     onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A", "rq-b" to "Card B")) }
     awaitNode(hasText("1 of 2"))
 
@@ -272,21 +338,19 @@ class CardsPressTest {
     compose.onNode(hasSetTextAction()).performTextInput(LONG_PROMPT)
     compose.onNode(hasContentDescription("Send")).performClick()
     awaitNode(hasContentDescription("Stop"))
-    val probe = core.thread(ref)
     fun replyChars(model: ThreadModel) = model.rows.filterIsInstance<AssistantMessageRow>().lastOrNull { it.streaming }?.text?.length ?: 0
     fun streamOneToken() {
-      val shown = replyChars(probe.model.value)
+      val shown = replyChars(screen.model.value)
       tokens.trySend(Unit)
-      val streamed = runBlocking { withTimeout(WAIT_MS) { probe.model.first { replyChars(it) > shown } } }
+      val streamed = runBlocking { withTimeout(WAIT_MS) { screen.model.first { replyChars(it) > shown } } }
       compose.waitForIdle()
-      probe.reportTheFrameRobolectricNeverDraws(streamed)
+      screen.reportTheFrameRobolectricNeverDraws(streamed)
     }
     streamOneToken()
     val panels = counts["BottomPanels"]
     val composer = counts["Composer"]
     repeat(3) { streamOneToken() }
-    val streaming = probe.model.value.stop != null
-    probe.close()
+    val streaming = screen.model.value.stop != null
     assertTrue(streaming, "the reply was still streaming at the end of the window")
     assertEquals(panels to composer, counts["BottomPanels"] to counts["Composer"], "tokens arrived and the bottom of the screen stayed put")
 
@@ -309,6 +373,26 @@ class CardsPressTest {
   private fun assertFullyShown(matcher: SemanticsMatcher) {
     val node = compose.onNode(matcher).assertIsDisplayed().fetchSemanticsNode()
     assertEquals(node.size.height.toFloat(), node.boundsInWindow.height, 1f, "the whole of it is on screen")
+  }
+
+  private fun answerCardA() {
+    awaitNode(hasText("Card A"))
+    compose.onNode(hasText("web")).performScrollTo().performClick()
+    compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("feature/x")
+    compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
+  }
+
+  private fun restoreOnAFreshCore(whileAway: () -> Unit = {}) {
+    away = true
+    restoration.emulateSavedInstanceStateRestore()
+    whileAway()
+    core = pairedCore("cards-press-restored")
+    away = false
+    returns.intValue++
+  }
+
+  private fun awaitStatus(match: (ThreadStatus) -> Boolean) {
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { match(it.status) } } }
   }
 
   private fun feedbackField() = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasScrollAction()))
@@ -340,6 +424,7 @@ class CardsPressTest {
     const val INTERRUPT = "run.interrupt"
     const val WAIT_MS = 15_000L
     const val OPERATIONS = 8
+    const val UNAVAILABLE = 503
     const val LONG_PROMPT = "Walk me through every screen that changed and why it changed."
   }
 }
