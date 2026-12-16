@@ -134,7 +134,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var presentedBytes = 0L
 
   private val controls = ControlFollowUp(thread)
-  private val visits = Visits({ parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
+  private val visits = Visits(thread, parts.visitMarks, { parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
   private var revision = 0L
   private var paint: ThreadState? = null
@@ -385,6 +385,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       grew(turnChars * HEAP_PER_WIRE_CHAR)
     }
     if (changes.any(Changes.Content) && awaitingEcho.isNotEmpty()) checkEchoes()
+    if (changes.any(Changes.Content)) visits.stateChanged()
     if (changes.any(Changes.Content + Changes.Amended)) writes.moved() else if (changes.any(Changes.Completed + Changes.Basis)) writes.retry()
     turnChars = 0
     if (changes.any(CONTROL_CHANGES)) checkControls = true
