@@ -10,12 +10,6 @@ interface WireSocket {
   fun cancel()
 }
 
-/**
- * What a platform socket calls. Calls arrive one at a time, in the socket's order, and never
- * overlap: [onMessage] for a frame returns before the next frame or [onClosed] is delivered. A
- * socket that reads on several threads must serialize its calls; the client parses each frame in
- * place and interleaved calls corrupt it.
- */
 interface WireListener {
   fun onOpen()
 
