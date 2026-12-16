@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.outbox
 
+import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
@@ -10,6 +11,8 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.present.AttachmentChip
+import dev.deepu.fast.core.present.SendTarget
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -63,6 +66,9 @@ sealed interface AnswerValue {
 
 /** A durable message send. The outbox assigns its message and command ids. */
 data class MessageCommand(val thread: ThreadId, val text: String, val attachments: List<AttachmentRef>, val mode: SendMode)
+
+/** A stored message as its row shows it, read from the payload that will be sent: its text, its files and the reply it goes to. */
+data class MessageShown(val messageId: MessageId, val text: String, val attachments: List<AttachmentChip>, val target: SendTarget, val createdAtMs: Long)
 
 /** Commands about the live state the user saw. They are sent only on a session their thread is current on and never replayed on their own. */
 sealed interface ControlCommand {
@@ -132,6 +138,7 @@ data class RequestRecord(val shown: RequestShown, val item: TurnItem?)
 /** `orchestration.dispatchCommand` payloads, byte-stable for a given command and ids. */
 object CommandWire {
   const val DISPATCH = "orchestration.dispatchCommand"
+  private const val IMAGE = "image"
 
   fun message(command: MessageCommand, commandId: String, messageId: String): String =
     buildJsonObject {
@@ -197,6 +204,57 @@ object CommandWire {
       }
       else -> null
     }
+  }
+
+  /** What the row of [command] shows while the outbox stores it as [messageId]: the same record [readMessage] reads back from its payload. */
+  internal fun shown(command: MessageCommand, messageId: String, createdAtMs: Long): MessageShown {
+    val target =
+      when (val mode = command.mode) {
+        SendMode.Auto -> SendTarget.Auto
+        SendMode.Queue -> SendTarget.Queue
+        is SendMode.Steer -> SendTarget.Steer(mode.run)
+        is SendMode.Restart -> SendTarget.Restart(mode.run)
+      }
+    return MessageShown(MessageId(messageId), command.text, command.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE) }, target, createdAtMs)
+  }
+
+  /** The message [message] wrote into [payload], or null for anything it could not have written. */
+  internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? {
+    val body = runCatching { Json.parseToJsonElement(payload) }.getOrNull() as? JsonObject ?: return null
+    if (body.text("type") != "message.dispatch") return null
+    if (body.text("threadId") == null || body.text("commandId") == null) return null
+    val messageId = body.text("messageId") ?: return null
+    val text = body.text("text")?.takeIf { it.isNotBlank() } ?: return null
+    val attachments =
+      when (val files = body["attachments"]) {
+        null -> emptyList()
+        is JsonArray -> files.map { attachmentChip(it) ?: return null }
+        else -> return null
+      }
+    return MessageShown(MessageId(messageId), text, attachments, sendTarget(body) ?: return null, createdAtMs)
+  }
+
+  private fun sendTarget(body: JsonObject): SendTarget? {
+    val mode = body["dispatchMode"] as? JsonObject ?: return null
+    val run = mode.text("targetRunId")?.let(::RunId)
+    if (mode.size != (if (run == null) 1 else 2)) return null
+    val auto = body["deliveryIntent"]
+    val queue = body["explicitQueue"]
+    return when (mode.text("type")) {
+      "start_immediately" -> if (run == null && queue == null && auto == JsonPrimitive("auto")) SendTarget.Auto else null
+      "queue_after_active" -> if (run == null && auto == null && queue == JsonPrimitive(true)) SendTarget.Queue else null
+      "steer_active" -> if (run != null && auto == null && queue == null) SendTarget.Steer(run) else null
+      "restart_active" -> if (run != null && auto == null && queue == null) SendTarget.Restart(run) else null
+      else -> null
+    }
+  }
+
+  private fun attachmentChip(element: JsonElement): AttachmentChip? {
+    val file = element as? JsonObject ?: return null
+    val type = file.text("type") ?: return null
+    val size = file["sizeBytes"] as? JsonPrimitive ?: return null
+    if (size.isString || size.content.toLongOrNull() == null) return null
+    return AttachmentChip(file.text("id") ?: return null, file.text("name") ?: return null, file.text("mimeType") ?: return null, type == IMAGE)
   }
 
   private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content

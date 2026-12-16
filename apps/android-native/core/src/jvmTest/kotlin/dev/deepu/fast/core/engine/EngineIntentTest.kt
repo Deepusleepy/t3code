@@ -10,6 +10,11 @@ import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.SendTarget
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.AttachmentChip
+import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
@@ -504,6 +509,71 @@ class EngineIntentTest {
     }
     rig.pass(1_000)
     assertTrue(rig.dispatches().isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendShowsItsRowBeforeStorageAnswersAndASecondTapThatStoresNothingLeavesNoRow() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    fun pendingRows() = lease.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.pending != null }
+    rig.disk.holding = true
+    val first = async { lease.submit(ThreadIntent.Send("queued", emptyList(), SendMode.Queue, 1)) }
+    val again = async { lease.submit(ThreadIntent.Send("queued", emptyList(), SendMode.Queue, 1)) }
+    rig.pass(10)
+    assertFalse(first.isCompleted)
+    assertEquals(listOf("queued", "queued"), pendingRows().map { it.text }, "each tap shows its row before storage answers")
+    assertEquals(SendTarget.Queue, pendingRows().first().pending?.target)
+    rig.disk.release()
+    rig.pass(100)
+    val stored = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(first.await()).result).operation.id
+    assertEquals(SubmitResult.Duplicate(stored), assertIs<IntentResult.Sent>(again.await()).result)
+    rig.pass(100)
+    assertEquals(listOf(stored), pendingRows().map { it.pending?.operation?.id })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aHeldSteerWithAFileShowsItsTargetAndItsFileAfterARestart() = runTest {
+    val rig = EngineRig(this)
+    val ask = "Make the settings screen load faster on a cold start, it is slow today\nand keep the layout"
+    val m1 =
+      lifecycle.event(69).replacing("event", "payload", "id", value = "m1").replacing("event", "payload", "role", value = "user")
+        .replacing("event", "payload", "createdBy", value = "user").replacing("event", "payload", "text", value = ask)
+        .replacing("event", "payload", "streaming", value = false).at(71)
+    rig.thread(lifecycle, through = 70).happened += m1
+    var refusals = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "message.dispatch" && refusals-- > 0) CommandLedger.refusal(request) else null }
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    val file = AttachmentRef("image", "f1", "shot.png", "image/png", 2_048)
+    val steer = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("faster\nplease", listOf(file), SendMode.Steer(r1), 1))).result).operation.id
+    rig.pass(1_000)
+    assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[steer]?.status)
+    lease.release()
+    rig.repair()
+    rig.restart()
+    val reopened = rig.engine.lease(T1)
+    rig.pass(1_000)
+    assertIs<ReceiptStatus.Held>(rig.engine.receipts.value[steer]?.status)
+    val stored = json(rig.storage.user.operations(EnvironmentId("e1")).single { it.id == steer }.payload)
+    val mode = assertNotNull(stored.obj("dispatchMode"))
+    val messageId = assertNotNull(stored.string("messageId"))
+    val rows = reopened.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.key == "user:$messageId" }
+    val row = rows.single()
+    val pending = assertNotNull(row.pending)
+    assertEquals("steer_active", mode.string("type"))
+    assertEquals(SendTarget.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.target)
+    assertEquals(SendTarget.Steer(r1), pending.target)
+    assertEquals(steer to OperationPhase.Held, pending.operation.id to pending.operation.phase)
+    assertEquals("faster\nplease", row.text)
+    assertEquals(listOf(AttachmentChip("f1", "shot.png", "image/png", isImage = true)), row.attachments)
+    assertEquals("m1", reopened.view.value.live().runs[r1.value]?.userMessageId?.value)
+    assertEquals("Make the settings screen load faster on a cold start, it is", pending.targetLabel)
     rig.assertQuiet()
   }
 

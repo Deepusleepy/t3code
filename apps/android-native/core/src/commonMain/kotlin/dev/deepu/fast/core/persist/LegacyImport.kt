@@ -3,11 +3,9 @@ package dev.deepu.fast.core.persist
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.ReceiptStatus
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 internal class LegacyHost(val env: EnvironmentId, val label: String, val origin: String, val descriptor: String, val addedAtMs: Long)
 
@@ -64,14 +62,11 @@ class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: Str
         val payload = it.getText(5)
         val kind =
           if (it.getText(3) != "message.dispatch") OperationKind.ImportedControl
-          else OperationKind.Message(it.text(4) ?: return@query null, messageText(payload), null)
+          else CommandWire.readMessage(payload, it.getLong(9))?.let { shown -> OperationKind.Message(it.text(4) ?: return@query null, shown.text, null, shown) } ?: OperationKind.ImportedControl
         LegacyCommand(it.getText(0), EnvironmentId(it.getText(1)), ThreadId(it.getText(2)), kind, payload, status, it.getLong(7).toInt(), it.long(8), it.getLong(9))
       }
       .filterNotNull()
   }
-
-  private fun messageText(payload: String): String =
-    (runCatching { Json.parseToJsonElement(payload) }.getOrNull() as? JsonObject)?.get("text")?.let { it as? JsonPrimitive }?.takeIf { it.isString }?.content.orEmpty()
 
   private fun legacyStatus(state: String): ReceiptStatus.Progress? =
     when (state) {

@@ -23,6 +23,10 @@ internal object Operations {
     }
   }
 
+  /** A send the owner is storing in this turn: no receipt yet, and nothing to retry or discard until it has one. */
+  fun submitting(id: OperationId): OperationModel =
+    OperationModel(id, ActionKind.Send, OperationPhase.Sending, null, null, null, canRetry = false, canDiscard = false, decision = null)
+
   fun refused(id: OperationId, kind: ActionKind, refusal: Refusal): OperationModel =
     OperationModel(id, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null)
 

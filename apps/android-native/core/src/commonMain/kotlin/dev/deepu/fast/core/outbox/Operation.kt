@@ -5,8 +5,11 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredOperation
 
 sealed interface OperationKind {
-  /** [draftRevision] is null for a message imported from the old app, which kept no draft revisions. */
-  data class Message(val messageId: String, val text: String, val draftRevision: Long?) : OperationKind
+  /**
+   * [draftRevision] is null for a message imported from the old app, which kept no draft revisions.
+   * [shown] is read from the stored payload, so the row shows what the command will send.
+   */
+  data class Message(val messageId: String, val text: String, val draftRevision: Long?, val shown: MessageShown) : OperationKind
 
   /**
    * A stop or a decision made on this device. It is sent only on the session it was checked on and

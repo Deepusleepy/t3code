@@ -1,5 +1,7 @@
 package dev.deepu.fast.core.outbox
 
+import dev.deepu.fast.core.present.SendTarget
+import dev.deepu.fast.core.MessageId
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
@@ -176,7 +178,9 @@ class OutboxTest {
     rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(1, dispatches(host).size)
     assertEquals(listOf("hi"), ledger.texts())
-    assertEquals(OperationKind.Message(first.operation.payload.let { json(it).string("messageId")!! }, "hi", 4), rig.outbox.receipts.value.getValue(id).kind)
+    val messageId = json(first.operation.payload).string("messageId")!!
+    val shown = MessageShown(MessageId(messageId), "hi", emptyList(), SendTarget.Auto, first.operation.createdAtMs)
+    assertEquals(OperationKind.Message(messageId, "hi", 4, shown), rig.outbox.receipts.value.getValue(id).kind)
   }
 
   @Test

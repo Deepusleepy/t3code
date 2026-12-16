@@ -1,5 +1,8 @@
 package dev.deepu.fast.core.persist
 
+import dev.deepu.fast.core.present.SendTarget
+import dev.deepu.fast.core.outbox.MessageShown
+import dev.deepu.fast.core.MessageId
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -14,7 +17,8 @@ import kotlinx.coroutines.test.runTest
 
 class LegacyImportTest {
   private val decision = """{"type":"runtime-request.respond","commandId":"c-decision","threadId":"t1","requestId":"q1","decision":"accept"}"""
-  private val payload = """{"type":"message.dispatch","commandId":"c-pending","threadId":"t1","messageId":"m-pending","text":"hi"}"""
+  private val payload =
+    """{"type":"message.dispatch","commandId":"c-pending","threadId":"t1","messageId":"m-pending","text":"hi","attachments":[],"dispatchMode":{"type":"start_immediately"},"deliveryIntent":"auto"}"""
 
   private suspend fun writeLegacy(path: String) {
     val legacy = Database.open(BundledSQLiteDriver(), path)
@@ -47,7 +51,7 @@ class LegacyImportTest {
     val pending = imported.first()
     assertEquals(payload, pending.payload)
     assertEquals(Triple(2, 21L, 20L), Triple(pending.attempts, pending.firstSentAtMs, pending.createdAtMs))
-    assertEquals(ThreadId("t1") to OperationKind.Message("m-pending", "hi", null), pending.thread to pending.kind)
+    assertEquals(ThreadId("t1") to OperationKind.Message("m-pending", "hi", null, MessageShown(MessageId("m-pending"), "hi", emptyList(), SendTarget.Auto, 20L)), pending.thread to pending.kind)
     assertEquals(listOf(ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Uncertain), imported.map { it.status }, "the old app kept no proof of a refusal, so its rejection never lets a retry use a new command id")
     assertEquals(listOf(UserStore.IMPORTED_GEN), imported.map { it.gen }.distinct())
     assertEquals(true, imported.all { it.gen < host.owner.gen }, "older than any grant, so held until confirmed")

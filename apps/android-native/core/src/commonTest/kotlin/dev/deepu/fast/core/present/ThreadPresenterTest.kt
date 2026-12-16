@@ -1,8 +1,13 @@
 package dev.deepu.fast.core.present
 
+import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageRole
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.ControlOutcome
 import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.StaleReason
@@ -10,6 +15,7 @@ import dev.deepu.fast.core.engine.ThreadView
 import dev.deepu.fast.core.engine.ViewSource
 import dev.deepu.fast.core.model.MdHeading
 import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
@@ -67,6 +73,30 @@ class ThreadPresenterTest {
     val older = model.rows.dropLast(ThreadPresenter.DEFAULT_WINDOW_ROWS).filterIsInstance<AssistantMessageRow>()
     assertTrue(older.isNotEmpty())
     assertTrue(older.all { it.blocks == null })
+  }
+
+  private fun sent(operation: String, messageId: String, createdAtMs: Long, status: ReceiptStatus = ReceiptStatus.Saved) =
+    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", 1, MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendTarget.Queue, createdAtMs)), status)
+
+  @Test
+  fun twoOperationsWithOneMessageIdShowOneRowAndTheLaterIsDiscardOnly() {
+    val model = ThreadPresenter().present(view(turns(2)), listOf(sent("later", "m-dup", 20), sent("first", "m-dup", 10)), null, emptyList())
+    val pending = model.rows.filterIsInstance<UserMessageRow>().filter { it.pending != null }
+    assertEquals(listOf("user:m-dup" to OperationId("first")), pending.map { it.key to it.pending!!.operation.id })
+    assertEquals("hi first", pending.single().text)
+    val other = model.operations.single()
+    assertEquals(OperationId("later") to (false to true), other.id to (other.canRetry to other.canDiscard))
+  }
+
+  @Test
+  fun aPendingRowGoesOnceTheThreadShowsItsMessageWhateverItsReceiptSays() {
+    val turns = turns(2)
+    val echoed = Message(MessageId("mu1"), RunId("r1"), MessageRole.User, TextChunks.of("Turn 1"), true, emptyList(), Timestamp(60), Timestamp(60))
+    val state = turns.copy(messages = turns.messages.put("mu1", echoed))
+    val model = ThreadPresenter().present(view(state), listOf(sent("shown", "mu1", 10, ReceiptStatus.Accepted), sent("waiting", "m-new", 20)), null, emptyList())
+    assertEquals(listOf("user:mu1", "user:m-new"), model.rows.filterIsInstance<UserMessageRow>().map { it.key }.filter { it == "user:mu1" || it == "user:m-new" })
+    assertEquals(listOf(OperationId("waiting")), model.rows.mapNotNull { (it as? UserMessageRow)?.pending?.operation?.id })
+    assertEquals("user:m-new", model.rows.last().key)
   }
 
   @Test

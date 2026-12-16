@@ -1,5 +1,7 @@
 package dev.deepu.fast.core.present
 
+import dev.deepu.fast.core.outbox.MessageShown
+import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
@@ -22,7 +24,7 @@ import kotlin.test.assertNull
 class OperationsTest {
   private val thread = ThreadId("t1")
   private val id = OperationId("op1")
-  private val message = OperationKind.Message("m1", "hello", 3)
+  private val message = OperationKind.Message("m1", "hello", 3, MessageShown(MessageId("m1"), "hello", emptyList(), SendTarget.Auto, 0))
   private val stop = OperationKind.Control(ControlCommand.Stop(thread, RunId("r1")), null)
 
   private data class Row(val phase: OperationPhase, val retry: Boolean, val discard: Boolean)

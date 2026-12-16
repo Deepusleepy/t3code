@@ -19,6 +19,7 @@ import dev.deepu.fast.core.engine.ThreadView
 import dev.deepu.fast.core.engine.ViewSource
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.persist.OperationId
@@ -33,6 +34,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var rows: ChunkedList<FeedRow> = ChunkedList.empty()
   private val index = HashMap<String, Int>()
   private var last: ThreadModel? = null
+  private val submitting = LinkedHashMap<OperationId, MessageShown>()
   private var proofRuns: RecordMap<Run>? = null
   private var proofCompleted: Run? = null
   private var derivedTimeline: Timeline? = null
@@ -244,7 +246,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val status = status(view.freshness, state)
     val shows = state != null && status != ThreadStatus.Forbidden && status != ThreadStatus.Deleted
     derivedTimeline = if (shows) state!!.timeline else null
-    place(if (shows) visible(deriver.derive(state!!)) else emptyList())
+    val blocked = status == ThreadStatus.Forbidden || status == ThreadStatus.Deleted
+    val pending = if (blocked) NO_PENDING else pending(state, receipts)
+    val timeline = if (shows) visible(deriver.derive(state!!)) else emptyList()
+    place(if (pending.rows.isEmpty()) timeline else timeline + pending.rows)
     window.rebuilt()
     rows = window.apply(rows, index, lane)
     val outcomes = view.controls
@@ -256,6 +261,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     for (card in requests) card.operation?.let { homed.add(it.id) }
     stop?.operation?.let { homed.add(it.id) }
     val operations = ArrayList<OperationModel>(refusals)
+    operations.addAll(pending.others)
     for (operation in controls.all) if (operation.id !in homed) operations.add(operation)
     val model =
       ThreadModel(
@@ -277,6 +283,63 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       ThreadModel(Revisions.next(), model.status, model.header, model.rows, model.older, model.stop, model.requests, model.composer, model.operations, owner, model.proof)
     last = published
     return published
+  }
+
+  /** A send the owner is storing now: its row shows from this turn until its receipt replaces it. */
+  fun submitting(operation: OperationId, shown: MessageShown) {
+    submitting[operation] = shown
+    needsDerive = true
+  }
+
+  /** The send stored nothing, or its receipt now stands for it. */
+  fun submitted(operation: OperationId) {
+    if (submitting.remove(operation) != null) needsDerive = true
+  }
+
+  private class Pending(val rows: List<FeedRow>, val others: List<OperationModel>)
+
+  private class Held(val operation: OperationModel, val shown: MessageShown)
+
+  /** One row per message id that the thread does not show yet, oldest first; later operations with the same id are discard-only items. */
+  private fun pending(state: ThreadState?, receipts: Collection<Receipt>): Pending {
+    var held: ArrayList<Held>? = null
+    for (receipt in receipts) {
+      val kind = receipt.kind as? OperationKind.Message ?: continue
+      submitting.remove(receipt.id)
+      val operation = Operations.describe(receipt, null) ?: continue
+      (held ?: ArrayList<Held>().also { held = it }).add(Held(operation, kind.shown))
+    }
+    for ((id, shown) in submitting) (held ?: ArrayList<Held>().also { held = it }).add(Held(Operations.submitting(id), shown))
+    val all = held ?: return NO_PENDING
+    all.sortBy { it.shown.createdAtMs }
+    val rows = ArrayList<FeedRow>(all.size)
+    var others: ArrayList<OperationModel>? = null
+    val seen = HashSet<String>()
+    for (entry in all) {
+      val id = entry.shown.messageId.value
+      if (state != null && state.messages[id] != null) continue
+      if (!seen.add(id)) {
+        (others ?: ArrayList<OperationModel>().also { others = it }).add(entry.operation.copy(canRetry = false, canDiscard = true))
+        continue
+      }
+      val shown = entry.shown
+      val pending = PendingMessage(entry.operation, shown.target, label(state, shown.target))
+      rows.add(UserMessageRow("user:$id", null, shown.messageId, shown.text, shown.attachments, shown.createdAtMs, Delivery.Sent, pending))
+    }
+    return Pending(rows, others ?: emptyList())
+  }
+
+  private fun label(state: ThreadState?, target: SendTarget): String? {
+    val run =
+      when (target) {
+        is SendTarget.Steer -> target.run
+        is SendTarget.Restart -> target.run
+        SendTarget.Auto, SendTarget.Queue -> return null
+      }
+    val started = state?.runs?.get(run.value) ?: return null
+    val text = state.messages[started.userMessageId.value]?.text?.toString() ?: return null
+    val line = text.trim().substringBefore('\n').trim()
+    return if (line.length <= LABEL_CHARS) line else line.substring(0, LABEL_CHARS).trimEnd()
   }
 
   private fun proofOf(view: ThreadView): VisitProof? {
@@ -418,6 +481,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     const val DEFAULT_WINDOW_ROWS = MarkdownWindow.DEFAULT_ROWS
     const val LONG_FENCE_CHARS = 1_024
     private const val NO_ROW = -1
+    private const val LABEL_CHARS = 60
+    private val NO_PENDING = Pending(emptyList(), emptyList())
     private const val FOLDED_ROW = -2
 
     /** Same row apart from its parse: the held row keeps the blocks the window attached. */

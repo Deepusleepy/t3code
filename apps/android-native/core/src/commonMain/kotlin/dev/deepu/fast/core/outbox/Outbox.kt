@@ -212,7 +212,7 @@ private constructor(
       val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target), session) == GateAnswer.Go
       val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder))
       if (result is SubmitResult.Submitted) {
-        val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision), target, mayHaveLeft = false)
+        val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision, checkNotNull(CommandWire.readMessage(payload, now))), target, mayHaveLeft = false)
         ops[op.id] = op
         if (goesNow && !leaveOrSettle(op)) {
           if (op.phase == ReceiptStatus.Uncertain) op.phase = ReceiptStatus.Saved

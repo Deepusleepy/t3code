@@ -14,6 +14,7 @@ import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
@@ -24,6 +25,7 @@ import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.Seen
+import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
@@ -89,6 +91,8 @@ internal sealed interface ThreadMessage {
   class Project(val title: String?) : ThreadMessage
 
   data object Retained : ThreadMessage
+
+  class SendDropped(val operation: OperationId) : ThreadMessage
 }
 
 /**
@@ -254,6 +258,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
           presenter?.needsDerive = true
         }
       ThreadMessage.Retained -> if (!isLeased) presenter?.retain()
+      is ThreadMessage.SendDropped -> presenter?.submitted(message.operation)
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)
       is ThreadMessage.BaseLoaded -> {
@@ -448,8 +453,14 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       return
     }
     when (intent) {
-      is ThreadIntent.Send ->
-        outbox.send(operation, intent.messageId ?: outbox.freshId(), MessageCommand(thread, intent.text, intent.attachments, intent.mode), intent.draftRevision, intent.remainder).answer(reply, IntentResult::Sent)
+      is ThreadIntent.Send -> {
+        val messageId = intent.messageId ?: outbox.freshId()
+        val command = MessageCommand(thread, intent.text, intent.attachments, intent.mode)
+        presenter?.submitting(operation, CommandWire.shown(command, messageId, parts.nowMs()))
+        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder)
+        stored.invokeOnCompletion { failure -> if (failure != null || stored.getCompleted() !is SubmitResult.Submitted) post(ThreadMessage.SendDropped(operation)) }
+        stored.answer(reply, IntentResult::Sent)
+      }
       is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
       else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), reply)
     }

@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
@@ -452,7 +453,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       env = EnvironmentId(row.getText(1)),
       thread = ThreadId(row.getText(2)),
       gen = row.getLong(3),
-      kind = row.text(4)?.let { OperationKind.Message(it, row.getText(5), row.long(6)) } ?: OperationKind.ImportedControl,
+      kind = row.text(4)?.let { id -> CommandWire.readMessage(row.getText(8), row.getLong(13))?.let { OperationKind.Message(id, row.getText(5), row.long(6), it) } } ?: OperationKind.ImportedControl,
       commandId = row.getText(7),
       payload = row.getText(8),
       status = status,
