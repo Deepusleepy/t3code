@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.runtime
 
+import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
@@ -13,6 +14,7 @@ internal class ScreenScript(
   private val scope: CoroutineScope,
   private val recording: Boolean = true,
   var inFront: Boolean = true,
+  editFirst: Boolean = true,
   private val onModel: (ThreadModel) -> Unit = {},
 ) {
   var field = ""
@@ -21,10 +23,13 @@ internal class ScreenScript(
   var claiming = true
   var onScreen = true
   val models = ArrayList<ThreadModel>()
+  val sent = ArrayList<OperationId>()
   private val jobs = ArrayList<Job>()
 
   init {
+    if (editFirst) handle.edit(field)
     jobs += scope.launch { handle.unclaimed.collect { if (claiming) claimNow() } }
+    if (!editFirst) handle.edit(field)
     jobs += scope.launch {
       handle.model.collect { model ->
         onModel(model)
@@ -52,7 +57,7 @@ internal class ScreenScript(
   }
 
   fun send(shown: ComposerModel = model.composer): Boolean {
-    handle.send(field, shown) ?: return false
+    sent += handle.send(field, shown) ?: return false
     field = ""
     return true
   }

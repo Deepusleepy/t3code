@@ -1,6 +1,8 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.Refusal
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -177,6 +179,8 @@ class DraftsTest {
     assertEquals("Ship it", screen.field, "the send came back to the field")
     assertEquals(emptyList(), rig.stored(ref).second)
     assertEquals(listOf("read failed"), rig.errors.map { it.message })
+    val refused = screen.model.operations.filter { it.phase == OperationPhase.Refused }
+    assertEquals(screen.sent.map { it to Refusal.Storage }, refused.map { it.id to it.refusal }, "the send the read failure returned says why")
     assertTrue(screen.send())
     rig.settle()
     assertEquals("Stored plan", screen.field, "the next send loaded the stored draft and left it in the field")
@@ -196,5 +200,96 @@ class DraftsTest {
     screen.leave()
     rig.pass(rig.bounds.draftSaveMs * 2)
     assertEquals(emptyList(), rig.driver.stepped.drop(before).filter { (file, sql) -> file.startsWith("user") && sql.contains("drafts") && !sql.trimStart().startsWith("SELECT") })
+  }
+
+  private fun reopeningBeforeTheStoredDraftIsRead(editFirst: Boolean) = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Stored plan")
+    rig.restart()
+    rig.registry.holding = true
+    val first = rig.screen(ref, editFirst)
+    rig.pass()
+    first.type("Typed before the read")
+    first.leave()
+    val second = rig.screen(ref, editFirst)
+    rig.pass()
+    rig.registry.release()
+    rig.settle()
+    assertEquals("Stored plan\n\nTyped before the read", second.field)
+    second.leave()
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    assertEquals("Stored plan\n\nTyped before the read", rig.stored(ref).first?.text)
+  }
+
+  @Test
+  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTyped() = reopeningBeforeTheStoredDraftIsRead(editFirst = true)
+
+  @Test
+  fun reopeningBeforeTheStoredDraftIsReadKeepsWhatWasTypedWhenTheClaimRunsFirst() = reopeningBeforeTheStoredDraftIsRead(editFirst = false)
+
+  @Test
+  fun aSendAFailedReadReturnedAndTheFieldClaimedSurvivesAReopenBeforeTheNextRead() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Stored plan")
+    rig.restart()
+    rig.registry.holding = true
+    val first = rig.screen(ref)
+    rig.pass()
+    first.type("Ship it")
+    assertTrue(first.send())
+    rig.driver.failStatement = { sql -> if (sql.contains("FROM drafts")) IllegalStateException("read failed") else null }
+    rig.registry.release()
+    rig.settle()
+    assertEquals("Ship it", first.field)
+    rig.driver.failStatement = null
+    rig.registry.holding = true
+    first.leave()
+    val second = rig.screen(ref)
+    rig.pass()
+    rig.registry.release()
+    rig.settle()
+    assertEquals("Stored plan\n\nShip it", second.field)
+  }
+
+  private fun aSecondBindOnALiveEditor(editFirst: Boolean) = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val first = rig.screen(ref, editFirst)
+    rig.pass()
+    first.type("Only once")
+    val second = rig.screen(ref, editFirst)
+    rig.pass()
+    assertEquals("Only once", second.field, "the newest bind takes the text")
+    assertEquals("Only once", first.field, "the editor it replaced claims nothing")
+    second.type("Only once, then more")
+    first.type("A late keystroke of the old editor")
+    first.leave()
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    assertEquals("Only once, then more", rig.stored(ref).first?.text)
+    second.leave()
+  }
+
+  @Test
+  fun aSecondBindOnALiveEditorTakesItsTextOnceAndTheOldEditorChangesNothing() = aSecondBindOnALiveEditor(editFirst = true)
+
+  @Test
+  fun aSecondBindOnALiveEditorTakesItsTextOnceWhenTheClaimRunsFirst() = aSecondBindOnALiveEditor(editFirst = false)
+
+  @Test
+  fun aPassiveSecondHandleLeavesTheTextWhereItWasForTheNextScreen() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val first = rig.screen(ref)
+    rig.pass()
+    first.type("Only once")
+    val probe = rig.core.thread(ref)
+    rig.pass()
+    assertEquals("Only once", first.field)
+    first.leave()
+    probe.close()
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    assertEquals("Only once", rig.stored(ref).first?.text)
   }
 }

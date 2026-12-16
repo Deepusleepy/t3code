@@ -148,6 +148,52 @@ class T3CoreTest {
     assertEquals(listOf("rq-waiting", "rq-blank"), screen.model.requests.map { it.request.value })
   }
 
+  private fun CoreRig.responses(): List<String?> = world.ledger.committed.values.filter { it.string("type") == "runtime-request.respond" }.map { it.string("requestId") }
+
+  @Test
+  fun anEditorOfTheOldPairingCanNeitherChangeTheNewDraftNorAct() = runTest {
+    val rig = paired()
+    val ref = rig.ref(3)
+    val first = rig.screen(ref)
+    rig.pass(1_000)
+    rig.world.ask(ref.threadId.value, listOf("rq-deploy" to "Deploy to staging?"))
+    rig.pass(1_000)
+    val deploy = assertIs<ApprovalCard>(first.model.requests.single())
+    val composer = first.model.composer
+    first.type("Plan A")
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    rig.pair()
+    rig.pass(1_000)
+    val second = rig.screen(ref)
+    rig.pass(1_000)
+    assertEquals("Plan A", second.field)
+    second.type("Plan A, then B")
+    assertNull(first.handle.act(ThreadAction.Respond(deploy.choices.first())), "an action of the old pairing")
+    assertNull(first.handle.send("From the old composer", composer), "a send of the old pairing")
+    assertNull(first.handle.claim(first.field))
+    first.type("Plan A, edited late")
+    first.leave()
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    assertEquals("Plan A, then B", rig.stored(ref).first?.text)
+    assertEquals(emptyList(), rig.responses())
+    assertEquals(emptyList(), rig.world.ledger.texts())
+  }
+
+  @Test
+  fun aScreenOfAForgottenHostActsOnNothing() = runTest {
+    val rig = paired()
+    val ref = rig.ref(3)
+    val screen = rig.screen(ref)
+    rig.pass(1_000)
+    rig.world.ask(ref.threadId.value, listOf("rq-deploy" to "Deploy to staging?"))
+    rig.pass(1_000)
+    val deploy = assertIs<ApprovalCard>(screen.model.requests.single())
+    rig.core.forget(env)
+    rig.pass(1_000)
+    assertNull(screen.handle.act(ThreadAction.Respond(deploy.choices.first())))
+    assertEquals(emptyList(), rig.responses())
+  }
+
   @Test
   fun aWarmHandleSendsNoVisitUntilAScreenPresentsIt() = runTest {
     val rig = paired()

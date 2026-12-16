@@ -111,9 +111,10 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
 
   fun settle() = test.runCurrent()
 
-  fun screen(ref: ThreadRef): ScreenScript = screenOn(core.thread(ref))
+  fun screen(ref: ThreadRef, editFirst: Boolean = true): ScreenScript = screenOn(core.thread(ref), editFirst)
 
-  fun screenOn(handle: ThreadHandle): ScreenScript = ScreenScript(handle, CoroutineScope(test.backgroundScope.coroutineContext + UnconfinedTestDispatcher(test.testScheduler)))
+  fun screenOn(handle: ThreadHandle, editFirst: Boolean = true): ScreenScript =
+    ScreenScript(handle, CoroutineScope(test.backgroundScope.coroutineContext + UnconfinedTestDispatcher(test.testScheduler)), editFirst = editFirst)
 
   fun stored(ref: ThreadRef): Pair<Draft?, List<String?>> {
     return runBlocking(Dispatchers.IO) {

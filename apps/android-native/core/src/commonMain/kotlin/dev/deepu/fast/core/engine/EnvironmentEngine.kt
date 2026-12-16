@@ -18,6 +18,7 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.ThreadManifest
 import dev.deepu.fast.core.present.ThreadListModel
@@ -99,6 +100,8 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
   fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> = owner.submit(operation, intent)
 
   fun loadOlder() = owner.loadOlder()
+
+  internal fun unsent(operation: OperationId, refusal: Refusal) = owner.unsent(operation, refusal)
 
   internal fun markViewed() = owner.markViewed()
 

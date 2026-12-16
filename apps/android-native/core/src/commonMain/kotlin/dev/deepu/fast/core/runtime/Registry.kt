@@ -118,13 +118,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)
     val host = hosts.value.byEnv[ref.environmentId] ?: return ended(ref, ThreadStatus.Unpaired)
     val engine = host.engine ?: return ended(ref, ThreadStatus.Failed)
-    val slot = stores.load()?.drafts?.bind(ref) ?: return ended(ref, ThreadStatus.Unpaired)
+    val bind = stores.load()?.drafts?.bind(ref) ?: return ended(ref, ThreadStatus.Unpaired)
     val lease = engine.open(ref.threadId)
     if (lease == null) {
-      slot.unbind()
+      bind.slot.unbind()
       return ended(ref, ThreadStatus.Unpaired)
     }
-    return LiveHandle(ref, lease, slot, platform.newId)
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
   }
 
   override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
