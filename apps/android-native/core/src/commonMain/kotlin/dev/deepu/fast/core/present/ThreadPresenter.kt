@@ -64,7 +64,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var foldedItems = HashSet<String>()
   private var toggled: Set<String> = emptySet()
   private var lastMessageTarget: String? = null
-  private var lastMessageRow = NO_ROW
+  private var lastMessageRow = UNSLOTTED_ROW
   private var lastItemTarget: String? = null
   private var lastItemSlot: ItemSlot? = null
   private var dirtyRows = IntArray(4)
@@ -151,20 +151,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private fun noteMessage(messageId: String, itemId: String, chars: Int) {
-    val row =
-      if (messageId == lastMessageTarget) lastMessageRow
-      else {
-        val resolved =
-          when (val found = assistantRowOf(messageId)) {
-            null -> if (messageId in foldedMessages) FOLDED_ROW else NO_ROW
-            else -> found
-          }
-        lastMessageTarget = messageId
-        lastMessageRow = resolved
-        resolved
-      }
-    when (row) {
-      NO_ROW -> unslot()
+    if (messageId != lastMessageTarget) {
+      lastMessageTarget = messageId
+      lastMessageRow = streamedRowOf(messageId)
+    }
+    when (val row = lastMessageRow) {
+      UNSLOTTED_ROW -> unslot()
       FOLDED_ROW -> Unit
       else -> {
         markDirty(row, NO_ENTRY, itemId)
@@ -173,26 +165,24 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
   }
 
-  private fun assistantRowOf(messageId: String): Int? {
-    if (!keysFellBack) {
-      val found = index[AssistantMessageRow.keyFor(messageId)] ?: return null
-      return if (rows[found] is AssistantMessageRow) found else null
-    }
+  private fun streamedRowOf(messageId: String): Int {
     var match: Int? = null
-    for (at in 0 until rows.size) {
-      val row = rows[at]
-      if (row is AssistantMessageRow && row.messageId.value == messageId) {
-        if (match != null) return NO_ROW
-        match = at
+    if (!keysFellBack) {
+      match = index[AssistantMessageRow.keyFor(messageId)]?.takeIf { rows[it] is AssistantMessageRow }
+    } else {
+      for (at in 0 until rows.size) {
+        val row = rows[at]
+        if (row is AssistantMessageRow && row.messageId.value == messageId) {
+          if (match != null) return UNSLOTTED_ROW
+          match = at
+        }
       }
     }
-    return match
+    return match ?: if (messageId in foldedMessages) FOLDED_ROW else UNSLOTTED_ROW
   }
 
-  private fun claim(row: FeedRow, position: Int): FeedRow {
-    val key = row.key
-    val holder = index.put(key, position) ?: return row
-    index[key] = holder
+  private fun takeKey(row: FeedRow, position: Int): FeedRow {
+    if (index.putIfFree(row.key, position)) return row
     var attempt = 1
     var fallback = row.fallbackKey(attempt)
     while (index.containsKey(fallback)) fallback = row.fallbackKey(++attempt)
@@ -423,7 +413,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     proofCompleted = null
     derivedTimeline = null
     lastMessageTarget = null
-    lastMessageRow = NO_ROW
+    lastMessageRow = UNSLOTTED_ROW
     lastItemTarget = null
     lastItemSlot = null
     cachedForegroundBytes = 0L
@@ -515,7 +505,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     windowTrimmed = false
     clearDirty()
     lastMessageTarget = null
-    lastMessageRow = NO_ROW
+    lastMessageRow = UNSLOTTED_ROW
     lastItemTarget = null
     lastItemSlot = null
     val state = view.state
@@ -689,7 +679,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       val items = state?.items
       var renamed: ArrayList<FeedRow>? = null
       for (position in next.indices) {
-        val row = claim(next[position], position)
+        val row = takeKey(next[position], position)
         if (row !== next[position]) {
           val out = renamed ?: ArrayList(next)
           out[position] = row
@@ -753,7 +743,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val items = state?.items
     for (at in placed.indices) {
       val position = first + at
-      val row = claim(placed[at], position)
+      val row = takeKey(placed[at], position)
       if (row !== placed[at]) {
         val out = tail ?: ArrayList(placed)
         out[at] = row
@@ -855,7 +845,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   companion object {
     const val DEFAULT_WINDOW_ROWS = MarkdownWindow.DEFAULT_ROWS
     const val LONG_FENCE_CHARS = 1_024
-    private const val NO_ROW = -1
+    private const val UNSLOTTED_ROW = -1
     private const val NO_ENTRY = -1
     private const val LABEL_CHARS = 60
     private val NO_PENDING = Pending(emptyList(), emptyList())
@@ -904,6 +894,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           }
       }
   }
+}
+
+private fun HashMap<String, Int>.putIfFree(key: String, position: Int): Boolean {
+  val holder = put(key, position) ?: return true
+  put(key, holder)
+  return false
 }
 
 private fun RunFoldRow.flipped(): RunFoldRow = RunFoldRow(key, foldKey, runId, kind, startedAtEpochMs, endedAtEpochMs, hiddenRowCount, agentCount, !open)

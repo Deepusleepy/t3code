@@ -87,6 +87,11 @@ class DraftOrderPropertyTest {
   )
 
   @Test
+  fun aSendThatFailsAfterARefusedSaveIsSavedWhileTheEditorStaysOpen() = trace(
+    Schedule(disk = false, listOf(Open(), Initial(0), Collect(0), Store(), Type(0), Tick, Store(fail = true), Send(0), Commit(Outcome.Fail), Callback, Collect(0))),
+  )
+
+  @Test
   fun aReopenBeforeTheStoredDraftIsReadKeepsWhatWasTyped() = trace(
     Schedule(disk = true, listOf(Open(), Initial(0), Collect(0), Type(0), Leave(0), Open(), Initial(1), Collect(1), Store(), Collect(1))),
     Schedule(disk = true, listOf(Open(), Initial(0), Collect(0), Type(0), Leave(0), Open(editFirst = false), Collect(1), Initial(1), Store(), Collect(1))),
@@ -168,6 +173,9 @@ class DraftOrderPropertyTest {
 
   private class Violation(message: String) : Exception(message)
 
+  /** What the draft was, and how many changes had been made, when a store call of the slot queued. */
+  private class Queued(val text: String, val edits: Int)
+
   /** Store calls of the slot under test wait here until the schedule runs them. */
   private class Gate(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
     private val queued = ArrayList<Pair<CoroutineContext, Runnable>>()
@@ -244,8 +252,14 @@ class DraftOrderPropertyTest {
       probe = runBlocking(Dispatchers.IO) { UserStore.open(CountingDriver(), temp.paths.user, Dispatchers.IO).first }
     }
 
-    fun close() {
-      runBlocking(Dispatchers.IO) { probe.close() }
+    suspend fun close() {
+      gate.holding = false
+      try {
+        user.close()
+      } finally {
+        runBlocking(Dispatchers.IO) { probe.close() }
+        temp.dir.deleteRecursively()
+      }
     }
 
     fun generate(random: Random): Pair<Schedule, String?> {
@@ -314,7 +328,9 @@ class DraftOrderPropertyTest {
       private val editors = ArrayList<Editor>()
       private val sends = ArrayList<SendRecord>()
       private val unsent = ArrayList<OperationId>()
-      private val window = ArrayList<String>()
+      private var queued: Queued? = null
+      private var edits = 0
+      private var refused = false
       private var slot: DraftSlot? = null
       private var owner = -1
       private var changedSinceWrite = false
@@ -331,7 +347,6 @@ class DraftOrderPropertyTest {
         }
         drafts.open(env)
         gate.holding = true
-        window += durable()
       }
 
       fun end() {
@@ -345,6 +360,7 @@ class DraftOrderPropertyTest {
       private fun settle() {
         test.runCurrent()
         if (crashes.isNotEmpty()) violate("the slot crashed: ${crashes.first()}")
+        if (gate.busy && queued == null) queued = Queued(durable(), edits)
       }
 
       private fun violate(message: String): Nothing = throw Violation(message)
@@ -437,10 +453,11 @@ class DraftOrderPropertyTest {
         }
         settle()
         if (step == HostChanged && !gate.busy) readFailed = false
-        window += durable()
       }
 
       private fun changed() {
+        edits++
+        refused = false
         changedSinceWrite = true
         changedSinceStore = true
         changedSinceRelease = true
@@ -531,6 +548,8 @@ class DraftOrderPropertyTest {
         val before = driver.stepped.size
         val changedBefore = changedSinceStore
         changedSinceStore = false
+        val call = checkNotNull(queued)
+        queued = null
         gate.step()
         test.runCurrent()
         driver.failStatement = null
@@ -550,17 +569,21 @@ class DraftOrderPropertyTest {
               record.called = true
             }
           }
-          failed != null -> changed()
-          wrote -> saved(changedBefore)
+          failed != null -> {
+            val nothingChangedSinceItQueued = edits == call.edits
+            changed()
+            refused = nothingChangedSinceItQueued
+          }
+          wrote -> saved(call, changedBefore)
         }
       }
 
-      private fun saved(changedSinceItStarted: Boolean) {
+      private fun saved(call: Queued, changedSinceItStarted: Boolean) {
         val now = runBlocking(Dispatchers.IO) { probe.draft(env, ref.threadId) }?.text.orEmpty()
-        if (now !in window) violate("a save wrote \"$now\"; since the last store call the draft was only ever ${window.distinct().joinToString { "\"$it\"" }}")
+        if (now != call.text) violate("a save wrote \"$now\"; the draft when it queued was \"${call.text}\"")
         if (!changedSinceWrite) violate("a save rewrote \"$now\" with nothing changed since the last write")
         changedSinceWrite = changedSinceItStarted
-        window.clear()
+        refused = false
       }
 
       private fun commit(record: SendRecord, outcome: Outcome) {
@@ -581,8 +604,6 @@ class DraftOrderPropertyTest {
         if (outbox.lastOrNull() != join(record.tokens)) violate("send ${record.index}'s outbox row holds \"${outbox.lastOrNull()}\", the tap was \"${join(record.tokens)}\"")
         if (draft != record.remainder) violate("send ${record.index} committed the draft \"$draft\"; what remained at its release was \"${record.remainder}\"")
         changedSinceWrite = changedSinceRelease
-        window.clear()
-        window += durable()
       }
 
       private fun callback(record: SendRecord) {
@@ -590,6 +611,7 @@ class DraftOrderPropertyTest {
         val consumed = record.outcome != Outcome.Fail
         for (token in record.tokens) token.where = if (consumed) Where.Gone else Where.Waiting
         if (record.outcome == Outcome.Duplicate) changed()
+        if (record.outcome == Outcome.Fail) refused = false
         val answer = checkNotNull(record.answer)
         when (record.outcome) {
           Outcome.Ok -> answer.complete(IntentResult.Sent(checkNotNull(record.submitted)))
@@ -602,6 +624,12 @@ class DraftOrderPropertyTest {
         drain()
         val newest = editors.getOrNull(owner)?.takeIf { it.live && !it.probe }
         if (newest != null && join(newest.field) != durable()) violate("after every send settled the newest field is \"${join(newest.field)}\"; authoring order gives \"${durable()}\"")
+        repeat(2) {
+          apply(Tick)
+          drain()
+        }
+        val open = runBlocking(Dispatchers.IO) { probe.draft(env, ref.threadId) }?.text.orEmpty()
+        if (!refused && open != durable()) violate("with every editor still open and no save refused since the last change, the stored draft is \"$open\"; authoring order gives \"${durable()}\"")
         for (editor in editors.filter { it.live }) apply(if (editor.probe) ProbeClose else Leave(editor.index))
         apply(Flush)
         drain()

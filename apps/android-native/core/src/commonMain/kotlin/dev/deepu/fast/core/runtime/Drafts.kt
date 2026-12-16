@@ -155,12 +155,14 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val busy: Boolean = false,
     val handles: Int = 0,
     val due: Due = Due.None,
-    val refused: Long = NOT_REFUSED,
+    val refused: Boolean = false,
     val ended: Boolean = false,
     val owner: Long = 0,
   ) {
     val dirty: Boolean
       get() = edited > saved
+
+    fun editedAt(revision: Long): State = copy(edited = revision, refused = false)
 
     val durable: String
       get() = join(pieces.map { it.text } + text)
@@ -205,7 +207,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   }
 
   fun edit(bind: Long, text: String) {
-    change { if (it.owner != bind || it.text == text) null else it.copy(local = it.local + 1, text = text, edited = it.local + 1) }
+    change { if (it.owner != bind || it.text == text) null else it.copy(local = it.local + 1, text = text).editedAt(it.local + 1) }
   }
 
   fun claim(bind: Long, field: String): String? =
@@ -247,7 +249,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     return quiet && state.compareAndSet(current, current.copy(ended = true))
   }
 
-  private fun State.stamped(before: State, local: Long): State = if (durable != before.durable) copy(edited = local) else this
+  private fun State.stamped(before: State, local: Long): State = if (durable != before.durable) editedAt(local) else this
 
   private inline fun swap(transform: (State) -> State?): Pair<State, State>? {
     while (true) {
@@ -263,7 +265,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   private fun changed(current: State, next: State): State {
     val exposed = next.claimable
     if (exposed.isNotEmpty() && exposed != current.claimable) wakes.update { it + 1 }
-    if (next.dirty && next.edited > next.refused && next.due == Due.None && timer.load() == null) arm()
+    if (next.dirty && !next.refused && next.due == Due.None && timer.load() == null) arm()
     if (work(next) != null) kick()
     return next
   }
@@ -272,7 +274,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val job = drafts.launch {
       delay(drafts.delayMs)
       timer.store(null)
-      change { if (it.dirty && it.edited > it.refused && it.due == Due.None) it.copy(due = Due.Timed) else null }
+      change { if (it.dirty && !it.refused && it.due == Due.None) it.copy(due = Due.Timed) else null }
     }
     if (!timer.compareAndSet(null, job)) job.cancel()
   }
@@ -281,12 +283,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     if (current.ended || current.busy) return null
     if (current.load !is Load.Read) return if (current.load == Load.Pending) Work.Load else null
     current.pieces.firstOrNull { it.send?.parked != null }?.let { return Work.Release(it) }
-    if (!current.dirty) return null
-    return when (current.due) {
-      Due.None -> null
-      Due.Now -> Work.Save
-      Due.Timed -> if (current.edited <= (current.pieces.lastOrNull { it.send != null }?.send?.revision ?: -1)) null else Work.Save
-    }
+    return if (current.dirty && current.due != Due.None) Work.Save else null
   }
 
   private fun kick() {
@@ -310,7 +307,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
       val current = state.load()
       when (val next = work(current)) {
         null -> {
-          if (current.due == Due.Timed && current.dirty) swap { if (it.due == Due.Timed) it.copy(due = Due.None) else null }
+          if (current.due == Due.Timed) swap { if (it.due == Due.Timed && work(it) == null) it.copy(due = Due.None) else null }
           return
         }
         Work.Load -> if (!load(current)) return
@@ -341,7 +338,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val text = stored?.text.orEmpty()
     change {
       val loaded = it.copy(load = Load.Read(base), saved = 0, busy = false)
-      if (text.isBlank()) loaded else loaded.copy(local = it.local + 1, pieces = listOf(Piece(text)) + it.pieces).let { merged -> if (merged.durable != text) merged.copy(edited = merged.local) else merged }
+      if (text.isBlank()) loaded else loaded.copy(local = it.local + 1, pieces = listOf(Piece(text)) + it.pieces).let { merged -> if (merged.durable != text) merged.editedAt(merged.local) else merged }
     }
     return true
   }
@@ -368,8 +365,8 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
       val rest = it.pieces.filter { other -> other !== released }
       when ((result as? IntentResult.Sent)?.result) {
         is SubmitResult.Submitted -> it.copy(busy = false, pieces = rest, saved = maxOf(it.saved, local))
-        is SubmitResult.Duplicate -> it.copy(busy = false, pieces = rest, local = it.local + 1, edited = it.local + 1)
-        else -> it.copy(busy = false, pieces = it.pieces.map { other -> if (other === released) Piece(other.text) else other })
+        is SubmitResult.Duplicate -> it.copy(busy = false, pieces = rest, local = it.local + 1).editedAt(it.local + 1)
+        else -> it.copy(busy = false, pieces = it.pieces.map { other -> if (other === released) Piece(other.text) else other }, refused = false)
       }
     }
   }
@@ -377,7 +374,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   private suspend fun save(current: State): Boolean {
     val grant = drafts.grantFor(this)
     if (grant == null) {
-      swap { it.copy(due = Due.None, refused = it.edited) }
+      swap { it.copy(due = Due.None, refused = true) }
       return false
     }
     val base = (current.load as Load.Read).base
@@ -393,13 +390,11 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
         drafts.report(failure)
         false
       }
-    change { if (stored) it.copy(busy = false, saved = maxOf(it.saved, edited)) else it.copy(busy = false, refused = edited) }
+    change { if (stored) it.copy(busy = false, saved = maxOf(it.saved, edited)) else it.copy(busy = false, refused = it.edited == edited) }
     return stored
   }
 
   private companion object {
-    const val NOT_REFUSED = -1L
-
     fun join(pieces: List<String>): String = pieces.filter { it.isNotBlank() }.joinToString("\n\n")
   }
 }
