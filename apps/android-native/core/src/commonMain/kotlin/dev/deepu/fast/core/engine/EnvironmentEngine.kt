@@ -187,6 +187,7 @@ private constructor(
     var idleSinceMs = 0L
     var bytes = 0L
     var attachedEpoch = NO_EPOCH
+    var openedAtRecorded = false
   }
 
   private sealed interface Call {
@@ -265,7 +266,7 @@ private constructor(
   private val leaseIds = AtomicLong(0)
   private val shutdown = AtomicReference<CompletableDeferred<Unit>?>(null)
   private val mirror = CacheMirror(config.owner)
-  private val forbidden = HashSet<ThreadId>()
+  private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
   private var epoch = NO_EPOCH
@@ -314,7 +315,7 @@ private constructor(
       val current = threads.load() ?: return null
       var owner = current[thread]
       if (owner == null) {
-        owner = ThreadOwner(thread, parts, outbox)
+        owner = ThreadOwner(thread, parts, outbox, projectOf(thread))
         if (!threads.compareAndSet(current, current + (thread to owner))) {
           owner.discard()
           continue
@@ -401,6 +402,7 @@ private constructor(
       is Call.Released -> if (isCurrent(call.owner)) {
         val entry = residents[call.owner.thread]
         if (entry != null && entry.owner === call.owner && !call.owner.isLeased) {
+          recordOpened(entry)
           entry.idleSinceMs = config.elapsedMs()
           call.owner.flush()
           if (call.owner.isViewed) call.owner.retained()
@@ -452,8 +454,7 @@ private constructor(
   private fun leased(owner: ThreadOwner, lease: Long) {
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
-    config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
-    if (isNew) owner.preloadPaint()
+    if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()
     owner.opened(lease)
     residents[owner.thread]?.let { entry ->
       entry.project = projectOf(owner.thread)
@@ -462,11 +463,17 @@ private constructor(
     if (isNew) owner.receipts(outbox.receipts.value)
   }
 
+  private fun recordOpened(entry: Entry) {
+    if (entry.openedAtRecorded) return
+    entry.openedAtRecorded = true
+    config.storage.cache.opened(config.owner, entry.owner.thread, config.nowMs())
+  }
+
   private fun admitIfNew(owner: ThreadOwner): Boolean {
     val thread = owner.thread
     if (residents[thread]?.owner === owner) return false
     residents[thread] = Entry(owner)
-    if (thread in forbidden) owner.refused()
+    if (thread in forbidden.load()) owner.refused()
     return true
   }
 
@@ -564,6 +571,7 @@ private constructor(
         if (!isCurrent(message.owner)) return
         val entry = residents[message.owner.thread] ?: return
         if (entry.owner !== message.owner) return
+        recordOpened(entry)
         val grew = message.bytes > entry.bytes
         entry.bytes = message.bytes
         reconcile(trim = grew)
@@ -583,7 +591,7 @@ private constructor(
           entry.owner.project(title)
         }
       is EngineMessage.Forbidden -> {
-        forbidden += message.thread
+        forbidden.store(forbidden.load() + message.thread)
         write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
       }
     }

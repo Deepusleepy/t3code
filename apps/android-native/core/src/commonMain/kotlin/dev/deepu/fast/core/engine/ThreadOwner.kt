@@ -107,7 +107,7 @@ internal sealed interface ThreadMessage {
 }
 
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
-internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox) :
+internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox, initialProject: String? = null) :
   StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
   private val leases = AtomicInt(0)
   private val viewed = AtomicBoolean(false)
@@ -120,7 +120,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var presenter: ThreadPresenter? = null
   private var allFast = true
   private var presentAsked = false
-  private var project: String? = null
+  private var paintArrived = false
+  private var project: String? = initialProject
   private var threadReceipts: List<Receipt> = emptyList()
   private var refusals: List<OperationModel> = emptyList()
   private var presentedBytes = 0L
@@ -178,7 +179,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   fun preloadPaint() {
     if (paintAsked.compareAndSet(false, true)) {
       parts.storage.cache.readPaintAsync(parts.owner, thread, ModelBlobs.thread, actorScope, parts.onError) { state ->
-        post(ThreadMessage.PaintLoaded(state))
+        deliverOffMain(ThreadMessage.PaintLoaded(state))
       }
     }
   }
@@ -394,10 +395,12 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun present(changes: Changes, inPlace: Boolean) {
+    val allowInPlaceDerive = paintArrived
+    paintArrived = false
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    when (val step = held.turn(published.value, changes, fast, inPlace, isLeased, threadReceipts, project, refusals)) {
+    when (val step = held.turn(published.value, changes, fast, inPlace && !allowInPlaceDerive, isLeased, threadReceipts, project, refusals)) {
       is PresentStep.Publish -> {
         publish(step.model)
         reportPresentedBytes(held, force = false)
@@ -448,6 +451,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (stored == null || stored.meta.id != thread || subscription.state != null || subscription.isGone) return
     paint = stored
     changed = true
+    paintArrived = true
+    if (isLeased && presenter == null) newPresenter().leased(stored)
   }
 
   private fun loadPaint() {

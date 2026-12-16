@@ -51,6 +51,11 @@ class SyncBenchmarkTest {
     val name: String,
     val firstPaintMs: Double?,
     val liveMs: Double,
+    val fpCpuMs: Double?,
+    val liveCpuMs: Double,
+    val probeUs: Double,
+    val gcCount: Long,
+    val gcMs: Long,
     val rx: Long,
     val tx: Long,
     val decoded: Long,
@@ -80,6 +85,23 @@ class SyncBenchmarkTest {
   )
 
   private val threadMxBean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
+  private val osMxBean = ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean
+  private val gcBeans = ManagementFactory.getGarbageCollectorMXBeans()
+  @Volatile private var probeSink = 0L
+
+  private fun processCpuNs(): Long = osMxBean?.processCpuTime ?: 0L
+
+  private fun gcCount(): Long = gcBeans.sumOf { it.collectionCount }
+
+  private fun gcTimeMs(): Long = gcBeans.sumOf { it.collectionTime }
+
+  private fun cpuProbeUs(): Double {
+    val t0 = System.nanoTime()
+    var x = 123456789L
+    for (i in 0 until 200_000) x = x * 6364136223846793005L + 1442695040888963407L
+    probeSink = probeSink xor x
+    return (System.nanoTime() - t0) / 1_000.0
+  }
 
   private fun totalAllocatedBytes(): Long {
     val bean = threadMxBean ?: return 0L
@@ -108,19 +130,22 @@ class SyncBenchmarkTest {
         else -> error("fast.syncBench is old, new or both, not $requested")
       }
     val out = File("build/bench").apply { mkdirs() }
-    for (side in sides) warmupSide(side)
+    warmupInterleaved(sides)
     val streamed = HashMap<Side, MutableList<Metrics>>()
     for (round in 1..rounds) {
-      val order = if (round % 2 == 0) sides.reversed() else sides
-      for (side in order) {
-        val report = StringBuilder()
-        for (profile in profiles) {
+      val reports = sides.associateWith { StringBuilder() }
+      for ((pIndex, profile) in profiles.withIndex()) {
+        val order = if ((round + pIndex) % 2 == 1) sides.reversed() else sides
+        for (side in order) {
           val rows = runSuite(side, profile)
           if (profile.streams) rows.firstOrNull { it.name == STREAM_GATED }?.let { streamed.getOrPut(side, ::ArrayList) += it }
-          report.append(table(side, profile, rows))
+          reports.getValue(side).append(table(side, profile, rows))
         }
+      }
+      for (side in sides) {
         verifyEveryFormDelivered(side)
-        File(out, "sync-${side.name.lowercase()}-$round.txt").writeText(report.toString())
+        val report = reports.getValue(side).toString()
+        File(out, "sync-${side.name.lowercase()}-$round.txt").writeText(report)
         println(report)
       }
     }
@@ -134,7 +159,11 @@ class SyncBenchmarkTest {
     val newMs = new.map { it.liveMs }.sorted()
     val oldMedian = oldMs[oldMs.size / 2]
     val newMedian = newMs[newMs.size / 2]
-    val allowedMs = oldMedian + maxOf(0.05 * oldMedian, 2 * (oldMs.last() - oldMs.first()))
+    val diffs = old.indices.map { i -> new[i].liveMs - old[i].liveMs }.sorted()
+    val delta = diffs[diffs.size / 2]
+    val noiseBound = pairedNoiseBound(diffs)
+    val allowedMargin = maxOf(0.05 * oldMedian, noiseBound)
+    val allowedMs = oldMedian + allowedMargin
     val oldRx = old.map { it.rx }.sorted()[old.size / 2]
     val newRx = new.map { it.rx }.sorted()[new.size / 2]
     val oldTx = old.map { it.tx }.sorted()[old.size / 2]
@@ -142,43 +171,85 @@ class SyncBenchmarkTest {
     val text = buildString {
       for (i in old.indices) appendLine("row 1b old round ${i + 1}: p50 %.3f ms rx %d tx %d".format(old[i].liveMs, old[i].rx, old[i].tx))
       for (i in new.indices) appendLine("row 1b new round ${i + 1}: p50 %.3f ms rx %d tx %d".format(new[i].liveMs, new[i].rx, new[i].tx))
-      appendLine("row 1b medians: p50 per token old %.3f ms new %.3f ms allowed %.3f ms; host bytes old %d new %d; client bytes old %d new %d".format(oldMedian, newMedian, allowedMs, oldRx, newRx, oldTx, newTx))
+      appendLine(
+        "row 1b paired: old med %.3f ms new med %.3f ms paired delta %+.3f ms allowed margin %.3f ms (effective %.3f ms); host bytes old %d new %d; client bytes old %d new %d"
+          .format(oldMedian, newMedian, delta, allowedMargin, allowedMs, oldRx, newRx, oldTx, newTx),
+      )
     }
     File(out, "sync-1b.txt").writeText(text)
     println(text)
-    assertTrue(newMedian <= allowedMs, text)
+    assertTrue(delta <= allowedMargin, text)
     assertTrue(newRx <= oldRx, text)
   }
 
-  private fun warmupSide(side: Side) = runBlocking {
+  private fun pairedNoiseBound(sortedDiffs: List<Double>): Double {
+    val n = sortedDiffs.size
+    if (n < 2) return 0.0
+    val med = sortedDiffs[n / 2]
+    val absDevs = sortedDiffs.map { kotlin.math.abs(it - med) }.sorted()
+    val mad = absDevs[absDevs.size / 2]
+    val sigma =
+      if (mad > 0.0) 1.4826 * mad
+      else {
+        val mean = sortedDiffs.sum() / n
+        kotlin.math.sqrt(sortedDiffs.sumOf { (it - mean) * (it - mean) } / (n - 1))
+      }
+    val se = 1.2533 * sigma / kotlin.math.sqrt(n.toDouble())
+    val t95 =
+      when (n - 1) {
+        1 -> 6.314
+        2 -> 2.920
+        3 -> 2.353
+        4 -> 2.132
+        5 -> 2.015
+        6 -> 1.943
+        7 -> 1.895
+        8 -> 1.860
+        9 -> 1.833
+        else -> 1.645
+      }
+    return t95 * se
+  }
+
+  private fun warmupInterleaved(sides: List<Side>) = runBlocking {
     val server = SeededT3Server(simulateHostLatency = false)
     val proxy = TcpShapingProxy(server.port, NetworkProfile.WifiLan)
-    val dir = Files.createTempDirectory("fast-sync-warmup").toFile()
-    val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
-    val factory = sideFactory(side, server, proxy, sqlite)
+    val dirs = sides.associateWith { Files.createTempDirectory("fast-sync-warmup-${it.name.lowercase()}").toFile() }
+    val sqlites = sides.associateWith { CountingSQLiteDriver(BundledSQLiteDriver()) }
+    val factories = sides.associateWith { sideFactory(it, server, proxy, sqlites.getValue(it)) }
     val env = EnvironmentId(server.environmentId)
     val cached = ThreadRef(env, ThreadId("t-untouched"))
+    val long = ThreadRef(env, ThreadId("t-long-3000"))
     try {
-      factory.client(dir, 0).use { it.seed(SeedPlan(listOf(cached), emptyMap())) }
+      for (side in sides) factories.getValue(side).client(dirs.getValue(side), 0).use { it.seed(SeedPlan(listOf(cached), emptyMap())) }
       repeat(WARMUP_COLD_STARTS) { iteration ->
-        proxy.awaitNoSockets()
-        server.awaitIdle()
-        factory.client(dir, 0).use { client ->
-          client.start()
-          client.awaitLive()
-          if (iteration % 2 == 0) {
-            client.touchDown(cached)
-            delay(40)
+        val order = if (iteration % 2 == 1) sides.reversed() else sides
+        for (side in order) {
+          proxy.awaitNoSockets()
+          server.awaitIdle()
+          factories.getValue(side).client(dirs.getValue(side), 0).use { client ->
+            client.start()
+            client.awaitLive()
+            if (iteration % 2 == 0) {
+              client.touchDownImmediate(cached)
+              delay(40)
+            }
+            client.open(cached)
+            client.awaitThreadLive(cached)
+            client.release(cached)
+            if (iteration == 0 || iteration == WARMUP_COLD_STARTS - 1) {
+              client.open(long)
+              client.awaitThreadLive(long)
+              client.loadOlder(long)
+              client.release(long)
+            }
           }
-          client.open(cached)
-          client.awaitThreadLive(cached)
-          client.release(cached)
         }
       }
     } finally {
       proxy.close()
       server.close()
-      dir.deleteRecursively()
+      for (dir in dirs.values) dir.deleteRecursively()
     }
   }
 
@@ -218,7 +289,18 @@ class SyncBenchmarkTest {
       sqlite.reset()
     }
 
-    fun capture(scenario: Scenario, firstPaintMs: Double?, liveMs: Double, allocBefore: Long, note: String = ""): Metrics {
+    fun capture(
+      scenario: Scenario,
+      firstPaintMs: Double?,
+      liveMs: Double,
+      fpCpuMs: Double?,
+      liveCpuMs: Double,
+      probeUs: Double,
+      gcDeltaCount: Long,
+      gcDeltaMs: Long,
+      allocBefore: Long,
+      note: String = "",
+    ): Metrics {
       val host = settledAcks(server)
       val wire = proxy.stats()
       val db = sqlite.stats()
@@ -227,6 +309,11 @@ class SyncBenchmarkTest {
           name = scenario.name,
           firstPaintMs = firstPaintMs,
           liveMs = liveMs,
+          fpCpuMs = fpCpuMs,
+          liveCpuMs = liveCpuMs,
+          probeUs = probeUs,
+          gcCount = gcDeltaCount,
+          gcMs = gcDeltaMs,
           rx = wire.rxWireBytes,
           tx = wire.txWireBytes,
           decoded = host.rawDecodedWsTxBytes + host.rawDecodedHttpTxBytes,
@@ -265,15 +352,23 @@ class SyncBenchmarkTest {
       proxy.awaitNoSockets()
       server.awaitIdle()
       reset()
+      val probe = cpuProbeUs()
       val alloc = totalAllocatedBytes()
+      val gc0 = gcCount()
+      val gct0 = gcTimeMs()
+      val cpu0 = processCpuNs()
       val t0 = System.nanoTime()
       val client = factory.client(files, offsetMs)
       client.start()
       val firstPaint = (System.nanoTime() - t0) / 1e6
+      val fpCpu = (processCpuNs() - cpu0) / 1e6
       if (sentinel != null) client.awaitList(sentinel) else client.awaitLive()
       val live = (System.nanoTime() - t0) / 1e6
+      val liveCpu = (processCpuNs() - cpu0) / 1e6
+      val gcs = gcCount() - gc0
+      val gct = gcTimeMs() - gct0
       delay(100)
-      results += capture(scenario, firstPaint, live, alloc)
+      results += capture(scenario, firstPaint, live, fpCpu, liveCpu, probe, gcs, gct, alloc, note = WARM_CLASS_NOTE)
       return client
     }
 
@@ -309,14 +404,23 @@ class SyncBenchmarkTest {
             client.touchDown(ref)
             delay(touchMs)
           }
+          val probe = cpuProbeUs()
+          val gc0 = gcCount()
+          val gct0 = gcTimeMs()
+          val cpu0 = processCpuNs()
           val tap = System.nanoTime()
           client.open(ref)
           val firstPaint = (System.nanoTime() - tap) / 1e6
+          val fpCpu = (processCpuNs() - cpu0) / 1e6
           client.awaitThreadLive(ref)
-          if (sentinel != null) awaitRow(client, ref, sentinel)
+          if (sentinel != null) client.awaitRow(ref, sentinel)
           val live = (System.nanoTime() - tap) / 1e6
+          val liveCpu = (processCpuNs() - cpu0) / 1e6
+          val gcs = gcCount() - gc0
+          val gct = gcTimeMs() - gct0
           delay(100)
-          results += capture(scenario, firstPaint, live, alloc)
+          val note = if (touchMs != null) CORE_TAP_NOTE else ""
+          results += capture(scenario, firstPaint, live, fpCpu, liveCpu, probe, gcs, gct, alloc, note)
           client.release(ref)
         }
 
@@ -330,14 +434,22 @@ class SyncBenchmarkTest {
             cold.awaitLive()
             delay(100)
             reset()
+            val probe = cpuProbeUs()
             val alloc = totalAllocatedBytes()
+            val gc0 = gcCount()
+            val gct0 = gcTimeMs()
+            val cpu0 = processCpuNs()
             val tap = System.nanoTime()
             cold.open(ref("t-heavy-turn"))
             val firstPaint = (System.nanoTime() - tap) / 1e6
+            val fpCpu = (processCpuNs() - cpu0) / 1e6
             cold.awaitThreadLive(ref("t-heavy-turn"))
             val live = (System.nanoTime() - tap) / 1e6
+            val liveCpu = (processCpuNs() - cpu0) / 1e6
+            val gcs = gcCount() - gc0
+            val gct = gcTimeMs() - gct0
             delay(100)
-            results += capture(Scenario("S4b_open_heavy_instant", visits = 0, opens = "t-heavy-turn"), firstPaint, live, alloc)
+            results += capture(Scenario("S4b_open_heavy_instant", visits = 0, opens = "t-heavy-turn"), firstPaint, live, fpCpu, liveCpu, probe, gcs, gct, alloc)
             cold.release(ref("t-heavy-turn"))
           }
         } finally {
@@ -358,12 +470,19 @@ class SyncBenchmarkTest {
           client.awaitThreadLive(long)
           delay(100)
           reset()
+          val probe = cpuProbeUs()
           val alloc = totalAllocatedBytes()
+          val gc0 = gcCount()
+          val gct0 = gcTimeMs()
+          val cpu0 = processCpuNs()
           val t0 = System.nanoTime()
           client.loadOlder(long)
           val live = (System.nanoTime() - t0) / 1e6
+          val liveCpu = (processCpuNs() - cpu0) / 1e6
+          val gcs = gcCount() - gc0
+          val gct = gcTimeMs() - gct0
           delay(100)
-          results += capture(Scenario("S8_load_older_history", visits = 0, opens = "t-long-3000"), null, live, alloc)
+          results += capture(Scenario("S8_load_older_history", visits = 0, opens = "t-long-3000"), null, live, null, liveCpu, probe, gcs, gct, alloc)
           client.release(long)
         }
 
@@ -376,14 +495,21 @@ class SyncBenchmarkTest {
           delay(5_400)
           server.mutateThread("t-short-tools", turns = 1, toolsPerTurn = 1, sentinel = "BG_RESUME_OK")
           reset()
+          val probe = cpuProbeUs()
           val alloc = totalAllocatedBytes()
+          val gc0 = gcCount()
+          val gct0 = gcTimeMs()
+          val cpu0 = processCpuNs()
           val t0 = System.nanoTime()
           client.lifecycle(BenchLifecycle.Foreground)
           client.awaitThreadLive(short)
-          awaitRow(client, short, "Completed analysis for BG_RESUME_OK")
+          client.awaitRow(short, "Completed analysis for BG_RESUME_OK")
           val live = (System.nanoTime() - t0) / 1e6
+          val liveCpu = (processCpuNs() - cpu0) / 1e6
+          val gcs = gcCount() - gc0
+          val gct = gcTimeMs() - gct0
           delay(100)
-          results += capture(Scenario("S9_bg_6s_fg_resume", visits = 1), null, live, alloc, note = "BG_RESUME_OK")
+          results += capture(Scenario("S9_bg_6s_fg_resume", visits = 1), null, live, null, liveCpu, probe, gcs, gct, alloc, note = "BG_RESUME_OK")
           client.release(short)
         }
 
@@ -391,7 +517,11 @@ class SyncBenchmarkTest {
 
         run {
           reset()
+          val probe = cpuProbeUs()
           val alloc = totalAllocatedBytes()
+          val gc0 = gcCount()
+          val gct0 = gcTimeMs()
+          val cpu0 = processCpuNs()
           val t0 = System.nanoTime()
           for (row in home) {
             client.touchDown(row)
@@ -399,9 +529,34 @@ class SyncBenchmarkTest {
             client.cancelTouch(row)
           }
           val done = (System.nanoTime() - t0) / 1e6
+          val liveCpu = (processCpuNs() - cpu0) / 1e6
+          val gcs = gcCount() - gc0
+          val gct = gcTimeMs() - gct0
           delay(400)
           server.awaitIdle()
-          results += capture(Scenario("S12_home_fling", visits = 0), null, done, alloc)
+          results += capture(Scenario("S12_home_fling", visits = 0), null, done, null, liveCpu, probe, gcs, gct, alloc, note = "Call 35: 30ms touch-slop warm delay")
+        }
+
+        run {
+          reset()
+          val probe = cpuProbeUs()
+          val alloc = totalAllocatedBytes()
+          val gc0 = gcCount()
+          val gct0 = gcTimeMs()
+          val cpu0 = processCpuNs()
+          val t0 = System.nanoTime()
+          for (row in home.take(5)) {
+            client.touchDownImmediate(row)
+            delay(40)
+            client.cancelTouch(row)
+          }
+          val done = (System.nanoTime() - t0) / 1e6
+          val liveCpu = (processCpuNs() - cpu0) / 1e6
+          val gcs = gcCount() - gc0
+          val gct = gcTimeMs() - gct0
+          delay(400)
+          server.awaitIdle()
+          results += capture(Scenario("S12_press_cancel_drafts", visits = 0), null, done, null, liveCpu, probe, gcs, gct, alloc, note = "stress: 5 draft rows warmed past 30ms then cancelled")
         }
       } finally {
         client.close()
@@ -415,16 +570,24 @@ class SyncBenchmarkTest {
         fresh.awaitLive()
         delay(600)
         reset()
+        val probe = cpuProbeUs()
         val alloc = totalAllocatedBytes()
+        val gc0 = gcCount()
+        val gct0 = gcTimeMs()
+        val cpu0 = processCpuNs()
         val tap = System.nanoTime()
         val approval = ref("t-approval")
         fresh.open(approval)
         val firstPaint = (System.nanoTime() - tap) / 1e6
+        val fpCpu = (processCpuNs() - cpu0) / 1e6
         fresh.awaitThreadLive(approval)
-        awaitRow(fresh, approval, "for TOP_UNREAD_OK")
+        fresh.awaitRow(approval, "for TOP_UNREAD_OK")
         val live = (System.nanoTime() - tap) / 1e6
+        val liveCpu = (processCpuNs() - cpu0) / 1e6
+        val gcs = gcCount() - gc0
+        val gct = gcTimeMs() - gct0
         delay(100)
-        results += capture(Scenario("S10_tap_top_after_600ms", visits = 1, opens = "t-approval"), firstPaint, live, alloc, note = "TOP_UNREAD_OK")
+        results += capture(Scenario("S10_tap_top_after_600ms", visits = 1, opens = "t-approval"), firstPaint, live, fpCpu, liveCpu, probe, gcs, gct, alloc, note = "TOP_UNREAD_OK")
         fresh.release(approval)
       }
     } finally {
@@ -440,14 +603,18 @@ class SyncBenchmarkTest {
     server: SeededT3Server,
     ref: ThreadRef,
     reset: () -> Unit,
-    capture: (Scenario, Double?, Double, Long, String) -> Metrics,
+    capture: (Scenario, Double?, Double, Double?, Double, Double, Long, Long, Long, String) -> Metrics,
   ): List<Metrics> = coroutineScope {
     val out = ArrayList<Metrics>(2)
     client.open(ref)
     client.awaitThreadLive(ref)
     delay(100)
     reset()
+    val probe = cpuProbeUs()
     val alloc = totalAllocatedBytes()
+    val gc0 = gcCount()
+    val gct0 = gcTimeMs()
+    val cpu0 = processCpuNs()
     val stamps = Channel<Long>(Channel.UNLIMITED)
     val collector = launch(start = CoroutineStart.UNDISPATCHED) { client.published(ref).collect { stamps.send(it) } }
     val reply = server.StreamedReply(ref.threadId.value, PresentFixtures.richReply)
@@ -468,13 +635,16 @@ class SyncBenchmarkTest {
         while (stamps.tryReceive().isSuccess) publications++
       }
     }
+    val liveCpu = (processCpuNs() - cpu0) / 1e6
+    val gcs = gcCount() - gc0
+    val gct = gcTimeMs() - gct0
     delay(200)
     collector.cancelAndJoin()
     assertEquals(tokens, publications, "S11: $tokens tokens published $publications screen states")
     val sorted = latencies.sorted()
     val p50 = sorted[sorted.size / 2] / 1e6
     val p99 = sorted[(sorted.size * 99) / 100] / 1e6
-    val paced = capture(Scenario(STREAM_GATED, visits = 2), null, p50, alloc, "tokens=$tokens publications=$publications p50=%.3fms p99=%.3fms".format(p50, p99))
+    val paced = capture(Scenario(STREAM_GATED, visits = 2), null, p50, null, liveCpu, probe, gcs, gct, alloc, "tokens=$tokens publications=$publications p50=%.3fms p99=%.3fms".format(p50, p99))
     out += paced
     client.release(ref)
 
@@ -482,24 +652,25 @@ class SyncBenchmarkTest {
     client.awaitThreadLive(ref)
     delay(100)
     reset()
+    val freeProbe = cpuProbeUs()
     val freeAlloc = totalAllocatedBytes()
+    val freeGc0 = gcCount()
+    val freeGct0 = gcTimeMs()
+    val freeCpu0 = processCpuNs()
     val free = server.StreamedReply(ref.threadId.value, PresentFixtures.richReply + "\n\nREPLY_DONE")
     free.start()
     val t0 = System.nanoTime()
-    val finished = async { awaitRow(client, ref, "REPLY_DONE") }
+    val finished = async { client.awaitRow(ref, "REPLY_DONE") }
     free.emitAll()
     finished.await()
     val total = (System.nanoTime() - t0) / 1e6
+    val freeCpu = (processCpuNs() - freeCpu0) / 1e6
+    val freeGcs = gcCount() - freeGc0
+    val freeGct = gcTimeMs() - freeGct0
     delay(100)
-    out += capture(Scenario("S11_stream_20kb_free", visits = null), null, total, freeAlloc, "report only")
+    out += capture(Scenario("S11_stream_20kb_free", visits = null), null, total, null, freeCpu, freeProbe, freeGcs, freeGct, freeAlloc, "report only")
     client.release(ref)
     out
-  }
-
-  private suspend fun awaitRow(client: BenchClient, ref: ThreadRef, sentinel: String) {
-    withTimeout(15_000) {
-      while (client.rowTexts(ref).none { it.contains(sentinel) }) delay(2)
-    }
   }
 
   private fun settledAcks(server: SeededT3Server): ServerStats {
@@ -530,7 +701,17 @@ class SyncBenchmarkTest {
       deliveredForms.getOrPut(side) { HashSet() } += form
     }
     if (scenario.name == "S9_bg_6s_fg_resume") assertTrue(host.pingFrames > 0 || host.subscribeThreadCalls > 0, "S9: nothing after the foreground proved the socket live: no ping and no subscribe")
-    if (scenario.name == "S12_home_fling") assertEquals(0L, metrics.draftWrites, "S12: a fling wrote drafts")
+    if (scenario.name == "S12_home_fling") {
+      assertEquals(0L, metrics.draftWrites, "S12: a fling wrote drafts")
+      if (side == Side.New) {
+        assertEquals(0L, metrics.streams, "S12: 15ms cancelled presses opened ${metrics.streams} streams (violates Call 35 30ms warm delay)")
+        assertEquals(0L, metrics.draftReads, "S12: 15ms cancelled presses read ${metrics.draftReads} drafts (violates Call 35 30ms warm delay)")
+      }
+    }
+    if (scenario.name == "S12_press_cancel_drafts") {
+      assertEquals(0L, metrics.draftWrites, "S12 stress: cancelled presses wrote drafts")
+      if (side == Side.New) assertTrue(metrics.draftReads >= 5L, "S12 stress: expected >= 5 draft reads, got ${metrics.draftReads}")
+    }
     when (side) {
       Side.Old -> assertEquals(0, host.configRpcs, "${scenario.name}: the old runtime asks no config")
       Side.New -> assertEquals(host.wsUpgrades, host.configRpcs, "${scenario.name}: one config per socket")
@@ -564,13 +745,15 @@ class SyncBenchmarkTest {
 
   private fun table(side: Side, profile: Profile, rows: List<Metrics>): String = buildString {
     appendLine("### ${side.name}: ${profile.title}")
-    appendLine("| Scenario | FirstPaint | Live | RX | TX | TX+RX | Decoded | TCP | RPCs | Streams | Acks | SQL R/W/Txn | SQL ms | Alloc MB | Visits |")
-    appendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    appendLine("Method: warm class loading (JVM warmed interleaved before round 1; unit 8 phone run measures process-cold); S4a/S5-S7 are core-only tap latency with Call 35 30ms touch-slop warm delay.")
+    appendLine("| Scenario | FirstPaint | FP CPU | Live | Live CPU | Probe us | GC | RX | TX | TX+RX | Decoded | TCP | RPCs | Streams | Acks | SQL R/W/Txn | SQL ms | Alloc MB | Visits |")
+    appendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for (r in rows) {
       val fp = r.firstPaintMs?.let { "%.1f ms".format(it) } ?: "-"
+      val fpCpu = r.fpCpuMs?.let { "%.1f ms".format(it) } ?: "-"
       val visits = r.visits.toString() + (r.expectedVisits?.let { " (expect $it)" } ?: "")
       appendLine(
-        "| ${r.name} | $fp | ${"%.1f ms".format(r.liveMs)} | ${r.rx} | ${r.tx} | ${r.rx + r.tx} | ${r.decoded} | ${r.tcp} | ${r.rpcs} | ${r.streams} | ${r.acks} | ${r.sqlReads}/${r.sqlWrites}/${r.sqlTxns} | ${"%.1f".format(r.sqlMs)} | ${"%.2f".format(r.allocMb)} | $visits |"
+        "| ${r.name} | $fp | $fpCpu | ${"%.1f ms".format(r.liveMs)} | ${"%.1f ms".format(r.liveCpuMs)} | ${"%.0f".format(r.probeUs)} | ${r.gcCount}(${r.gcMs}ms) | ${r.rx} | ${r.tx} | ${r.rx + r.tx} | ${r.decoded} | ${r.tcp} | ${r.rpcs} | ${r.streams} | ${r.acks} | ${r.sqlReads}/${r.sqlWrites}/${r.sqlTxns} | ${"%.1f".format(r.sqlMs)} | ${"%.2f".format(r.allocMb)} | $visits |"
       )
     }
     appendLine()
@@ -581,7 +764,7 @@ class SyncBenchmarkTest {
       )
     }
     appendLine()
-    for (r in rows) if (r.flagTx > 0) appendLine("flags ${r.name}: tx=${r.flagTx}, the only bytes the wire gate subtracts")
+    for (r in rows) if (r.flagTx > 0) appendLine("flags ${r.name}: tx=${r.flagTx}, subtracted only on resume scenarios (S1, S5, S6, S10; calls 31 and 33)")
     for (r in rows) if (r.name in DECODED_BYTE_GATE) appendLine("bytes ${r.name}: decoded ${r.decoded} + frame headers ${r.rxFrameHeaders} + tx ${r.tx} = ${r.decoded + r.rxFrameHeaders + r.tx} gated; wire ${r.rx + r.tx} printed only")
     appendLine()
     for (r in rows) {
@@ -589,7 +772,7 @@ class SyncBenchmarkTest {
         listOf(
           "raw", side.name, profile.network.name + if (profile.hostLatency) "+host" else "", r.name, r.firstPaintMs ?: "", r.liveMs, r.rx, r.tx, r.decoded, r.tcp, r.rpcs, r.streams,
           r.acks, r.configRpcs, r.configTx, r.configRx, r.flagTx, r.visits, r.sqlReads, r.sqlWrites, r.sqlTxns, r.sqlMs, r.draftReads, r.draftWrites, r.allocMb, r.configDecoded,
-          r.rxFrameHeaders,
+          r.rxFrameHeaders, r.fpCpuMs ?: "", r.liveCpuMs, r.probeUs, r.gcCount, r.gcMs,
         ).joinToString("\t")
       )
     }
@@ -599,6 +782,8 @@ class SyncBenchmarkTest {
   private companion object {
     const val WARMUP_COLD_STARTS = 8
     const val ACK_SETTLE_NS = 3_000_000_000L
+    const val WARM_CLASS_NOTE = "warm class loading (JVM warmed; unit 8 phone run is process-cold)"
+    const val CORE_TAP_NOTE = "core-only tap latency (Call 35: 30ms warm delay)"
     val OLD_SHELL = setOf("requestCompletionMarker", "acceptShellDeltas")
     val OLD_THREAD = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")
     const val STREAM_GATED = "S11_stream_20kb"

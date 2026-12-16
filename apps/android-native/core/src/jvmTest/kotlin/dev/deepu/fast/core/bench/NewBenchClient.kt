@@ -27,22 +27,24 @@ import dev.deepu.fast.core.runtime.production
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import kotlin.test.assertIs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class NewBenchClient(
   sqlite: SQLiteDriver,
   dir: File,
@@ -50,8 +52,7 @@ internal class NewBenchClient(
   private val pairUrl: String,
   wallClockOffsetMs: Long,
 ) : BenchClient {
-  private val uiLazy = lazy { Executors.newSingleThreadExecutor { Thread(it, "bench-ui").apply { isDaemon = true } }.asCoroutineDispatcher() }
-  private val ui get() = uiLazy.value
+  private val ui = Dispatchers.Default.limitedParallelism(1)
   private val scope = CoroutineScope(SupervisorJob())
   private val transport = OkHttpTransport()
   val errors: MutableList<Throwable> = java.util.Collections.synchronizedList(ArrayList())
@@ -76,7 +77,9 @@ internal class NewBenchClient(
       )
     )
   private val screens = ConcurrentHashMap<ThreadRef, Screen>()
-  private val touched = ConcurrentHashMap<ThreadRef, ThreadHandle>()
+  private val touchLock = Any()
+  private val pendingTouch = HashMap<ThreadRef, Job>()
+  private val touched = HashMap<ThreadRef, ThreadHandle>()
   @Volatile private var inFront = true
 
   private class Screen(val script: ScreenScript, val stamps: MutableSharedFlow<Long>)
@@ -112,27 +115,74 @@ internal class NewBenchClient(
 
   override suspend fun awaitLive() {
     withTimeout(TIMEOUT_MS) {
-      while (!listIsLive()) delay(1)
+      while (!listIsLive()) {
+        core.environments.first { envs -> envs.isNotEmpty() && envs.all { it.link == LinkStatus.Online } }
+        for (engine in (core as Registry).engines) engine.shell.first { it.freshness == Freshness.Current }
+      }
     }
   }
 
   override suspend fun awaitList(titlePrefix: String) {
     withTimeout(TIMEOUT_MS) {
-      while (!listIsLive() || core.threads.value.rows.none { it.title?.startsWith(titlePrefix) == true }) delay(1)
+      awaitLive()
+      core.threads.first { list -> list.rows.any { it.title?.startsWith(titlePrefix) == true } }
+      awaitLive()
     }
   }
 
   override fun touchDown(ref: ThreadRef) {
-    touched.remove(ref)?.close()
-    touched[ref] = core.thread(ref)
+    val stale: ThreadHandle?
+    synchronized(touchLock) {
+      pendingTouch.remove(ref)?.cancel()
+      stale = touched.remove(ref)
+      var job: Job? = null
+      job =
+        scope.launch {
+          delay(WARM_AFTER_MS)
+          val handle = core.thread(ref)
+          val drop =
+            synchronized(touchLock) {
+              if (pendingTouch[ref] === job) {
+                pendingTouch.remove(ref)
+                touched[ref] = handle
+                false
+              } else {
+                true
+              }
+            }
+          if (drop) handle.close()
+        }
+      pendingTouch[ref] = job
+    }
+    stale?.close()
+  }
+
+  override fun touchDownImmediate(ref: ThreadRef) {
+    val stale: ThreadHandle?
+    val handle = core.thread(ref)
+    synchronized(touchLock) {
+      pendingTouch.remove(ref)?.cancel()
+      stale = touched.put(ref, handle)
+    }
+    stale?.close()
   }
 
   override fun cancelTouch(ref: ThreadRef) {
-    touched.remove(ref)?.close()
+    val stale: ThreadHandle?
+    synchronized(touchLock) {
+      pendingTouch.remove(ref)?.cancel()
+      stale = touched.remove(ref)
+    }
+    stale?.close()
   }
 
   override suspend fun open(ref: ThreadRef) {
-    val handle = touched.remove(ref) ?: core.thread(ref)
+    val warm: ThreadHandle?
+    synchronized(touchLock) {
+      pendingTouch.remove(ref)?.cancel()
+      warm = touched.remove(ref)
+    }
+    val handle = warm ?: core.thread(ref)
     val stamps = MutableSharedFlow<Long>(extraBufferCapacity = 65_536)
     val script = ScreenScript(handle, CoroutineScope(scope.coroutineContext + ui), recording = false, inFront = inFront) { stamps.tryEmit(System.nanoTime()) }
     screens[ref] = Screen(script, stamps)
@@ -141,6 +191,18 @@ internal class NewBenchClient(
 
   override suspend fun awaitThreadLive(ref: ThreadRef) {
     screen(ref).script.handle.model.await("${ref.threadId.value} live") { it.status == ThreadStatus.Current && it.rows.isNotEmpty() }
+  }
+
+  override suspend fun awaitRow(ref: ThreadRef, sentinel: String) {
+    screen(ref).script.handle.model.await("${ref.threadId.value} shows $sentinel") { model ->
+      model.rows.any { row ->
+        when (row) {
+          is UserMessageRow -> row.text.contains(sentinel)
+          is AssistantMessageRow -> row.text.toString().contains(sentinel)
+          else -> false
+        }
+      }
+    }
   }
 
   override suspend fun loadOlder(ref: ThreadRef) {
@@ -203,23 +265,25 @@ internal class NewBenchClient(
     }
 
   override fun close() = runBlocking {
-    if (uiLazy.isInitialized()) {
-      withContext(ui) {
-        for (screen in screens.values) screen.script.leave()
-        for (handle in touched.values) handle.close()
-      }
-    } else {
-      for (handle in touched.values) handle.close()
+    val leftover: List<ThreadHandle>
+    synchronized(touchLock) {
+      for (job in pendingTouch.values) job.cancel()
+      pendingTouch.clear()
+      leftover = touched.values.toList()
+      touched.clear()
+    }
+    withContext(ui) {
+      for (screen in screens.values) screen.script.leave()
+      for (handle in leftover) handle.close()
     }
     screens.clear()
-    touched.clear()
     scope.coroutineContext[Job]!!.cancelAndJoin()
-    if (uiLazy.isInitialized()) ui.close()
     transport.client.dispatcher.executorService.shutdown()
     transport.client.connectionPool.evictAll()
   }
 
   private companion object {
     const val TIMEOUT_MS = 15_000L
+    const val WARM_AFTER_MS = 30L
   }
 }

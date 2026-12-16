@@ -90,6 +90,18 @@ internal class OldBenchClient(
     session(ref).state.await("${ref.threadId.value} live") { it.sync == SyncState.Live && it.rows.isNotEmpty() }
   }
 
+  override suspend fun awaitRow(ref: ThreadRef, sentinel: String) {
+    session(ref).state.await("${ref.threadId.value} shows $sentinel") { state ->
+      state.rows.any { row ->
+        when (row) {
+          is UserMessageRow -> row.text.contains(sentinel)
+          is AssistantMessageRow -> row.blocks.toString().contains(sentinel)
+          else -> false
+        }
+      }
+    }
+  }
+
   override suspend fun loadOlder(ref: ThreadRef) {
     val state = session(ref).state
     val before = state.value.rows.size

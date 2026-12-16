@@ -136,7 +136,7 @@ class TcpShapingProxy(
   }
 
   fun dropAll() {
-    for (s in sockets.toList()) runCatching { s.close() }
+    for (s in sockets) runCatching { s.close() }
     sockets.clear()
   }
 

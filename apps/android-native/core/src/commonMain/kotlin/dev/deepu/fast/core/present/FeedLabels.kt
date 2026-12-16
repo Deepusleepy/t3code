@@ -52,8 +52,6 @@ internal object FeedLabels {
   }
 
   private val MARKDOWN_LINK = Regex("""!?\[([^\]]*)]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)""")
-  private val LINE_MARKER = Regex("""(?m)^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+""")
-  private val SENTENCE_END = Regex("""[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?""")
 
   fun liveThoughtLine(markdown: String): String {
     val heading = extractThoughtHeading(markdown)
@@ -61,9 +59,30 @@ internal object FeedLabels {
     val stripped = stripThoughtMarkup(source)
     val text = collapseWhitespace(stripped).trim()
     if (heading != null) return text
-    val end = SENTENCE_END.find(text) ?: return text
-    return text.substring(0, end.range.last + 1)
+    val end = findSentenceEnd(text)
+    return if (end < 0) text else text.substring(0, end)
   }
+
+  private fun findSentenceEnd(text: String): Int {
+    val len = text.length
+    for (i in 0 until len) {
+      val c = text[i]
+      if (c == '.' || c == '?' || c == '!') {
+        var end = i + 1
+        if (end < len && isAsciiSentenceCloser(text[end])) end++
+        if (end < len && text[end].isWhitespace()) return end
+      } else if (c == '。' || c == '！' || c == '？') {
+        var end = i + 1
+        if (end < len && isCjkSentenceCloser(text[end])) end++
+        return end
+      }
+    }
+    return -1
+  }
+
+  private fun isAsciiSentenceCloser(c: Char): Boolean = c == '"' || c == '\'' || c == '”' || c == '’' || c == ')'
+
+  private fun isCjkSentenceCloser(c: Char): Boolean = c == '"' || c == '\'' || c == '”' || c == '’' || c == ')' || c == '」' || c == '』'
 
   private fun extractThoughtHeading(markdown: String): String? {
     val len = markdown.length
@@ -105,11 +124,60 @@ internal object FeedLabels {
     }
     var s = source
     if (hasLink) s = s.replace(MARKDOWN_LINK, "$1")
-    if (hasLineMarker) s = s.replace(LINE_MARKER, "")
+    if (hasLineMarker) s = stripLineMarkers(s)
     if (hasBold) s = s.replace("**", "")
     if (hasBacktick) s = s.replace("`", "")
     if (hasStrike) s = s.replace("~~", "")
     return s
+  }
+
+  private fun stripLineMarkers(source: String): String {
+    val len = source.length
+    var out: StringBuilder? = null
+    var lineStart = 0
+    var copiedUpTo = 0
+    while (lineStart < len) {
+      var i = lineStart
+      while (i < len && (source[i] == ' ' || source[i] == '\t')) i++
+      var markerEnd = -1
+      if (i < len) {
+        val c = source[i]
+        if (c == '#') {
+          var h = i
+          while (h < len && h - i < 6 && source[h] == '#') h++
+          if (h < len && (source[h] == ' ' || source[h] == '\t')) {
+            var sp = h
+            while (sp < len && (source[sp] == ' ' || source[sp] == '\t')) sp++
+            markerEnd = sp
+          }
+        } else if (c == '-' || c == '*' || c == '+') {
+          if (i + 1 < len && (source[i + 1] == ' ' || source[i + 1] == '\t')) {
+            var sp = i + 1
+            while (sp < len && (source[sp] == ' ' || source[sp] == '\t')) sp++
+            markerEnd = sp
+          }
+        } else if (c in '0'..'9') {
+          var d = i
+          while (d < len && source[d] in '0'..'9') d++
+          if (d + 1 < len && source[d] == '.' && (source[d + 1] == ' ' || source[d + 1] == '\t')) {
+            var sp = d + 1
+            while (sp < len && (source[sp] == ' ' || source[sp] == '\t')) sp++
+            markerEnd = sp
+          }
+        }
+      }
+      if (markerEnd > lineStart) {
+        val buf = out ?: StringBuilder(len).also { out = it }
+        buf.append(source, copiedUpTo, lineStart)
+        copiedUpTo = markerEnd
+      }
+      var nl = source.indexOf('\n', lineStart)
+      if (nl < 0) break
+      lineStart = nl + 1
+    }
+    val buf = out ?: return source
+    if (copiedUpTo < len) buf.append(source, copiedUpTo, len)
+    return buf.toString()
   }
 
   fun commandDisplayText(command: String): String {
@@ -163,6 +231,7 @@ internal object FeedLabels {
 
   fun commandProgramName(command: String): String? {
     val script = commandDisplayText(command)
+    fastSimpleProgramName(script)?.let { return it }
     val segments = splitCommands(script)
     for (segment in segments) {
       val words = shellWords(segment, 64)
@@ -171,8 +240,8 @@ internal object FeedLabels {
         val word = words[index]
         when {
           word == "!" -> index++
-          word.startsWith('>') || word.startsWith('<') || word.matches(REDIRECT) -> index += if (word.length <= 2 && !word.endsWith("&1")) 2 else 1
-          ASSIGNMENT.matches(word) -> index++
+          word.startsWith('>') || word.startsWith('<') || isRedirect(word) -> index += if (word.length <= 2 && !word.endsWith("&1")) 2 else 1
+          isAssignment(word) -> index++
           word in WRAPPERS -> {
             index++
             while (index < words.size && words[index].startsWith('-')) {
@@ -194,8 +263,39 @@ internal object FeedLabels {
     return null
   }
 
-  private val REDIRECT = Regex("""\d?[<>].*""")
-  private val ASSIGNMENT = Regex("""[A-Za-z_][A-Za-z0-9_]*=.*""")
+  private fun fastSimpleProgramName(script: String): String? {
+    val len = script.length
+    if (len == 0) return null
+    var end = 0
+    var lastSep = -1
+    while (end < len) {
+      val c = script[end]
+      if (c.isWhitespace()) break
+      if (c == '\'' || c == '"' || c == '\\' || c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '#' || c == '=' || c == '<' || c == '>') return null
+      if (c == '/') lastSep = end
+      end++
+    }
+    if (end == 0) return null
+    val first = if (end == len) script else script.substring(0, end)
+    if (first == "!" || first in WRAPPERS || first in SETUP_COMMANDS || first == "if" || first == "then" || first == "fi") return null
+    val name = if (lastSep < 0) first else first.substring(lastSep + 1)
+    return name.ifEmpty { null }
+  }
+
+  private fun isRedirect(word: String): Boolean =
+    word.length >= 2 && word[0] in '0'..'9' && (word[1] == '<' || word[1] == '>')
+
+  private fun isAssignment(word: String): Boolean {
+    val eq = word.indexOf('=')
+    if (eq <= 0) return false
+    val first = word[0]
+    if (!(first in 'A'..'Z' || first in 'a'..'z' || first == '_')) return false
+    for (i in 1 until eq) {
+      val c = word[i]
+      if (!(c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_')) return false
+    }
+    return true
+  }
 
   private fun splitCommands(script: String): List<String> {
     val out = ArrayList<String>()
