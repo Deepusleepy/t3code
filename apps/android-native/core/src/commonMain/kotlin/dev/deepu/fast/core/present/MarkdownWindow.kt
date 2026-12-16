@@ -221,10 +221,31 @@ internal class MarkdownWindow {
     return attach(rows, at, row, current?.blocks)
   }
 
-  /** Keeps the entries nearest the last viewport that fit the retained cap. */
+  /** Keeps the already-parsed entries nearest the last viewport that fit the retained cap. Never parses or queues lane work. */
   fun retain(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
     caps = WindowCaps.Retained
-    return apply(rows, index) {}
+    laneAsked = null
+    val fit = fitting(rows, index)
+    wanted = fit
+    var out = rows
+    val iterator = entries.entries.iterator()
+    while (iterator.hasNext()) {
+      val (key, _) = iterator.next()
+      if (key in fit) continue
+      iterator.remove()
+      out = strip(out, index, key)
+    }
+    val streamingRow = streamingKey
+    if (streamingRow != null && streamingRow !in fit) {
+      dropStreaming()
+      out = strip(out, index, streamingRow)
+    }
+    return out
+  }
+
+  /** Retires an in-flight lane parse whose result arrived while unleased. */
+  fun retireParse(key: String, source: TextChunks) {
+    if (laneAsked?.key == key && laneAsked?.source === source) laneAsked = null
   }
 
   fun lanePending(): Boolean = laneAsked != null

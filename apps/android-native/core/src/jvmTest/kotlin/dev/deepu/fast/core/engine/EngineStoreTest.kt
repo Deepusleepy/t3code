@@ -5,8 +5,11 @@ import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.persist.CacheEvent
 import dev.deepu.fast.core.persist.withConnection
+import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
+import dev.deepu.fast.core.runtime.Residents
+import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.assertSameThread
 import dev.deepu.fast.core.testing.decodePage
@@ -23,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class EngineStoreTest {
@@ -333,5 +337,147 @@ class EngineStoreTest {
     rig.background()
     rig.pass(1_000)
     assertEquals(61, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+  }
+
+  @Test
+  fun aLargeParseFinishingWhileRetainedDoesNotStallAParseAfterReopening() = runTest {
+    val rig = EngineRig(this)
+    rig.bounds = EngineBounds(retainedMs = 60_000)
+    val threadId = ThreadId(HeavyThread.THREAD)
+    val largeA = "# First\n\n" + "Alpha paragraph sentence for lane parse testing.\n\n".repeat(200)
+    val largeB = "# Second\n\n" + "Beta paragraph sentence for lane parse testing.\n\n".repeat(200)
+    val base = HeavyThread.conversation(30)
+    val projection = base.getValue("projection") as JsonObject
+    val asstIds =
+      (projection.getValue("messages") as JsonArray)
+        .map { it as JsonObject }
+        .filter { (it["role"] as? JsonPrimitive)?.content == "assistant" }
+        .map { (it["id"] as JsonPrimitive).content }
+    val msgA = asstIds[1]
+    val msgB = asstIds[27]
+    fun replaceAssistant(list: JsonArray, targetMsg: String, text: String): JsonArray =
+      JsonArray(
+        list.map { element ->
+          val obj = element as JsonObject
+          if ((obj["messageId"] as? JsonPrimitive)?.content == targetMsg || (obj["id"] as? JsonPrimitive)?.content == targetMsg) {
+            JsonObject(obj + ("text" to JsonPrimitive(text)))
+          } else obj
+        }
+      )
+    fun replaceVisible(list: JsonArray, targetMsg: String, text: String): JsonArray =
+      JsonArray(
+        list.map { element ->
+          val obj = element as JsonObject
+          val item = obj["item"] as? JsonObject
+          if ((item?.get("messageId") as? JsonPrimitive)?.content == targetMsg) {
+            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(text)))))
+          } else obj
+        }
+      )
+    val messages = replaceAssistant(replaceAssistant(projection.getValue("messages") as JsonArray, msgA, largeA), msgB, largeB)
+    val items = replaceAssistant(replaceAssistant(projection.getValue("turnItems") as JsonArray, msgA, largeA), msgB, largeB)
+    val visible = replaceVisible(replaceVisible(projection.getValue("visibleTurnItems") as JsonArray, msgA, largeA), msgB, largeB)
+    val snapshot = JsonObject(base + ("projection" to JsonObject(projection + ("messages" to messages) + ("turnItems" to items) + ("visibleTurnItems" to visible))))
+    rig.threads[threadId.value] = HostThread(threadId, snapshot)
+    rig.start()
+    val first = rig.engine.lease(threadId)
+    rig.pass(2_000)
+    assertEquals(Freshness.Current, first.view.value.freshness)
+    val rows = first.model.value.rows
+    val idxA = rows.indexOfFirst { it.key == "assistant:$msgA" }
+    val idxB = rows.indexOfFirst { it.key == "assistant:$msgB" }
+    assertTrue(idxA >= 0 && idxB >= 0)
+    rig.decode.holding = true
+    first.viewport(rows[idxA].key, rows[idxA + 1].key)
+    rig.pass(100)
+    assertNull((first.model.value.rows[idxA] as AssistantMessageRow).blocks, "large row A waits on the decode lane")
+    first.presented(first.model.value)
+    rig.pass(100)
+    first.release()
+    rig.pass(100)
+    rig.decode.release()
+    rig.pass(500)
+    val reopened = rig.engine.lease(threadId)
+    rig.pass(200)
+    reopened.viewport(rows[idxB].key, rows[idxB + 1].key)
+    rig.pass(500)
+    val rowB = reopened.model.value.rows[idxB] as AssistantMessageRow
+    assertNotNull(rowB.blocks, "reopening and scrolling to another large row must not stall on an abandoned lane slot")
+    reopened.release()
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun retainingAThreadTrimsPublishedBlocksReportsFewerBytesAndReopensUnchangedWithoutDeriving() = runTest {
+    val rig = EngineRig(this)
+    val bounds = EngineBounds(retainedMs = 60_000)
+    val residents = Residents(bounds) {}
+    rig.bounds = bounds
+    rig.residents = residents
+    val threadId = ThreadId(HeavyThread.THREAD)
+    val medium = "# Heading\n\n" + "Rich markdown paragraph with **bold** and `code()`. ".repeat(60)
+    val base = HeavyThread.conversation(24)
+    val projection = base.getValue("projection") as JsonObject
+    fun fillText(list: JsonArray): JsonArray =
+      JsonArray(
+        list.map { element ->
+          val obj = element as JsonObject
+          val isAsst = (obj["role"] as? JsonPrimitive)?.content == "assistant" || (obj["type"] as? JsonPrimitive)?.content == "assistant_message"
+          if (isAsst) JsonObject(obj + ("text" to JsonPrimitive(medium))) else obj
+        }
+      )
+    val visible =
+      JsonArray(
+        (projection.getValue("visibleTurnItems") as JsonArray).map { element ->
+          val obj = element as JsonObject
+          val item = obj["item"] as? JsonObject
+          if ((item?.get("type") as? JsonPrimitive)?.content == "assistant_message") {
+            JsonObject(obj + ("item" to JsonObject(item + ("text" to JsonPrimitive(medium)))))
+          } else obj
+        }
+      )
+    val runs =
+      JsonArray(
+        (projection.getValue("runs") as JsonArray).map { element ->
+          val obj = element as JsonObject
+          JsonObject(obj + ("status" to JsonPrimitive("completed")))
+        }
+      )
+    val snapshot =
+      JsonObject(
+        base +
+          ("projection" to
+            JsonObject(
+              projection +
+                ("runs" to runs) +
+                ("messages" to fillText(projection.getValue("messages") as JsonArray)) +
+                ("turnItems" to fillText(projection.getValue("turnItems") as JsonArray)) +
+                ("visibleTurnItems" to visible)
+            ))
+      )
+    rig.threads[threadId.value] = HostThread(threadId, snapshot)
+    rig.start()
+    val first = rig.engine.lease(threadId)
+    rig.pass(2_000)
+    val rows = first.model.value.rows
+    first.viewport(rows[0].key, rows[rows.lastIndex].key)
+    rig.pass(500)
+    val parsedBefore = first.model.value.rows.count { it is AssistantMessageRow && it.blocks != null }
+    assertTrue(parsedBefore > 8, "foreground window must parse more than the retained 8-row cap, got $parsedBefore")
+    first.presented(first.model.value)
+    rig.pass(100)
+    val derivesBefore = first.presenterWork.first
+    val reportedBefore = residents.bytes
+    first.release()
+    rig.pass(500)
+    val owner = rig.engine.owners.single()
+    val parsedWhileRetained = owner.model.value.rows.count { it is AssistantMessageRow && it.blocks != null }
+    assertTrue(parsedWhileRetained <= 8, "retained published model must trim blocks to <= 8 rows, still held $parsedWhileRetained")
+    assertTrue(residents.bytes < reportedBefore, "retaining must report lower bytes to Residents: before=$reportedBefore after=${residents.bytes}")
+    val reopened = rig.engine.lease(threadId)
+    rig.pass(200)
+    assertEquals(derivesBefore, reopened.presenterWork.first, "reopening an unchanged retained thread must do zero structural derives")
+    reopened.release()
+    rig.assertQuiet()
   }
 }

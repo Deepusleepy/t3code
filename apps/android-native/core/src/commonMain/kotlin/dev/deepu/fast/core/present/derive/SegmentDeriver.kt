@@ -762,7 +762,7 @@ internal class SegmentDeriver(
     val failed = activities.lastOrNull { it.toolLike }?.displayFailure == true
     if (activities.all { it.isReasoning }) {
       val thought =
-        if (live) activities.lastOrNull { !it.detail.isNullOrBlank() }?.detail?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty() else ""
+        if (live) activities.lastOrNull { !it.thoughtHead.isNullOrBlank() }?.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty() else ""
       val summary =
         when {
           live && thought.isNotEmpty() -> thought
@@ -780,7 +780,7 @@ internal class SegmentDeriver(
       when {
         live ->
           if (latest.isReasoning) {
-            val thought = latest.detail?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty()
+            val thought = latest.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty()
             if (thought.isNotEmpty()) (if (latest.lifecycle == Lifecycle.InProgress) "Thinking" else "Thought") else latest.liveSummary(true)
           } else {
             latest.liveSummary(true)
@@ -792,12 +792,18 @@ internal class SegmentDeriver(
     val entries =
       activities.map { activity ->
         val activityLive = isWorking && activity === latest && activity.lifecycle == Lifecycle.InProgress && activity.runId == activeRunId
-        val label = if (activity.isReasoning) FeedLabels.compact(FeedLabels.liveThoughtLine(activity.detail.orEmpty())).ifEmpty { "Thought" } else activity.rowLabel
+        val label = if (activity.isReasoning) FeedLabels.compact(FeedLabels.liveThoughtLine(activity.thoughtHead.orEmpty())).ifEmpty { "Thought" } else activity.rowLabel
+        val entryDetail =
+          if (activity.isReasoning && (activity.item as TurnItem.Reasoning).streaming) {
+            if (activity.item.text.isEmpty) null else RowFactory.preview(activity.item.text)
+          } else {
+            activity.detail
+          }
         WorkEntry(
           itemId = activity.itemId,
           kind = activity.kind,
           label = label,
-          detail = activity.detail,
+          detail = entryDetail,
           live = activityLive,
           failed = activity.displayFailure,
           exitCode = (activity.item as? TurnItem.CommandExecution)?.exitCode,

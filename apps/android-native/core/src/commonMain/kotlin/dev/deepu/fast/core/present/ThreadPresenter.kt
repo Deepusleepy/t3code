@@ -24,11 +24,29 @@ import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.derive.Activity
 import dev.deepu.fast.core.present.derive.FeedDeriver
 import dev.deepu.fast.core.present.derive.RequestCards
+import dev.deepu.fast.core.present.derive.RowFactory
 import dev.deepu.fast.core.present.derive.msOrNull
 
+internal sealed interface PresentStep {
+  class Publish(val model: ThreadModel) : PresentStep
+
+  data object DeferToPool : PresentStep
+
+  data object Unchanged : PresentStep
+}
+
 internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPatches: Int = 2, private val inlineOpenBlockChars: Int = 4_096) {
+  private sealed interface ItemSlot {
+    class Row(val index: Int) : ItemSlot
+
+    class Entry(val row: Int, val entry: Int) : ItemSlot
+
+    data object Folded : ItemSlot
+  }
+
   private var deriver = FeedDeriver()
   private val cards = RequestCards()
   val window = MarkdownWindow()
@@ -41,22 +59,27 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var proofCompleted: Run? = null
   private var derivedTimeline: Timeline? = null
   private val messageRows = HashMap<String, Int>()
-  private val folded = HashSet<String>()
+  private val itemSlots = HashMap<String, ItemSlot>()
+  private val foldedMessages = HashSet<String>()
+  private val foldedItems = HashSet<String>()
   private var toggled: Set<String> = emptySet()
-  private var lastTarget: String? = null
-  private var lastRow = NO_ROW
+  private var lastMessageTarget: String? = null
+  private var lastMessageRow = NO_ROW
+  private var lastMessageKey: String? = null
+  private var lastItemTarget: String? = null
+  private var lastItemSlot: ItemSlot? = null
   private var dirtyRows = IntArray(4)
+  private var dirtyEntries = IntArray(4)
   private var dirtyItems = arrayOfNulls<String>(4)
   private var dirtyCount = 0
   private var unslotted = false
   private var unreported = LongArray(4)
   private var unreportedCount = 0
-
-  /** A change the next turn must derive: set by the turn that cannot patch, cleared by the derive. */
-  var needsDerive = false
-
-  /** The thread changed while no handle held it. The next lease derives once. */
-  var stale = false
+  private var needsDerive = false
+  private var stale = false
+  private var windowMoved = false
+  private var windowTrimmed = false
+  private var retained = false
 
   /** What the lane is asked to parse. The owner sets it. */
   var lane: (LaneParse) -> Unit = {}
@@ -70,55 +93,135 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   val parsedRows: Int
     get() = window.parsedRows
 
-  val hasDirty: Boolean
-    get() = dirtyCount > 0
-
-  val hasCredit: Boolean
-    get() = unreportedCount < unpresentedPatches
-
   val published: ThreadModel?
     get() = last
 
+  internal val isRetained: Boolean
+    get() = retained
+
+  internal val lookupCount: Int
+    get() = index.size + messageRows.size + itemSlots.size + foldedMessages.size + foldedItems.size
+
+  internal val rowCount: Int
+    get() = rows.size
+
+  private val hasCredit: Boolean
+    get() = unreportedCount < unpresentedPatches
+
+  fun invalidate() {
+    needsDerive = true
+  }
+
   /** Resolves a fast delta's target to its row before the reducer runs. No key string is built. */
   fun note(delta: ThreadStreamValue.TextDelta, items: RecordMap<TurnItem>) {
-    val itemId: String
-    val messageId: String
+    ensureLookups(items)
     when (delta.target) {
       DeltaTarget.Message -> {
-        itemId = delta.mirrorItemId?.value ?: return unslot()
-        messageId = delta.id
+        val itemId = delta.mirrorItemId?.value ?: return unslot()
+        noteMessage(delta.id, itemId, delta.chunk.length)
       }
       DeltaTarget.TurnItem -> {
-        itemId = delta.id
-        messageId = (items[delta.id] as? TurnItem.AssistantMessage)?.messageId?.value ?: return unslot()
+        when (val item = items[delta.id]) {
+          is TurnItem.AssistantMessage -> noteMessage(item.messageId.value, delta.id, delta.chunk.length)
+          is TurnItem.Reasoning -> noteReasoning(delta.id)
+          else -> unslot()
+        }
       }
-      DeltaTarget.Plan -> return unslot()
+      DeltaTarget.Plan -> unslot()
     }
-    val row =
-      if (messageId == lastTarget) lastRow
-      else (messageRows[messageId] ?: if (messageId in folded) FOLDED_ROW else NO_ROW).also {
-        lastTarget = messageId
-        lastRow = it
-      }
+  }
+
+  private fun noteMessage(messageId: String, itemId: String, chars: Int) {
+    val row: Int
+    val key: String?
+    if (messageId == lastMessageTarget) {
+      row = lastMessageRow
+      key = lastMessageKey
+    } else {
+      row = messageRows[messageId] ?: if (messageId in foldedMessages) FOLDED_ROW else NO_ROW
+      key = if (row >= 0) rows[row].key else null
+      lastMessageTarget = messageId
+      lastMessageRow = row
+      lastMessageKey = key
+    }
     when (row) {
       NO_ROW -> unslot()
       FOLDED_ROW -> Unit
       else -> {
-        markDirty(row, itemId)
-        window.grew(rows[row].key, delta.chunk.length)
+        markDirty(row, NO_ENTRY, itemId)
+        window.grew(key!!, chars)
       }
     }
   }
 
-  /** The turn changed only text the patch can place: every value a fast delta, every target on a row, the timeline the one last derived. */
-  fun isContentPatch(changes: Changes, allFast: Boolean, state: ThreadState?): Boolean =
+  private fun noteReasoning(itemId: String) {
+    val slot =
+      if (itemId == lastItemTarget) lastItemSlot
+      else {
+        (itemSlots[itemId] ?: if (itemId in foldedItems) ItemSlot.Folded else null).also {
+          lastItemTarget = itemId
+          lastItemSlot = it
+        }
+      }
+    when (slot) {
+      null -> unslot()
+      ItemSlot.Folded -> Unit
+      is ItemSlot.Row -> markDirty(slot.index, NO_ENTRY, itemId)
+      is ItemSlot.Entry -> markDirty(slot.row, slot.entry, itemId)
+    }
+  }
+
+  /** Decides once per owner turn between text-only patch, pool deferral, window apply, and structural derive. */
+  fun turn(
+    view: ThreadView,
+    changes: Changes,
+    allFast: Boolean,
+    inPlace: Boolean,
+    leased: Boolean,
+    receipts: Collection<Receipt>,
+    project: String?,
+    refusals: List<OperationModel>,
+  ): PresentStep {
+    if (!leased) {
+      val freshness = view.freshness
+      if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) {
+        return PresentStep.Publish(present(view, receipts, project, refusals))
+      }
+      if (!changes.isEmpty || dirtyCount > 0 || needsDerive || unslotted) {
+        stale = true
+        clearDirty()
+      }
+      return PresentStep.Unchanged
+    }
+    val state = view.state
+    val contentPatch = isContentPatch(changes, allFast, state)
+    if (inPlace) {
+      if (contentPatch && patchesInline(state!!)) {
+        if (hasCredit) return patch(view, leased = true)?.let(PresentStep::Publish) ?: PresentStep.Unchanged
+        return PresentStep.Unchanged
+      }
+      if (!contentPatch) needsDerive = true
+      return PresentStep.DeferToPool
+    }
+    if (needsDerive || !contentPatch) return PresentStep.Publish(present(view, receipts, project, refusals))
+    var model: ThreadModel? = null
+    if (windowMoved) {
+      windowMoved = false
+      model = applyWindow(view)
+    }
+    if (dirtyCount > 0 && hasCredit) model = patch(view, leased = true) ?: model
+    if (needsDerive) model = present(view, receipts, project, refusals)
+    return model?.let(PresentStep::Publish) ?: PresentStep.Unchanged
+  }
+
+  private fun isContentPatch(changes: Changes, allFast: Boolean, state: ThreadState?): Boolean =
     (changes == Changes.Content || (changes.isEmpty && !needsDerive)) && allFast && !unslotted && !stale && last != null && state != null &&
       state.timeline === derivedTimeline
 
-  /** Whether the dirty rows can be patched on the socket reader: no long open block, no long fence closing, no whole parse of a long row. */
-  fun patchesInline(state: ThreadState): Boolean {
+  private fun patchesInline(state: ThreadState): Boolean {
     for (at in 0 until dirtyCount) {
       val row = rows[dirtyRows[at]]
+      if (row !is AssistantMessageRow) continue
       if (!window.isWanted(row.key)) continue
       val item = state.items[dirtyItems[at]!!] as? TurnItem.AssistantMessage ?: return false
       if (!window.patchesInline(row.key, item.text, inlineOpenBlockChars, LONG_FENCE_CHARS)) return false
@@ -126,23 +229,73 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return true
   }
 
-  /** Builds each dirty row again with its new text. Null when nothing changed. A target that left the items asks for a derive instead. */
-  fun patch(view: ThreadView, leased: Boolean): ThreadModel? {
+  private fun patch(view: ThreadView, leased: Boolean): ThreadModel? {
     val state = view.state ?: return null.also { needsDerive = true }
     val prior = last ?: return null.also { needsDerive = true }
     var next = rows
     for (at in 0 until dirtyCount) {
       val position = dirtyRows[at]
-      val row = next[position] as? AssistantMessageRow
-      val item = state.items[dirtyItems[at]!!] as? TurnItem.AssistantMessage
-      if (row == null || item == null) {
-        clearDirty()
-        needsDerive = true
-        return null
+      val entryIndex = dirtyEntries[at]
+      val itemId = dirtyItems[at]!!
+      when (val row = next[position]) {
+        is AssistantMessageRow -> {
+          val item = state.items[itemId] as? TurnItem.AssistantMessage
+          if (item == null) {
+            clearDirty()
+            needsDerive = true
+            return null
+          }
+          if (row.text === item.text) continue
+          val key = row.key
+          val blocks = window.patched(key, item.text, leased && window.isWanted(key))
+          next = next.set(position, AssistantMessageRow(key, row.foldKey, row.messageId, item.text, blocks, row.streaming))
+        }
+        is ReasoningRow -> {
+          val item = state.items[itemId] as? TurnItem.Reasoning
+          if (item == null) {
+            clearDirty()
+            needsDerive = true
+            return null
+          }
+          if (row.text === item.text) continue
+          val preview =
+            if (row.text.length >= ReasoningRow.PREVIEW_CHARS && item.text.length >= ReasoningRow.PREVIEW_CHARS) row.preview
+            else RowFactory.preview(item.text)
+          val summary = if (row.streaming) liveReasoningSummary(row, item) else row.summary
+          next = next.set(position, ReasoningRow(row.key, row.foldKey, row.itemId, item.text, preview, row.streaming, summary))
+        }
+        is WorkGroupRow -> {
+          val item = state.items[itemId] as? TurnItem.Reasoning
+          val current = row.entries.getOrNull(entryIndex)
+          if (item == null || current == null || current.itemId.value != itemId) {
+            clearDirty()
+            needsDerive = true
+            return null
+          }
+          val head = thoughtHead(item.text)
+          val thought = FeedLabels.compact(FeedLabels.liveThoughtLine(head))
+          val label = thought.ifEmpty { "Thought" }
+          val detail = if (item.text.isEmpty) null else RowFactory.preview(item.text)
+          val summary =
+            if (row.live && entryIndex == row.entries.lastIndex) {
+              if (thought.isNotEmpty()) (if (item.streaming) "Thinking" else "Thought")
+              else FeedLabels.compact(head.trim().ifEmpty { if (item.streaming) "Thinking" else "Thought" })
+            } else {
+              row.summary
+            }
+          if (label == current.label && detail == current.detail && summary == row.summary) continue
+          val updatedEntries = ArrayList<WorkEntry>(row.entries.size)
+          for (i in row.entries.indices) {
+            updatedEntries.add(if (i == entryIndex) current.copy(label = label, detail = detail) else row.entries[i])
+          }
+          next = next.set(position, WorkGroupRow(row.key, row.foldKey, summary, row.live, row.failed, updatedEntries))
+        }
+        else -> {
+          clearDirty()
+          needsDerive = true
+          return null
+        }
       }
-      if (row.text === item.text) continue
-      val blocks = window.patched(row.key, item.text, leased && window.isWanted(row.key))
-      next = next.set(position, AssistantMessageRow(row.key, row.foldKey, row.messageId, item.text, blocks, row.streaming))
     }
     clearDirty()
     if (next === rows) return null
@@ -153,6 +306,15 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     if (unreportedCount == unreported.size) unreported = unreported.copyOf(unreportedCount * 2)
     unreported[unreportedCount++] = model.revision
     return model
+  }
+
+  private fun thoughtHead(text: TextChunks): String =
+    if (text.length <= Activity.LIVE_THOUGHT_CHARS) text.toString() else text.slice(0, Activity.LIVE_THOUGHT_CHARS)
+
+  private fun liveReasoningSummary(row: ReasoningRow, item: TurnItem.Reasoning): String {
+    if (row.text.length >= Activity.LIVE_THOUGHT_CHARS && row.summary != "Thinking" && row.summary != "Thought") return row.summary
+    val thought = FeedLabels.compact(FeedLabels.liveThoughtLine(thoughtHead(item.text)))
+    return if (thought.isNotEmpty()) thought else if (item.streaming) "Thinking" else "Thought"
   }
 
   /** A frame showing [revision] was drawn: every patch up to it is reported. */
@@ -173,33 +335,93 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return true
   }
 
-  fun viewport(first: String, last: String): Boolean = window.viewport(first, last, index)
+  fun viewport(first: String, last: String, state: ThreadState?): Boolean {
+    ensureLookups(state?.items)
+    val moved = window.viewport(first, last, index)
+    if (moved) windowMoved = true
+    return moved
+  }
 
-  /** Attaches and evicts parses for the current wanted rows. Null when no row changed. */
-  fun applyWindow(view: ThreadView): ThreadModel? {
+  private fun applyWindow(view: ThreadView): ThreadModel? {
+    ensureLookups(view.state?.items)
     val next = window.apply(rows, index, lane)
     return republish(next, view)
   }
 
-  fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, view: ThreadView): ThreadModel? {
+  fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, view: ThreadView, leased: Boolean): ThreadModel? {
+    if (!leased) {
+      window.retireParse(key, source)
+      return null
+    }
+    ensureLookups(view.state?.items)
     val next = window.parsed(key, source, doc, rows, index)
     val model = republish(next, view)
     if (!window.lanePending()) return applyWindow(view) ?: model
     return model
   }
 
-  /** The thread is retained with no lease: drop the derive caches, keep the last model and the parses that fit the retained cap. */
-  fun retain() {
+  /** The thread is retained with no lease: drop derive and lookup caches, trim markdown to the retained cap, and republish if rows changed. */
+  fun retain(view: ThreadView): ThreadModel? {
+    retained = true
+    val hadLane = window.lanePending()
+    val beforeBytes = window.bytes
+    val next = window.retain(rows, index)
+    windowTrimmed = windowTrimmed || next !== rows || hadLane || window.bytes != beforeBytes
     deriver = FeedDeriver()
-    rows = window.retain(rows, index)
-    stale = true
+    index.clear()
+    messageRows.clear()
+    itemSlots.clear()
+    foldedMessages.clear()
+    foldedItems.clear()
+    proofRuns = null
+    proofCompleted = null
+    derivedTimeline = null
+    lastMessageTarget = null
+    lastMessageRow = NO_ROW
+    lastMessageKey = null
+    lastItemTarget = null
+    lastItemSlot = null
     clearDirty()
+    return republish(next, view)
   }
 
-  /** A lease came: the window gets its foreground caps back. */
-  fun leased() {
+  /** A lease came: restore foreground caps and derive only if stale or never presented. */
+  fun leased(state: ThreadState?) {
+    retained = false
     window.caps = WindowCaps.Foreground
     resetCredit()
+    if (stale || last == null) {
+      needsDerive = true
+      windowTrimmed = false
+    } else {
+      derivedTimeline = state?.timeline
+      if (windowTrimmed) {
+        windowTrimmed = false
+        windowMoved = true
+      }
+    }
+  }
+
+  private fun ensureLookups(items: RecordMap<TurnItem>?) {
+    if (rows.isEmpty() || index.isNotEmpty()) return
+    for (at in 0 until rows.size) {
+      val row = rows[at]
+      index[row.key] = at
+      when (row) {
+        is AssistantMessageRow -> messageRows[row.messageId.value] = at
+        is ReasoningRow -> {
+          val id = row.itemId.value
+          if (id.isNotEmpty() && (items?.get(id) as? TurnItem.Reasoning)?.text === row.text) itemSlots[id] = ItemSlot.Row(at)
+        }
+        is WorkGroupRow -> {
+          for (ei in row.entries.indices) {
+            val e = row.entries[ei]
+            if (e.kind == WorkKind.Reasoning) itemSlots[e.itemId.value] = ItemSlot.Entry(at, ei)
+          }
+        }
+        else -> Unit
+      }
+    }
   }
 
   private fun republish(next: ChunkedList<FeedRow>, view: ThreadView): ThreadModel? {
@@ -215,18 +437,20 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     unslotted = true
   }
 
-  private fun markDirty(row: Int, itemId: String) {
+  private fun markDirty(row: Int, entry: Int, itemId: String) {
     for (at in 0 until dirtyCount) {
-      if (dirtyRows[at] == row) {
+      if (dirtyRows[at] == row && dirtyEntries[at] == entry) {
         dirtyItems[at] = itemId
         return
       }
     }
     if (dirtyCount == dirtyRows.size) {
       dirtyRows = dirtyRows.copyOf(dirtyCount * 2)
+      dirtyEntries = dirtyEntries.copyOf(dirtyCount * 2)
       dirtyItems = dirtyItems.copyOf(dirtyCount * 2)
     }
     dirtyRows[dirtyCount] = row
+    dirtyEntries[dirtyCount] = entry
     dirtyItems[dirtyCount] = itemId
     dirtyCount++
   }
@@ -242,8 +466,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     derives++
     needsDerive = false
     stale = false
+    windowMoved = false
+    windowTrimmed = false
     clearDirty()
-    lastTarget = null
+    lastMessageTarget = null
+    lastMessageRow = NO_ROW
+    lastMessageKey = null
+    lastItemTarget = null
+    lastItemSlot = null
     val state = view.state
     val status = status(view.freshness, state)
     val shows = state != null && status != ThreadStatus.Forbidden && status != ThreadStatus.Deleted
@@ -251,7 +481,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val blocked = status == ThreadStatus.Forbidden || status == ThreadStatus.Deleted
     val pending = if (blocked) NO_PENDING else pending(state, receipts)
     val timeline = if (shows) visible(deriver.derive(state!!)) else emptyList()
-    place(if (pending.rows.isEmpty()) timeline else timeline + pending.rows)
+    place(if (pending.rows.isEmpty()) timeline else timeline + pending.rows, if (shows) state else null)
     window.rebuilt()
     rows = window.apply(rows, index, lane)
     val outcomes = view.controls
@@ -367,7 +597,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   /** Drops the members of every collapsed fold. A fold is open by default while it works or waits; a toggle flips that. */
   private fun visible(derived: List<FeedRow>): List<FeedRow> {
-    folded.clear()
+    foldedMessages.clear()
+    foldedItems.clear()
     var hidden: HashSet<String>? = null
     for (row in derived) {
       if (row !is RunFoldRow) continue
@@ -379,7 +610,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     for (row in derived) {
       val fold = row.foldKey
       if (fold != null && fold in closed) {
-        if (row is AssistantMessageRow) folded.add(row.messageId.value)
+        when (row) {
+          is AssistantMessageRow -> foldedMessages.add(row.messageId.value)
+          is ReasoningRow -> if (row.itemId.value.isNotEmpty()) foldedItems.add(row.itemId.value)
+          is WorkGroupRow -> {
+            for (entry in row.entries) if (entry.kind == WorkKind.Reasoning) foldedItems.add(entry.itemId.value)
+          }
+          else -> Unit
+        }
       } else {
         out.add(row)
       }
@@ -387,8 +625,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return out
   }
 
-  private fun place(next: List<FeedRow>) {
+  private fun place(next: List<FeedRow>, state: ThreadState?) {
     val current = rows
+    ensureLookups(state?.items)
     val shared = minOf(current.size, next.size)
     var first = 0
     while (first < shared && sameButBlocks(current[first], next[first])) first++
@@ -406,16 +645,46 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       }
     }
     for (at in first until current.size) {
-      val key = current[at].key
-      if ((index[key] ?: -1) >= first) index.remove(key)
       val row = current[at]
-      if (row is AssistantMessageRow && (messageRows[row.messageId.value] ?: -1) >= first) messageRows.remove(row.messageId.value)
+      val key = row.key
+      if ((index[key] ?: -1) >= first) index.remove(key)
+      when (row) {
+        is AssistantMessageRow -> if ((messageRows[row.messageId.value] ?: -1) >= first) messageRows.remove(row.messageId.value)
+        is ReasoningRow -> {
+          val id = row.itemId.value
+          if (id.isNotEmpty() && (itemSlots[id] as? ItemSlot.Row)?.let { it.index >= first } == true) itemSlots.remove(id)
+        }
+        is WorkGroupRow -> {
+          for (entry in row.entries) {
+            if (entry.kind == WorkKind.Reasoning) {
+              val id = entry.itemId.value
+              if ((itemSlots[id] as? ItemSlot.Entry)?.let { it.row >= first } == true) itemSlots.remove(id)
+            }
+          }
+        }
+        else -> Unit
+      }
     }
     val placed = tail ?: next.subList(first, next.size)
+    val items = state?.items
     for (at in placed.indices) {
       val row = placed[at]
-      index[row.key] = first + at
-      if (row is AssistantMessageRow) messageRows[row.messageId.value] = first + at
+      val position = first + at
+      index[row.key] = position
+      when (row) {
+        is AssistantMessageRow -> messageRows[row.messageId.value] = position
+        is ReasoningRow -> {
+          val id = row.itemId.value
+          if (id.isNotEmpty() && (items?.get(id) as? TurnItem.Reasoning)?.text === row.text) itemSlots[id] = ItemSlot.Row(position)
+        }
+        is WorkGroupRow -> {
+          for (ei in row.entries.indices) {
+            val entry = row.entries[ei]
+            if (entry.kind == WorkKind.Reasoning) itemSlots[entry.itemId.value] = ItemSlot.Entry(position, ei)
+          }
+        }
+        else -> Unit
+      }
     }
     rows = current.withTail(first, placed)
   }
@@ -499,6 +768,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     const val DEFAULT_WINDOW_ROWS = MarkdownWindow.DEFAULT_ROWS
     const val LONG_FENCE_CHARS = 1_024
     private const val NO_ROW = -1
+    private const val NO_ENTRY = -1
     private const val LABEL_CHARS = 60
     private val NO_PENDING = Pending(emptyList(), emptyList())
     private const val FOLDED_ROW = -2

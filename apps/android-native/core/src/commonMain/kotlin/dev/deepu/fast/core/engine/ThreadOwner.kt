@@ -16,6 +16,7 @@ import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.PresentStep
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
@@ -127,7 +128,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var presenter: ThreadPresenter? = null
   private var allFast = true
   private var presentAsked = false
-  private var windowMoved = false
   private var project: String? = null
   private var threadReceipts: List<Receipt> = emptyList()
   private var refusals: List<OperationModel> = emptyList()
@@ -267,8 +267,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         loadPaint()
         visits.opened()
         val held = presenter ?: newPresenter()
-        held.leased()
-        if (held.stale || held.published == null) held.needsDerive = true
+        held.leased(published.value.state)
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
@@ -277,20 +276,27 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
       ThreadMessage.Front -> visits.reset()
-      is ThreadMessage.Viewport -> if (presenter?.viewport(message.first, message.last) == true) windowMoved = true
+      is ThreadMessage.Viewport -> presenter?.viewport(message.first, message.last, published.value.state)
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)
       is ThreadMessage.Parsed -> {
         val held = presenter
-        if (held != null && isLeased) publish(held.parsed(message.key, message.source, message.doc, published.value))
+        if (held != null) {
+          publish(held.parsed(message.key, message.source, message.doc, published.value, isLeased))
+          if (isLeased) reportPresentedBytes(held, force = false)
+        }
       }
       is ThreadMessage.Project ->
         if (message.title != project) {
           project = message.title
-          presenter?.needsDerive = true
+          presenter?.invalidate()
         }
       ThreadMessage.Retained ->
         if (!isLeased) {
-          presenter?.retain()
+          val held = presenter
+          if (held != null) {
+            publish(held.retain(published.value))
+            reportPresentedBytes(held, force = true)
+          }
           visits.reset()
         }
       is ThreadMessage.SendDropped -> {
@@ -345,7 +351,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         val value = values[index]
         if (!spec.isFastDelta(value)) allFast = false
         else if (items != null) held.note(value as ThreadStreamValue.TextDelta, items)
-        else held.needsDerive = true
+        else held.invalidate()
       }
     }
     if (!checkControls && !controls.isEmpty) {
@@ -400,47 +406,25 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    val view = published.value
-    if (!isLeased) {
-      val freshness = view.freshness
-      if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) publish(derive(held, view))
-      else if (!changes.isEmpty || held.hasDirty || held.needsDerive) held.stale = true
-      return
-    }
-    val state = view.state
-    val contentPatch = held.isContentPatch(changes, fast, state)
-    if (inPlace) {
-      if (contentPatch && held.patchesInline(state!!)) {
-        if (held.hasCredit) publish(held.patch(view, leased = true))
-        return
+    when (val step = held.turn(published.value, changes, fast, inPlace, isLeased, threadReceipts, project, refusals)) {
+      is PresentStep.Publish -> {
+        publish(step.model)
+        reportPresentedBytes(held, force = false)
       }
-      if (!contentPatch) held.needsDerive = true
-      if (!presentAsked) presentAsked = post(ThreadMessage.Present)
-      return
+      PresentStep.DeferToPool -> if (!presentAsked) presentAsked = post(ThreadMessage.Present)
+      PresentStep.Unchanged -> Unit
     }
-    if (held.needsDerive || !contentPatch) {
-      publish(derive(held, view))
-      return
-    }
-    var model: ThreadModel? = null
-    if (windowMoved) {
-      windowMoved = false
-      model = held.applyWindow(view)
-    }
-    if (held.hasDirty && held.hasCredit) model = held.patch(view, leased = true) ?: model
-    if (held.needsDerive) model = derive(held, view)
-    publish(model)
   }
 
-  private fun derive(held: ThreadPresenter, view: ThreadView): ThreadModel {
-    windowMoved = false
-    val model = held.present(view, threadReceipts, project, refusals)
-    val bytes = held.window.bytes + model.rows.size * ROW_BYTES
-    if (kotlin.math.abs(bytes - presentedBytes) >= REPORT_GROWTH_BYTES) {
-      presentedBytes = bytes
-      measured(approxBytes)
+  private fun reportPresentedBytes(held: ThreadPresenter, force: Boolean) {
+    val cacheBytes = if (held.isRetained) 0L else held.rowCount * FOREGROUND_CACHE_BYTES_PER_ROW
+    val bytes = held.window.bytes + held.rowCount * ROW_BYTES + cacheBytes
+    if (force || kotlin.math.abs(bytes - presentedBytes) >= REPORT_GROWTH_BYTES) {
+      if (bytes != presentedBytes) {
+        presentedBytes = bytes
+        measured(approxBytes)
+      }
     }
-    return model
   }
 
   private fun publish(model: ThreadModel?) {
@@ -522,14 +506,14 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
     refusals = refusals + Operations.refused(operation, kind, refusal)
-    presenter?.needsDerive = true
+    presenter?.invalidate()
   }
 
   private fun discard(seen: OperationModel, reply: CompletableDeferred<IntentResult>) {
     val operation = seen.id
     if (refusals.any { it.id == operation }) {
       refusals = refusals.filter { it.id != operation }
-      presenter?.needsDerive = true
+      presenter?.invalidate()
       reply.complete(IntentResult.Issued(operation))
       return
     }
@@ -601,7 +585,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val mine = receipts.values.filter { it.thread == thread }
     if (mine != threadReceipts) {
       threadReceipts = mine
-      presenter?.needsDerive = true
+      presenter?.invalidate()
     }
     var waiting: ArrayList<String>? = null
     for (receipt in receipts.values) {
@@ -711,6 +695,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     const val HEAP_PER_BLOB_BYTE = 4L
     const val HEAP_PER_WIRE_CHAR = 1L
     const val ROW_BYTES = 64L
+    const val FOREGROUND_CACHE_BYTES_PER_ROW = 200L
     val CONTROL_CHANGES = Changes.Freshness + Changes.Completed + Changes.Replaced + Changes.Restored + Changes.Amended + Changes.Terminal + Changes.Cleared
   }
 }

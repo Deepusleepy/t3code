@@ -131,4 +131,25 @@ class ThreadPresenterTest {
     assertEquals(OperationPhase.Over, model.operations.single().phase)
     assertEquals(SendOffer.Queue, model.composer.offer)
   }
+
+  @Test
+  fun retainDropsLookupMapsAndRepublishesTrimmedRowsWithoutMarkingStale() {
+    val presenter = ThreadPresenter()
+    val state = turns(24)
+    val currentView = view(state)
+    val initial = presenter.present(currentView, emptyList(), null, emptyList())
+    presenter.viewport(initial.rows.first().key, initial.rows.last().key, state)
+    val expanded = presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    val before = assertIs<PresentStep.Publish>(expanded).model
+    assertTrue(before.rows.count { it is AssistantMessageRow && it.blocks != null } > 8)
+    assertTrue(presenter.lookupCount > 0)
+    val retained = assertNotNull(presenter.retain(currentView))
+    assertEquals(0, presenter.lookupCount, "retain must clear index, slot, and fold maps")
+    assertTrue(retained.rows.count { it is AssistantMessageRow && it.blocks != null } <= 8)
+    assertSame(retained, presenter.published)
+    val derivesBefore = presenter.derives
+    presenter.leased(state)
+    presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    assertEquals(derivesBefore, presenter.derives, "reopening unchanged must not force a structural derive")
+  }
 }
