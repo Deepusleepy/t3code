@@ -584,6 +584,7 @@ private constructor(
         }
       is EngineMessage.Forbidden -> {
         forbidden += message.thread
+        threads.load()?.get(message.thread)?.refused()
         write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
       }
     }

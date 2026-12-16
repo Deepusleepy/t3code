@@ -39,8 +39,11 @@ internal object ThreadGate {
     if (view == null) return NOT_CURRENT
     val state = view.state.takeIf { view.source == ViewSource.Live }
     val refusal = ThreadIntents.refusal(departure.command, departure.shown, state, view.freshness) ?: if (view.currentOn == session) null else IntentRefusal.NotCurrent
-    return when (refusal) {
-      null -> GateAnswer.Go
+    return refusal?.let(::refused) ?: GateAnswer.Go
+  }
+
+  fun refused(refusal: IntentRefusal): GateAnswer =
+    when (refusal) {
       IntentRefusal.NotCurrent -> NOT_CURRENT
       IntentRefusal.UnknownOperation -> error("a control is refused for its thread, never for an unknown operation")
       IntentRefusal.Forbidden -> DENIED
@@ -53,5 +56,4 @@ internal object ThreadGate {
       IntentRefusal.PromptNotShown -> GateAnswer.Over(OverReason.PromptNotShown)
       IntentRefusal.NotAnswerable -> GateAnswer.Over(OverReason.NotAnswerable)
     }
-  }
 }

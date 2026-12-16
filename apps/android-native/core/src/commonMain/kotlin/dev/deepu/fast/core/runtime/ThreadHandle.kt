@@ -20,15 +20,16 @@ interface ThreadHandle {
   /** Goes up by one each time core holds new text the field has not taken: the stored draft at open, or a send that was not accepted. It never goes down. */
   val unclaimed: StateFlow<Int>
 
-  /** New operations. [text] is exactly what the field shows at the tap. Null: nothing was taken, keep the field. */
+  /** A new operation. [text] is exactly what the field shows at the tap. Null: nothing was taken, keep the field. */
   fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef> = emptyList()): OperationId?
 
-  fun act(action: ThreadAction): OperationId?
+  /** A tap on a stop or a card. Core decides whether it is a new operation, the same one again, or nothing; the outcome shows in [model]. */
+  fun act(action: ThreadAction)
 
-  /** An operation that already exists. Applied only while its model says `canRetry` or `canDiscard`. Unknown ids do nothing. */
-  fun retry(operation: OperationId)
+  /** [operation] is the model the user acted on. Applied only while it says `canRetry`. */
+  fun retry(operation: OperationModel)
 
-  /** [operation] is the model the user acted on. Nothing happens once the operation went out again since. */
+  /** [operation] is the model the user acted on. Applied only while it says `canDiscard`. Nothing happens once the operation went out again since. */
   fun discard(operation: OperationModel)
 
   /** View state. None of these is an operation, so none returns an id. */

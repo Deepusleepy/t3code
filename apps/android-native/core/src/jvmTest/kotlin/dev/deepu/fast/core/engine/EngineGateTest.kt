@@ -168,7 +168,7 @@ class EngineGateTest {
     val tapped = tapBehindStorage(rig, lease, ThreadIntent.Retry(operation))
     thread.happen(changedCard())
     rig.pass(100)
-    assertEquals(ControlOutcome.Superseded, lease.view.value.controls[operation])
+    assertEquals(ControlOutcome.AwaitingHost, lease.view.value.controls[operation], "the request is still pending, so the decision that may have landed keeps it")
     rig.disk.release()
     rig.pass(2_000)
     assertTrue(tapped.isCompleted, "the caller is still waiting")

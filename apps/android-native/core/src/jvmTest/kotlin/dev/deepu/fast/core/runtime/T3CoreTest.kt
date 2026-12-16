@@ -12,7 +12,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -141,7 +140,7 @@ class T3CoreTest {
     val cards = screen.model.requests
     assertEquals(listOf("rq-waiting" to false, "rq-blank" to false, "rq-deploy" to true), cards.map { it.request.value to it.answerable })
     val deploy = assertIs<ApprovalCard>(cards.last())
-    assertNotNull(screen.handle.act(ThreadAction.Respond(deploy.choices.first())))
+    screen.handle.act(ThreadAction.Respond(deploy.choices.first()))
     rig.pass(1_000)
     val answered = rig.world.ledger.committed.values.filter { it.string("type") == "runtime-request.respond" }.map { it.string("requestId") }
     assertEquals(listOf<String?>("rq-deploy"), answered)
