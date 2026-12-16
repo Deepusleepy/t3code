@@ -149,7 +149,7 @@ fun ThreadScreen(
             Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
             ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
           }
-          BottomPanels(model.requests, model.operations, model.composer, model.stop, handle, field, transcript)
+          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.composer, model.stop, handle, field, transcript)
         }
         PresentedMark(handle, model, fronts)
       }
@@ -191,6 +191,7 @@ private fun ScrollToEndButton(handle: TranscriptHandle, modifier: Modifier) {
 @Composable
 private fun BottomPanels(
   requests: List<RequestCard>,
+  requestsAreLive: Boolean,
   operations: List<OperationModel>,
   composer: ComposerModel,
   stop: StopControl?,
@@ -203,7 +204,7 @@ private fun BottomPanels(
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val card = requests.shown(selected?.let(::RuntimeRequestId))
   SideEffect { if (card != null && card.answerable) selected = card.request.value }
-  val cardStates = rememberPendingCardStates(requests, card)
+  val cardStates = rememberPendingCardStates(requests, card, requestsAreLive)
   val maxPanel = (LocalConfiguration.current.screenHeightDp * if (card is QuestionCard) theme.size.questionPanelMaxHeightFraction else theme.size.panelMaxHeightFraction).dp
   Column(
     Modifier
@@ -255,11 +256,12 @@ private fun BottomPanels(
 }
 
 @Composable
-private fun rememberPendingCardStates(requests: List<RequestCard>, shown: RequestCard?): SaveableStateHolder {
+private fun rememberPendingCardStates(requests: List<RequestCard>, shown: RequestCard?, requestsAreLive: Boolean): SaveableStateHolder {
   val holder = rememberSaveableStateHolder()
   val held = rememberSaveable(saver = keySetSaver) { mutableSetOf() }
   SideEffect {
     if (shown != null) held += shown.key
+    if (!requestsAreLive) return@SideEffect
     val gone = held.filter { key -> requests.none { it.key == key } }
     for (key in gone) {
       holder.removeState(key)

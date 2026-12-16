@@ -93,6 +93,7 @@ fun ApprovalCardView(
     }
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
+    val feedback = rememberDeclineFeedback(card.key)
     val operation = card.operation
     if (operation != null) OperationStatus(operation, onRetry, onDiscard)
     if (!card.answerable) {
@@ -111,7 +112,7 @@ fun ApprovalCardView(
         if (warning != null) Txt(warning, type.label, colors.warningForeground)
       }
       val decline = card.choices.firstOrNull { it.kind == ChoiceKind.Decline }
-      if (card.takesFeedback && decline != null) DeclineWithFeedback(card.key, onDecline = { feedback -> onRespond(decline, feedback) })
+      if (card.takesFeedback && decline != null) DeclineWithFeedback(feedback, onDecline = { text -> onRespond(decline, text) })
     }
   }
 }
@@ -134,32 +135,42 @@ fun OperationStatus(operation: OperationModel, onRetry: (OperationModel) -> Unit
   }
 }
 
+private class DeclineFeedback(open: Boolean, val text: TextFieldState) {
+  var open by mutableStateOf(open)
+}
+
+private val declineFeedbackSaver: Saver<DeclineFeedback, Any> =
+  listSaver(save = { listOf(it.open, it.text.text.toString()) }, restore = { (open, text) -> DeclineFeedback(open as Boolean, TextFieldState(text as String)) })
+
 @Composable
-private fun DeclineWithFeedback(cardKey: String, onDecline: (String) -> Unit) {
+private fun rememberDeclineFeedback(cardKey: String): DeclineFeedback =
+  rememberSaveable(cardKey, saver = declineFeedbackSaver) { DeclineFeedback(false, TextFieldState()) }
+
+@Composable
+private fun DeclineWithFeedback(feedback: DeclineFeedback, onDecline: (String) -> Unit) {
   val theme = Fast.theme
-  var open by rememberSaveable(cardKey) { mutableStateOf(false) }
-  val feedback = rememberSaveable(cardKey, saver = TextFieldState.Saver) { TextFieldState() }
-  if (!open) {
-    FastButton("Decline with feedback", ButtonTone.Secondary, onClick = { open = true }, modifier = Modifier.fillMaxWidth())
+  if (!feedback.open) {
+    FastButton("Decline with feedback", ButtonTone.Secondary, onClick = { feedback.open = true }, modifier = Modifier.fillMaxWidth())
     return
   }
-  CardTextField(feedback, "Tell the agent what to do instead")
+  val text = feedback.text
+  CardTextField(text, "Tell the agent what to do instead")
   Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
     FastButton(
       "Cancel",
       ButtonTone.Secondary,
       onClick = {
-        open = false
-        feedback.clearText()
+        feedback.open = false
+        text.clearText()
       },
       modifier = Modifier.weight(1f),
     )
     FastButton(
       "Send feedback",
       ButtonTone.Danger,
-      onClick = { onDecline(feedback.text.toString().trim()) },
+      onClick = { onDecline(text.text.toString().trim()) },
       modifier = Modifier.weight(1f),
-      enabled = feedback.text.isNotBlank(),
+      enabled = text.text.isNotBlank(),
     )
   }
 }

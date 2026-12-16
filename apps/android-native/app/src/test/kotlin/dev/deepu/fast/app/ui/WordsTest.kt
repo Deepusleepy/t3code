@@ -18,29 +18,12 @@ class WordsTest {
   @Test
   fun theGoldenTableCoversEveryKindOfLabelAndEveryStockPhrase() {
     val kinds = FeedLabel::class.java.declaredClasses.filter { FeedLabel::class.java.isAssignableFrom(it) }.toSet()
-    assertEquals(kinds, GOLDEN.map { (label, _) -> kindOf(label) }.toSet())
+    assertEquals(kinds, GOLDEN.map { (label, _) -> kinds.single { it.isInstance(label) } }.toSet())
     assertEquals(FeedLabel.Stock.entries.toSet(), GOLDEN.mapNotNull { (label, _) -> label as? FeedLabel.Stock }.toSet())
     assertEquals(WorkAction.entries.toSet(), GOLDEN.flatMap { (label, _) -> (label as? FeedLabel.Tally)?.let { listOfNotNull(it.first, it.second) }.orEmpty() }.map { it.action }.toSet())
     assertEquals(CallState.entries.toSet(), GOLDEN.mapNotNull { (label, _) -> (label as? FeedLabel.Command)?.state }.toSet())
     assertEquals(CompactionState.entries.toSet(), GOLDEN.mapNotNull { (label, _) -> (label as? FeedLabel.Compaction)?.state }.toSet())
   }
-
-  private fun kindOf(label: FeedLabel): Class<*> =
-    when (label) {
-      is FeedLabel.Said -> FeedLabel.Said::class.java
-      is FeedLabel.Thought -> FeedLabel.Thought::class.java
-      is FeedLabel.WaitingOn -> FeedLabel.WaitingOn::class.java
-      is FeedLabel.Tally -> FeedLabel.Tally::class.java
-      is FeedLabel.Command -> FeedLabel.Command::class.java
-      is FeedLabel.Read -> FeedLabel.Read::class.java
-      is FeedLabel.Search -> FeedLabel.Search::class.java
-      is FeedLabel.Files -> FeedLabel.Files::class.java
-      is FeedLabel.Changed -> FeedLabel.Changed::class.java
-      is FeedLabel.SwitchedTo -> FeedLabel.SwitchedTo::class.java
-      is FeedLabel.Compaction -> FeedLabel.Compaction::class.java
-      is FeedLabel.Unknown -> FeedLabel.Unknown::class.java
-      is FeedLabel.Stock -> FeedLabel.Stock::class.java
-    }
 
   private companion object {
     fun steps(action: WorkAction, count: Int) = Steps(action, count)
