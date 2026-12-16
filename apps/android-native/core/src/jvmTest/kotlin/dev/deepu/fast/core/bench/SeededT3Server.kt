@@ -262,7 +262,7 @@ class SeededT3Server(
                 "title" to JsonPrimitive("$sentinelPrefix #$i seq=$appSequence"),
                 "updatedAt" to JsonPrimitive(now),
                 "latestRunCompletedAt" to JsonPrimitive(now),
-                "lastVisitedAt" to JsonPrimitive("2026-12-14T00:00:00.000Z"),
+                "lastVisitedAt" to JsonPrimitive(UNREAD_VISIT),
               )
           )
         activeThreads[id] = updated
@@ -369,7 +369,7 @@ class SeededT3Server(
                 "visibleItemCount" to JsonPrimitive(t.turnItems.size),
                 "latestRunId" to JsonPrimitive(t.runs.last().string("id")!!),
                 "latestRunCompletedAt" to JsonPrimitive(latest),
-                "lastVisitedAt" to JsonPrimitive("2026-12-14T00:00:00.000Z"),
+                "lastVisitedAt" to JsonPrimitive(UNREAD_VISIT),
                 "status" to JsonPrimitive(if (addApproval) "waiting" else "idle"),
                 "pendingRuntimeRequest" to
                   if (addApproval) {
@@ -1857,7 +1857,7 @@ class SeededT3Server(
         "pinnedAt" to (if (pinned) JsonPrimitive(updatedAt) else JsonNull),
         "autoSettleDisabledAt" to JsonNull,
         "pinOrderKey" to JsonNull,
-        "lastVisitedAt" to JsonPrimitive(if (unread) "2026-12-14T00:00:00.000Z" else updatedAt),
+        "lastVisitedAt" to JsonPrimitive(if (unread) UNREAD_VISIT else READ_VISIT),
         "opens" to JsonNull,
         "titleRegeneration" to JsonNull,
         "lastTitleRegeneration" to JsonNull,
@@ -2193,6 +2193,12 @@ class SeededT3Server(
 
   companion object {
     const val DERIVE_THREAD = "t-derive-3000"
+
+    /** Before every seeded thread's first activity. */
+    const val UNREAD_VISIT = "2025-12-14T00:00:00.000Z"
+
+    /** After every seeded activity, which ends near 11:26, and before the first mutation at 12:00. */
+    const val READ_VISIT = "2025-12-15T11:50:00.000Z"
     private val ISO: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC)
   }
 

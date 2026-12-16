@@ -1,0 +1,113 @@
+package dev.deepu.fast.core.runtime
+
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.engine.ThreadIntent
+import dev.deepu.fast.core.engine.ThreadLease
+import dev.deepu.fast.core.outbox.AttachmentRef
+import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.SendOffer
+import dev.deepu.fast.core.present.ThreadModel
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** A handle on one thread of one engine: the lease, the thread's draft slot, and the ids it mints. */
+@OptIn(ExperimentalAtomicApi::class)
+internal class LiveHandle(override val ref: ThreadRef, private val lease: ThreadLease, private val slot: DraftSlot, private val newId: () -> String) : ThreadHandle {
+  private val open = AtomicBoolean(true)
+
+  override val model: StateFlow<ThreadModel>
+    get() = lease.model
+
+  override val unclaimed: StateFlow<Int>
+    get() = slot.unclaimed
+
+  override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? {
+    if (!open.load() || text.isBlank() || shown.offer == SendOffer.Unavailable) return null
+    val operation = OperationId(newId())
+    val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
+    return if (slot.reserve(operation, text, ParkedSubmit(lease, newId(), mode, attachments.toList()))) operation else null
+  }
+
+  override fun act(action: ThreadAction): OperationId? {
+    if (!open.load()) return null
+    val operation = OperationId(newId())
+    val intent =
+      when (action) {
+        is ThreadAction.Stop -> ThreadIntent.Stop(action.control.run)
+        is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, action.choice.decision, action.feedback)
+        is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers)
+        is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown)
+      }
+    lease.submit(operation, intent)
+    return operation
+  }
+
+  override fun retry(operation: OperationId) {
+    if (open.load()) lease.submit(operation, ThreadIntent.Retry(operation))
+  }
+
+  override fun discard(operation: OperationId) {
+    if (open.load()) lease.submit(operation, ThreadIntent.Discard(operation))
+  }
+
+  override fun edit(text: String) {
+    if (open.load()) slot.edit(text)
+  }
+
+  override fun claim(field: String): String? = if (open.load()) slot.claim(field) else null
+
+  override fun loadOlder() {
+    if (open.load()) lease.loadOlder()
+  }
+
+  override fun folds(toggled: Set<String>) {
+    if (open.load()) lease.folds(toggled)
+  }
+
+  override fun viewport(firstRow: String, lastRow: String) {
+    if (open.load()) lease.viewport(firstRow, lastRow)
+  }
+
+  override fun presented(model: ThreadModel) {
+    if (open.load()) lease.presented(model)
+  }
+
+  override fun close() {
+    if (!open.exchange(false)) return
+    lease.release()
+    slot.unbind()
+  }
+}
+
+/** A handle with no thread behind it: one fixed model, and every method does nothing. */
+internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : ThreadHandle {
+  override val model: StateFlow<ThreadModel> = MutableStateFlow(model).asStateFlow()
+  override val unclaimed: StateFlow<Int> = MutableStateFlow(0).asStateFlow()
+
+  override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? = null
+
+  override fun act(action: ThreadAction): OperationId? = null
+
+  override fun retry(operation: OperationId) = Unit
+
+  override fun discard(operation: OperationId) = Unit
+
+  override fun edit(text: String) = Unit
+
+  override fun claim(field: String): String? = null
+
+  override fun loadOlder() = Unit
+
+  override fun folds(toggled: Set<String>) = Unit
+
+  override fun viewport(firstRow: String, lastRow: String) = Unit
+
+  override fun presented(model: ThreadModel) = Unit
+
+  override fun close() = Unit
+}

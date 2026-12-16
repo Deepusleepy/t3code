@@ -13,6 +13,10 @@ import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
+import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.VisitProof
@@ -98,7 +102,7 @@ internal sealed interface ThreadMessage {
 
   data object Retained : ThreadMessage
 
-  class SendDropped(val operation: OperationId) : ThreadMessage
+  class SendDropped(val operation: OperationId, val refusal: Refusal?) : ThreadMessage
 }
 
 /**
@@ -126,6 +130,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var windowMoved = false
   private var project: String? = null
   private var threadReceipts: List<Receipt> = emptyList()
+  private var refusals: List<OperationModel> = emptyList()
   private var presentedBytes = 0L
 
   private val controls = ControlFollowUp(thread)
@@ -153,6 +158,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   val isViewed: Boolean
     get() = viewed.load()
+
+  /** The estimated bytes of markdown the presenter holds parsed. Read it only while nothing runs on this owner. */
+  val markdownBytes: Long
+    get() = presenter?.window?.bytes ?: 0L
 
   fun markViewed() {
     viewed.store(true)
@@ -284,7 +293,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
           presenter?.retain()
           visits.reset()
         }
-      is ThreadMessage.SendDropped -> presenter?.submitted(message.operation)
+      is ThreadMessage.SendDropped -> {
+        presenter?.submitted(message.operation)
+        message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
+      }
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)
       is ThreadMessage.BaseLoaded -> {
@@ -304,6 +316,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
       is ThreadMessage.Receipts -> followReceipts(message.receipts)
       is ThreadMessage.Retire -> {
+        publish(ThreadPresenter.ended(models.value))
         dropStream()
         if (message.unwritten == Unwritten.Drop) writes.dropped()
         writes.last(message.stored)
@@ -418,7 +431,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   private fun derive(held: ThreadPresenter, view: ThreadView): ThreadModel {
     windowMoved = false
-    val model = held.present(view, threadReceipts, project, emptyList())
+    val model = held.present(view, threadReceipts, project, refusals)
     val bytes = held.window.bytes + model.rows.size * ROW_BYTES
     if (kotlin.math.abs(bytes - presentedBytes) >= REPORT_GROWTH_BYTES) {
       presentedBytes = bytes
@@ -470,11 +483,13 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {
+    if (intent is ThreadIntent.Discard) return discard(intent.operation, reply)
     val state = subscription.state
     val freshness = subscription.freshness
     val refusal = ThreadIntents.refusal(intent, state, freshness)
     subscription.recoverIfDiverged()
     if (refusal != null) {
+      ThreadIntents.kindOf(intent)?.let { kind -> ThreadIntents.shownAs(refusal)?.let { refused(operation, kind, it) } }
       reply.complete(IntentResult.Refused(refusal))
       return
     }
@@ -484,12 +499,42 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         val command = MessageCommand(thread, intent.text, intent.attachments, intent.mode)
         presenter?.submitting(operation, CommandWire.shown(command, messageId, parts.nowMs()))
         val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder)
-        stored.invokeOnCompletion { failure -> if (failure != null || stored.getCompleted() !is SubmitResult.Submitted) post(ThreadMessage.SendDropped(operation)) }
+        stored.invokeOnCompletion { failure ->
+          val refusal =
+            if (failure != null) Refusal.Storage
+            else when (stored.getCompleted()) {
+              is SubmitResult.Submitted -> return@invokeOnCompletion
+              is SubmitResult.Duplicate -> null
+              SubmitResult.Stale -> Refusal.StaleDraft
+              SubmitResult.NotRegistered -> Refusal.Unpaired
+            }
+          post(ThreadMessage.SendDropped(operation, refusal))
+        }
         stored.answer(reply, IntentResult::Sent)
       }
       is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
       else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), reply)
     }
+  }
+
+  private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
+    refusals = refusals + OperationModel(operation, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null)
+    presenter?.needsDerive = true
+  }
+
+  private fun discard(operation: OperationId, reply: CompletableDeferred<IntentResult>) {
+    if (refusals.any { it.id == operation }) {
+      refusals = refusals.filter { it.id != operation }
+      presenter?.needsDerive = true
+      reply.complete(IntentResult.Issued(operation))
+      return
+    }
+    val receipt = outbox.receipts.value[operation]
+    if (receipt == null || receipt.thread != thread) {
+      reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
+      return
+    }
+    outbox.discard(Seen(operation, receipt.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.Refused(IntentRefusal.UnknownOperation) }
   }
 
   private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, reply: CompletableDeferred<IntentResult>) {

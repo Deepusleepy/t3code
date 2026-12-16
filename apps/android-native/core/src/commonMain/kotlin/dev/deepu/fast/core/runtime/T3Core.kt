@@ -1,0 +1,95 @@
+package dev.deepu.fast.core.runtime
+
+import androidx.sqlite.SQLiteDriver
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.engine.EngineBounds
+import dev.deepu.fast.core.engine.EngineDispatchers
+import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.persist.DatabaseFiles
+import dev.deepu.fast.core.persist.LegacySecrets
+import dev.deepu.fast.core.persist.SecretVault
+import dev.deepu.fast.core.persist.StorageDispatchers
+import dev.deepu.fast.core.persist.StoragePaths
+import dev.deepu.fast.core.present.ThreadListModel
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+
+/** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
+interface T3Core {
+  val startup: StateFlow<Startup>
+  val environments: StateFlow<List<EnvironmentModel>>
+  val threads: StateFlow<ThreadListModel>
+
+  /** Idempotent. Returns at once; the work runs on the core's own scope. */
+  fun start()
+
+  fun lifecycle(event: AppLifecycle)
+
+  /** Main-safe, never suspends, never blocks, never throws. Before Ready, or for a host that is not open, it returns an ended handle. */
+  fun thread(ref: ThreadRef): ThreadHandle
+
+  suspend fun pair(link: String): PairResult
+
+  suspend fun forget(environment: EnvironmentId)
+
+  suspend fun reset()
+
+  fun acknowledge(notice: StartupNotice)
+}
+
+enum class AppLifecycle { Foreground, Background }
+
+sealed interface Startup {
+  data object Loading : Startup
+
+  data class Ready(val notice: StartupNotice?) : Startup
+
+  /** Only when user.db or cache.db cannot be opened. [T3Core.reset] works from here and removes the old database and credentials too. */
+  data class Failed(val message: String) : Startup
+}
+
+enum class StartupNotice { LegacyDataUnreadable, LegacyDataDelayed }
+
+data class EnvironmentModel(val id: EnvironmentId, val label: String, val origin: String, val link: LinkStatus)
+
+enum class LinkStatus { Connecting, Online, Offline, NeedsPairing, Failed }
+
+sealed interface PairResult {
+  data class Paired(val environment: EnvironmentId) : PairResult
+
+  data class Failed(val reason: PairFailure, val message: String) : PairResult
+}
+
+enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }
+
+/** One set for the whole process, shared by every engine. */
+class CoreDispatchers(val engine: EngineDispatchers, val storage: StorageDispatchers, val registry: CoroutineDispatcher) {
+  companion object
+}
+
+/**
+ * Everything the core takes from its platform. [nowMs] is wall time, only for what is stored or
+ * compared with what the host or the disk said. [elapsedMs] is monotonic, for every interval.
+ */
+class CorePlatform(
+  val driver: SQLiteDriver,
+  val paths: StoragePaths,
+  val files: DatabaseFiles,
+  val fileExists: (String) -> Boolean,
+  val vault: SecretVault,
+  val legacySecrets: LegacySecrets?,
+  val sockets: WireSocketFactory,
+  val http: HttpTransport,
+  val scope: CoroutineScope,
+  val dispatchers: CoreDispatchers,
+  val nowMs: () -> Long,
+  val elapsedMs: () -> Long,
+  val newId: () -> String,
+  val onError: (Throwable) -> Unit,
+  val bounds: EngineBounds = EngineBounds(),
+)
+
+fun T3Core(platform: CorePlatform): T3Core = Registry(platform)

@@ -9,6 +9,8 @@ import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.persist.DraftRemainder
+import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.derive.RequestCards
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.ControlCommand
@@ -41,6 +43,9 @@ sealed interface ThreadIntent {
 
   /** One more tap on an operation of this thread that did not go through. It is checked again like the first. */
   data class Retry(val operation: OperationId) : ThreadIntent
+
+  /** Drops a refusal, or an operation the outbox can prove did not apply. The outbox has the last word. */
+  data class Discard(val operation: OperationId) : ThreadIntent
 }
 
 enum class IntentRefusal {
@@ -96,7 +101,7 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> decision(intent.request, intent.shown, state, freshness)
       is ThreadIntent.Answer -> decision(intent.request, intent.shown, state, freshness)
       is ThreadIntent.Dismiss -> decision(intent.request, intent.shown, state, freshness)
-      is ThreadIntent.Retry -> null
+      is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
   }
 
@@ -117,7 +122,33 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> ControlCommand.Respond(thread, intent.request, intent.decision, intent.feedback)
       is ThreadIntent.Answer -> ControlCommand.Answer(thread, intent.request, intent.answers)
       is ThreadIntent.Dismiss -> ControlCommand.Dismiss(thread, intent.request)
-      is ThreadIntent.Send, is ThreadIntent.Retry -> null
+      is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
+    }
+
+  fun kindOf(intent: ThreadIntent): ActionKind? =
+    when (intent) {
+      is ThreadIntent.Send -> ActionKind.Send
+      is ThreadIntent.Stop -> ActionKind.Stop
+      is ThreadIntent.Respond -> ActionKind.Respond
+      is ThreadIntent.Answer -> ActionKind.Answer
+      is ThreadIntent.Dismiss -> ActionKind.Dismiss
+      is ThreadIntent.Retry, is ThreadIntent.Discard -> null
+    }
+
+  /** How a refused tap reads in the thread's operations. An unknown operation has no row to show it on. */
+  fun shownAs(refusal: IntentRefusal): Refusal? =
+    when (refusal) {
+      IntentRefusal.NotCurrent -> Refusal.NotCurrent
+      IntentRefusal.ThreadDeleted -> Refusal.ThreadDeleted
+      IntentRefusal.Forbidden -> Refusal.Forbidden
+      IntentRefusal.RunEnded -> Refusal.RunEnded
+      IntentRefusal.RunNotExecuting -> Refusal.RunNotExecuting
+      IntentRefusal.UnknownRequest -> Refusal.UnknownRequest
+      IntentRefusal.RequestClosed -> Refusal.RequestClosed
+      IntentRefusal.RequestChanged -> Refusal.RequestChanged
+      IntentRefusal.PromptNotShown -> Refusal.PromptNotShown
+      IntentRefusal.NotAnswerable -> Refusal.NotAnswerable
+      IntentRefusal.UnknownOperation -> null
     }
 
   fun shown(intent: ThreadIntent): RequestShown? =
@@ -125,7 +156,7 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> intent.shown
       is ThreadIntent.Answer -> intent.shown
       is ThreadIntent.Dismiss -> intent.shown
-      is ThreadIntent.Send, is ThreadIntent.Stop, is ThreadIntent.Retry -> null
+      is ThreadIntent.Send, is ThreadIntent.Stop, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
   private fun terminal(state: ThreadState?, freshness: Freshness): IntentRefusal? =

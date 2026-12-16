@@ -39,6 +39,8 @@ data class EngineBounds(
   val unpresentedPatches: Int = 2,
   /** An open markdown block longer than this is patched on the owner's pool, not the socket reader. */
   val inlineOpenBlockChars: Int = 4_096,
+  /** The quiet stretch after the last keystroke before a draft is written. */
+  val draftSaveMs: Long = 400,
 )
 
 enum class ViewSource {

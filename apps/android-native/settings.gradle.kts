@@ -7,6 +7,7 @@ pluginManagement {
     id("org.jetbrains.kotlin.android") version "2.2.0"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.0"
     id("org.jetbrains.kotlin.multiplatform") version "2.2.0"
+    id("org.jetbrains.kotlin.jvm") version "2.2.0"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.2.0"
   }
 }
@@ -16,6 +17,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "FastAndroid"
 include(":core")
+include(":fakehost")
 if (!providers.gradleProperty("coreOnly").isPresent) {
   include(":app")
   include(":baselineprofile")

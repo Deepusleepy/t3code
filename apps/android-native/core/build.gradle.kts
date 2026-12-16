@@ -22,6 +22,7 @@ kotlin {
     }
     jvmTest.dependencies {
       implementation("androidx.sqlite:sqlite-bundled:2.5.2")
+      implementation(project(":fakehost"))
     }
   }
 }

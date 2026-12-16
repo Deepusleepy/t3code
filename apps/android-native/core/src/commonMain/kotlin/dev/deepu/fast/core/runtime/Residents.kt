@@ -23,6 +23,10 @@ internal class Residents(private val bounds: EngineBounds, private val reconcile
   val overflows: Long
     get() = overflowed.load()
 
+  /** Bytes every engine last reported, summed. */
+  val bytes: Long
+    get() = usage.load().values.sumOf { it.bytes }
+
   fun report(engine: Owner, usage: Usage): Verdict {
     while (true) {
       val current = this.usage.load()

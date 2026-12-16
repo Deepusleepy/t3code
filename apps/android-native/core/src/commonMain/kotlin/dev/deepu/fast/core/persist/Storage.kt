@@ -16,6 +16,9 @@ import kotlinx.coroutines.withContext
 
 /** The platform's encrypted secret storage, addressed by the references user.db keeps. */
 interface SecretVault {
+  /** Decrypts the vault once, so later reads are cheap. The first launch's start never waits for it. */
+  suspend fun warm()
+
   /** The secret written under [ref], or null when there is none or it can no longer be read. */
   suspend fun read(ref: CredentialRef): String?
 

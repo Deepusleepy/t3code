@@ -127,7 +127,11 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   private val connectionList = ArrayList<Connection>()
   private val requestLog = ArrayList<ClientRequest>()
   private val outbound = ArrayList<OutboundFrame>()
+  private var outboundCount = 0
   private var clientFrames = 0
+
+  /** Whether [sent] keeps each frame. A measurement of the client's heap turns it off. */
+  var keepsFrames = true
   var refuseUpgrades: Int? = null
 
   /** Runs inside the client's own write of each frame, before the host has taken it. */
@@ -253,7 +257,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
 
     internal fun send(requestId: String?, tag: String, text: String) {
       if (!open) return
-      val frame = synchronized(this@FakeHost) { OutboundFrame(outbound.size, index, requestId, tag, text).also { outbound += it } }
+      val frame = synchronized(this@FakeHost) { OutboundFrame(outboundCount++, index, requestId, tag, text).also { if (keepsFrames) outbound += it } }
       if (frame.index == faults.killAtServerFrame) {
         scope.launch {
           delay(latencyMs)

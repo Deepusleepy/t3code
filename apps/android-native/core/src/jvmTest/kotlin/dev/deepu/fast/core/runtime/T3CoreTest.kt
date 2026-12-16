@@ -1,0 +1,301 @@
+package dev.deepu.fast.core.runtime
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.persist.MemoryLegacySecrets
+import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.present.ThreadStatus
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class T3CoreTest {
+  private val env = EnvironmentId(FakeWorld.ENVIRONMENT)
+
+  private suspend fun TestScope.paired(): CoreRig {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    return rig
+  }
+
+  private fun CoreRig.visits(): List<String?> = world.ledger.committed.values.filter { it.string("type") == "thread.visit" }.map { it.string("threadId") }
+
+  private fun CoreRig.openConnections(): Int = host.connections.count { it.open }
+
+  @Test
+  fun pairListOpenSendAndTheReplyStreams() = runTest {
+    val rig = CoreRig(this)
+    val core = rig.start()
+    assertIs<Startup.Ready>(core.startup.value)
+    rig.pair()
+    rig.pass()
+    assertEquals(FakeWorld.TITLES.toSet(), core.threads.value.rows.map { it.title }.toSet())
+    assertEquals(listOf(LinkStatus.Online), core.environments.value.map { it.link })
+    val screen = rig.screen(rig.ref(1))
+    rig.pass()
+    screen.assertStatus(ThreadStatus.Current)
+    val before = screen.model.rows.size
+    screen.type("Make it faster")
+    assertTrue(screen.send())
+    rig.settle()
+    assertTrue(screen.model.rows.size > before, "the message shows in the turn after the tap")
+    rig.pass(10_000)
+    assertEquals(listOf("Make it faster"), rig.world.ledger.texts())
+    assertTrue(screen.model.rows.last().key.isNotEmpty())
+    screen.leave()
+    rig.settle()
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDraftSaveInFlightWhenAHostIsForgottenNeverReachesALaterPairing() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val screen = rig.screen(ref)
+    rig.pass()
+    screen.type("Plan of the old pairing")
+    rig.disk.holding = true
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    screen.type("Plan of the old pairing, edited")
+    val forgetting = async { rig.core.forget(env) }
+    rig.settle()
+    rig.disk.release()
+    rig.settle()
+    forgetting.await()
+    rig.pair()
+    rig.pass(rig.bounds.draftSaveMs * 4)
+    assertNull(rig.stored(ref).first?.text)
+    val again = rig.screen(ref)
+    rig.pass()
+    assertEquals("", again.field)
+    screen.leave()
+    rig.pass(rig.bounds.draftSaveMs * 4)
+    assertNull(rig.stored(ref).first?.text, "the screen of the old pairing writes nothing when it closes")
+  }
+
+  @Test
+  fun aThreadOpenedWhileAForgetIsUnderWayIsEndedAndReadsNoDraft() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Plan of the old pairing")
+    rig.disk.holding = true
+    val forgetting = async { rig.core.forget(env) }
+    rig.settle()
+    val before = rig.driver.stepped.size
+    val handle = rig.core.thread(ref)
+    assertEquals(ThreadStatus.Unpaired, handle.model.value.status)
+    assertNull(handle.send("Too late", handle.model.value.composer))
+    rig.disk.release()
+    rig.settle()
+    forgetting.await()
+    assertEquals(emptyList(), rig.driver.stepped.drop(before).filter { (_, sql) -> sql.trimStart().startsWith("SELECT") && sql.contains("FROM drafts") })
+    rig.pair()
+    rig.pass()
+    val again = rig.screen(ref)
+    rig.pass()
+    assertEquals("", again.field)
+    assertNull(rig.stored(ref).first?.text)
+  }
+
+  @Test
+  fun aReportOfAnotherThreadsModelChangesNothing() = runTest {
+    val rig = paired()
+    val first = rig.screen(rig.ref(1)).apply { onScreen = false }
+    val second = rig.screen(rig.ref(2)).apply { onScreen = false }
+    rig.pass(1_000)
+    first.assertStatus(ThreadStatus.Current)
+    second.assertStatus(ThreadStatus.Current)
+    first.handle.presented(second.model)
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.visits(), "a model of another thread is not a report")
+    first.handle.presented(first.model)
+    rig.pass(1_000)
+    assertEquals(listOf(first.handle.ref.threadId.value), rig.visits(), "its own model is")
+  }
+
+  @Test
+  fun aCardBehindOneThatCannotBeAnsweredIsAnswered() = runTest {
+    val rig = paired()
+    val ref = rig.ref(3)
+    val screen = rig.screen(ref)
+    rig.pass(1_000)
+    rig.world.ask(ref.threadId.value, listOf("rq-waiting" to null, "rq-blank" to " ", "rq-deploy" to "Deploy to staging?"))
+    rig.pass(1_000)
+    val cards = screen.model.requests
+    assertEquals(listOf("rq-waiting" to false, "rq-blank" to false, "rq-deploy" to true), cards.map { it.request.value to it.answerable })
+    val deploy = assertIs<ApprovalCard>(cards.last())
+    assertNotNull(screen.handle.act(ThreadAction.Respond(deploy.choices.first())))
+    rig.pass(1_000)
+    val answered = rig.world.ledger.committed.values.filter { it.string("type") == "runtime-request.respond" }.map { it.string("requestId") }
+    assertEquals(listOf<String?>("rq-deploy"), answered)
+    assertEquals(listOf("rq-waiting", "rq-blank"), screen.model.requests.map { it.request.value })
+  }
+
+  @Test
+  fun aWarmHandleSendsNoVisitUntilAScreenPresentsIt() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    val warm = rig.core.thread(ref)
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.visits(), "a touch is not a visit")
+    rig.screenOn(warm)
+    rig.pass(1_000)
+    assertEquals(listOf<String?>(ref.threadId.value), rig.visits())
+  }
+
+  @Test
+  fun aColdOpenOfAnUnreadThreadIsVisitedOnce() = runTest {
+    val rig = paired()
+    rig.screen(rig.ref(1))
+    rig.pass(1_000)
+    assertEquals(listOf<String?>(rig.ref(1).threadId.value), rig.visits())
+  }
+
+  @Test
+  fun afterPairingAgainNoRowOfTheOldGrantIsListed() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    assertTrue(rig.core.threads.value.rows.all { it.environmentLabel == FakeWorld.LABEL })
+    rig.world.label = "Renamed host"
+    rig.pair()
+    val seen = ArrayList<List<ThreadListRow>>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.core.threads.collect { seen += it.rows } }
+    rig.pass(2_000)
+    assertEquals(emptyList(), seen.flatten().filter { it.environmentLabel == FakeWorld.LABEL }.map { it.title }, "a row of the old grant after the pairing returned")
+    assertEquals(FakeWorld.TITLES.toSet(), rig.core.threads.value.rows.map { it.title }.toSet())
+    assertTrue(rig.core.threads.value.rows.all { it.environmentLabel == "Renamed host" })
+  }
+
+  @Test
+  fun aListOfTheOldGrantThatIsStillOnItsWayWhenTheHostIsReplacedIsNeverPublished() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    rig.world.label = "Renamed host"
+    rig.registry.holding = true
+    val pairing = async { rig.core.pair(FakeWorld.PAIRING_LINK) }
+    rig.host.killAll()
+    rig.pass(1_000)
+    rig.registry.release()
+    rig.settle()
+    assertIs<PairResult.Paired>(pairing.await())
+    val seen = ArrayList<List<ThreadListRow>>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.core.threads.collect { seen += it.rows } }
+    rig.pass(2_000)
+    assertEquals(emptyList(), seen.flatten().filter { it.environmentLabel == FakeWorld.LABEL }.map { it.title })
+  }
+
+  @Test
+  fun aBlockedVaultDelaysNeitherTheListNorReady() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    rig.kill()
+    rig.vault.warming = CompletableDeferred()
+    val core = rig.start()
+    rig.pass(1_000)
+    assertIs<Startup.Ready>(core.startup.value)
+    assertEquals(FakeWorld.TITLES.toSet(), core.threads.value.rows.map { it.title }.toSet())
+    assertEquals(0, rig.openConnections(), "no connection before the vault can give a credential")
+    rig.vault.warming?.complete(Unit)
+    rig.pass(1_000)
+    assertEquals(listOf(LinkStatus.Online), core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun theFirstReadyAlreadyHasTheStoredRows() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    rig.kill()
+    rig.vault.warming = CompletableDeferred()
+    rig.registry.holding = true
+    val core = rig.start()
+    var rowsAtReady: Int? = null
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+      core.startup.collect { if (it is Startup.Ready && rowsAtReady == null) rowsAtReady = core.threads.value.rows.size }
+    }
+    rig.registry.release()
+    rig.pass(1_000)
+    assertEquals(FakeWorld.TITLES.size, rowsAtReady)
+  }
+
+  @Test
+  fun aHostWhoseListReadFailsDoesNotHoldUpReady() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    rig.kill()
+    rig.vault.warming = CompletableDeferred()
+    rig.driver.failStatement = { sql -> if (sql.startsWith("SELECT basis, state FROM shell_cache")) IllegalStateException("list read failed") else null }
+    val core = rig.start()
+    rig.pass(1_000)
+    assertIs<Startup.Ready>(core.startup.value)
+    assertNull(rig.driver.failStatement, "the failure was injected")
+  }
+
+  @Test
+  fun aBackgroundThatLandsWhileAHostIsPairedLeavesItBehind() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.driver.afterCommit = { _, writes -> if (writes.any { it.startsWith("INSERT INTO registrations") }) rig.core.lifecycle(AppLifecycle.Background) }
+    rig.pair()
+    rig.pass(rig.bounds.backgroundGraceMs + 5_000)
+    assertEquals(0, rig.openConnections(), "a host installed while the app was behind is behind too")
+    rig.core.lifecycle(AppLifecycle.Foreground)
+    rig.pass(1_000)
+    assertEquals(1, rig.openConnections())
+  }
+
+  @Test
+  fun aBackgroundThatLandsWhileAHostIsInstalledAtStartLeavesItBehind() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.registry.holding = true
+    val core = rig.start()
+    core.lifecycle(AppLifecycle.Background)
+    rig.registry.release()
+    rig.pass(rig.bounds.backgroundGraceMs + 5_000)
+    assertIs<Startup.Ready>(core.startup.value)
+    assertEquals(0, rig.openConnections(), "a host installed while the app was behind is behind too")
+    core.lifecycle(AppLifecycle.Foreground)
+    rig.pass(1_000)
+    assertEquals(1, rig.openConnections())
+  }
+
+  @Test
+  fun resetFromFailedLeavesNoDatabaseNoVaultEntryAndNoLegacyFile() = runTest {
+    val rig = paired()
+    rig.kill()
+    assertTrue(rig.vault.secrets.isNotEmpty())
+    val legacy = MemoryLegacySecrets()
+    rig.legacy = legacy
+    File(rig.temp.paths.legacy).writeText("not a database")
+    rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
+    val core = rig.start()
+    rig.settle()
+    assertIs<Startup.Failed>(core.startup.value)
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertIs<Startup.Ready>(core.startup.value)
+    assertEquals(emptyMap(), rig.vault.secrets)
+    assertTrue(legacy.discarded)
+    assertFalse(File(rig.temp.paths.legacy).exists())
+    assertEquals(emptyList(), core.environments.value)
+    assertEquals(emptyList(), core.threads.value.rows)
+  }
+}

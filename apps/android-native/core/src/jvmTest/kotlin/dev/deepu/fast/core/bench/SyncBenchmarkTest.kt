@@ -7,6 +7,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.InMemoryCredentialStore
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInSupport
+import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.testing.PresentFixtures
 import java.io.File
 import java.lang.management.ManagementFactory
@@ -105,15 +106,44 @@ class SyncBenchmarkTest {
         else -> error("fast.syncBench is old, new or both, not $requested")
       }
     val out = File("build/bench").apply { mkdirs() }
+    val streamed = HashMap<Side, MutableList<Metrics>>()
     for (round in 1..rounds) {
       val order = if (round % 2 == 0) sides.reversed() else sides
       for (side in order) {
         val report = StringBuilder()
-        for (profile in profiles) report.append(table(side, profile, runSuite(side, profile)))
+        for (profile in profiles) {
+          val rows = runSuite(side, profile)
+          if (profile.streams) rows.firstOrNull { it.name == STREAM_GATED }?.let { streamed.getOrPut(side, ::ArrayList) += it }
+          report.append(table(side, profile, rows))
+        }
         File(out, "sync-${side.name.lowercase()}-$round.txt").writeText(report.toString())
         println(report)
       }
     }
+    val old = streamed[Side.Old] ?: return
+    val new = streamed[Side.New] ?: return
+    compareStreams(out, old, new)
+  }
+
+  private fun compareStreams(out: File, old: List<Metrics>, new: List<Metrics>) {
+    val oldMs = old.map { it.liveMs }.sorted()
+    val newMs = new.map { it.liveMs }.sorted()
+    val oldMedian = oldMs[oldMs.size / 2]
+    val newMedian = newMs[newMs.size / 2]
+    val allowedMs = oldMedian + maxOf(0.05 * oldMedian, 2 * (oldMs.last() - oldMs.first()))
+    val oldRx = old.map { it.rx }.sorted()[old.size / 2]
+    val newRx = new.map { it.rx }.sorted()[new.size / 2]
+    val oldTx = old.map { it.tx }.sorted()[old.size / 2]
+    val newTx = new.map { it.tx }.sorted()[new.size / 2]
+    val text = buildString {
+      for (i in old.indices) appendLine("row 1b old round ${i + 1}: p50 %.3f ms rx %d tx %d".format(old[i].liveMs, old[i].rx, old[i].tx))
+      for (i in new.indices) appendLine("row 1b new round ${i + 1}: p50 %.3f ms rx %d tx %d".format(new[i].liveMs, new[i].rx, new[i].tx))
+      appendLine("row 1b medians: p50 per token old %.3f ms new %.3f ms allowed %.3f ms; host bytes old %d new %d; client bytes old %d new %d".format(oldMedian, newMedian, allowedMs, oldRx, newRx, oldTx, newTx))
+    }
+    File(out, "sync-1b.txt").writeText(text)
+    println(text)
+    assertTrue(newMedian <= allowedMs, text)
+    assertTrue(newRx <= oldRx, text)
   }
 
   private fun sideFactory(side: Side, server: SeededT3Server, proxy: TcpShapingProxy, sqlite: CountingSQLiteDriver): BenchSide {
@@ -123,7 +153,10 @@ class SyncBenchmarkTest {
         val credentials = InMemoryCredentialStore()
         BenchSide { dir, _ -> OldBenchClient(sqlite, File(dir, "bench.db").absolutePath, credentials, pairUrl) }
       }
-      Side.New -> error("the new side is added with NewBenchClient in unit 5")
+      Side.New -> {
+        val vault = MemoryVault()
+        BenchSide { dir, offsetMs -> NewBenchClient(sqlite, dir, vault, pairUrl, offsetMs) }
+      }
     }
   }
 
@@ -206,6 +239,12 @@ class SyncBenchmarkTest {
 
     try {
       factory.client(dir, 0).use { it.seed(seedPlan) }
+      factory.client(dir, 0).use { settled ->
+        settled.start()
+        settled.awaitLive()
+        settled.lifecycle(BenchLifecycle.Background)
+        delay(250)
+      }
 
       coldStart(Scenario("S1_cold_start_noop", visits = 0)).close()
       coldStart(Scenario("S1_aged", visits = 0), offsetMs = 13 * 3_600_000L).close()
@@ -390,7 +429,7 @@ class SyncBenchmarkTest {
     val sorted = latencies.sorted()
     val p50 = sorted[sorted.size / 2] / 1e6
     val p99 = sorted[(sorted.size * 99) / 100] / 1e6
-    val paced = capture(Scenario("S11_stream_20kb", visits = 2), null, p50, alloc, "tokens=$tokens publications=$publications p50=%.3fms p99=%.3fms".format(p50, p99))
+    val paced = capture(Scenario(STREAM_GATED, visits = 2), null, p50, alloc, "tokens=$tokens publications=$publications p50=%.3fms p99=%.3fms".format(p50, p99))
     out += paced
     client.release(ref)
 
@@ -444,6 +483,7 @@ class SyncBenchmarkTest {
     }
     assertEquals(host.expectedAcks, host.ackFrames, "${scenario.name}: acks for ${host.chunkFrames} chunks at windows ${host.ackWindows}: ${host.ackGaps}")
     if (side == Side.New && scenario.visits != null) assertEquals(scenario.visits.toLong(), metrics.visits, "${scenario.name}: visits")
+    if (side == Side.New) NEW_SQL_WRITES[scenario.name]?.let { assertTrue(metrics.sqlWrites in it, "${scenario.name}: ${metrics.sqlWrites} SQL writes, budget $it") }
   }
 
   private fun askedFlags(side: Side, stream: String): Set<String> =
@@ -493,5 +533,22 @@ class SyncBenchmarkTest {
     const val ACK_SETTLE_NS = 3_000_000_000L
     val OLD_SHELL = setOf("requestCompletionMarker", "acceptShellDeltas")
     val OLD_THREAD = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")
+    const val STREAM_GATED = "S11_stream_20kb"
+    val NEW_SQL_WRITES =
+      mapOf(
+        "S1_cold_start_noop" to 0L..0L,
+        "S1_aged" to 1L..1L,
+        "S2_cold_start_delta10" to 1L..1L,
+        "S3_cold_start_snapshot" to 1L..1L,
+        "S5_open_cached_untouched" to 0L..1L,
+        "S10_tap_top_after_600ms" to 0L..1L,
+        "S6_open_stale_replay" to 0L..5L,
+        "S7_open_stale_snapshot" to 0L..5L,
+        "S9_bg_6s_fg_resume" to 0L..5L,
+        "S4a_open_heavy_touch80ms" to 0L..5L,
+        "S4b_open_heavy_instant" to 0L..5L,
+        "S8_load_older_history" to 0L..5L,
+        STREAM_GATED to 0L..0L,
+      )
   }
 }

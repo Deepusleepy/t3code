@@ -491,14 +491,27 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         when (held) {
           is AssistantMessageRow -> row is AssistantMessageRow && held.key == row.key && held.foldKey == row.foldKey && held.messageId == row.messageId && held.text === row.text && held.streaming == row.streaming && row.blocks == null
           is PlanRow -> row is PlanRow && held.key == row.key && held.foldKey == row.foldKey && held.itemId == row.itemId && held.text === row.text && held.streaming == row.streaming && row.blocks == null
+          is UserMessageRow -> held.pending != null && row is UserMessageRow && samePending(held, row)
           else -> false
         }
+    private fun samePending(held: UserMessageRow, row: UserMessageRow): Boolean =
+      held.key == row.key && held.foldKey == row.foldKey && held.messageId == row.messageId && held.text == row.text && held.attachments == row.attachments &&
+        held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery && held.pending == row.pending
+
     private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap())
     private val SEND = ComposerModel(SendOffer.Send)
     private val QUEUE = ComposerModel(SendOffer.Queue)
     private val UNAVAILABLE = ComposerModel(SendOffer.Unavailable)
 
     /** The model a thread shows before its first derive. */
+    /** The last model of a thread whose engine stopped: what it showed, and nothing to act on. */
+    fun ended(prior: ThreadModel): ThreadModel =
+      ThreadModel(Revisions.next(), ThreadStatus.Unpaired, prior.header, prior.rows, OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), prior.owner, null)
+
+    /** The one model of a handle that never had a thread behind it. */
+    fun unbound(status: ThreadStatus): ThreadModel =
+      ThreadModel(Revisions.next(), status, ThreadHeader("", null, null, null), emptyList(), OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), Any(), null)
+
     fun opening(owner: Any): ThreadModel =
       ThreadModel(0, ThreadStatus.Opening, ThreadHeader("", null, null, null), emptyList(), OlderHistory.None, null, emptyList(), SEND, emptyList(), owner, null)
 

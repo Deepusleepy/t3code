@@ -1,0 +1,65 @@
+package dev.deepu.fast.core.runtime
+
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.outbox.AttachmentRef
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ApprovalChoice
+import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.core.present.ThreadModel
+import kotlinx.coroutines.flow.StateFlow
+
+/** One open thread, bound to one engine for life. Nothing throws and nothing suspends; outcomes are data in [model]. */
+interface ThreadHandle {
+  val ref: ThreadRef
+  val model: StateFlow<ThreadModel>
+
+  /** Goes up by one each time core holds new text the field has not taken: the stored draft at open, or a send that was not accepted. It never goes down. */
+  val unclaimed: StateFlow<Int>
+
+  /** New operations. [text] is exactly what the field shows at the tap. Null: nothing was taken, keep the field. */
+  fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef> = emptyList()): OperationId?
+
+  fun act(action: ThreadAction): OperationId?
+
+  /** An operation that already exists. Applied only while its model says `canRetry` or `canDiscard`. Unknown ids do nothing. */
+  fun retry(operation: OperationId)
+
+  fun discard(operation: OperationId)
+
+  /** View state. None of these is an operation, so none returns an id. */
+  fun edit(text: String)
+
+  /** Puts every piece of unclaimed text in front of [field] and returns the new field text. Null: there was none, keep the field. */
+  fun claim(field: String): String?
+
+  fun loadOlder()
+
+  fun folds(toggled: Set<String>)
+
+  /** The keys ([dev.deepu.fast.core.present.FeedRow.key]) of the first and last visible rows. A key that is not a row changes nothing. */
+  fun viewport(firstRow: String, lastRow: String)
+
+  /** A frame that shows [model] has been drawn. Once per model, and once more after each return to the front. */
+  fun presented(model: ThreadModel)
+
+  /** Idempotent. After it every method is a no-op; send and act return null. */
+  fun close()
+}
+
+sealed interface ThreadAction {
+  class Stop(val control: StopControl) : ThreadAction
+
+  class Respond(val choice: ApprovalChoice, val feedback: String? = null) : ThreadAction
+
+  class Answer(val card: QuestionCard, answers: Map<String, AnswerValue>) : ThreadAction {
+    internal val answers: Map<String, AnswerValue> = answers.snapshot()
+  }
+
+  class Dismiss(val card: QuestionCard) : ThreadAction
+}
+
+private fun Map<String, AnswerValue>.snapshot(): Map<String, AnswerValue> =
+  entries.associate { (key, value) -> key to if (value is AnswerValue.Multi) AnswerValue.Multi(value.values.toList()) else value }

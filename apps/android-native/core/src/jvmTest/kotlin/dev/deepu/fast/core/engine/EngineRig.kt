@@ -447,6 +447,12 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
     for ((context, block) in held) inner.dispatch(context, block)
     held.clear()
   }
+
+  /** Forgets what it holds, as a process that was killed never runs it. */
+  fun drop() {
+    holding = false
+    held.clear()
+  }
 }
 
 private class LoggedConnector(private val inner: SessionConnector, private val log: MutableList<Pair<String, Boolean>>) : SessionConnector {

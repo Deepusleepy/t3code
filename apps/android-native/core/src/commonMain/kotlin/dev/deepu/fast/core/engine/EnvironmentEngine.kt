@@ -286,6 +286,10 @@ private constructor(
   val owner: Owner
     get() = config.owner
 
+  /** The grant this engine holds. A draft saved through it lands only while it is the environment's. */
+  internal val grantLease: GrantLease
+    get() = grant
+
   val shell: StateFlow<ShellView>
     get() = shellOwner.view
 
@@ -339,6 +343,10 @@ private constructor(
     mailbox.post(Call.Lifecycle)
   }
 
+  /** The thread owners this engine has open now. */
+  internal val owners: Collection<ThreadOwner>
+    get() = threads.load()?.values.orEmpty()
+
   /** Another engine's report found this one holding the process's oldest recently viewed thread. */
   internal fun shed() {
     mailbox.post(Call.Shed)
@@ -349,17 +357,17 @@ private constructor(
    * grant is the environment's, so a save that arrives late, from this engine or one that ended,
    * changes nothing.
    */
-  suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(grant, thread, revision, text)
+  internal suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(grant, thread, revision, text)
 
   /** Releases a message held from an older grant or from the old app. A decision the old app queued is never released. */
-  suspend fun confirm(operation: OperationId): Boolean {
+  internal suspend fun confirm(operation: OperationId): Boolean {
     val thread = outbox.receipts.value[operation]?.thread ?: return false
     val reopened = outbox.confirm(operation, thread).await()
     return reopened == Reopened.Going || reopened == Reopened.Waiting
   }
 
   /** Drops [operation] as its latest receipt shows it, unless it went out again since or may have applied. */
-  suspend fun discard(operation: OperationId): Boolean {
+  internal suspend fun discard(operation: OperationId): Boolean {
     val attempt = outbox.receipts.value[operation]?.attempt ?: return false
     return outbox.discard(Seen(operation, attempt)).await()
   }

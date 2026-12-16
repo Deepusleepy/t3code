@@ -23,6 +23,12 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
 
   /** Every statement stepped, in order, as the file it ran on and its SQL. */
   val stepped = ArrayList<Pair<String, String>>()
+
+  /** Called on the writing thread right after a transaction commits, with the file and the writes it held. */
+  var afterCommit: ((file: String, writes: List<String>) -> Unit)? = null
+
+  /** The failure the next statement whose SQL it matches throws instead of running. Cleared once used. */
+  var failStatement: ((sql: String) -> Throwable?)? = null
   private val writeVerbs = listOf("INSERT", "UPDATE", "DELETE", "REPLACE")
 
   override fun open(fileName: String): SQLiteConnection {
@@ -30,6 +36,7 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
     synchronized(this) { opens[name] = (opens[name] ?: 0) + 1 }
     val connection = delegate.open(fileName)
     var inTransaction = false
+    val pending = ArrayList<String>()
     return object : SQLiteConnection by connection {
       override fun prepare(sql: String): SQLiteStatement {
         val statement = connection.prepare(sql)
@@ -42,10 +49,18 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
             if (!counted) {
               counted = true
               synchronized(this@CountingDriver) {
+                failStatement?.invoke(sql)?.let {
+                  failStatement = null
+                  counted = false
+                  throw it
+                }
                 statements++
                 stepped += name to sql
                 when {
-                  verb == "BEGIN" -> inTransaction = true
+                  verb == "BEGIN" -> {
+                    inTransaction = true
+                    pending.clear()
+                  }
                   verb == "COMMIT" || verb == "ROLLBACK" -> {
                     if (verb == "COMMIT") commits[name] = (commits[name] ?: 0) + 1
                     inTransaction = false
@@ -53,12 +68,15 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
                   isWrite -> {
                     failNextWrite?.let { failNextWrite = null; throw it }
                     writes++
+                    pending += sql
                     if (!inTransaction) commits[name] = (commits[name] ?: 0) + 1
                   }
                 }
               }
             }
-            return statement.step()
+            val row = statement.step()
+            if (verb == "COMMIT") afterCommit?.invoke(name, pending.toList())
+            return row
           }
 
           override fun reset() {
@@ -93,9 +111,23 @@ class MemoryVault : SecretVault {
   /** When set, a write stores its secret and then waits here, as a slow vault does. */
   var holdAfterWrite: CompletableDeferred<Unit>? = null
 
+  /** When set, warming waits here, as a Keystore that is slow to unlock does. */
+  var warming: CompletableDeferred<Unit>? = null
+
+  /** When set, a write throws, as a Keystore that refuses does. */
+  var failWrites = false
+
+  var warmed = false
+
+  override suspend fun warm() {
+    warming?.await()
+    warmed = true
+  }
+
   override suspend fun read(ref: CredentialRef): String? = secrets[ref]
 
   override suspend fun write(ref: CredentialRef, secret: String) {
+    if (failWrites) throw IllegalStateException("vault refused the write")
     secrets[ref] = secret
     holdAfterWrite?.await()
   }
