@@ -50,7 +50,8 @@ internal class NewBenchClient(
   private val pairUrl: String,
   wallClockOffsetMs: Long,
 ) : BenchClient {
-  private val ui = Executors.newSingleThreadExecutor { Thread(it, "bench-ui").apply { isDaemon = true } }.asCoroutineDispatcher()
+  private val uiLazy = lazy { Executors.newSingleThreadExecutor { Thread(it, "bench-ui").apply { isDaemon = true } }.asCoroutineDispatcher() }
+  private val ui get() = uiLazy.value
   private val scope = CoroutineScope(SupervisorJob())
   private val transport = OkHttpTransport()
   val errors: MutableList<Throwable> = java.util.Collections.synchronizedList(ArrayList())
@@ -133,10 +134,7 @@ internal class NewBenchClient(
   override suspend fun open(ref: ThreadRef) {
     val handle = touched.remove(ref) ?: core.thread(ref)
     val stamps = MutableSharedFlow<Long>(extraBufferCapacity = 65_536)
-    val script =
-      withContext(ui) {
-        ScreenScript(handle, CoroutineScope(scope.coroutineContext + ui), recording = false) { stamps.tryEmit(System.nanoTime()) }.also { it.inFront = inFront }
-      }
+    val script = ScreenScript(handle, CoroutineScope(scope.coroutineContext + ui), recording = false, inFront = inFront) { stamps.tryEmit(System.nanoTime()) }
     screens[ref] = Screen(script, stamps)
     handle.model.await("${ref.threadId.value} first paint") { it.rows.isNotEmpty() }
   }
@@ -205,14 +203,18 @@ internal class NewBenchClient(
     }
 
   override fun close() = runBlocking {
-    withContext(ui) {
-      for (screen in screens.values) screen.script.leave()
+    if (uiLazy.isInitialized()) {
+      withContext(ui) {
+        for (screen in screens.values) screen.script.leave()
+        for (handle in touched.values) handle.close()
+      }
+    } else {
       for (handle in touched.values) handle.close()
     }
     screens.clear()
     touched.clear()
     scope.coroutineContext[Job]!!.cancelAndJoin()
-    ui.close()
+    if (uiLazy.isInitialized()) ui.close()
     transport.client.dispatcher.executorService.shutdown()
     transport.client.connectionPool.evictAll()
   }

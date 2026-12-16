@@ -25,8 +25,9 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     private set
 
   fun present(state: ShellState?, receipts: Collection<Receipt>, nowMs: Long): List<ThreadListRow> {
-    val unsent = HashSet<String>()
-    for (receipt in receipts) if (isUnsent(receipt)) unsent.add(receipt.thread.value)
+    val unsent =
+      if (receipts.isEmpty()) emptySet()
+      else HashSet<String>(receipts.size * 2).also { set -> for (receipt in receipts) if (isUnsent(receipt)) set.add(receipt.thread.value) }
     val next = HashMap<String, Held>(maxOf(16, (state?.threads?.size ?: 0) * 2))
     var changed = false
     var flip: Long? = null
@@ -51,7 +52,9 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     if (!changed && next.size == held.size && next.keys.all { held[it] === next[it] }) return rows
     val prior = held
     held = next
-    val sorted = next.values.map { it.row }.sortedWith(ORDER)
+    val sorted = ArrayList<ThreadListRow>(next.size)
+    for (entry in next.values) sorted.add(entry.row)
+    sorted.sortWith(ORDER)
     if (sorted.size == rows.size && sorted.indices.all { sorted[it] == rows[it] } && prior.size == next.size) return rows
     rows = sorted
     return sorted
@@ -110,13 +113,15 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     val unsettledAt = thread.unsettledAt.msOrNull() ?: 0L
     val sortKey =
       when (section) {
-        ThreadListSection.Pinned -> "0" + (thread.pinOrderKey ?: descending(thread.pinnedAt.msOrNull() ?: 0L))
-        ThreadListSection.Active -> thread.activeOrderKey?.let { "0$it" } ?: ("1" + descending(maxOf(createdAt, unsettledAt)))
-        ThreadListSection.Working -> descending(thread.latestUserMessageAt.msOrNull() ?: updatedAt)
-        ThreadListSection.Snoozed -> ascending(snoozedUntil ?: 0L)
-        ThreadListSection.Settled -> descending(settledAt ?: updatedAt)
-        ThreadListSection.Unsent -> ascending(createdAt)
-      } + "\u0000" + thread.id.value
+        ThreadListSection.Pinned ->
+          thread.pinOrderKey?.let { "0$it\u0000${thread.id.value}" } ?: prefixedSortKey('0', Long.MAX_VALUE - (thread.pinnedAt.msOrNull() ?: 0L), thread.id.value)
+        ThreadListSection.Active ->
+          thread.activeOrderKey?.let { "0$it\u0000${thread.id.value}" } ?: prefixedSortKey('1', Long.MAX_VALUE - maxOf(createdAt, unsettledAt), thread.id.value)
+        ThreadListSection.Working -> sortKey(Long.MAX_VALUE - (thread.latestUserMessageAt.msOrNull() ?: updatedAt), thread.id.value)
+        ThreadListSection.Snoozed -> sortKey(snoozedUntil ?: 0L, thread.id.value)
+        ThreadListSection.Settled -> sortKey(Long.MAX_VALUE - (settledAt ?: updatedAt), thread.id.value)
+        ThreadListSection.Unsent -> sortKey(createdAt, thread.id.value)
+      }
     val unread = status == RowStatus.Done || status == RowStatus.Woke || (status == RowStatus.Failed && unseenFailure(thread))
     return ThreadListRow(
       ref = ThreadRef(environment, thread.id),
@@ -216,7 +221,30 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
         else -> null
       }
 
-    private fun descending(epochMs: Long): String = (Long.MAX_VALUE - epochMs).toString().padStart(19, '0')
+    private fun prefixedSortKey(prefix: Char, value: Long, id: String): String {
+      val chars = CharArray(21 + id.length)
+      chars[0] = prefix
+      write19(chars, 1, value)
+      chars[20] = '\u0000'
+      for (i in id.indices) chars[21 + i] = id[i]
+      return chars.concatToString()
+    }
+
+    private fun sortKey(value: Long, id: String): String {
+      val chars = CharArray(20 + id.length)
+      write19(chars, 0, value)
+      chars[19] = '\u0000'
+      for (i in id.indices) chars[20 + i] = id[i]
+      return chars.concatToString()
+    }
+
+    private fun write19(out: CharArray, offset: Int, value: Long) {
+      var n = value.coerceAtLeast(0)
+      for (i in offset + 18 downTo offset) {
+        out[i] = ('0'.code + (n % 10).toInt()).toChar()
+        n /= 10
+      }
+    }
 
     private fun ascending(epochMs: Long): String = epochMs.coerceAtLeast(0).toString().padStart(19, '0')
   }

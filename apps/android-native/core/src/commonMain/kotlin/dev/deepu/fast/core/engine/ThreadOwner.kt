@@ -130,7 +130,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
   private var revision = 0L
   private var paint: ThreadState? = null
-  private var paintAsked = false
+  private val paintAsked = AtomicBoolean(false)
   private var changed = false
   private var checkControls = false
   private var fillCursor: String? = null
@@ -173,6 +173,14 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   fun opened(lease: Long) {
     post(ThreadMessage.Opened(lease))
+  }
+
+  fun preloadPaint() {
+    if (paintAsked.compareAndSet(false, true)) {
+      parts.storage.cache.readPaintAsync(parts.owner, thread, ModelBlobs.thread, actorScope, parts.onError) { state ->
+        post(ThreadMessage.PaintLoaded(state))
+      }
+    }
   }
 
   fun refused() {
@@ -443,14 +451,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun loadPaint() {
-    if (paintAsked || subscription.state != null) return
-    paintAsked = true
-    fetch({ failure ->
-      parts.onError(failure)
-      ThreadMessage.PaintLoaded(null)
-    }) {
-      ThreadMessage.PaintLoaded(parts.storage.cache.paint(parts.owner, thread, ModelBlobs.thread))
-    }
+    if (subscription.state != null) return
+    preloadPaint()
   }
 
   private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {

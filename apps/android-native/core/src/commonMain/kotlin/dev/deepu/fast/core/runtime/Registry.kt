@@ -71,6 +71,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val scope = CoroutineScope(platform.scope.coroutineContext + job + platform.dispatchers.registry)
   private val lifecycleLock = Mutex()
   private val started = AtomicBoolean(false)
+  private var observing = false
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
@@ -88,7 +89,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   internal val engines: List<EnvironmentEngine>
     get() = hosts.value.byEnv.values.mapNotNull { it.engine }
 
-  init {
+  private fun startObserving() {
+    if (observing) return
+    observing = true
     scope.launch { hosts.flatMapLatest(::merged).collect { (generation, rows) -> if (generation == hosts.value.generation) publish(rows) } }
     scope.launch { hosts.flatMapLatest(::linked).collect { (generation, list) -> if (generation == hosts.value.generation) models.value = list } }
   }
@@ -159,10 +162,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         startups.value = Startup.Failed(failure.message ?: failure.toString())
         return
       }
-    scope.launch {
-      warm.join()
-      guarded { storage.releaseAbandoned() }
-    }
     val imported =
       try {
         storage.importLegacy(platform.fileExists, platform.legacySecrets)
@@ -190,12 +189,22 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
     stores.store(Stores(storage, drafts, feed, storesJob))
-    val installed = registrations.map { registration -> scope.async { install(registration, storage, feed) } }.awaitAll()
+    val installed =
+      when (registrations.size) {
+        0 -> emptyList()
+        1 -> listOf(install(registrations[0], storage, feed))
+        else -> registrations.map { registration -> scope.async { install(registration, storage, feed) } }.awaitAll()
+      }
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
     for (host in installed) host.engine?.lifecycleChanged()
     startups.value = Startup.Ready(notice)
+    startObserving()
+    scope.launch {
+      warm.join()
+      guarded { storage.releaseAbandoned() }
+    }
   }
 
   private suspend fun install(registration: Registration, storage: Storage, feed: CacheFeed): Host {
@@ -395,7 +404,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       )
 
     fun ackWindowOf(descriptor: String): Int =
-      runCatching { WireJson.decodeFromString(EnvironmentDescriptor.serializer(), descriptor).capabilities["wsAckWindow"]?.toString()?.trim('"')?.toInt() }.getOrNull() ?: 1
+      if ("wsAckWindow" !in descriptor) 1
+      else runCatching { WireJson.decodeFromString(EnvironmentDescriptor.serializer(), descriptor).capabilities["wsAckWindow"]?.toString()?.trim('"')?.toInt() }.getOrNull() ?: 1
 
     fun failureOf(reason: dev.deepu.fast.core.PairFailure): PairFailure =
       when (reason) {

@@ -108,6 +108,7 @@ class SyncBenchmarkTest {
         else -> error("fast.syncBench is old, new or both, not $requested")
       }
     val out = File("build/bench").apply { mkdirs() }
+    for (side in sides) warmupSide(side)
     val streamed = HashMap<Side, MutableList<Metrics>>()
     for (round in 1..rounds) {
       val order = if (round % 2 == 0) sides.reversed() else sides
@@ -147,6 +148,38 @@ class SyncBenchmarkTest {
     println(text)
     assertTrue(newMedian <= allowedMs, text)
     assertTrue(newRx <= oldRx, text)
+  }
+
+  private fun warmupSide(side: Side) = runBlocking {
+    val server = SeededT3Server(simulateHostLatency = false)
+    val proxy = TcpShapingProxy(server.port, NetworkProfile.WifiLan)
+    val dir = Files.createTempDirectory("fast-sync-warmup").toFile()
+    val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
+    val factory = sideFactory(side, server, proxy, sqlite)
+    val env = EnvironmentId(server.environmentId)
+    val cached = ThreadRef(env, ThreadId("t-untouched"))
+    try {
+      factory.client(dir, 0).use { it.seed(SeedPlan(listOf(cached), emptyMap())) }
+      repeat(WARMUP_COLD_STARTS) { iteration ->
+        proxy.awaitNoSockets()
+        server.awaitIdle()
+        factory.client(dir, 0).use { client ->
+          client.start()
+          client.awaitLive()
+          if (iteration % 2 == 0) {
+            client.touchDown(cached)
+            delay(40)
+          }
+          client.open(cached)
+          client.awaitThreadLive(cached)
+          client.release(cached)
+        }
+      }
+    } finally {
+      proxy.close()
+      server.close()
+      dir.deleteRecursively()
+    }
   }
 
   private fun sideFactory(side: Side, server: SeededT3Server, proxy: TcpShapingProxy, sqlite: CountingSQLiteDriver): BenchSide {
@@ -564,6 +597,7 @@ class SyncBenchmarkTest {
   }
 
   private companion object {
+    const val WARMUP_COLD_STARTS = 8
     const val ACK_SETTLE_NS = 3_000_000_000L
     val OLD_SHELL = setOf("requestCompletionMarker", "acceptShellDeltas")
     val OLD_THREAD = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")

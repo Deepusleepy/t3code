@@ -407,7 +407,11 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
   var holding = false
 
   override fun dispatch(context: CoroutineContext, block: Runnable) {
-    if (holding) held += context to block else inner.dispatch(context, block)
+    if (holding) held += context to block
+    else
+      inner.dispatch(context) {
+        if (holding) held += context to block else block.run()
+      }
   }
 
   fun release() {

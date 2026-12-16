@@ -8,13 +8,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-internal class ScreenScript(val handle: ThreadHandle, private val scope: CoroutineScope, private val recording: Boolean = true, private val onModel: (ThreadModel) -> Unit = {}) {
+internal class ScreenScript(
+  val handle: ThreadHandle,
+  private val scope: CoroutineScope,
+  private val recording: Boolean = true,
+  var inFront: Boolean = true,
+  private val onModel: (ThreadModel) -> Unit = {},
+) {
   var field = ""
     private set
 
   var claiming = true
   var onScreen = true
-  var inFront = true
   val models = ArrayList<ThreadModel>()
   private val jobs = ArrayList<Job>()
 

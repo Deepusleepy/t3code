@@ -36,7 +36,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   }
 
   private val job = SupervisorJob(parts.scope.coroutineContext[Job])
-  private val scope = CoroutineScope(parts.scope.coroutineContext + job + parts.dispatchers.owners)
+  protected val actorScope = CoroutineScope(parts.scope.coroutineContext + job + parts.dispatchers.owners)
+  private val scope = actorScope
 
   private val reads = CoroutineScope(scope.coroutineContext + parts.dispatchers.decode)
   protected val subscription = Subscription(spec, this, parts.owner, parts.forms, parts.ids, parts.limits)
@@ -95,6 +96,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   }
 
   protected fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
+
+  protected fun deliverOffMain(message: M): Boolean = mailbox.deliverOffMain(Turn.Own(message))
 
   protected fun postLater(afterMs: Long, message: M): Job = later(afterMs, Turn.Own(message))
 

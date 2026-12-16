@@ -10,6 +10,8 @@ import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.jvm.JvmInline
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
@@ -110,6 +112,7 @@ class GrantRevoked(val owner: Owner) : IllegalStateException("generation ${owner
  * grant that was paired again or forgotten ever lands. A write that can cause a send or changes a
  * draft also needs the grant to still be held; see [GrantLease].
  */
+@OptIn(ExperimentalAtomicApi::class)
 class UserStore private constructor(private val sql: Sql, private val dispatcher: CoroutineDispatcher) {
   companion object {
     internal val migrations =
@@ -157,13 +160,27 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       return withContext(serial) { UserStore(openUser(driver, path, migrations), serial) }
     }
 
+    internal suspend fun openWithStartup(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): Pair<UserStore, UserStartup> {
+      val serial = dispatcher.limitedParallelism(1)
+      return withContext(serial) {
+        val store = UserStore(openUser(driver, path, migrations), serial)
+        try {
+          store to store.readStartup()
+        } catch (failure: Throwable) {
+          runCatching { store.sql.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+          throw failure
+        }
+      }
+    }
+
     internal fun openUser(driver: SQLiteDriver, path: String, migrations: List<Migration>): Sql {
       val sql = Sql(driver.open(path))
       try {
         sql.queryOne("PRAGMA busy_timeout=5000") {}
-        sql.queryOne("PRAGMA journal_mode=WAL") {}
         sql.script("PRAGMA synchronous=FULL")
-        sql.migrate(migrations)
+        val version = sql.queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
+        if (version < migrations.last().version) sql.queryOne("PRAGMA journal_mode=WAL") {}
+        sql.migrate(migrations, version)
         return sql
       } catch (failure: Throwable) {
         runCatching { sql.close() }.exceptionOrNull()?.let(failure::addSuppressed)
@@ -173,30 +190,43 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   private var registeredRows: List<Registration>? = null
+  private val cachedRegistrations = AtomicReference<List<Registration>?>(null)
+  private val startupOutbox = AtomicReference<Map<EnvironmentId, List<StoredOperation>>?>(null)
 
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
 
-  private suspend fun <T> changingRegistrations(block: Sql.() -> T): T =
-    onStore {
+  private suspend fun <T> changingRegistrations(block: Sql.() -> T): T {
+    cachedRegistrations.store(null)
+    startupOutbox.store(null)
+    return onStore {
       try {
         block()
       } finally {
         registeredRows = null
+        cachedRegistrations.store(null)
       }
     }
+  }
 
-  private fun Sql.registeredHosts(): List<Registration> = registeredRows ?: allRegistrations().also { registeredRows = it }
+  private fun Sql.registeredHosts(): List<Registration> =
+    registeredRows ?: allRegistrations().also {
+      registeredRows = it
+      cachedRegistrations.store(it)
+    }
 
-  private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T =
-    onStore {
+  private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T {
+    startupOutbox.store(null)
+    return onStore {
       transaction {
         if (!holds(grant)) throw GrantRevoked(grant.owner)
         write()
       }
     }
+  }
 
-  private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T =
-    withContext(NonCancellable) {
+  private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T {
+    startupOutbox.store(null)
+    return withContext(NonCancellable) {
       onStore {
         transaction {
           if (!registered(grant.owner)) throw GrantRevoked(grant.owner)
@@ -204,23 +234,44 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         }
       }
     }
+  }
 
-  suspend fun registrations(): List<Registration> = onStore { registeredHosts() }
+  suspend fun registrations(): List<Registration> = cachedRegistrations.load() ?: onStore { registeredHosts() }
 
-  internal suspend fun startup(): UserStartup =
-    onStore {
-      val meta = query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
-      val registrations = registeredHosts()
-      UserStartup(
-        cacheStale = CACHE_STALE in meta,
-        floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
-        legacy = meta[LEGACY_IMPORT]?.let { LegacyMarker.of(it) },
-        registrations = registrations,
-        staged = query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) },
-      )
+  internal suspend fun startup(): UserStartup = onStore { readStartup() }
+
+  private fun readStartup(): UserStartup {
+    val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
+    val registrations = sql.registeredHosts()
+    val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
+    if (registrations.isNotEmpty()) {
+      val grouped = HashMap<EnvironmentId, MutableList<StoredOperation>>(registrations.size * 2)
+      for (reg in registrations) grouped[reg.owner.env] = ArrayList()
+      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op ->
+        grouped.getOrPut(op.env) { ArrayList() }.add(op)
+      }
+      startupOutbox.store(grouped)
     }
+    return UserStartup(
+      cacheStale = CACHE_STALE in meta,
+      floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
+      legacy = meta[LEGACY_IMPORT]?.let { LegacyMarker.of(it) },
+      registrations = registrations,
+      staged = staged,
+    )
+  }
 
-  suspend fun registration(env: EnvironmentId): Registration? = onStore { registeredHosts().firstOrNull { it.owner.env == env } }
+  internal suspend fun takeStartupOperations(env: EnvironmentId): List<StoredOperation> {
+    while (true) {
+      val current = startupOutbox.load() ?: return operations(env)
+      val cached = current[env] ?: return operations(env)
+      val remaining = if (current.size == 1) null else current - env
+      if (startupOutbox.compareAndSet(current, remaining)) return cached
+    }
+  }
+
+  suspend fun registration(env: EnvironmentId): Registration? =
+    cachedRegistrations.load()?.firstOrNull { it.owner.env == env } ?: onStore { registeredHosts().firstOrNull { it.owner.env == env } }
 
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
@@ -303,6 +354,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
    */
   suspend fun submit(submission: NewSubmission): SubmitResult {
     if (!submission.grant.isCurrent) return SubmitResult.NotRegistered
+    startupOutbox.store(null)
     return onStore {
       transaction {
         val env = submission.grant.owner.env.value
