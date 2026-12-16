@@ -223,11 +223,11 @@ class SyncBenchmarkTest {
       return metrics
     }
 
-    suspend fun coldStart(scenario: Scenario, offsetMs: Long = 0, sentinel: String? = null): BenchClient {
+    suspend fun coldStart(scenario: Scenario, offsetMs: Long = 0, sentinel: String? = null, files: File = dir): BenchClient {
       reset()
       val alloc = totalAllocatedBytes()
       val t0 = System.nanoTime()
-      val client = factory.client(dir, offsetMs)
+      val client = factory.client(files, offsetMs)
       client.start()
       val firstPaint = (System.nanoTime() - t0) / 1e6
       if (sentinel != null) client.awaitList(sentinel) else client.awaitLive()
@@ -247,7 +247,13 @@ class SyncBenchmarkTest {
       }
 
       coldStart(Scenario("S1_cold_start_noop", visits = 0)).close()
-      coldStart(Scenario("S1_aged", visits = 0), offsetMs = 13 * 3_600_000L).close()
+      val aged = Files.createTempDirectory("fast-sync-aged").toFile()
+      try {
+        dir.copyRecursively(aged, overwrite = true)
+        coldStart(Scenario("S1_aged", visits = 0), offsetMs = 13 * 3_600_000L, files = aged).close()
+      } finally {
+        aged.deleteRecursively()
+      }
 
       server.mutateShell(10, "ColdDelta")
       coldStart(Scenario("S2_cold_start_delta10", visits = 0), sentinel = "ColdDelta").close()
