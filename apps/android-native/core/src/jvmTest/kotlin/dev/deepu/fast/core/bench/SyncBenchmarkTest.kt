@@ -45,7 +45,7 @@ class SyncBenchmarkTest {
 
   private class Profile(val title: String, val network: NetworkProfile, val hostLatency: Boolean, val streams: Boolean)
 
-  private class Scenario(val name: String, val visits: Int?)
+  private class Scenario(val name: String, val visits: Int?, val opens: String? = null)
 
   private data class Metrics(
     val name: String,
@@ -64,6 +64,7 @@ class SyncBenchmarkTest {
     val configRpcs: Long,
     val configTx: Long,
     val configRx: Long,
+    val configDecoded: Long,
     val flagTx: Long,
     val visits: Long,
     val expectedVisits: Int?,
@@ -116,6 +117,7 @@ class SyncBenchmarkTest {
           if (profile.streams) rows.firstOrNull { it.name == STREAM_GATED }?.let { streamed.getOrPut(side, ::ArrayList) += it }
           report.append(table(side, profile, rows))
         }
+        verifyEveryFormDelivered(side)
         File(out, "sync-${side.name.lowercase()}-$round.txt").writeText(report.toString())
         println(report)
       }
@@ -206,6 +208,7 @@ class SyncBenchmarkTest {
           configRpcs = host.configRpcs,
           configTx = host.configTxBytes,
           configRx = host.configRxBytes,
+          configDecoded = host.configDecodedBytes,
           flagTx = host.subscribes.sumOf(::flagBytes),
           visits = host.visitCommands,
           expectedVisits = scenario.visits,
@@ -224,6 +227,8 @@ class SyncBenchmarkTest {
     }
 
     suspend fun coldStart(scenario: Scenario, offsetMs: Long = 0, sentinel: String? = null, files: File = dir): BenchClient {
+      proxy.awaitNoSockets()
+      server.awaitIdle()
       reset()
       val alloc = totalAllocatedBytes()
       val t0 = System.nanoTime()
@@ -280,7 +285,7 @@ class SyncBenchmarkTest {
           client.release(ref)
         }
 
-        openTimed(Scenario("S4a_open_heavy_touch80ms", visits = 1), ref("t-heavy-turn"), touchMs = 80, sentinel = null)
+        openTimed(Scenario("S4a_open_heavy_touch80ms", visits = 1, opens = "t-heavy-turn"), ref("t-heavy-turn"), touchMs = 80, sentinel = null)
 
         val coldDir = Files.createTempDirectory("fast-s4b").toFile()
         try {
@@ -297,20 +302,20 @@ class SyncBenchmarkTest {
             cold.awaitThreadLive(ref("t-heavy-turn"))
             val live = (System.nanoTime() - tap) / 1e6
             delay(100)
-            results += capture(Scenario("S4b_open_heavy_instant", visits = 0), firstPaint, live, alloc)
+            results += capture(Scenario("S4b_open_heavy_instant", visits = 0, opens = "t-heavy-turn"), firstPaint, live, alloc)
             cold.release(ref("t-heavy-turn"))
           }
         } finally {
           coldDir.deleteRecursively()
         }
 
-        openTimed(Scenario("S5_open_cached_untouched", visits = 0), ref("t-untouched"), touchMs = 40, sentinel = null)
+        openTimed(Scenario("S5_open_cached_untouched", visits = 0, opens = "t-untouched"), ref("t-untouched"), touchMs = 40, sentinel = null)
 
         server.mutateThread("t-stale-small", turns = 3, toolsPerTurn = 2, sentinel = "REPLAY_OK")
-        openTimed(Scenario("S6_open_stale_replay", visits = 1), ref("t-stale-small"), touchMs = 40, sentinel = "Completed analysis for REPLAY_OK")
+        openTimed(Scenario("S6_open_stale_replay", visits = 1, opens = "t-stale-small"), ref("t-stale-small"), touchMs = 40, sentinel = "Completed analysis for REPLAY_OK")
 
         server.mutateThread("t-stale-large", turns = 25, toolsPerTurn = 5, sentinel = "SNAP_FALLBACK_OK")
-        openTimed(Scenario("S7_open_stale_snapshot", visits = 1), ref("t-stale-large"), touchMs = 40, sentinel = "Completed analysis for SNAP_FALLBACK_OK")
+        openTimed(Scenario("S7_open_stale_snapshot", visits = 1, opens = "t-stale-large"), ref("t-stale-large"), touchMs = 40, sentinel = "Completed analysis for SNAP_FALLBACK_OK")
 
         run {
           val long = ref("t-long-3000")
@@ -323,7 +328,7 @@ class SyncBenchmarkTest {
           client.loadOlder(long)
           val live = (System.nanoTime() - t0) / 1e6
           delay(100)
-          results += capture(Scenario("S8_load_older_history", visits = 0), null, live, alloc)
+          results += capture(Scenario("S8_load_older_history", visits = 0, opens = "t-long-3000"), null, live, alloc)
           client.release(long)
         }
 
@@ -359,12 +364,15 @@ class SyncBenchmarkTest {
           }
           val done = (System.nanoTime() - t0) / 1e6
           delay(400)
+          server.awaitIdle()
           results += capture(Scenario("S12_home_fling", visits = 0), null, done, alloc)
         }
       } finally {
         client.close()
       }
 
+      proxy.awaitNoSockets()
+      server.awaitIdle()
       server.mutateThread("t-approval", turns = 1, toolsPerTurn = 2, sentinel = "TOP_UNREAD_OK", addApproval = true)
       factory.client(dir, 0).use { fresh ->
         fresh.start()
@@ -380,7 +388,7 @@ class SyncBenchmarkTest {
         awaitRow(fresh, approval, "for TOP_UNREAD_OK")
         val live = (System.nanoTime() - tap) / 1e6
         delay(100)
-        results += capture(Scenario("S10_tap_top_after_600ms", visits = 1), firstPaint, live, alloc, note = "TOP_UNREAD_OK")
+        results += capture(Scenario("S10_tap_top_after_600ms", visits = 1, opens = "t-approval"), firstPaint, live, alloc, note = "TOP_UNREAD_OK")
         fresh.release(approval)
       }
     } finally {
@@ -474,15 +482,24 @@ class SyncBenchmarkTest {
   }
 
   private fun verify(side: Side, scenario: Scenario, host: ServerStats, metrics: Metrics) {
+    if (scenario.opens != null) {
+      val others = host.subscribes.filter { it.stream == "thread" && it.thread != scenario.opens }.map { it.thread }
+      assertTrue(others.isEmpty(), "${scenario.name}: thread streams other than ${scenario.opens} were counted: $others")
+    }
     for (record in host.subscribes) {
       val expected = askedFlags(side, record.stream)
       assertEquals(expected, record.flags, "${scenario.name}: $side asked ${record.flags} on ${record.stream}")
       val partial = OptIn.entries.filter { it.support == OptInSupport.Partial && it.stream.name.lowercase() == record.stream }.map { it.wireKey }
       assertTrue(record.flags.none { it in partial }, "${scenario.name}: a partial form was asked: ${record.flags}")
+      if (scenario.name in NO_OP_SCENARIOS) assertTrue(record.markerOnly, "${scenario.name}: a no-op ${record.stream} resume got more than its completion marker: ${record.payload}")
       val form = record.snapshotForm ?: continue
       assertTrue(record.flags.containsAll(form), "${scenario.name}: delivered $form for ${record.flags}")
-      if (record.stream == "shell" && "compactShell" in record.flags) assertTrue("compactShell" in form, "${scenario.name}: compact shell asked and not delivered")
+      val missing = record.flags.filter { it in ALWAYS_DELIVERED_FORMS && it !in form }
+      assertTrue(missing.isEmpty(), "${scenario.name}: ${record.stream} snapshot asked $missing and was sent without them")
+      deliveredForms.getOrPut(side) { HashSet() } += form
     }
+    if (scenario.name == "S9_bg_6s_fg_resume") assertTrue(host.pingFrames > 0 || host.subscribeThreadCalls > 0, "S9: nothing after the foreground proved the socket live: no ping and no subscribe")
+    if (scenario.name == "S12_home_fling") assertEquals(0L, metrics.draftWrites, "S12: a fling wrote drafts")
     when (side) {
       Side.Old -> assertEquals(0, host.configRpcs, "${scenario.name}: the old runtime asks no config")
       Side.New -> assertEquals(host.wsUpgrades, host.configRpcs, "${scenario.name}: one config per socket")
@@ -490,6 +507,15 @@ class SyncBenchmarkTest {
     assertEquals(host.expectedAcks, host.ackFrames, "${scenario.name}: acks for ${host.chunkFrames} chunks at windows ${host.ackWindows}: ${host.ackGaps}")
     if (side == Side.New && scenario.visits != null) assertEquals(scenario.visits.toLong(), metrics.visits, "${scenario.name}: visits")
     if (side == Side.New) NEW_SQL_WRITES[scenario.name]?.let { assertTrue(metrics.sqlWrites in it, "${scenario.name}: ${metrics.sqlWrites} SQL writes, budget $it") }
+  }
+
+  private val deliveredForms = HashMap<Side, MutableSet<String>>()
+
+  private fun verifyEveryFormDelivered(side: Side) {
+    val detectable = setOf("compactShell", "compactIds", "acceptCompactIds", "acceptCompactTurnItems", "acceptDedupedBodies")
+    val asked = askedFlags(side, "shell") + askedFlags(side, "thread")
+    val never = asked.filter { it in detectable && it !in deliveredForms[side].orEmpty() }
+    assertTrue(never.isEmpty(), "$side asked $never on every snapshot of the suite and never got them")
   }
 
   private fun askedFlags(side: Side, stream: String): Set<String> =
@@ -519,7 +545,7 @@ class SyncBenchmarkTest {
     appendLine()
     for (r in rows) {
       appendLine(
-        "allowance ${r.name}: config rpcs=${r.configRpcs} tx=${r.configTx} rx=${r.configRx}; flags tx=${r.flagTx}; acks=${r.acks} expected=${r.expectedAcks} windows=${r.ackWindows.distinct()} in flight at interrupt or close=${r.unackedOnInterrupt}; drafts r/w=${r.draftReads}/${r.draftWrites}" +
+        "allowance ${r.name}: config rpcs=${r.configRpcs} tx=${r.configTx} rx=${r.configRx} decoded=${r.configDecoded}; flags tx=${r.flagTx}; acks=${r.acks} expected=${r.expectedAcks} windows=${r.ackWindows.distinct()} in flight at interrupt or close=${r.unackedOnInterrupt}; drafts r/w=${r.draftReads}/${r.draftWrites}" +
           if (r.note.isEmpty()) "" else "; ${r.note}"
       )
     }
@@ -528,7 +554,7 @@ class SyncBenchmarkTest {
       appendLine(
         listOf(
           "raw", side.name, profile.network.name + if (profile.hostLatency) "+host" else "", r.name, r.firstPaintMs ?: "", r.liveMs, r.rx, r.tx, r.decoded, r.tcp, r.rpcs, r.streams,
-          r.acks, r.configRpcs, r.configTx, r.configRx, r.flagTx, r.visits, r.sqlReads, r.sqlWrites, r.sqlTxns, r.sqlMs, r.draftReads, r.draftWrites, r.allocMb,
+          r.acks, r.configRpcs, r.configTx, r.configRx, r.flagTx, r.visits, r.sqlReads, r.sqlWrites, r.sqlTxns, r.sqlMs, r.draftReads, r.draftWrites, r.allocMb, r.configDecoded,
         ).joinToString("\t")
       )
     }
@@ -540,6 +566,8 @@ class SyncBenchmarkTest {
     val OLD_SHELL = setOf("requestCompletionMarker", "acceptShellDeltas")
     val OLD_THREAD = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")
     const val STREAM_GATED = "S11_stream_20kb"
+    val NO_OP_SCENARIOS = setOf("S1_cold_start_noop", "S5_open_cached_untouched")
+    val ALWAYS_DELIVERED_FORMS = setOf("compactShell", "compactIds", "acceptCompactIds")
     val NEW_SQL_WRITES =
       mapOf(
         "S1_cold_start_noop" to 0L..0L,
