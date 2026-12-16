@@ -118,7 +118,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
 
   fun stored(ref: ThreadRef): Pair<Draft?, List<String?>> {
     return runBlocking(Dispatchers.IO) {
-      val user = UserStore.open(CountingDriver(), temp.paths.user, Dispatchers.IO)
+      val user = UserStore.open(CountingDriver(), temp.paths.user, Dispatchers.IO).first
       try {
         user.draft(ref.environmentId, ref.threadId) to user.operations(ref.environmentId).filter { it.thread == ref.threadId }.map { (it.kind as? dev.deepu.fast.core.outbox.OperationKind.Message)?.text }
       } finally {

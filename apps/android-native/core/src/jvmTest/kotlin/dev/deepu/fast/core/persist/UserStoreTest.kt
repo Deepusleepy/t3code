@@ -10,6 +10,7 @@ import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -199,7 +200,7 @@ class UserStoreTest {
       }
     }
     val dispatcher = StandardTestDispatcher(testScheduler)
-    val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher)
+    val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher).first
     val kept = user.operations(env)
     assertEquals(listOf("a", "b", "c", "d"), kept.map { it.id.value })
     assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")), kept.map { it.status })
@@ -208,7 +209,7 @@ class UserStoreTest {
     user.markWithheld(held(owner), OperationId("a"), OverReason.TargetRunEnded)
     user.markUnconfirmed(held(owner), OperationId("b"), OverReason.TargetRunEnded)
     user.close()
-    val again = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher)
+    val again = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher).first
     assertEquals(
       listOf(ReceiptStatus.Withheld(OverReason.TargetRunEnded), ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")),
       again.operations(env).map { it.status },
@@ -222,5 +223,15 @@ class UserStoreTest {
     }
     val refused = assertFailsWith<UnsupportedDowngrade> { UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.take(1)) }
     assertEquals(UserStore.migrations.last().version, refused.found)
+  }
+
+  @Test
+  fun aClosedStoreRefusesReadsInsteadOfAnsweringFromMemory() = runTest {
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    storage.pair("e1")
+    assertEquals(listOf("e1"), storage.user.registrations().map { it.owner.env.value })
+    storage.close()
+    assertFails { storage.user.registrations() }
+    assertFails { storage.user.registration(EnvironmentId("e1")) }
   }
 }

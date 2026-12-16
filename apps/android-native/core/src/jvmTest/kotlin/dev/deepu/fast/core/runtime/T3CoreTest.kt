@@ -1,9 +1,13 @@
 package dev.deepu.fast.core.runtime
 
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.MemoryLegacySecrets
+import dev.deepu.fast.core.persist.OldDatabase
+import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadStatus
@@ -168,7 +172,7 @@ class T3CoreTest {
     rig.pass(1_000)
     assertEquals("Plan A", second.field)
     second.type("Plan A, then B")
-    assertNull(first.handle.act(ThreadAction.Respond(deploy.choices.first())), "an action of the old pairing")
+    first.handle.act(ThreadAction.Respond(deploy.choices.first()))
     assertNull(first.handle.send("From the old composer", composer), "a send of the old pairing")
     assertNull(first.handle.claim(first.field))
     first.type("Plan A, edited late")
@@ -180,18 +184,22 @@ class T3CoreTest {
   }
 
   @Test
-  fun aScreenOfAForgottenHostActsOnNothing() = runTest {
+  fun aHandleReplacedByANewerBindOnTheSameThreadCannotAct() = runTest {
     val rig = paired()
     val ref = rig.ref(3)
-    val screen = rig.screen(ref)
+    val first = rig.screen(ref)
     rig.pass(1_000)
     rig.world.ask(ref.threadId.value, listOf("rq-deploy" to "Deploy to staging?"))
     rig.pass(1_000)
-    val deploy = assertIs<ApprovalCard>(screen.model.requests.single())
-    rig.core.forget(env)
+    val seen = assertIs<ApprovalCard>(first.model.requests.single())
+    val second = rig.screen(ref)
     rig.pass(1_000)
-    assertNull(screen.handle.act(ThreadAction.Respond(deploy.choices.first())))
-    assertEquals(emptyList(), rig.responses())
+    first.handle.act(ThreadAction.Respond(seen.choices.first()))
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.responses(), "the replaced handle acted")
+    second.handle.act(ThreadAction.Respond(assertIs<ApprovalCard>(second.model.requests.single()).choices.first()))
+    rig.pass(1_000)
+    assertEquals(listOf<String?>("rq-deploy"), rig.responses())
   }
 
   @Test
@@ -292,6 +300,41 @@ class T3CoreTest {
     rig.registry.release()
     rig.pass(1_000)
     assertEquals(FakeWorld.TITLES.size, rowsAtReady)
+  }
+
+  @Test
+  fun aResetWhileTheVaultWarmsLeavesNoLateCleanupOnTheClosedStore() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    rig.kill()
+    withConnection(rig.temp.paths.user) { it.prepare("INSERT INTO orphan_credentials(credential) VALUES ('abandoned')").use { statement -> statement.step() } }
+    rig.vault.warming = CompletableDeferred()
+    val core = rig.start()
+    rig.pass(1_000)
+    core.reset()
+    rig.pass(1_000)
+    rig.vault.warming?.complete(Unit)
+    rig.pass(1_000)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anOldAppCommandImportedOnALaterStartReachesTheOutboxOfAHostAlreadyPaired() = runTest {
+    val rig = CoreRig(this)
+    val payload = """{"type":"message.dispatch","commandId":"c-old","threadId":"t1","messageId":"m-old","text":"hi","attachments":[],"dispatchMode":{"type":"start_immediately"},"deliveryIntent":"auto"}"""
+    OldDatabase.write(rig.temp.paths.legacy, 2) { command("c-old", "message.dispatch", "m-old", payload, "Queued", 20, 0, null, env = FakeWorld.ENVIRONMENT) }
+    val lock = BundledSQLiteDriver().open(rig.temp.paths.legacy)
+    lock.execSQL("BEGIN EXCLUSIVE")
+    lock.execSQL("UPDATE outbox SET attempts = 0")
+    rig.start()
+    rig.pair()
+    rig.pass(1_000)
+    lock.execSQL("ROLLBACK")
+    lock.close()
+    rig.restart()
+    rig.pass(1_000)
+    val engine = (rig.core as Registry).engines.single()
+    assertEquals(listOf("c-old"), engine.receipts.value.keys.map { it.value })
   }
 
   @Test

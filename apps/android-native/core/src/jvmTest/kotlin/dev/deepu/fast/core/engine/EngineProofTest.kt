@@ -14,6 +14,7 @@ import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
+import dev.deepu.fast.core.persist.manifest
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing

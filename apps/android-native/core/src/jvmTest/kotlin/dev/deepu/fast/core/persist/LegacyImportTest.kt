@@ -305,9 +305,9 @@ internal object OldDatabase {
     fun host(id: String, label: String, origin: String, addedAt: Long) =
       sql.exec("INSERT INTO environments(id, label, origin, descriptor, added_at) VALUES (?, ?, ?, '{\"v\":2}', ?)", id, label, origin, addedAt)
 
-    fun command(commandId: String, kind: String, messageId: String?, payload: String, state: String, createdAt: Long, attempts: Long, firstSentAt: Long?) =
-      if (schema == 1) sql.exec("INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts) VALUES (?, 'e1', 't1', ?, ?, ?, ?, ?, ?)", commandId, kind, messageId, payload, state, createdAt, attempts)
-      else sql.exec("INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts, first_sent_at) VALUES (?, 'e1', 't1', ?, ?, ?, ?, ?, ?, ?)", commandId, kind, messageId, payload, state, createdAt, attempts, firstSentAt)
+    fun command(commandId: String, kind: String, messageId: String?, payload: String, state: String, createdAt: Long, attempts: Long, firstSentAt: Long?, env: String = "e1") =
+      if (schema == 1) sql.exec("INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts) VALUES (?, ?, 't1', ?, ?, ?, ?, ?, ?)", commandId, env, kind, messageId, payload, state, createdAt, attempts)
+      else sql.exec("INSERT INTO outbox(command_id, env, thread, kind, message_id, payload, state, created_at, attempts, first_sent_at) VALUES (?, ?, 't1', ?, ?, ?, ?, ?, ?, ?)", commandId, env, kind, messageId, payload, state, createdAt, attempts, firstSentAt)
   }
 
   fun write(path: String, schema: Int, rows: Rows.() -> Unit) {
