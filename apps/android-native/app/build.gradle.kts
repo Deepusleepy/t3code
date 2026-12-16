@@ -11,6 +11,7 @@ if (defaultClient != "real" && defaultClient != "fake") {
 }
 val launchAutomation = providers.gradleProperty("launchAutomation").orNull == "true"
 val benchBuild = providers.gradleProperty("benchBuild").orNull == "true"
+val composeMetrics = providers.gradleProperty("composeMetrics").isPresent
 val releaseBlocked = (defaultClient == "fake" || launchAutomation) && !benchBuild
 
 android {
@@ -100,6 +101,41 @@ val verifyReleaseHasNoFakeHost =
   }
 
 tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseClient, verifyReleaseHasNoFakeHost) }
+
+abstract class VerifyNoPerfMarksTask : DefaultTask() {
+  @get:InputFile
+  @get:PathSensitive(PathSensitivity.NONE)
+  abstract val mapping: RegularFileProperty
+
+  @get:OutputFile
+  abstract val reportFile: RegularFileProperty
+
+  @TaskAction
+  fun verify() {
+    val hits = mapping.get().asFile.useLines { lines -> lines.filter { "PerfMarks" in it }.take(10).toList() }
+    reportFile.get().asFile.apply { parentFile.mkdirs() }.writeText("perfMarksLines=${hits.size}\n")
+    if (hits.isNotEmpty()) {
+      throw GradleException("PerfMarks survived R8 in a shipping release build:\n  ${hits.joinToString("\n  ")}")
+    }
+  }
+}
+
+val verifyReleaseHasNoPerfMarks =
+  tasks.register<VerifyNoPerfMarksTask>("verifyReleaseHasNoPerfMarks") {
+    val bench = benchBuild
+    onlyIf("PerfMarks ship only in benchmark builds") { !bench }
+    reportFile.set(layout.buildDirectory.file("intermediates/perf_marks_verify/release.txt"))
+  }
+
+androidComponents {
+  onVariants(selector().withBuildType("release")) { variant ->
+    verifyReleaseHasNoPerfMarks.configure {
+      mapping.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE))
+    }
+  }
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach { dependsOn(verifyReleaseHasNoPerfMarks) }
 
 abstract class VerifyBaselineProfileTask : DefaultTask() {
   @get:InputFiles
@@ -202,14 +238,27 @@ baselineProfile {
   saveInSrc = true
   mergeIntoMain = true
   dexLayoutOptimization = false
+  filter {
+    exclude("dev.deepu.fast.core.fakehost.**")
+    exclude("dev.deepu.fast.app.PairedBeforeReady")
+    exclude("dev.deepu.fast.app.CoreFactoryKt")
+  }
 }
 
 composeCompiler {
   stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
-  if (providers.gradleProperty("composeMetrics").isPresent) {
+  if (composeMetrics) {
     val outDir = layout.buildDirectory.dir("compose_compiler")
     metricsDestination.set(outDir)
     reportsDestination.set(outDir)
+  }
+}
+
+if (composeMetrics) {
+  tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    incremental = false
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
   }
 }
 

@@ -24,7 +24,7 @@ gradle -PcoreOnly :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64
 gradle :app:testDebugUnitTest
 counts app/build/test-results/testDebugUnitTest
 gradle :app:compileDebugKotlin
-gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost
+gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost :app:verifyReleaseHasNoPerfMarks
 echo "== nothing names the old runtime"
 stale_profile_until_unit_8=baseline-prof.txt
 if grep -rnE "core\.(model|sync|store|commands|feed)\.|FastClient|RpcSession|CredentialStore|StableHash|RowHash" --exclude="$stale_profile_until_unit_8" core/src app/src baselineprofile/src fakehost/src; then

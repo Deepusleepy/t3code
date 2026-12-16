@@ -46,6 +46,7 @@ class BaselineProfileGenerator {
         paired = true
       }
 
+      killProcess()
       pressHome()
       startActivityAndWait()
       check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
@@ -85,8 +86,8 @@ class BaselineProfileGenerator {
         Thread.sleep(300)
         checkNotNull(device.findObject(By.desc("Send"))) { "Send not found" }.click()
         check(device.wait(Until.hasObject(By.desc("Stop")), 5_000)) { "Fake stream did not start" }
-        Thread.sleep(4_000)
-        checkNotNull(device.findObject(By.desc("Stop"))) { "Stop not found" }.click()
+        check(device.wait(Until.gone(By.desc("Stop")), 30_000)) { "Fake stream did not complete" }
+        Thread.sleep(500)
       }
     }
   }
