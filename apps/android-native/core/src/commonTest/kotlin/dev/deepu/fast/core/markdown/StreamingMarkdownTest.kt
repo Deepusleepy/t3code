@@ -51,6 +51,28 @@ class StreamingMarkdownTest {
   }
 
   @Test
+  fun repliesDenseWithBlockMarkersStreamedInRandomTokensEqualAFullParseAtEveryPrefix() {
+    val random = Random(23)
+    val alphabet = "ab9 1*-_#`~>+.)=|:![]()\n"
+    repeat(600) {
+      val reply = CharArray(20 + random.nextInt(180)) { alphabet[random.nextInt(alphabet.length)] }.concatToString()
+      var text = TextChunks.Empty
+      var md: StreamingMarkdown? = null
+      var at = 0
+      while (at < reply.length) {
+        val end = minOf(reply.length, at + 1 + random.nextInt(6))
+        text = text.append(reply.substring(at, end))
+        at = end
+        val previous = md
+        md = assertNotNull(if (previous == null) StreamingParser.parse(text) else StreamingParser.append(previous, text))
+        val parsed = assertNotNull(StreamingParser.parse(text))
+        assertEquals(parsed.blocks, md.blocks, "streamed ${reply.substring(0, at)}")
+        assertEquals(MarkdownCost.measure(text, md.blocks), md.cost, "cost of ${reply.substring(0, at)}")
+      }
+    }
+  }
+
+  @Test
   fun anAmbiguousMarkerRejoinsThePreviousParagraphWhenItTurnsIntoTextWhileStreaming() {
     val heading = StreamingParser.parse(TextChunks.of("Intro\n#"))!!
     assertEquals(2, heading.blocks.size)
@@ -183,6 +205,7 @@ class StreamingMarkdownTest {
       val streamed = assertNotNull(md).blocks
       val prefix = fixture.substring(0, at)
       assertEquals(assertNotNull(StreamingParser.parse(text)).blocks, streamed, "guarded parse at $at")
+      assertEquals(MarkdownCost.measure(text, streamed), md.cost, "cost at $at")
       assertEquals(withoutOpenHighlights(MarkdownParser.parse(prefix)), withoutOpenHighlights(streamed), "legacy parse at $at")
       val last = streamed.lastOrNull()
       if (last is MdCode && last.highlights.isNotEmpty()) assertEquals(MarkdownParser.parse(prefix).last(), last)
