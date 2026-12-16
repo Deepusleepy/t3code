@@ -170,9 +170,6 @@ private constructor(
   companion object {
     const val SCHEMA = 4
 
-    internal const val MANIFEST =
-      "SELECT seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open FROM thread_meta WHERE env = ? AND gen = ? AND thread = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
-
     internal const val MANIFESTS =
       "SELECT thread, seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open FROM thread_meta WHERE env = ? AND gen = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
 
@@ -346,33 +343,12 @@ private constructor(
     done.await()
   }
 
-  suspend fun manifest(owner: Owner, thread: ThreadId): ThreadManifest? {
-    if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) return null
-    return read { queryOne(MANIFEST, owner.env.value, owner.gen, thread.value) { ThreadManifest(it.long(0), it.getLong(1), it.long(2)) } }
-  }
-
   /** Every cached thread of [owner] in one read of the manifest table. */
   suspend fun manifests(owner: Owner): Map<ThreadId, ThreadManifest> {
     val hidden = hidden.load()
     if (hidden.owner(owner)) return emptyMap()
     val rows = read { query(MANIFESTS, owner.env.value, owner.gen) { ThreadId(it.getText(0)) to ThreadManifest(it.long(1), it.getLong(2), it.long(3)) } }
     return rows.filterNot { hidden.key(CacheKey(owner, CacheResource.Thread(it.first))) }.toMap()
-  }
-
-  suspend fun paint(owner: Owner, thread: ThreadId): Blob? {
-    if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) return null
-    return read { queryOne("SELECT paint FROM thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { it.blob(0) } }
-  }
-
-  /** Decodes in the caller's context, off the reader. A blob [codec] cannot read is a miss, reported as [CacheEvent.Unreadable]. */
-  suspend fun <T> paint(owner: Owner, thread: ThreadId, codec: BlobCodec<T>): T? {
-    val blob = paint(owner, thread) ?: return null
-    return try {
-      codec.decode(blob)
-    } catch (unreadable: BlobFormatException) {
-      events.emit(CacheEvent.Unreadable(CacheKey(owner, CacheResource.Thread(thread)), unreadable))
-      null
-    }
   }
 
   internal fun <T> readPaintAsync(
@@ -427,11 +403,6 @@ private constructor(
         owner.env.value, owner.gen, thread.value,
       ) { ResumeBase(Blob.adopt(it.getBlob(0)), it.getLong(1), Blob.adopt(it.getBlob(2))) }
     }
-  }
-
-  suspend fun shell(owner: Owner): StoredShell? {
-    if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) return null
-    return read { queryOne("SELECT basis, state FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), checkNotNull(it.blob(1))) } }
   }
 
   internal fun readShellAsync(owner: Owner, scope: CoroutineScope, onResult: (StoredShell?, Exception?) -> Unit) {

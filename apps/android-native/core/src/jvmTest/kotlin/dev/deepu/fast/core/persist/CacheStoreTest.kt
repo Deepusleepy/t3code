@@ -319,12 +319,10 @@ class CacheStoreTest {
     assertEquals(mapOf(t1 to 0L, t2 to 1L, t3 to 2L), s.cache.manifests(s.owner).mapValues { it.value.seq })
     assertEquals(9L, s.cache.manifests(s.owner).getValue(t2).lastOpenMs)
     s.storage.close()
-    for (sql in listOf(CacheStore.MANIFEST, CacheStore.MANIFESTS)) {
-      val plan = ArrayList<String>()
-      withConnection(s.temp.paths.cache) { connection -> connection.prepare("EXPLAIN QUERY PLAN $sql").use { while (it.step()) plan += it.getText(3) } }
-      assertEquals(1, plan.size, plan.joinToString())
-      assertTrue(plan.single().startsWith("SEARCH thread_meta USING PRIMARY KEY"), plan.joinToString())
-    }
+    val plan = ArrayList<String>()
+    withConnection(s.temp.paths.cache) { connection -> connection.prepare("EXPLAIN QUERY PLAN ${CacheStore.MANIFESTS}").use { while (it.step()) plan += it.getText(3) } }
+    assertEquals(1, plan.size, plan.joinToString())
+    assertTrue(plan.single().startsWith("SEARCH thread_meta USING PRIMARY KEY"), plan.joinToString())
   }
 
   private fun rows(path: String, thread: ThreadId): Long {

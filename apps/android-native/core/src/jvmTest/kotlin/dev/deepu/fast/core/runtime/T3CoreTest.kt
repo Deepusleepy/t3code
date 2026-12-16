@@ -1,9 +1,13 @@
 package dev.deepu.fast.core.runtime
 
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.MemoryLegacySecrets
+import dev.deepu.fast.core.persist.OldDatabase
+import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadStatus
@@ -147,6 +151,52 @@ class T3CoreTest {
     assertEquals(listOf("rq-waiting", "rq-blank"), screen.model.requests.map { it.request.value })
   }
 
+  private fun CoreRig.responses(): List<String?> = world.ledger.committed.values.filter { it.string("type") == "runtime-request.respond" }.map { it.string("requestId") }
+
+  @Test
+  fun anEditorOfTheOldPairingCanNeitherChangeTheNewDraftNorAct() = runTest {
+    val rig = paired()
+    val ref = rig.ref(3)
+    val first = rig.screen(ref)
+    rig.pass(1_000)
+    rig.world.ask(ref.threadId.value, listOf("rq-deploy" to "Deploy to staging?"))
+    rig.pass(1_000)
+    val deploy = assertIs<ApprovalCard>(first.model.requests.single())
+    val composer = first.model.composer
+    first.type("Plan A")
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    rig.pair()
+    rig.pass(1_000)
+    val second = rig.screen(ref)
+    rig.pass(1_000)
+    assertEquals("Plan A", second.field)
+    second.type("Plan A, then B")
+    first.handle.act(ThreadAction.Respond(deploy.choices.first()))
+    assertNull(first.handle.send("From the old composer", composer), "a send of the old pairing")
+    assertNull(first.handle.claim(first.field))
+    first.type("Plan A, edited late")
+    first.leave()
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    assertEquals("Plan A, then B", rig.stored(ref).first?.text)
+    assertEquals(emptyList(), rig.responses())
+    assertEquals(emptyList(), rig.world.ledger.texts())
+  }
+
+  @Test
+  fun aScreenStillActsAfterAShortLivedSecondHandleOnItsThreadCloses() = runTest {
+    val rig = paired()
+    val ref = rig.ref(3)
+    val screen = rig.screen(ref)
+    rig.pass(1_000)
+    rig.world.ask(ref.threadId.value, listOf("rq-deploy" to "Deploy to staging?"))
+    rig.pass(1_000)
+    rig.core.thread(ref).close()
+    rig.pass(1_000)
+    screen.handle.act(ThreadAction.Respond(assertIs<ApprovalCard>(screen.model.requests.single()).choices.first()))
+    rig.pass(1_000)
+    assertEquals(listOf<String?>("rq-deploy"), rig.responses())
+  }
+
   @Test
   fun aWarmHandleSendsNoVisitUntilAScreenPresentsIt() = runTest {
     val rig = paired()
@@ -245,6 +295,41 @@ class T3CoreTest {
     rig.registry.release()
     rig.pass(1_000)
     assertEquals(FakeWorld.TITLES.size, rowsAtReady)
+  }
+
+  @Test
+  fun aResetWhileTheVaultWarmsLeavesNoLateCleanupOnTheClosedStore() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    rig.kill()
+    withConnection(rig.temp.paths.user) { it.prepare("INSERT INTO orphan_credentials(credential) VALUES ('abandoned')").use { statement -> statement.step() } }
+    rig.vault.warming = CompletableDeferred()
+    val core = rig.start()
+    rig.pass(1_000)
+    core.reset()
+    rig.pass(1_000)
+    rig.vault.warming?.complete(Unit)
+    rig.pass(1_000)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun anOldAppCommandImportedOnALaterStartReachesTheOutboxOfAHostAlreadyPaired() = runTest {
+    val rig = CoreRig(this)
+    val payload = """{"type":"message.dispatch","commandId":"c-old","threadId":"t1","messageId":"m-old","text":"hi","attachments":[],"dispatchMode":{"type":"start_immediately"},"deliveryIntent":"auto"}"""
+    OldDatabase.write(rig.temp.paths.legacy, 2) { command("c-old", "message.dispatch", "m-old", payload, "Queued", 20, 0, null, env = FakeWorld.ENVIRONMENT) }
+    val lock = BundledSQLiteDriver().open(rig.temp.paths.legacy)
+    lock.execSQL("BEGIN EXCLUSIVE")
+    lock.execSQL("UPDATE outbox SET attempts = 0")
+    rig.start()
+    rig.pair()
+    rig.pass(1_000)
+    lock.execSQL("ROLLBACK")
+    lock.close()
+    rig.restart()
+    rig.pass(1_000)
+    val engine = (rig.core as Registry).engines.single()
+    assertEquals(listOf("c-old"), engine.receipts.value.keys.map { it.value })
   }
 
   @Test

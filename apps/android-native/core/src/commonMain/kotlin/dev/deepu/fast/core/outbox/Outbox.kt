@@ -119,7 +119,8 @@ private constructor(
       gate: DispatchGate,
       newId: () -> String = { Uuid.random().toString() },
       maxAttempts: Int = 3,
-    ): Outbox = Outbox(grant, store, scope, nowMs, newId, maxAttempts, onError, gate, store.takeStartupOperations(grant.owner.env))
+      readAtOpen: List<StoredOperation>? = null,
+    ): Outbox = Outbox(grant, store, scope, nowMs, newId, maxAttempts, onError, gate, readAtOpen ?: store.operations(grant.owner.env))
 
     private const val MAX_SETTLED = 64
     private const val NO_SESSION = -1L

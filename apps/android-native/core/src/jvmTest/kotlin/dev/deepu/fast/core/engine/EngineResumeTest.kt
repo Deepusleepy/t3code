@@ -9,6 +9,8 @@ import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.persist.CacheEvent
 import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
+import dev.deepu.fast.core.persist.manifest
+import dev.deepu.fast.core.persist.shell
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1

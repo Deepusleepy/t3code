@@ -26,6 +26,7 @@ import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.persist.LegacyImportResult
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.present.Revisions
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
@@ -119,13 +120,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)
     val host = hosts.value.byEnv[ref.environmentId] ?: return ended(ref, ThreadStatus.Unpaired)
     val engine = host.engine ?: return ended(ref, ThreadStatus.Failed)
-    val slot = stores.load()?.drafts?.bind(ref) ?: return ended(ref, ThreadStatus.Unpaired)
+    val bind = stores.load()?.drafts?.bind(ref) ?: return ended(ref, ThreadStatus.Unpaired)
     val lease = engine.open(ref.threadId)
     if (lease == null) {
-      slot.unbind()
+      bind.slot.unbind()
       return ended(ref, ThreadStatus.Unpaired)
     }
-    return LiveHandle(ref, lease, slot, platform.newId)
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
   }
 
   override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
@@ -178,6 +179,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         LegacyImportResult.Delayed -> StartupNotice.LegacyDataDelayed
         else -> null
       }
+    val readAtOpen = storage.takeOperationsReadAtOpen().takeUnless { imported is LegacyImportResult.Imported }
     val registrations =
       try {
         storage.user.registrations()
@@ -193,8 +195,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val installed =
       when (registrations.size) {
         0 -> emptyList()
-        1 -> listOf(install(registrations[0], storage, feed))
-        else -> registrations.map { registration -> scope.async { install(registration, storage, feed) } }.awaitAll()
+        1 -> listOf(install(registrations[0], storage, feed, readAtOpen?.get(registrations[0].owner.env)))
+        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen?.get(registration.owner.env)) } }.awaitAll()
       }
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
@@ -202,13 +204,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in installed) host.engine?.lifecycleChanged()
     startups.value = Startup.Ready(notice)
     startObserving()
-    scope.launch {
+    storesScope.launch {
       warm.join()
       guarded { storage.releaseAbandoned() }
     }
   }
 
-  private suspend fun install(registration: Registration, storage: Storage, feed: CacheFeed): Host {
+  private suspend fun install(registration: Registration, storage: Storage, feed: CacheFeed, readAtOpen: List<StoredOperation>? = null): Host {
     val env = registration.owner.env
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
@@ -232,6 +234,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             bounds = platform.bounds,
             ackWindow = ackWindowOf(registration.descriptor),
             label = registration.label,
+            operationsReadAtOpen = readAtOpen,
           )
         )
       Host(env, registration.label, registration.origin, engine)

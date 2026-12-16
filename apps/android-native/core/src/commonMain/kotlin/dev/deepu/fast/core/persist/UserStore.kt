@@ -42,6 +42,7 @@ internal class UserStartup(
   val legacy: LegacyMarker?,
   val registrations: List<Registration>,
   val staged: List<CredentialRef>,
+  val operations: Map<EnvironmentId, List<StoredOperation>>,
 )
 
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
@@ -155,12 +156,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown"
 
-    suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): UserStore {
-      val serial = dispatcher.limitedParallelism(1)
-      return withContext(serial) { UserStore(openUser(driver, path, migrations), serial) }
-    }
-
-    internal suspend fun openWithStartup(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): Pair<UserStore, UserStartup> {
+    internal suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): Pair<UserStore, UserStartup> {
       val serial = dispatcher.limitedParallelism(1)
       return withContext(serial) {
         val store = UserStore(openUser(driver, path, migrations), serial)
@@ -189,44 +185,33 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
   }
 
-  private var registeredRows: List<Registration>? = null
-  private val cachedRegistrations = AtomicReference<List<Registration>?>(null)
-  private val startupOutbox = AtomicReference<Map<EnvironmentId, List<StoredOperation>>?>(null)
+  private val registered = AtomicReference<List<Registration>?>(null)
 
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
 
   private suspend fun <T> changingRegistrations(block: Sql.() -> T): T {
-    cachedRegistrations.store(null)
-    startupOutbox.store(null)
+    registered.store(null)
     return onStore {
       try {
         block()
       } finally {
-        registeredRows = null
-        cachedRegistrations.store(null)
+        registered.store(null)
       }
     }
   }
 
-  private fun Sql.registeredHosts(): List<Registration> =
-    registeredRows ?: allRegistrations().also {
-      registeredRows = it
-      cachedRegistrations.store(it)
-    }
+  private fun Sql.registeredHosts(): List<Registration> = registered.load() ?: allRegistrations().also { registered.store(it) }
 
-  private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T {
-    startupOutbox.store(null)
-    return onStore {
+  private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T =
+    onStore {
       transaction {
         if (!holds(grant)) throw GrantRevoked(grant.owner)
         write()
       }
     }
-  }
 
-  private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T {
-    startupOutbox.store(null)
-    return withContext(NonCancellable) {
+  private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T =
+    withContext(NonCancellable) {
       onStore {
         transaction {
           if (!registered(grant.owner)) throw GrantRevoked(grant.owner)
@@ -234,23 +219,17 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         }
       }
     }
-  }
 
-  suspend fun registrations(): List<Registration> = cachedRegistrations.load() ?: onStore { registeredHosts() }
-
-  internal suspend fun startup(): UserStartup = onStore { readStartup() }
+  suspend fun registrations(): List<Registration> = registered.load() ?: onStore { registeredHosts() }
 
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
     val registrations = sql.registeredHosts()
     val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
+    val operations = HashMap<EnvironmentId, MutableList<StoredOperation>>(registrations.size * 2)
     if (registrations.isNotEmpty()) {
-      val grouped = HashMap<EnvironmentId, MutableList<StoredOperation>>(registrations.size * 2)
-      for (reg in registrations) grouped[reg.owner.env] = ArrayList()
-      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op ->
-        grouped.getOrPut(op.env) { ArrayList() }.add(op)
-      }
-      startupOutbox.store(grouped)
+      for (reg in registrations) operations[reg.owner.env] = ArrayList()
+      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op -> operations.getOrPut(op.env) { ArrayList() }.add(op) }
     }
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
@@ -258,20 +237,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       legacy = meta[LEGACY_IMPORT]?.let { LegacyMarker.of(it) },
       registrations = registrations,
       staged = staged,
+      operations = operations,
     )
   }
 
-  internal suspend fun takeStartupOperations(env: EnvironmentId): List<StoredOperation> {
-    while (true) {
-      val current = startupOutbox.load() ?: return operations(env)
-      val cached = current[env] ?: return operations(env)
-      val remaining = if (current.size == 1) null else current - env
-      if (startupOutbox.compareAndSet(current, remaining)) return cached
-    }
-  }
-
   suspend fun registration(env: EnvironmentId): Registration? =
-    cachedRegistrations.load()?.firstOrNull { it.owner.env == env } ?: onStore { registeredHosts().firstOrNull { it.owner.env == env } }
+    registered.load()?.firstOrNull { it.owner.env == env } ?: onStore { registeredHosts().firstOrNull { it.owner.env == env } }
 
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
@@ -354,7 +325,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
    */
   suspend fun submit(submission: NewSubmission): SubmitResult {
     if (!submission.grant.isCurrent) return SubmitResult.NotRegistered
-    startupOutbox.store(null)
     return onStore {
       transaction {
         val env = submission.grant.owner.env.value
@@ -489,7 +459,11 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  suspend fun close() = withContext(dispatcher + NonCancellable) { sql.close() }
+  suspend fun close() =
+    withContext(dispatcher + NonCancellable) {
+      registered.store(null)
+      sql.close()
+    }
 
   private fun Sql.withheld(id: OperationId, reason: OverReason) = exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value)
 

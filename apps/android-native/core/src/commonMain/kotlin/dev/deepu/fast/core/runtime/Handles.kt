@@ -5,6 +5,7 @@ import dev.deepu.fast.core.engine.ThreadIntent
 import dev.deepu.fast.core.engine.ThreadLease
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
@@ -18,8 +19,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 @OptIn(ExperimentalAtomicApi::class)
-internal class LiveHandle(override val ref: ThreadRef, private val lease: ThreadLease, private val slot: DraftSlot, private val newId: () -> String) : ThreadHandle {
+internal class LiveHandle(override val ref: ThreadRef, private val lease: ThreadLease, bind: DraftSlot.Bind, private val grant: GrantLease, private val newId: () -> String) : ThreadHandle {
   private val open = AtomicBoolean(true)
+  private val slot = bind.slot
+  private val bind = bind.id
+
+  private val engineLive: Boolean
+    get() = open.load() && grant.isCurrent
 
   override val model: StateFlow<ThreadModel>
     get() = lease.model
@@ -28,14 +34,14 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
     get() = slot.unclaimed
 
   override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? {
-    if (!open.load() || text.isBlank() || shown.offer == SendOffer.Unavailable) return null
+    if (!engineLive || text.isBlank() || shown.offer == SendOffer.Unavailable) return null
     val operation = OperationId(newId())
     val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
-    return if (slot.reserve(operation, text, ParkedSubmit(lease, newId(), mode, attachments.toList()))) operation else null
+    return if (slot.reserve(bind, operation, text, ParkedSubmit(lease, newId(), mode, attachments.toList()))) operation else null
   }
 
   override fun act(action: ThreadAction) {
-    if (!open.load()) return
+    if (!engineLive) return
     val operation = OperationId(newId())
     val intent =
       when (action) {
@@ -56,10 +62,10 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
   }
 
   override fun edit(text: String) {
-    if (open.load()) slot.edit(text)
+    if (engineLive) slot.edit(bind, text)
   }
 
-  override fun claim(field: String): String? = if (open.load()) slot.claim(field) else null
+  override fun claim(field: String): String? = if (engineLive) slot.claim(bind, field) else null
 
   override fun loadOlder() {
     if (open.load()) lease.loadOlder()

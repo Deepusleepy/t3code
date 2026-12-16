@@ -6,6 +6,8 @@ import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.persist.CacheEvent
+import dev.deepu.fast.core.persist.manifest
+import dev.deepu.fast.core.persist.paint
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.reduce.ThreadReducer

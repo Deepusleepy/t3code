@@ -11,7 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -103,6 +103,7 @@ private constructor(
   val cacheEvents: CacheEventStream,
   abandoned: List<CredentialRef>,
   legacyAtOpen: LegacyMarker?,
+  startupOperations: Map<EnvironmentId, List<StoredOperation>>,
 ) {
   companion object {
     /**
@@ -121,22 +122,23 @@ private constructor(
     ): Storage {
       val events = CacheEventStream(budget.maxUnreadEvents)
       val (user, startup, openedCache) =
-        coroutineScope {
-          val userTask = async { runCatching { UserStore.openWithStartup(driver, paths.user, dispatchers.user) } }
-          val cacheTask = async { runCatching { CacheStore.openRaw(driver, paths.cache, files::delete, dispatchers.cacheReader) } }
-          val userResult = userTask.await()
-          val cacheResult = cacheTask.await()
-          if (userResult.isFailure) {
-            cacheResult.getOrNull()?.let { runCatching { it.close() } }
-            throw userResult.exceptionOrNull()!!
-          }
-          val (user, startup) = userResult.getOrThrow()
-          if (cacheResult.isFailure) {
-            val failure = cacheResult.exceptionOrNull()!!
-            runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
-            throw failure
-          }
-          Triple(user, startup, cacheResult.getOrThrow())
+        supervisorScope {
+          val cacheTask = async { CacheStore.openRaw(driver, paths.cache, files::delete, dispatchers.cacheReader) }
+          val (user, startup) =
+            try {
+              UserStore.open(driver, paths.user, dispatchers.user)
+            } catch (failure: Throwable) {
+              closeQuietly(failure) { cacheTask.await().close() }
+              throw failure
+            }
+          val cache =
+            try {
+              cacheTask.await()
+            } catch (failure: Throwable) {
+              closeQuietly(failure) { user.close() }
+              throw failure
+            }
+          Triple(user, startup, cache)
         }
       val cacheAfter: suspend (Boolean, GrantFloors) -> CacheStore = { stale, floors ->
         if (stale) {
@@ -159,7 +161,15 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy)
+      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy, startup.operations)
+    }
+
+    private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
+      try {
+        withContext(NonCancellable) { close() }
+      } catch (closing: Throwable) {
+        failure.addSuppressed(closing)
+      }
     }
 
     /**
@@ -179,6 +189,7 @@ private constructor(
   private val lifecycle = Mutex()
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
   private val abandoned = AtomicReference(abandoned)
+  private val startupOperations = AtomicReference(startupOperations)
   private var legacyAtOpen: LegacyMarker? = legacyAtOpen
   private var legacyRead = true
 
@@ -187,6 +198,8 @@ private constructor(
 
   var cache: CacheStore = cache
     private set
+
+  internal fun takeOperationsReadAtOpen(): Map<EnvironmentId, List<StoredOperation>> = startupOperations.exchange(emptyMap())
 
   /** Carries the old app's hosts, credentials and unsent commands over once (see [LegacyImport]). */
   suspend fun importLegacy(exists: (String) -> Boolean, secrets: LegacySecrets?): LegacyImportResult =

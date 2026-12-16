@@ -7,6 +7,8 @@ import dev.deepu.fast.core.fakehost.HostWire.flag
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
+import dev.deepu.fast.core.persist.manifest
+import dev.deepu.fast.core.persist.paint
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.testing.Golden

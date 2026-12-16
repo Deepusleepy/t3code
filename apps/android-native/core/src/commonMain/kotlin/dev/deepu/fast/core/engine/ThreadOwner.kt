@@ -198,6 +198,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   fun freshOperation(): OperationId = OperationId(outbox.freshId())
 
+  fun unsent(operation: OperationId, refusal: Refusal) {
+    post(ThreadMessage.SendDropped(operation, refusal))
+  }
+
   fun loadOlder() {
     post(ThreadMessage.LoadOlder)
   }

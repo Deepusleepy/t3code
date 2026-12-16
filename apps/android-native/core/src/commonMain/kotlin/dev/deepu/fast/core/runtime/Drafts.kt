@@ -13,6 +13,7 @@ import dev.deepu.fast.core.persist.DraftRemainder
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.UserStore
+import dev.deepu.fast.core.present.Refusal
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -47,19 +48,19 @@ internal class Drafts(
     }
   }
 
-  /** The slot of [ref] with one more handle on it, or null when the host has no directory. */
-  fun bind(ref: ThreadRef): DraftSlot? {
+  /** A new bind of [ref]'s slot, which replaces every earlier one, or null when the host has no directory. */
+  fun bind(ref: ThreadRef): DraftSlot.Bind? {
     while (true) {
       val current = directories.load()
       val directory = current[ref.environmentId] ?: return null
       val held = directory[ref.threadId]
       if (held != null) {
-        if (held.tryBind()) return held
+        held.tryBind()?.let { return it }
         directories.compareAndSet(current, current + (ref.environmentId to directory - ref.threadId))
         continue
       }
       val slot = DraftSlot(ref, this)
-      if (directories.compareAndSet(current, current + (ref.environmentId to directory + (ref.threadId to slot))) && slot.tryBind()) return slot
+      if (directories.compareAndSet(current, current + (ref.environmentId to directory + (ref.threadId to slot)))) slot.tryBind()?.let { return it }
     }
   }
 
@@ -120,6 +121,8 @@ internal class Drafts(
 
 @OptIn(ExperimentalAtomicApi::class)
 internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
+  class Bind(val slot: DraftSlot, val id: Long)
+
   class Reservation(val operation: OperationId, val revision: Long, val text: String, val parked: ParkedSubmit?, val remainderLocal: Long = 0)
 
   private class State(
@@ -138,6 +141,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val due: Due,
     val refused: Long,
     val ended: Boolean,
+    val owner: Long,
   ) {
     val dirty: Boolean
       get() = edited > saved
@@ -161,7 +165,8 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
       due: Due = this.due,
       refused: Long = this.refused,
       ended: Boolean = this.ended,
-    ) = State(base, local, text, waiting, reserved, edited, saved, storing, returns, handles, loading, loadWanted, due, refused, ended)
+      owner: Long = this.owner,
+    ) = State(base, local, text, waiting, reserved, edited, saved, storing, returns, handles, loading, loadWanted, due, refused, ended, owner)
   }
 
   private enum class Due { None, Timed, Now }
@@ -175,7 +180,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   }
 
   private val state =
-    AtomicReference(State(null, 0, "", emptyList(), emptyList(), 0, 0, false, 0, 0, false, true, Due.None, NOT_REFUSED, false))
+    AtomicReference(State(null, 0, "", emptyList(), emptyList(), 0, 0, false, 0, 0, false, true, Due.None, NOT_REFUSED, false, 0))
   private val returnCount = MutableStateFlow(0)
   private val running = AtomicBoolean(false)
   private val idle = MutableStateFlow(true)
@@ -187,20 +192,25 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   val ended: Boolean
     get() = state.load().ended
 
-  fun tryBind(): Boolean {
+  fun tryBind(): Bind? {
     while (true) {
       val current = state.load()
-      if (current.ended) return false
-      val takesText = current.base != null && current.text.isNotBlank()
+      if (current.ended) return null
+      val bound = current.copy(handles = current.handles + 1, loadWanted = true, owner = current.owner + 1)
       val next =
-        if (takesText) current.copy(handles = current.handles + 1, waiting = current.waiting + current.text, text = "", local = current.local + 1, returns = current.returns + 1, loadWanted = true)
-        else current.copy(handles = current.handles + 1, loadWanted = true)
+        if (current.text.isBlank()) bound
+        else {
+          val local = current.local + 1
+          val moved = bound.copy(waiting = current.waiting + current.text, text = "", local = local, returns = current.returns + 1)
+          if (moved.durable != current.durable) moved.copy(edited = local) else moved
+        }
       if (state.compareAndSet(current, next)) {
         changed(next)
-        return true
+        return Bind(this, next.owner)
       }
     }
   }
+
 
   fun unbind() {
     val next = update { it.copy(handles = it.handles - 1, due = if (it.handles == 1) Due.Now else it.due) } ?: return
@@ -208,20 +218,20 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     if (next.handles == 0) drafts.removeIdle(this)
   }
 
-  fun edit(text: String) {
+  fun edit(bind: Long, text: String) {
     while (true) {
       val current = state.load()
-      if (current.ended || current.text == text) return
+      if (current.ended || current.owner != bind || current.text == text) return
       val local = current.local + 1
       val next = current.copy(local = local, text = text, edited = local)
       if (state.compareAndSet(current, next)) return changed(next)
     }
   }
 
-  fun claim(field: String): String? {
+  fun claim(bind: Long, field: String): String? {
     while (true) {
       val current = state.load()
-      if (current.ended || current.waiting.isEmpty()) return null
+      if (current.ended || current.owner != bind || current.waiting.isEmpty()) return null
       val text = join(current.waiting + field)
       val local = current.local + 1
       val moved = current.copy(local = local, text = text, waiting = emptyList())
@@ -233,10 +243,10 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     }
   }
 
-  fun reserve(operation: OperationId, text: String, parked: ParkedSubmit): Boolean {
+  fun reserve(bind: Long, operation: OperationId, text: String, parked: ParkedSubmit): Boolean {
     while (true) {
       val current = state.load()
-      if (current.ended) return false
+      if (current.ended || current.owner != bind) return false
       val local = current.local + 1
       val next = current.copy(local = local, text = "", reserved = current.reserved + Reservation(operation, local, text, parked), loadWanted = true)
       if (state.compareAndSet(current, next)) {
@@ -346,7 +356,12 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
         throw cancelled
       } catch (failure: Exception) {
         drafts.report(failure)
-        update { returned(it.copy(loading = false), it.reserved.filter { reservation -> reservation.parked != null }) }?.let(::changed)
+        var parked: List<Reservation> = emptyList()
+        update { current ->
+          parked = current.reserved.filter { it.parked != null }
+          returned(current.copy(loading = false), parked)
+        }?.let(::changed)
+        for (reservation in parked) checkNotNull(reservation.parked).lease.unsent(reservation.operation, Refusal.Storage)
         return false
       }
     val base = maxOf(stored?.revision ?: 0, stored?.sent?.revision ?: 0)

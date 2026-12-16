@@ -18,7 +18,9 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.ThreadManifest
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
@@ -72,6 +74,7 @@ class EngineConfig internal constructor(
   val ackWindow: Int = 1,
   /** The host's name as the list shows it beside each of its threads. */
   val label: String? = null,
+  internal val operationsReadAtOpen: List<StoredOperation>? = null,
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -99,6 +102,8 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
   fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> = owner.submit(operation, intent)
 
   fun loadOlder() = owner.loadOlder()
+
+  internal fun unsent(operation: OperationId, refusal: Refusal) = owner.unsent(operation, refusal)
 
   internal fun markViewed() = owner.markViewed()
 
@@ -166,7 +171,7 @@ private constructor(
       }
       val outbox =
         try {
-          Outbox.open(grant, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate)
+          Outbox.open(grant, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate, readAtOpen = config.operationsReadAtOpen)
         } catch (failure: Throwable) {
           job.cancel()
           throw failure
