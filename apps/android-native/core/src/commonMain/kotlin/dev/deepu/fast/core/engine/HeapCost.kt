@@ -35,15 +35,16 @@ internal object HeapCost {
 
     var refs = 0L
     for (page in state.timeline.pages) refs += page.size
-    total += refs * COMPACT_REF_BYTES
-    return total
+    total += state.timeline.pages.size * PAGE_BYTES + refs * COMPACT_REF_BYTES
+    val meta = state.meta
+    total += stringBytes(meta.title.length) + stringBytes(meta.providerInstanceId.length) + stringBytes(meta.model.length)
+    return withHeadroom(total)
   }
 
-  fun presentedBytes(presenter: ThreadPresenter): Long {
-    val rows = presenter.rowCount.toLong()
-    val fgCache = if (presenter.isRetained) 0L else rows * FOREGROUND_CACHE_BYTES_PER_ROW
-    return presenter.window.bytes + rows * PRESENTED_ROW_BYTES + fgCache
-  }
+  fun presentedBytes(presenter: ThreadPresenter): Long =
+    presenter.window.bytes + withHeadroom(presenter.rowCount.toLong() * PRESENTED_ROW_BYTES + presenter.foregroundCacheBytes())
+
+  private fun withHeadroom(bytes: Long): Long = bytes + (bytes * HEADROOM_PERCENT) / 100L
 
   private fun itemsBytes(items: RecordMap<TurnItem>, messages: RecordMap<Message>): Long {
     var total = recordMapBytes(items.size)
@@ -78,7 +79,7 @@ internal object HeapCost {
 
   private fun stringBytes(length: Int): Long = if (length == 0) 0L else 40L + ((length + 7) and 7.inv()).toLong()
 
-  private const val THREAD_BASE_BYTES = 1024L
+  private const val THREAD_BASE_BYTES = 8_192L
   private const val RUN_BYTES = 48L
   private const val MESSAGE_BYTES = 48L
   private const val TEXT_CHUNKS_BYTES = 24L
@@ -92,7 +93,8 @@ internal object HeapCost {
   private const val SUBAGENT_BYTES = 96L
   private const val PLAN_BYTES = 64L
   private const val CHECKPOINT_BYTES = 64L
-  private const val COMPACT_REF_BYTES = 8L
-  private const val PRESENTED_ROW_BYTES = 36L
-  private const val FOREGROUND_CACHE_BYTES_PER_ROW = 220L
+  private const val COMPACT_REF_BYTES = 10L
+  private const val PAGE_BYTES = 64L
+  private const val PRESENTED_ROW_BYTES = 40L
+  private const val HEADROOM_PERCENT = 7L
 }

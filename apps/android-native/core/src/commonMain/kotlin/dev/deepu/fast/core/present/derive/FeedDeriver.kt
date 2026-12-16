@@ -24,7 +24,11 @@ internal class Slot(val ref: ItemRef, val item: TurnItem) {
   val itemId: ItemId
     get() = ref.item
 
-  val key: String = "${wire(ref.visibility)}:${ref.source.value}:${ref.item.value}"
+  private var cachedKey: String? = null
+  val key: String
+    get() = cachedKey ?: "${wire(ref.visibility)}:${ref.source.value}:${ref.item.value}".also { cachedKey = it }
+  internal val hasCachedKey: Boolean
+    get() = cachedKey != null
   private var cachedActivity: Activity? = null
   val activity: Activity
     get() = cachedActivity ?: ActivityFactory.create(key, itemId, item).also { cachedActivity = it }
@@ -48,21 +52,46 @@ private class Segment(val slots: List<Slot>, val context: SegmentContext, val ro
 internal class FeedDeriver {
   private val rows = RowFactory()
   private var slots: List<Slot> = emptyList()
-  private val slotByItem = HashMap<String, Slot>()
+  private var slotByItem = HashMap<String, Slot>()
   private var heldItems: RecordMap<TurnItem>? = null
   private var heldInherited: RecordMap<TurnItem>? = null
   private var heldPages: List<Page> = emptyList()
   private var everyRefHadAnItem = false
   private var sharedIds = false
   private var firstChanged = 0
-  private val runFirst = HashMap<RunId, Int>()
-  private val runLast = HashMap<RunId, Int>()
+  private var runFirst = HashMap<String, Int>()
+  private var runLast = HashMap<String, Int>()
   private var segments: List<Segment> = emptyList()
   private var thinkingRow: FeedRow? = null
   private var boundsSlots: List<Slot> = emptyList()
   private var bounds = IntArray(0)
   private var latestRunId: RunId? = null
   private var latestIndex = -1
+
+  internal fun heapBytes(): Long {
+    if (slots.isEmpty() && segments.isEmpty() && slotByItem.isEmpty()) return 0L
+    var keyed = 0L
+    for (i in slots.indices) if (slots[i].hasCachedKey) keyed++
+    var segBytes = 0L
+    for (i in segments.indices) {
+      val s = segments[i]
+      segBytes += 24L + 24L + 16L + s.slots.size * 4L + 24L + 16L + s.rows.size * 4L
+    }
+    return slots.size * (32L + 32L + 4L) +
+      keyed * 64L +
+      hashMapBytes(slotByItem.size, valueBoxed = false) +
+      hashMapBytes(runFirst.size, valueBoxed = true) +
+      hashMapBytes(runLast.size, valueBoxed = true) +
+      segBytes +
+      bounds.size * 4L + 16L
+  }
+
+  private fun hashMapBytes(size: Int, valueBoxed: Boolean): Long {
+    if (size == 0) return 0L
+    var cap = 16L
+    while (cap * 3 < size * 4) cap = cap shl 1
+    return 48L + cap * 4L + size * (32L + if (valueBoxed) 16L else 0L)
+  }
 
   fun derive(state: ThreadState): List<FeedRow> {
     val current = slotsOf(state)
@@ -74,6 +103,18 @@ internal class FeedDeriver {
     val elsewhere = SegmentContext(null, latestRun != null, null, false)
     val prior = segments
     var byKey: HashMap<String, Segment>? = null
+    var priorRowMap: HashMap<String, FeedRow>? = null
+    val fallbackPrior: (() -> Map<String, FeedRow>)? =
+      if (prior.isEmpty()) null
+      else {
+        {
+          priorRowMap
+            ?: HashMap<String, FeedRow>(current.size * 4 / 3 + 1).also { map ->
+              for (segment in prior) for (row in segment.rows) map[row.key] = row
+              priorRowMap = map
+            }
+        }
+      }
     val next = ArrayList<Segment>(segmentStarts.size)
     val output = ArrayList<FeedRow>(current.size + 1)
     var compacting = false
@@ -86,6 +127,8 @@ internal class FeedDeriver {
       val cached =
         if (positional != null && positional.key == firstSlotKey) {
           positional
+        } else if (prior.isEmpty()) {
+          null
         } else {
           val map = byKey ?: HashMap<String, Segment>(prior.size * 2).also { map -> for (segment in prior) map[segment.key] = segment }
           byKey = map
@@ -94,26 +137,23 @@ internal class FeedDeriver {
       val isLast = index == segmentStarts.size - 1
       val context = if (contains || isLast) SegmentContext(if (contains) latestRun else null, latestRun != null && !contains, if (contains) workingSince else null, isLast) else elsewhere
       val unchanged = cached != null && cached.context == context && (if (end <= firstChanged) cached.slots.size == end - start else sameRange(cached.slots, current, start, end))
-      val result = if (unchanged) cached!! else rederive(current, start, end, context)
+      val result = if (unchanged) cached!! else rederive(current, start, end, context, cached, fallbackPrior)
       next.add(result)
       output.addAll(result.rows)
       if (contains && !compacting) compacting = result.rows.any { it is DividerRow && it.kind == DividerKind.Compaction && it.active }
     }
     segments = next
     thinking(output, current, latestRun, workingSince, compacting)?.let(output::add)
-    if (rows.previous.size > output.size * 2 + 256) {
-      val keep = HashMap<String, FeedRow>(output.size * 2)
-      for (row in output) keep[row.key] = row
-      rows.previous.clear()
-      rows.previous.putAll(keep)
-    }
     return output
   }
 
   private fun slotsOf(state: ThreadState): List<Slot> {
     val previous = slots
-    val next = ArrayList<Slot>(previous.size + 8)
     val pages = state.timeline.pages
+    var totalRefs = 0
+    for (page in pages) totalRefs += page.size
+    val next = ArrayList<Slot>(maxOf(previous.size + 8, totalRefs))
+    if (slotByItem.isEmpty() && totalRefs > 16) slotByItem = HashMap(totalRefs * 4 / 3 + 1)
     val shared = sharedRefs(state, pages)
     if (shared > 0) next.addAll(previous.subList(0, shared))
     firstChanged = shared
@@ -211,11 +251,23 @@ internal class FeedDeriver {
     return best
   }
 
-  private fun rederive(current: List<Slot>, start: Int, end: Int, context: SegmentContext): Segment {
+  private fun rederive(
+    current: List<Slot>,
+    start: Int,
+    end: Int,
+    context: SegmentContext,
+    cached: Segment?,
+    fallbackPrior: (() -> Map<String, FeedRow>)?,
+  ): Segment {
     val slice = ArrayList<Slot>(end - start)
     for (i in start until end) slice.add(current[i])
-    val derived = SegmentDeriver(slice, context, rows).derive()
-    for (row in derived) rows.previous[row.key] = row
+    rows.begin(cached?.rows, if (cached == null) fallbackPrior else null)
+    val derived =
+      try {
+        SegmentDeriver(slice, context, rows).derive()
+      } finally {
+        rows.end()
+      }
     return Segment(slice, context, derived)
   }
 
@@ -228,7 +280,7 @@ internal class FeedDeriver {
     }
     if (runId != latestRunId) {
       latestRunId = runId
-      latestIndex = if (runId == null) -1 else runFirst[runId] ?: -1
+      latestIndex = if (runId == null) -1 else runFirst[runId.value] ?: -1
     }
     return bounds
   }
@@ -239,12 +291,12 @@ internal class FeedDeriver {
     if (held.isEmpty() || heldBounds.isEmpty() || current.size <= held.size || !sameShape(held, current, held.size)) return false
     val lastStart = heldBounds[heldBounds.size - 1]
     for (index in held.size until current.size) {
-      val runId = current[index].item.header.runId ?: continue
+      val runId = current[index].item.header.runId?.value ?: continue
       val first = runFirst[runId] ?: continue
       if (first < lastStart) return false
     }
     for (index in held.size until current.size) {
-      val runId = current[index].item.header.runId ?: continue
+      val runId = current[index].item.header.runId?.value ?: continue
       if (runId !in runFirst) runFirst[runId] = index
       runLast[runId] = index
     }
@@ -253,7 +305,7 @@ internal class FeedDeriver {
     for (index in lastStart until current.size) {
       val slot = current[index]
       if (index > lastStart && reach < index && slot.item is TurnItem.UserMessage) (cuts ?: ArrayList<Int>().also { cuts = it }).add(index)
-      val runId = slot.item.header.runId ?: continue
+      val runId = slot.item.header.runId?.value ?: continue
       reach = maxOf(reach, runLast.getValue(runId))
     }
     val added = cuts ?: return true
@@ -273,13 +325,23 @@ internal class FeedDeriver {
   }
 
   private fun segmentBounds(slots: List<Slot>): IntArray {
+    if (slots.isEmpty()) {
+      runFirst.clear()
+      runLast.clear()
+      return IntArray(0)
+    }
+    if (runFirst.isEmpty() && slots.size > 32) {
+      val cap = slots.size * 2 / 3 + 1
+      runFirst = HashMap(cap)
+      runLast = HashMap(cap)
+    } else {
+      runFirst.clear()
+      runLast.clear()
+    }
     val first = runFirst
     val last = runLast
-    first.clear()
-    last.clear()
-    if (slots.isEmpty()) return IntArray(0)
     for (index in slots.indices) {
-      val runId = slots[index].item.header.runId ?: continue
+      val runId = slots[index].item.header.runId?.value ?: continue
       if (runId !in first) first[runId] = index
       last[runId] = index
     }
