@@ -8,6 +8,7 @@ import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.endsWhatItActedOn
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.freesItsCard

@@ -31,6 +31,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+internal val OverReason.endsWhatItActedOn: Boolean
+  get() =
+    when (this) {
+      OverReason.TargetRunEnded, OverReason.TargetThreadGone, OverReason.ThreadDeleted, OverReason.RunEnded, OverReason.UnknownRequest, OverReason.RequestClosed -> true
+      OverReason.RunNotExecuting, OverReason.RequestChanged, OverReason.PromptNotShown, OverReason.NotAnswerable -> false
+    }
+
 /** What a tap on an operation led to. */
 enum class Reopened {
   /** It is on its way. */

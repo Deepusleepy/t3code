@@ -62,26 +62,26 @@ enum class WaitReason {
 }
 
 /** What proved an operation over. It is shown with a withheld or unconfirmed receipt, and a message stores it. */
-enum class OverReason(internal val endsWhatItActedOn: Boolean) {
+enum class OverReason {
   /** A message into a run: the run ended. */
-  TargetRunEnded(true),
+  TargetRunEnded,
 
   /** A message into a run: its thread is gone. */
-  TargetThreadGone(true),
-  ThreadDeleted(true),
-  RunEnded(true),
+  TargetThreadGone,
+  ThreadDeleted,
+  RunEnded,
 
   /** A stop: the run is waiting its turn, so there is nothing to stop. */
-  RunNotExecuting(false),
-  UnknownRequest(true),
-  RequestClosed(true),
-  RequestChanged(false),
+  RunNotExecuting,
+  UnknownRequest,
+  RequestClosed,
+  RequestChanged,
 
   /** A decision: the thread holds the request but not the card that says what it asks. */
-  PromptNotShown(false),
+  PromptNotShown,
 
   /** A decision: the card cannot be answered from this device, by the same rule that leaves its buttons off. */
-  NotAnswerable(false),
+  NotAnswerable,
 }
 
 sealed interface GateAnswer {
@@ -90,11 +90,7 @@ sealed interface GateAnswer {
   /** Nothing current says it may go. It stays as it is, is asked about again on [Outbox.recheck] or the next tap, and shows [reason] meanwhile. */
   data class Wait(val reason: WaitReason) : GateAnswer
 
-  /**
-   * What the user acted on is not there as they saw it, so this attempt never goes. When [reason]
-   * ends what it acted on, the operation is over. Otherwise a stop or a decision that may already
-   * have landed keeps holding its run or request until the host settles it.
-   */
+  /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It never goes, now or later. */
   data class Over(val reason: OverReason) : GateAnswer
 }
 
