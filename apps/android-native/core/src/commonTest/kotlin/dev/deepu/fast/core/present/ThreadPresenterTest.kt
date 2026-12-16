@@ -320,7 +320,7 @@ class ThreadPresenterTest {
     val biggerBytes = presenter.foregroundCacheBytes()
     assertTrue(biggerBytes > initialBytes)
 
-    presenter.retain(view(bigger))
+    presenter.retain()
     assertEquals(0L, presenter.foregroundCacheBytes())
 
     presenter.leased(bigger)
