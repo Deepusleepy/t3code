@@ -6,7 +6,6 @@ import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.NoticeLevel
 import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.RequestKind
-import dev.deepu.fast.core.domain.TodoStepStatus
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.CallState
 import dev.deepu.fast.core.present.CompactionState
@@ -142,7 +141,7 @@ internal class Activity(
   private val workDetail: String?
     get() =
       when (item) {
-        is TurnItem.CommandExecution, is TurnItem.FileChange, is TurnItem.DynamicTool, is TurnItem.Checkpoint -> null
+        is TurnItem.CommandExecution, is TurnItem.FileChange, is TurnItem.DynamicTool -> null
         else -> detail
       }
 
@@ -419,7 +418,6 @@ internal object ActivityFactory {
       is TurnItem.WebSearch -> FeedLabel.Stock.WebSearch
       is TurnItem.ApprovalRequest -> FeedLabel.Stock.ApprovalRequested
       is TurnItem.UserInputRequest -> FeedLabel.Stock.InputRequested
-      is TurnItem.Checkpoint -> FeedLabel.Stock.Checkpoint
       is TurnItem.RunInterruptRequest -> FeedLabel.Stock.InterruptRequested
       is TurnItem.RunInterruptResult -> FeedLabel.Stock.RunInterrupted
       is TurnItem.Error -> if (item.failureClass == "usage_limit") FeedLabel.Stock.UsageLimit else FeedLabel.Stock.ProviderError
@@ -437,11 +435,10 @@ internal object ActivityFactory {
           else -> toolName(item)
         }
       is TurnItem.ProposedPlan -> FeedLabel.Stock.ProposedPlan
-      is TurnItem.TodoList -> FeedLabel.Stock.PlanUpdated
       is TurnItem.UserMessage -> FeedLabel.Stock.UserMessage
       is TurnItem.AssistantMessage -> FeedLabel.Stock.AssistantMessage
       is TurnItem.Unknown -> FeedLabel.Unknown(item.type)
-      is TurnItem.Notification, is TurnItem.SystemNotice, is TurnItem.Compaction, is TurnItem.Subagent -> FeedLabel.Said("")
+      is TurnItem.Notification, is TurnItem.SystemNotice, is TurnItem.Compaction, is TurnItem.Subagent, is TurnItem.TodoList, is TurnItem.Checkpoint -> FeedLabel.Said("")
     }
   }
 
@@ -469,7 +466,6 @@ internal object ActivityFactory {
       is TurnItem.WebSearch -> item.patterns.takeIf { it.isNotEmpty() }?.joinToString(", ")
       is TurnItem.ApprovalRequest -> item.prompt
       is TurnItem.UserInputRequest -> item.questions.joinToString(" · ") { it.question }.ifEmpty { null }
-      is TurnItem.Checkpoint -> if (item.fileCount == 1) "1 changed file" else "${item.fileCount} changed files"
       is TurnItem.RunInterruptRequest -> item.message
       is TurnItem.RunInterruptResult -> item.message
       is TurnItem.SystemNotice -> item.message.ifEmpty { null }
@@ -485,8 +481,7 @@ internal object ActivityFactory {
       is TurnItem.Subagent -> item.result ?: item.progress ?: item.prompt
       is TurnItem.DynamicTool -> null
       is TurnItem.Notification -> null
-      is TurnItem.ProposedPlan -> null
-      is TurnItem.TodoList -> "${item.steps.count { it.status == TodoStepStatus.Completed }}/${item.steps.size} completed"
+      is TurnItem.ProposedPlan, is TurnItem.TodoList, is TurnItem.Checkpoint -> null
       is TurnItem.UserMessage -> item.text.ifEmpty { null }
       is TurnItem.AssistantMessage -> null
       is TurnItem.Unknown -> null
