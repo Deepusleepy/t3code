@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -17,10 +18,13 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
@@ -50,6 +54,54 @@ class AppRootLaunchTest {
   fun close() {
     scope.cancel()
     socketThread.cancel()
+  }
+
+  @Test
+  fun quickTapShowsReadyMessagesInTheNextFrame() = framesToMessages(tap = true)
+
+  @Test
+  fun pairedLinkShowsReadyMessagesInTheNextFrame() = framesToMessages(tap = false)
+
+  private fun framesToMessages(tap: Boolean) {
+    val core = readyCore()
+    pair(core)
+    val row = runBlocking { withTimeout(WAIT_MS) { core.threads.first { it.rows.isNotEmpty() }.rows.first() } }
+    val launches = MutableStateFlow(LaunchRequest(1))
+    var opened: ThreadHandle? = null
+    val observed =
+      object : T3Core by core {
+        override fun thread(ref: ThreadRef) = core.thread(ref).also { opened = it }
+      }
+    compose.setContent { FastThemeProvider { FastAppRoot(observed, mutableIntStateOf(0), launches) } }
+    compose.waitForIdle()
+    compose.mainClock.autoAdvance = false
+    if (tap) {
+      compose.onNode(hasText(checkNotNull(row.title))).performTouchInput {
+        down(center)
+        advanceEventTime(1)
+        up()
+      }
+    } else {
+      compose.runOnIdle { launches.value = LaunchRequest(2, thread = row.ref) }
+    }
+    compose.waitForIdle()
+    var frames = 0
+    while (opened == null && frames < 3) {
+      compose.mainClock.advanceTimeByFrame()
+      frames++
+    }
+    val model = runBlocking { withTimeout(WAIT_MS) { checkNotNull(opened).model.first { it.status == ThreadStatus.Current } } }
+    val prompt = model.rows.filterIsInstance<UserMessageRow>().last().text
+    while (!shows(prompt) && frames < 4) {
+      compose.mainClock.advanceTimeByFrame()
+      frames++
+    }
+    val prompts = compose.onAllNodes(hasText(prompt))
+    val firstBounds = prompts.fetchSemanticsNodes().map { it.boundsInRoot }
+    assertEquals(false, firstBounds.isEmpty())
+    compose.mainClock.advanceTimeByFrame()
+    assertEquals(firstBounds, prompts.fetchSemanticsNodes().map { it.boundsInRoot })
+    assertEquals(1, frames)
   }
 
   @Test
