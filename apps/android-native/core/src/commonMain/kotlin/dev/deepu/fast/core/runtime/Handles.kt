@@ -41,7 +41,7 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
   }
 
   override fun act(action: ThreadAction): OperationId? {
-    if (!engineLive || !slot.owns(bind)) return null
+    if (!engineLive) return null
     val operation = OperationId(newId())
     val intent =
       when (action) {

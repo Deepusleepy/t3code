@@ -211,7 +211,6 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     }
   }
 
-  fun owns(bind: Long): Boolean = state.load().let { !it.ended && it.owner == bind }
 
   fun unbind() {
     val next = update { it.copy(handles = it.handles - 1, due = if (it.handles == 1) Due.Now else it.due) } ?: return

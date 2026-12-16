@@ -184,20 +184,16 @@ class T3CoreTest {
   }
 
   @Test
-  fun aHandleReplacedByANewerBindOnTheSameThreadCannotAct() = runTest {
+  fun aScreenStillActsAfterAShortLivedSecondHandleOnItsThreadCloses() = runTest {
     val rig = paired()
     val ref = rig.ref(3)
-    val first = rig.screen(ref)
+    val screen = rig.screen(ref)
     rig.pass(1_000)
     rig.world.ask(ref.threadId.value, listOf("rq-deploy" to "Deploy to staging?"))
     rig.pass(1_000)
-    val seen = assertIs<ApprovalCard>(first.model.requests.single())
-    val second = rig.screen(ref)
+    rig.core.thread(ref).close()
     rig.pass(1_000)
-    first.handle.act(ThreadAction.Respond(seen.choices.first()))
-    rig.pass(1_000)
-    assertEquals(emptyList(), rig.responses(), "the replaced handle acted")
-    second.handle.act(ThreadAction.Respond(assertIs<ApprovalCard>(second.model.requests.single()).choices.first()))
+    screen.handle.act(ThreadAction.Respond(assertIs<ApprovalCard>(screen.model.requests.single()).choices.first()))
     rig.pass(1_000)
     assertEquals(listOf<String?>("rq-deploy"), rig.responses())
   }
