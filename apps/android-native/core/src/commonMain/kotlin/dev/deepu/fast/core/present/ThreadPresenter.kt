@@ -672,7 +672,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return out
   }
 
-  private fun sameRow(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row) || (keysFellBack && sameButBlocks(held, row, key = held.key))
+  private fun sameRow(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row) || (keysFellBack && sameIgnoringKey(held, row))
 
   private fun place(next: List<FeedRow>, state: ThreadState?) {
     val current = rows
@@ -865,6 +865,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     private const val LABEL_CHARS = 60
     private val NO_PENDING = Pending(emptyList(), emptyList())
     private const val FOLDED_ROW = -2
+
+    private fun sameIgnoringKey(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row, key = held.key)
 
     fun sameButBlocks(held: FeedRow, row: FeedRow, key: String = row.key): Boolean =
       held === row ||

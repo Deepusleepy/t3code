@@ -223,6 +223,17 @@ class CardsPressTest {
   }
 
   @Test
+  fun typingRecomposesNeitherTheComposerNorTheSendButton() {
+    compose.onNode(hasSetTextAction()).performTextInput("a")
+    compose.waitForIdle()
+    val before = counts["Composer"] to counts["SendButton"]
+    compose.onNode(hasSetTextAction()).performTextInput("b")
+    compose.onNode(hasSetTextAction()).performTextInput("c")
+    compose.waitForIdle()
+    assertEquals(before, counts["Composer"] to counts["SendButton"], "keystrokes reached only the field")
+  }
+
+  @Test
   fun aStopHeldWhileTheFieldFillsQueuesNothing() {
     onHost { world.ask(THREAD, emptyList()) }
     awaitNode(hasContentDescription("Stop"))
