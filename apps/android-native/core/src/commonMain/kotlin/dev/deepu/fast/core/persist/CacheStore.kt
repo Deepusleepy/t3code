@@ -405,10 +405,10 @@ private constructor(
     }
   }
 
-  internal fun readShellAsync(owner: Owner, scope: CoroutineScope, onResult: (StoredShell?, Exception?) -> Unit) {
+  internal fun readShellAsync(owner: Owner, scope: CoroutineScope, onResult: (Result<StoredShell?>) -> Unit) {
     scope.launch(readerDispatcher) {
       if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) {
-        onResult(null, null)
+        onResult(Result.success(null))
         return@launch
       }
       val row =
@@ -417,10 +417,10 @@ private constructor(
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (failure: Exception) {
-          onResult(null, failure)
+          onResult(Result.failure(failure))
           return@launch
         }
-      onResult(row, null)
+      onResult(Result.success(row))
     }
   }
 

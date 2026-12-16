@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 internal sealed interface ShellMessage {
-  class StoredLoaded(val row: StoredShell?, val failure: Exception?) : ShellMessage
+  class StoredLoaded(val read: Result<StoredShell?>) : ShellMessage
 
   class BaseLoaded(val attempt: Long, val gen: Long) : ShellMessage
 
@@ -67,12 +67,8 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   override val holdsAttach: Boolean
     get() = !storedHandled
 
-  fun storedLoaded(row: StoredShell?, failure: Exception?) {
-    post(ShellMessage.StoredLoaded(row, failure))
-  }
-
-  fun storedLoadedOffMain(row: StoredShell?, failure: Exception?) {
-    deliverOffMain(ShellMessage.StoredLoaded(row, failure))
+  fun storedLoadedOffMain(read: Result<StoredShell?>) {
+    deliverOffMain(ShellMessage.StoredLoaded(read))
   }
 
   fun flush() {
@@ -140,8 +136,8 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     storedHandled = true
     paintHandled = true
     try {
-      message.failure?.let { if (it !is BlobFormatException) parts.onError(it) }
-      val row = message.row
+      message.read.exceptionOrNull()?.let { if (it !is BlobFormatException) parts.onError(it) }
+      val row = message.read.getOrNull()
       if (row != null && !subscription.isGone && subscription.state == null) restore(row)
     } catch (cancelled: CancellationException) {
       throw cancelled

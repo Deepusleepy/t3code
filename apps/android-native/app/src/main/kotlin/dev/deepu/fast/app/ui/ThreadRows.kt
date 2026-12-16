@@ -25,6 +25,7 @@ import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.PerfMarks
+import dev.deepu.fast.app.nav.Press
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
@@ -54,7 +55,7 @@ private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatu
 
 const val WARM_AFTER_MS = 30L
 
-fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Any, onCancel: (Any) -> Unit, onOpen: (ThreadRef) -> Unit): Modifier =
+fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Press, onCancel: (Press) -> Unit, onOpen: (ThreadRef) -> Unit): Modifier =
   pointerInput(ref, onPress, onCancel, onOpen) {
     detectTapGestures(
       onPress = {
@@ -110,7 +111,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
 }
 
 @Composable
-fun ThreadCardRow(row: ThreadListRow, onPress: (ThreadRef) -> Any, onCancel: (Any) -> Unit, onOpen: (ThreadRef) -> Unit) {
+fun ThreadCardRow(row: ThreadListRow, onPress: (ThreadRef) -> Press, onCancel: (Press) -> Unit, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -186,7 +187,7 @@ fun ThreadCardRow(row: ThreadListRow, onPress: (ThreadRef) -> Any, onCancel: (An
 }
 
 @Composable
-fun ThreadSlimRow(row: ThreadListRow, onPress: (ThreadRef) -> Any, onCancel: (Any) -> Unit, onOpen: (ThreadRef) -> Unit) {
+fun ThreadSlimRow(row: ThreadListRow, onPress: (ThreadRef) -> Press, onCancel: (Press) -> Unit, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type

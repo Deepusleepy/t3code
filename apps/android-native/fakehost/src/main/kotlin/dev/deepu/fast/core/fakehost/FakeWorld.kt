@@ -52,6 +52,7 @@ class FakeWorld(
   private val threadStreams = ArrayList<Pair<String, HostStream>>()
   private val shellStreams = ArrayList<HostStream>()
   private val shellLog = ArrayList<Pair<Long, String>>()
+  private val withheldCards = HashSet<String>()
   private var sequence = 0L
   private var clock = 0L
   val ledger: CommandLedger
@@ -249,6 +250,17 @@ class FakeWorld(
     return run to at
   }
 
+  /** Snapshots leave out the card of [requestId] while its request stays pending, as from a host that has not sent the card yet. */
+  fun withholdCard(requestId: String) = synchronized(this) { withheldCards += requestId }
+
+  /** Stops withholding the card of [requestId] and sends it again on [threadId], unchanged. */
+  fun replayCard(threadId: String, requestId: String) =
+    synchronized(this) {
+      withheldCards -= requestId
+      val world = threads.getValue(threadId)
+      record(world, "turn-item.updated", world.items.first { it.string("requestId") == requestId })
+    }
+
   /** The host settles [requestId] on its own, as when it is answered elsewhere. */
   fun resolve(threadId: String, requestId: String) = synchronized(this) { answered(threads.getValue(threadId), requestId) }
 
@@ -354,7 +366,8 @@ class FakeWorld(
   }
 
   private fun snapshot(world: World): JsonObject {
-    val visible = world.items.mapIndexed { index, item ->
+    val items = world.items.filter { it.string("requestId") !in withheldCards }
+    val visible = items.mapIndexed { index, item ->
       obj("position" to JsonPrimitive(index), "visibility" to str("local"), "sourceThreadId" to str(world.id), "sourceItemId" to item.getValue("id"), "item" to item)
     }
     val thread =
@@ -370,7 +383,7 @@ class FakeWorld(
       obj(
         "thread" to thread, "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
         "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
-        "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(world.items.toList()),
+        "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(items),
         "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
         "visibleTurnItems" to JsonArray(visible), "updatedAt" to str(world.updatedAt),
       )

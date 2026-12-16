@@ -115,7 +115,7 @@ class EngineIntentTest {
     thread.happen(lifecycle.event(113).replacing("event", "payload", "status", value = "resolved").at(125))
     rig.pass(100)
     assertEquals(ControlOutcome.Superseded, lease.view.value.controls[operation])
-    assertEquals(IntentRefusal.RequestClosed, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
+    assertEquals(Refusal.RequestClosed, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
     rig.pass(60_000)
     assertEquals(1, rig.dispatches().size)
     assertTrue(rig.ledger.committed.isEmpty())
@@ -132,7 +132,7 @@ class EngineIntentTest {
     assertTrue(lease.view.value.live().runs["r1"]!!.status.isActive)
     thread.happen(lifecycle.event(73), run("r2", "running", 74))
     rig.pass(100)
-    assertEquals(IntentRefusal.RunEnded, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Stop(r1))).reason)
+    assertEquals(Refusal.RunEnded, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Stop(r1))).reason)
     rig.pass(1_000)
     assertTrue(rig.dispatches().isEmpty())
     assertIs<IntentResult.Issued>(lease.submit(ThreadIntent.Stop(r2)))
@@ -143,7 +143,7 @@ class EngineIntentTest {
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
     rig.pass(100)
-    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Stop(r2))).reason)
+    assertEquals(Refusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Stop(r2))).reason)
     assertEquals(1, rig.dispatches().size)
     rig.assertQuiet()
   }
@@ -167,7 +167,7 @@ class EngineIntentTest {
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), rig.engine.receipts.value[steer]?.status)
     assertTrue(rig.dispatches().isEmpty())
-    assertEquals(IntentRefusal.RunEnded, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Send("faster", emptyList(), SendMode.Steer(r1), 2))).reason)
+    assertEquals(Refusal.RunEnded, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Send("faster", emptyList(), SendMode.Steer(r1), 2))).reason)
     val current = lease.send("faster", SendMode.Steer(r2), 3)
     rig.pass(1_000)
     assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[current]?.status)
@@ -525,7 +525,7 @@ class EngineIntentTest {
     assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[allow]?.status)
     assertEquals(2, rig.responds().size)
 
-    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), lease.submit(ThreadIntent.Discard(seen)), "the screen showed the attempt before the retry")
+    assertEquals(IntentResult.UnknownOperation, lease.submit(ThreadIntent.Discard(seen)), "the screen showed the attempt before the retry")
     val shown = assertNotNull(RequestShown.of(lease.view.value.live(), rq1))
     assertEquals(IntentResult.Issued(allow), lease.submit(ThreadIntent.Respond(rq1, shown, ApprovalDecision.Decline, null, seen)))
     rig.pass(1_000)
@@ -588,7 +588,7 @@ class EngineIntentTest {
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(ReceiptStatus.Uncertain, rig.engine.receipts.value[allow]?.status, "a write the socket refused proves nothing about the attempt before it")
     assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[allow])
-    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), lease.discard(allow))
+    assertEquals(IntentResult.UnknownOperation, lease.discard(allow))
     assertEquals(IntentResult.Issued(allow), lease.tap(ApprovalDecision.Decline))
     rig.pass(1_000)
     assertEquals(1, rig.responds().size)
@@ -622,7 +622,7 @@ class EngineIntentTest {
     }
     lease.assertHeld("after the catch-up")
     assertEquals(IntentResult.Issued(allow), lease.tap(ApprovalDecision.Decline))
-    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), lease.discard(allow))
+    assertEquals(IntentResult.UnknownOperation, lease.discard(allow))
     rig.pass(1_000)
 
     lease.release()
@@ -651,6 +651,22 @@ class EngineIntentTest {
   }
 
   @Test
+  fun aDecisionThatMayHaveLandedIsReleasedOnceTheHostDeletesTheThread() = runTest {
+    val (rig, thread, lease) = unansweredApproval()
+    val allow = rig.decide(lease)
+    assertEquals(ReceiptStatus.Uncertain, rig.engine.receipts.value[allow]?.status)
+    thread.happen(lifecycle.event(123))
+    rig.pass(1_000)
+    assertEquals(Freshness.Deleted, lease.view.value.freshness)
+    assertEquals(ControlOutcome.Superseded, lease.view.value.controls[allow], "the thread is gone, so nothing is left for the decision to land on")
+    rig.restart()
+    rig.pass(5_000)
+    assertEquals(null, rig.engine.receipts.value[allow]?.status, "the holder was released from storage")
+    assertEquals(1, rig.responds().size)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aDifferentChoiceTappedAfterTheRefusedOneWasDiscardedIsRefusedAndTheNextTapDecides() = runTest {
     val (rig, _, lease) = unansweredApproval()
     var refusals = 1
@@ -662,7 +678,7 @@ class EngineIntentTest {
     val stale = lease.respond(OperationId(freshTap()), ApprovalDecision.Decline)
     rig.pass(1_000)
     assertEquals(IntentResult.Issued(allow), discarded.await())
-    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), stale.await(), "the choice it was to replace is gone")
+    assertEquals(IntentResult.UnknownOperation, stale.await(), "the choice it was to replace is gone")
     assertEquals(1, rig.responds().size)
     val decline = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Decline)).operation
     rig.pass(1_000)
@@ -693,7 +709,7 @@ class EngineIntentTest {
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val taps = (1..10).map { OperationId("stop-$it") }
-    for (tap in taps) assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), lease.submit(tap, ThreadIntent.Stop(RunId("gone"))).await())
+    for (tap in taps) assertEquals(IntentResult.Refused(Refusal.RunEnded), lease.submit(tap, ThreadIntent.Stop(RunId("gone"))).await())
     rig.pass(100)
     assertEquals(taps.takeLast(8), lease.model.value.operations.map { it.id })
     lease.release()
@@ -712,7 +728,7 @@ class EngineIntentTest {
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val old = OperationId("stop-old")
-    assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), lease.submit(old, ThreadIntent.Stop(RunId("gone"))).await())
+    assertEquals(IntentResult.Refused(Refusal.RunEnded), lease.submit(old, ThreadIntent.Stop(RunId("gone"))).await())
     rig.pass(100)
     assertEquals(listOf(old), lease.model.value.operations.map { it.id })
     lease.release()
@@ -720,7 +736,7 @@ class EngineIntentTest {
     val fresh = OperationId("stop-new")
     val refused = again.submit(fresh, ThreadIntent.Stop(RunId("gone")))
     rig.pass(1_000)
-    assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), refused.await())
+    assertEquals(IntentResult.Refused(Refusal.RunEnded), refused.await())
     assertEquals(listOf(fresh), again.model.value.operations.map { it.id })
     rig.assertQuiet()
   }
@@ -736,7 +752,7 @@ class EngineIntentTest {
     val refused = lease.submit(late, ThreadIntent.Stop(RunId("gone")))
     lease.release()
     rig.pass(1_000)
-    assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), refused.await())
+    assertEquals(IntentResult.Refused(Refusal.RunEnded), refused.await())
     val again = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(listOf(late), again.model.value.operations.map { it.id })
@@ -756,7 +772,7 @@ class EngineIntentTest {
     thread.happen(lifecycle.event(52).replacing("event", "payload", "prompt", value = " ").at(125))
     rig.pass(100)
     for (decision in listOf(ApprovalDecision.Accept, ApprovalDecision.Decline)) {
-      assertEquals(IntentResult.Refused(IntentRefusal.NotAnswerable), lease.tap(decision), "$decision")
+      assertEquals(IntentResult.Refused(Refusal.NotAnswerable), lease.tap(decision), "$decision")
     }
     rig.pass(1_000)
     assertTrue(rig.dispatches().isEmpty())

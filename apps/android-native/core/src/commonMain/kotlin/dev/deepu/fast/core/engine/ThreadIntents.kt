@@ -49,28 +49,6 @@ sealed interface ThreadIntent {
   data class Discard(val operation: OperationModel) : ThreadIntent
 }
 
-enum class IntentRefusal {
-  /** The thread is not known to be current, so nothing may act on what it shows. */
-  NotCurrent,
-  ThreadDeleted,
-  Forbidden,
-  RunEnded,
-
-  /** The run is waiting its turn. There is nothing to stop yet. */
-  RunNotExecuting,
-  UnknownRequest,
-  RequestClosed,
-  RequestChanged,
-
-  /** The thread holds the request and not the card that says what it asks, so the user has decided nothing on it. */
-  PromptNotShown,
-
-  /** The card cannot be answered from this device: the host takes no live answer, or it shows nothing to decide on. */
-  NotAnswerable,
-
-  UnknownOperation,
-}
-
 sealed interface IntentResult {
   data class Sent(val result: SubmitResult) : IntentResult
 
@@ -79,11 +57,14 @@ sealed interface IntentResult {
 
   data class Retried(val reopened: Reopened) : IntentResult
 
-  data class Refused(val reason: IntentRefusal) : IntentResult
+  data class Refused(val reason: Refusal) : IntentResult
+
+  /** A retry or a discard named an operation this thread no longer has. */
+  data object UnknownOperation : IntentResult
 }
 
 internal object ThreadIntents {
-  fun refusal(intent: ThreadIntent, state: ThreadState?, freshness: Freshness): IntentRefusal? {
+  fun refusal(intent: ThreadIntent, state: ThreadState?, freshness: Freshness): Refusal? {
     terminal(state, freshness)?.let { return it }
     return when (intent) {
       is ThreadIntent.Send ->
@@ -100,7 +81,7 @@ internal object ThreadIntents {
     }
   }
 
-  fun refusal(command: ControlCommand, shown: RequestShown?, state: ThreadState?, freshness: Freshness): IntentRefusal? {
+  fun refusal(command: ControlCommand, shown: RequestShown?, state: ThreadState?, freshness: Freshness): Refusal? {
     terminal(state, freshness)?.let { return it }
     return when (command) {
       is ControlCommand.Stop -> stop(command.run, state, freshness)
@@ -129,21 +110,6 @@ internal object ThreadIntents {
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
-  fun shownAs(refusal: IntentRefusal): Refusal? =
-    when (refusal) {
-      IntentRefusal.NotCurrent -> Refusal.NotCurrent
-      IntentRefusal.ThreadDeleted -> Refusal.ThreadDeleted
-      IntentRefusal.Forbidden -> Refusal.Forbidden
-      IntentRefusal.RunEnded -> Refusal.RunEnded
-      IntentRefusal.RunNotExecuting -> Refusal.RunNotExecuting
-      IntentRefusal.UnknownRequest -> Refusal.UnknownRequest
-      IntentRefusal.RequestClosed -> Refusal.RequestClosed
-      IntentRefusal.RequestChanged -> Refusal.RequestChanged
-      IntentRefusal.PromptNotShown -> Refusal.PromptNotShown
-      IntentRefusal.NotAnswerable -> Refusal.NotAnswerable
-      IntentRefusal.UnknownOperation -> null
-    }
-
   fun shown(intent: ThreadIntent): RequestShown? =
     when (intent) {
       is ThreadIntent.Respond -> intent.shown
@@ -161,39 +127,39 @@ internal object ThreadIntents {
       is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
-  private fun terminal(state: ThreadState?, freshness: Freshness): IntentRefusal? =
+  private fun terminal(state: ThreadState?, freshness: Freshness): Refusal? =
     when {
-      freshness == Freshness.Deleted || state?.isDeleted == true -> IntentRefusal.ThreadDeleted
-      freshness == Freshness.Forbidden -> IntentRefusal.Forbidden
+      freshness == Freshness.Deleted || state?.isDeleted == true -> Refusal.ThreadDeleted
+      freshness == Freshness.Forbidden -> Refusal.Forbidden
       else -> null
     }
 
-  private fun target(run: RunId, state: ThreadState?): IntentRefusal? =
+  private fun target(run: RunId, state: ThreadState?): Refusal? =
     when {
-      state == null -> IntentRefusal.NotCurrent
-      state.runs[run.value]?.status?.isActive != true -> IntentRefusal.RunEnded
+      state == null -> Refusal.NotCurrent
+      state.runs[run.value]?.status?.isActive != true -> Refusal.RunEnded
       else -> null
     }
 
-  private fun stop(run: RunId, state: ThreadState?, freshness: Freshness): IntentRefusal? {
-    if (freshness != Freshness.Current || state == null) return IntentRefusal.NotCurrent
+  private fun stop(run: RunId, state: ThreadState?, freshness: Freshness): Refusal? {
+    if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
     val status = state.runs[run.value]?.status
     return when {
-      status?.isActive != true -> IntentRefusal.RunEnded
-      !status.isExecuting -> IntentRefusal.RunNotExecuting
+      status?.isActive != true -> Refusal.RunEnded
+      !status.isExecuting -> Refusal.RunNotExecuting
       else -> null
     }
   }
 
-  private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness): IntentRefusal? {
-    if (freshness != Freshness.Current || state == null) return IntentRefusal.NotCurrent
-    val record = RequestShown.find(state, request) ?: return IntentRefusal.UnknownRequest
+  private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness): Refusal? {
+    if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
+    val record = RequestShown.find(state, request) ?: return Refusal.UnknownRequest
     val now = record.shown
     return when {
-      now.request.status != RequestStatus.Pending -> IntentRefusal.RequestClosed
-      now != shown -> IntentRefusal.RequestChanged
-      now.card == null -> IntentRefusal.PromptNotShown
-      !RequestCards.answerable(record) -> IntentRefusal.NotAnswerable
+      now.request.status != RequestStatus.Pending -> Refusal.RequestClosed
+      now != shown -> Refusal.RequestChanged
+      now.card == null -> Refusal.PromptNotShown
+      !RequestCards.answerable(record) -> Refusal.NotAnswerable
       else -> null
     }
   }

@@ -59,6 +59,8 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -122,8 +124,26 @@ class CardsPressTest {
 
   private class ScreenCore(private val core: T3Core) : T3Core by core {
     lateinit var opened: ThreadHandle
+    var lateDrafts = false
 
-    override fun thread(ref: ThreadRef): ThreadHandle = core.thread(ref).also { opened = it }
+    override fun thread(ref: ThreadRef): ThreadHandle = core.thread(ref).let { if (lateDrafts) LateDraft(it) else it }.also { opened = it }
+  }
+
+  private class LateDraft(private val inner: ThreadHandle) : ThreadHandle by inner {
+    private val wakes = MutableStateFlow(0)
+    private var late: String? = null
+
+    override val unclaimed: StateFlow<Int> = wakes
+
+    var handedOut: String? = null
+      private set
+
+    override fun claim(field: String): String? = late?.let { "$it\n\n$field" }?.also { late = null; handedOut = it }
+
+    fun arrive(text: String) {
+      late = text
+      wakes.value++
+    }
   }
 
   @After
@@ -160,6 +180,46 @@ class CardsPressTest {
     compose.onNode(hasContentDescription("Stop")).performClick()
     awaitSent(INTERRUPT)
     assertEquals(1, count(INTERRUPT), "the released press stopped nothing ahead of the fresh tap")
+  }
+
+  @Test
+  fun aSendHeldWhileOlderTextArrivesInTheFieldSendsNothing() {
+    core.lateDrafts = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("mine")
+    press(hasContentDescription("Send"))
+    compose.runOnIdle { (screen as LateDraft).arrive("older") }
+    compose.waitForIdle()
+    compose.onNode(hasSetTextAction()).assert(hasText("older\n\nmine"))
+    release()
+    compose.onNode(hasSetTextAction()).assert(hasText("older\n\nmine"))
+
+    compose.onNode(hasContentDescription("Send")).performClick()
+    compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
+    assertEquals(listOf<String?>("older\n\nmine"), texts())
+  }
+
+  @Test
+  fun aSendLiftedBeforeAnyFrameShowedOlderTextSendsNothing() {
+    core.lateDrafts = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("mine")
+    press(hasContentDescription("Send"))
+    val composed = counts["Composer"]
+    val late = screen as LateDraft
+    compose.mainClock.autoAdvance = false
+    compose.runOnUiThread { late.arrive("older") }
+    compose.mainClock.advanceTimeBy(1, ignoreFrameDuration = true)
+    assertEquals("older\n\nmine", late.handedOut, "the claim put older text in the field")
+    assertEquals(composed, counts["Composer"], "no frame has shown it yet")
+    compose.onRoot().performTouchInput { up() }
+    compose.mainClock.autoAdvance = true
+    compose.waitForIdle()
+    compose.onNode(hasSetTextAction()).assert(hasText("older\n\nmine"))
+
+    compose.onNode(hasContentDescription("Send")).performClick()
+    compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
+    assertEquals(listOf<String?>("older\n\nmine"), texts())
   }
 
   @Test
@@ -269,6 +329,24 @@ class CardsPressTest {
     answerCardA()
 
     restoreOnAFreshCore()
+    awaitNode(hasText("Card A"))
+    compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
+
+    compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf("""{"targets":["web"],"branch":"feature/x"}"""), responses().map { it["answers"].toString() })
+  }
+
+  @Test
+  fun answersOnAQuestionWhoseCardTheHostHeldBackComeBackWithTheCard() {
+    onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A")) }
+    answerCardA()
+
+    restoreOnAFreshCore(whileAway = { onHost { world.withholdCard("rq-a") } })
+    awaitNode(hasText("Waiting for the host to send this request"))
+    awaitStatus { it == ThreadStatus.Current }
+    compose.waitForIdle()
+    onHost { world.replayCard(THREAD, "rq-a") }
     awaitNode(hasText("Card A"))
     compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
 
@@ -389,6 +467,15 @@ class CardsPressTest {
     core = pairedCore("cards-press-restored")
     away = false
     returns.intValue++
+  }
+
+  private fun reopenTheScreen() {
+    away = true
+    returns.intValue++
+    compose.waitForIdle()
+    away = false
+    returns.intValue++
+    compose.waitForIdle()
   }
 
   private fun awaitStatus(match: (ThreadStatus) -> Boolean) {

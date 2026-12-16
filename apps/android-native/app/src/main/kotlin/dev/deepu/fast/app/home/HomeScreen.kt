@@ -47,6 +47,7 @@ import dev.deepu.fast.app.ui.ShowMoreFooter
 import dev.deepu.fast.app.ui.ThreadCardRow
 import dev.deepu.fast.app.ui.ThreadSlimRow
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.nav.Press
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
@@ -130,8 +131,8 @@ fun HomeScreen(
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
-  val press: (ThreadRef) -> Any = remember(warm) { { ref -> warm.press(ref) } }
-  val cancel: (Any) -> Unit = remember(warm) { { press -> warm.cancel(press) } }
+  val press: (ThreadRef) -> Press = remember(warm) { { ref -> warm.press(ref) } }
+  val cancel: (Press) -> Unit = remember(warm) { { press -> warm.cancel(press) } }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
     Box(Modifier.fillMaxSize()) {
