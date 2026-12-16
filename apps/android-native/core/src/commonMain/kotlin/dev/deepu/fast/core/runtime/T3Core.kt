@@ -36,6 +36,7 @@ interface T3Core {
 
   suspend fun forget(environment: EnvironmentId)
 
+  /** Never throws. When something could not be removed, startup becomes [Startup.Failed] with [StartupFailure.ResetIncomplete] and reset can run again. */
   suspend fun reset()
 
   fun acknowledge(notice: StartupNotice)
@@ -48,8 +49,16 @@ sealed interface Startup {
 
   data class Ready(val notice: StartupNotice?) : Startup
 
-  /** Only when user.db or cache.db cannot be opened. [T3Core.reset] works from here and removes the old database and credentials too. */
-  data class Failed(val message: String) : Startup
+  /** [T3Core.reset] works from here and removes the old database and credentials too. */
+  data class Failed(val reason: StartupFailure) : Startup
+}
+
+enum class StartupFailure {
+  /** user.db or cache.db cannot be opened. */
+  StorageUnopenable,
+
+  /** A reset could not remove everything. Some local data may still be on the device. */
+  ResetIncomplete,
 }
 
 enum class StartupNotice { LegacyDataUnreadable, LegacyDataDelayed }

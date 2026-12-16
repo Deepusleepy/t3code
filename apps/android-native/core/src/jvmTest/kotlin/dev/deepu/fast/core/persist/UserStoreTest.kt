@@ -40,6 +40,17 @@ class UserStoreTest {
   }
 
   @Test
+  fun forgettingReturnsAGenerationAboveEveryGrantTheHostHadAndBelowTheNextOne() = runTest {
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    storage.pair("e1")
+    val repaired = storage.pair("e1").owner.gen
+    val retiredBelow = storage.user.forget(env)
+    assertTrue(retiredBelow > repaired, "every grant the host had reads as retired")
+    assertEquals(retiredBelow, storage.pair("e1").owner.gen, "the next grant does not")
+    storage.close()
+  }
+
+  @Test
   fun aSendClearsOnlyTheDraftRevisionItCommitted() = runTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     storage.pair("e1")

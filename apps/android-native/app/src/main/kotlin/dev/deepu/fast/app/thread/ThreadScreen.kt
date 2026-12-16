@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,9 +24,9 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -55,16 +56,21 @@ import dev.deepu.fast.app.ui.OperationLine
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
+import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
 import dev.deepu.fast.app.ui.Words
-import dev.deepu.fast.app.ui.customAnswerFields
+import dev.deepu.fast.app.ui.countComposition
+import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.RequestCard
 import dev.deepu.fast.core.present.SendOffer
-import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.WaitingCard
+import dev.deepu.fast.core.present.shown
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
@@ -91,17 +97,16 @@ fun ThreadScreen(
   onBack: () -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
 ) {
-  val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref)) }
+  val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
+  val field = open.field
   val model by handle.model.collectAsStateWithLifecycle()
   val expanded = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val foldToggled = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val transcript = rememberTranscriptHandle()
-  val field = remember(route.id) { TextFieldState() }
   LaunchedEffect(handle) { snapshotFlow { foldToggled.value }.collect(handle::folds) }
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
   LaunchedEffect(handle) { handle.unclaimed.collect { handle.claim(field.text.toString())?.let(field::setTextAndPlaceCursorAtEnd) } }
-  DisposableEffect(handle) { onDispose { handle.edit(field.text.toString()) } }
   LaunchedEffect(handle, autoSend) {
     if (autoSend == null) return@LaunchedEffect
     val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
@@ -129,7 +134,7 @@ fun ThreadScreen(
         Column(Modifier.fillMaxSize().background(theme.colors.header)) {
           AppBar(
             title = model.header.title,
-            subtitle = Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null },
+            subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
             subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
             onBack = onBack,
           ) {
@@ -139,10 +144,10 @@ fun ThreadScreen(
           }
           Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
             if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
-            Transcript(model.rows, model.older, expanded.value, foldToggled.value, actions, transcript, Modifier.fillMaxSize())
+            Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
             ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
           }
-          BottomPanels(model, handle, field, transcript)
+          BottomPanels(model.requests, model.operations, model.composer, model.stop, handle, field, transcript)
         }
         PresentedMark(handle, model, fronts)
       }
@@ -182,9 +187,20 @@ private fun ScrollToEndButton(handle: TranscriptHandle, modifier: Modifier) {
 }
 
 @Composable
-private fun BottomPanels(model: ThreadModel, handle: ThreadHandle, field: TextFieldState, transcript: TranscriptHandle) {
+private fun BottomPanels(
+  requests: List<RequestCard>,
+  operations: List<OperationModel>,
+  composer: ComposerModel,
+  stop: StopControl?,
+  handle: ThreadHandle,
+  field: TextFieldState,
+  transcript: TranscriptHandle,
+) {
+  countComposition("BottomPanels")
   val theme = Fast.theme
-  val card: RequestCard? = model.requests.firstOrNull()
+  var selected by rememberSaveable { mutableStateOf<String?>(null) }
+  val card = requests.shown(selected?.let(::RuntimeRequestId))
+  SideEffect { if (card != null) selected = card.request.value }
   val maxPanel = (LocalConfiguration.current.screenHeightDp * theme.size.panelMaxHeightFraction).dp
   Column(
     Modifier
@@ -192,7 +208,7 @@ private fun BottomPanels(model: ThreadModel, handle: ThreadHandle, field: TextFi
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
-    if (card != null || model.operations.isNotEmpty()) {
+    if (card != null || operations.isNotEmpty()) {
       Column(
         Modifier
           .heightIn(max = maxPanel)
@@ -201,25 +217,36 @@ private fun BottomPanels(model: ThreadModel, handle: ThreadHandle, field: TextFi
           .then(if (card !is QuestionCard) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
-        for (operation in model.operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
-        if (card != null) key(card.key) { RequestCardView(card, handle) }
+        for (operation in operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
+        if (card != null) {
+          if (requests.size > 1) CardStepper(requests, card, onSelect = { selected = it.request.value })
+          key(card.key) { RequestCardView(card, handle) }
+        }
       }
     }
     if (card !is QuestionCard) {
       Composer(
         text = field,
-        composer = model.composer,
-        stop = model.stop,
+        composer = composer,
+        stop = stop,
         onSend = {
           transcript.followNextAppend()
-          handle.send(field.text.toString(), model.composer)?.let { field.clearText() }
+          handle.send(field.text.toString(), composer)?.let { field.clearText() }
         },
-        onStop = { stop ->
-          val pending = stop.operation
-          if (pending != null && pending.canRetry) handle.retry(pending) else handle.act(ThreadAction.Stop(stop))
-        },
+        onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
       )
     }
+  }
+}
+
+@Composable
+private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelect: (RequestCard) -> Unit) {
+  val theme = Fast.theme
+  val at = requests.indexOf(shown)
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+    IconButton(Glyphs.ChevronLeft, "Previous request", onClick = { requests.getOrNull(at - 1)?.let(onSelect) }, tint = theme.colors.icon, enabled = at > 0)
+    Txt("${at + 1} of ${requests.size}", theme.type.label, theme.colors.foregroundMuted, maxLines = 1)
+    IconButton(Glyphs.ChevronRight, "Next request", onClick = { requests.getOrNull(at + 1)?.let(onSelect) }, tint = theme.colors.icon, enabled = at < requests.lastIndex)
   }
 }
 
@@ -234,10 +261,8 @@ private fun RequestCardView(card: RequestCard, handle: ThreadHandle) {
         onDiscard = handle::discard,
       )
     is QuestionCard -> {
-      val custom = remember(card.key) { customAnswerFields(card) }
       QuestionCardView(
         card,
-        custom,
         onSubmit = { answers -> handle.act(ThreadAction.Answer(card, answers)) },
         onDismiss = { handle.act(ThreadAction.Dismiss(card)) },
         onRetry = handle::retry,

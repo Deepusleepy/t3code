@@ -52,6 +52,7 @@ fun Composer(
   onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  countComposition("Composer")
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -107,7 +108,7 @@ fun Composer(
           },
         )
         val slot = sendSlot(composer, stop, text.text.isNotBlank())
-        key(stop?.run) { SendButton(slot, onSend) { if (stop != null) onStop(stop) } }
+        key(stop?.run, slot) { SendButton(slot, onSend) { if (stop != null) onStop(stop) } }
       }
     }
   }

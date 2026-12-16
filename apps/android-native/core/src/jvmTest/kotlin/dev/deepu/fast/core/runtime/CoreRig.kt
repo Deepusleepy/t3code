@@ -10,6 +10,7 @@ import dev.deepu.fast.core.engine.HeldDispatcher
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.persist.CountingDriver
+import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.Draft
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
 import dev.deepu.fast.core.persist.MemoryLegacySecrets
@@ -25,11 +26,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -42,6 +43,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val world = FakeWorld(host, test.backgroundScope)
   val vault = MemoryVault()
   var legacy: MemoryLegacySecrets? = null
+  var files: DatabaseFiles = JvmDatabaseFiles
   val driver = CountingDriver()
   val errors = ArrayList<Throwable>()
   var bounds = EngineBounds()
@@ -61,7 +63,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
     CorePlatform(
       driver = driver,
       paths = temp.paths,
-      files = JvmDatabaseFiles,
+      files = files,
       fileExists = { File(it).exists() },
       vault = vault,
       legacySecrets = legacy,

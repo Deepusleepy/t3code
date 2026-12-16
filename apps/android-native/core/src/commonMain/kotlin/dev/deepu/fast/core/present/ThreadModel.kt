@@ -136,6 +136,14 @@ class QuestionCard internal constructor(
   internal val shown: RequestShown,
 ) : RequestCard
 
+/**
+ * The card a screen shows when it shows one at a time: [selected] while it is still pending, else the
+ * first answerable card, else the first. A card that cannot be answered never stands in front of one
+ * that can.
+ */
+fun List<RequestCard>.shown(selected: RuntimeRequestId?): RequestCard? =
+  (if (selected != null) firstOrNull { it.request == selected } else null) ?: firstOrNull { it.answerable } ?: firstOrNull()
+
 /** The host holds a request whose card has not arrived. Never answerable. */
 class WaitingCard internal constructor(
   override val key: String,

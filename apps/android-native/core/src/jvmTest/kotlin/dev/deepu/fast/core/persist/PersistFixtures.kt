@@ -142,7 +142,11 @@ class MemoryVault : SecretVault {
     deleted += ref
   }
 
+  /** When set, clearing throws, as a Keystore that refuses to delete its key does. */
+  var failClears = false
+
   override suspend fun clear() {
+    if (failClears) throw IllegalStateException("the keystore would not delete its key")
     deleted += secrets.keys
     secrets.clear()
   }

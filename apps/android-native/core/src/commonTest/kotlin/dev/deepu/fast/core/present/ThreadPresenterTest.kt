@@ -68,6 +68,19 @@ class ThreadPresenterTest {
   }
 
   @Test
+  fun aFoldSaysWhetherItsRowsShowAndTheToggleFlipsBoth() {
+    val presenter = ThreadPresenter()
+    val state = turns(3, liveLast = true)
+    fun folds(model: ThreadModel) = model.rows.filterIsInstance<RunFoldRow>().associate { fold -> fold.key to (fold.open to model.rows.any { it.foldKey == fold.key }) }
+    val before = folds(presenter.present(view(state), emptyList(), null, emptyList()))
+    assertEquals(mapOf("run-fold:r0" to (false to false), "run-fold:r1" to (false to false), "run-fold:r2" to (true to false)), before)
+
+    assertTrue(presenter.folds(before.keys))
+    val after = folds(presenter.present(view(state), emptyList(), null, emptyList()))
+    assertEquals(mapOf("run-fold:r0" to (true to true), "run-fold:r1" to (true to true), "run-fold:r2" to (false to false)), after)
+  }
+
+  @Test
   fun onlyMarkdownRowsAmongTheLast16AreParsed() {
     val presenter = ThreadPresenter()
     val model = presenter.present(view(turns(40)), emptyList(), null, emptyList())

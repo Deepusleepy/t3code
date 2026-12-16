@@ -228,6 +228,9 @@ class FakeWorld(
       shellChanged(world)
     }
 
+  /** The host settles [requestId] on its own, as when it is answered elsewhere. */
+  fun resolve(threadId: String, requestId: String) = synchronized(this) { answered(threads.getValue(threadId), requestId) }
+
   private fun answered(world: World, id: String) {
     record(world, "runtime-request.updated", request(id, "resolved", now()))
   }

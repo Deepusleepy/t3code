@@ -51,7 +51,6 @@ import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
 import dev.deepu.fast.core.present.FeedRow
-import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OlderHistory
 import dev.deepu.fast.core.present.OperationModel
@@ -64,10 +63,6 @@ import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkGroupRow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
-
-fun RunFoldRow.expandedByDefault(): Boolean = kind == FoldKind.Working || kind == FoldKind.Pending
-
-fun RunFoldRow.isExpanded(toggled: Set<String>): Boolean = expandedByDefault() xor (key in toggled)
 
 /**
  * The list items of [rows]: one per row, except the row keyed [splitKey], which renders one item
@@ -264,7 +259,6 @@ fun Transcript(
   rows: List<FeedRow>,
   older: OlderHistory,
   expanded: Set<String>,
-  foldToggled: Set<String>,
   actions: TranscriptActions,
   handle: TranscriptHandle,
   modifier: Modifier,
@@ -347,7 +341,7 @@ fun Transcript(
           final = !(row as AssistantMessageRow).streaming && (next == null || next is UserMessageRow || next is DividerRow),
         )
       } else {
-        FeedRowView(row, next, expanded, foldToggled, actions)
+        FeedRowView(row, next, expanded, actions)
       }
     }
   }
@@ -370,7 +364,7 @@ private fun HistoryHeader(older: OlderHistory, onLoadOlder: () -> Unit) {
 }
 
 @Composable
-private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, foldToggled: Set<String>, actions: TranscriptActions) {
+private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, actions: TranscriptActions) {
   when (row) {
     is UserMessageRow ->
       UserBubble(
@@ -382,7 +376,7 @@ private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, fol
         onDiscard = actions.onDiscard,
       )
     is AssistantMessageRow -> AssistantMessage(row, final = next == null || next is UserMessageRow || next is DividerRow)
-    is RunFoldRow -> RunFold(row, row.isExpanded(foldToggled), actions.onToggleFold)
+    is RunFoldRow -> RunFold(row, row.open, actions.onToggleFold)
     is WorkGroupRow -> WorkGroup(row, expanded, actions.onToggle)
     is ReasoningRow -> Reasoning(row, row.key in expanded, actions.onToggle)
     is SubagentRow -> Subagent(row)

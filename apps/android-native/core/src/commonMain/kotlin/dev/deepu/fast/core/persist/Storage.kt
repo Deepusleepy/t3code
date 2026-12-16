@@ -266,7 +266,7 @@ private constructor(
   suspend fun forgetHost(env: EnvironmentId) =
     lifecycle.withLock {
       revoke(env)
-      val cleared = cache.retire(env, user.forget(env))
+      val cleared = cache.retire(env, belowGen = user.forget(env))
       releaseOrphans()
       cleared.await()
     }

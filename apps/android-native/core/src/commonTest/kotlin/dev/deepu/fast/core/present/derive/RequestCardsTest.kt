@@ -24,6 +24,7 @@ import dev.deepu.fast.core.present.RequestCard
 import dev.deepu.fast.core.present.RequestType
 import dev.deepu.fast.core.present.Requirement
 import dev.deepu.fast.core.present.WaitingCard
+import dev.deepu.fast.core.present.shown
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -66,6 +67,17 @@ class RequestCardsTest {
     assertTrue(cards.of("rq1").answerable)
     assertTrue(cards.of("rq2").answerable)
     for (card in cards) assertEquals(card.answerable, RequestCards.answerable(RequestShown.find(retained, card.request)!!), card.request.value)
+  }
+
+  @Test
+  fun theShownCardIsTheSelectedOneWhilePendingElseTheFirstAnswerable() {
+    val all = cards(retained)
+    val list = listOf(all.of("rq3"), all.of("rq4"), all.of("rq2"), all.of("rq1"))
+    assertEquals("rq2", list.shown(null)?.request?.value, "a card that cannot be answered never stands in front")
+    assertEquals("rq4", list.shown(RuntimeRequestId("rq4"))?.request?.value)
+    assertEquals("rq2", list.shown(RuntimeRequestId("rq-gone"))?.request?.value, "a selection that left falls back to the first answerable")
+    assertEquals("rq3", listOf(all.of("rq3"), all.of("rq4")).shown(null)?.request?.value)
+    assertNull(emptyList<RequestCard>().shown(null))
   }
 
   @Test

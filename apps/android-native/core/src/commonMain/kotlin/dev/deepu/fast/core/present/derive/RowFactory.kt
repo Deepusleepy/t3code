@@ -58,7 +58,7 @@ internal class RowFactory {
   }
 
   fun runFold(key: String, runId: RunId, kind: FoldKind, start: Long?, end: Long?, hidden: Int, agents: Int) =
-    RunFoldRow(key, null, runId, kind, start, end, hidden, agents)
+    RunFoldRow(key, null, runId, kind, start, end, hidden, agents, open = kind == FoldKind.Working || kind == FoldKind.Pending)
 
   fun work(key: String, summary: FeedLabel, live: Boolean, failed: Boolean, entries: List<WorkEntry>) =
     WorkGroupRow(key, null, summary, live, failed, entries)

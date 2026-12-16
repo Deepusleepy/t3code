@@ -27,7 +27,7 @@ internal object SameRow {
         b is UserMessageRow && a.messageId == b.messageId && a.text == b.text && a.attachments == b.attachments && a.sentAtEpochMs == b.sentAtEpochMs && a.delivery == b.delivery
       is RunFoldRow ->
         b is RunFoldRow && a.runId == b.runId && a.kind == b.kind && a.startedAtEpochMs == b.startedAtEpochMs &&
-          a.endedAtEpochMs == b.endedAtEpochMs && a.hiddenRowCount == b.hiddenRowCount && a.agentCount == b.agentCount
+          a.endedAtEpochMs == b.endedAtEpochMs && a.hiddenRowCount == b.hiddenRowCount && a.agentCount == b.agentCount && a.open == b.open
       is WorkGroupRow -> b is WorkGroupRow && a.summary == b.summary && a.live == b.live && a.failed == b.failed && a.entries == b.entries
       is SubagentRow ->
         b is SubagentRow && a.itemId == b.itemId && a.title == b.title && a.providerInstanceId == b.providerInstanceId && a.status == b.status &&
@@ -48,7 +48,7 @@ internal object SameRow {
       is PlanRow -> PlanRow(row.key, foldKey, row.itemId, row.text, row.blocks, row.streaming)
       is ReasoningRow -> ReasoningRow(row.key, foldKey, row.itemId, row.text, row.preview, row.streaming, row.summary)
       is UserMessageRow -> row.withFold(foldKey)
-      is RunFoldRow -> RunFoldRow(row.key, foldKey, row.runId, row.kind, row.startedAtEpochMs, row.endedAtEpochMs, hidden ?: row.hiddenRowCount, row.agentCount)
+      is RunFoldRow -> RunFoldRow(row.key, foldKey, row.runId, row.kind, row.startedAtEpochMs, row.endedAtEpochMs, hidden ?: row.hiddenRowCount, row.agentCount, row.open)
       is WorkGroupRow -> WorkGroupRow(row.key, foldKey, row.summary, row.live, row.failed, row.entries)
       is SubagentRow -> SubagentRow(row.key, foldKey, row.itemId, row.title, row.providerInstanceId, row.status, row.startedAtEpochMs, row.endedAtEpochMs)
       is ErrorRow -> ErrorRow(row.key, foldKey, row.itemId, row.failureClass, row.message, row.atEpochMs)
