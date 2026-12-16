@@ -279,6 +279,13 @@ object CommandWire {
     return JsonObject(LinkedHashMap(parsed).apply { put("commandId", JsonPrimitive(commandId)) }).toString()
   }
 
+  /** The same object the old builder wrote: the user looked at [thread], current, at [visitedAt]. */
+  fun visit(commandId: String, thread: ThreadId, visitedAt: String): String =
+    base("thread.visit", commandId, thread) {
+      put("visitedAt", visitedAt)
+      put("opened", true)
+    }
+
   private inline fun base(type: String, commandId: String, thread: ThreadId, rest: JsonObjectBuilder.() -> Unit): String =
     buildJsonObject {
         put("type", type)

@@ -6,6 +6,7 @@ import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
 import dev.deepu.fast.core.domain.TextChunks
@@ -14,6 +15,7 @@ import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
+import dev.deepu.fast.core.present.VisitProof
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
@@ -80,7 +82,11 @@ internal sealed interface ThreadMessage {
 
   data object Present : ThreadMessage
 
-  class Presented(val revision: Long) : ThreadMessage
+  class Presented(val revision: Long, val proof: VisitProof?, val visible: StillVisible, val front: Long) : ThreadMessage
+
+  class Visited(val request: VisitRequest, val left: Boolean) : ThreadMessage
+
+  data object Front : ThreadMessage
 
   class Viewport(val first: String, val last: String) : ThreadMessage
 
@@ -123,6 +129,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var presentedBytes = 0L
 
   private val controls = ControlFollowUp(thread)
+  private val visits = Visits({ parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
   private var revision = 0L
   private var paint: ThreadState? = null
@@ -208,9 +215,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Receipts(receipts))
   }
 
-  /** A frame showing [revision] was drawn. */
-  fun presented(revision: Long) {
-    post(ThreadMessage.Presented(revision))
+  /** A frame showing [revision] was drawn, in foreground interval [front], on a screen that shows it while [visible] holds. */
+  fun presented(revision: Long, proof: VisitProof?, visible: StillVisible, front: Long) {
+    post(ThreadMessage.Presented(revision, proof, visible, front))
+  }
+
+  fun visited(request: VisitRequest, left: Boolean) {
+    post(ThreadMessage.Visited(request, left))
+  }
+
+  /** The app came back to the front: nothing drawn before counts for a visit. */
+  fun cameToFront() {
+    post(ThreadMessage.Front)
   }
 
   fun viewport(first: String, last: String) {
@@ -240,12 +256,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       ThreadMessage.Opened -> {
         subscription.renew()
         loadPaint()
+        visits.opened()
         val held = presenter ?: newPresenter()
         held.leased()
         if (held.stale || held.published == null) held.needsDerive = true
       }
       ThreadMessage.Present -> presentAsked = false
-      is ThreadMessage.Presented -> presenter?.presented(message.revision)
+      is ThreadMessage.Presented -> {
+        presenter?.presented(message.revision)
+        visits.presented(message.proof, message.visible, message.front)
+      }
+      is ThreadMessage.Visited -> visits.visited(message.request, message.left)
+      ThreadMessage.Front -> visits.reset()
       is ThreadMessage.Viewport -> if (presenter?.viewport(message.first, message.last) == true) windowMoved = true
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)
       is ThreadMessage.Parsed -> {
@@ -257,7 +279,11 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
           project = message.title
           presenter?.needsDerive = true
         }
-      ThreadMessage.Retained -> if (!isLeased) presenter?.retain()
+      ThreadMessage.Retained ->
+        if (!isLeased) {
+          presenter?.retain()
+          visits.reset()
+        }
       is ThreadMessage.SendDropped -> presenter?.submitted(message.operation)
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)

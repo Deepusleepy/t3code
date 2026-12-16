@@ -8,6 +8,7 @@ import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.runtime.Front
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 
@@ -101,6 +102,8 @@ internal sealed interface EngineMessage {
 
   /** A tap asked [owner]'s thread to recover: a link waiting out its backoff connects now. */
   class Hurry(val owner: ThreadOwner) : EngineMessage
+
+  class Visit(val owner: ThreadOwner, val request: VisitRequest) : EngineMessage
 }
 
 /** What every owner of one engine shares. */
@@ -114,6 +117,7 @@ internal class EngineParts(
   val faults: FaultSink,
   val onError: (Throwable) -> Unit,
   val elapsedMs: () -> Long,
+  val front: () -> Front,
   val scope: CoroutineScope,
   val dispatchers: EngineDispatchers,
   val storage: Storage,

@@ -18,6 +18,10 @@ internal object ThreadGate {
   private val TARGET_RUN_ENDED = GateAnswer.Over(OverReason.TargetRunEnded)
   private val TARGET_THREAD_GONE = GateAnswer.Over(OverReason.TargetThreadGone)
 
+  /** A visit leaves only from a live view that is current on [session]. */
+  fun visit(view: ThreadView?, session: Long): Boolean =
+    view != null && view.source == ViewSource.Live && view.freshness == Freshness.Current && view.currentOn == session
+
   fun answer(view: ThreadView?, departure: Departure, session: Long): GateAnswer =
     when (departure) {
       is Departure.Message -> if (departure.run == null) GateAnswer.Go else intoRun(view, departure.run, session)

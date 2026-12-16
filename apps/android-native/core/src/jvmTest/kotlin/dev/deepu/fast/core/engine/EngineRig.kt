@@ -302,6 +302,9 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val decode = HeldDispatcher(dispatcher)
   val owners = HeldDispatcher(pool)
 
+  /** The engine's own turns. */
+  val turns = HeldDispatcher(pool)
+
   val disk = HeldDispatcher(dispatcher)
 
   init {
@@ -369,7 +372,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           connector = LoggedConnector(WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, elapsed, liveness), portSubscribes),
           fills = fills,
           scope = scope,
-          dispatchers = EngineDispatchers(pool, owners, decode),
+          dispatchers = EngineDispatchers(turns, owners, decode),
           nowMs = now,
           elapsedMs = elapsed,
           front = { front },

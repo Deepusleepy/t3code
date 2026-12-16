@@ -3,6 +3,9 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.isoInstant
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
@@ -69,8 +72,11 @@ class EngineConfig internal constructor(
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
 @OptIn(ExperimentalAtomicApi::class)
-class ThreadLease internal constructor(private val owner: ThreadOwner, private val released: (ThreadOwner) -> Unit) {
+class ThreadLease internal constructor(private val owner: ThreadOwner, private val front: () -> Front, private val released: (ThreadOwner) -> Unit) {
   private val open = AtomicBoolean(true)
+  private val visible = StillVisible { open.load() && front().inFront }
+  private var lastReported = NOT_REPORTED
+  private var reportedFront = NOT_REPORTED
 
   val thread: ThreadId
     get() = owner.thread
@@ -93,11 +99,19 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
   /** A frame showing this thread was drawn. From then on the thread stays in memory for a while after its last lease ends. */
   internal fun markViewed() = owner.markViewed()
 
-  /** A frame showing [model] was drawn. A model another owner published is not a report and changes nothing. */
+  /**
+   * A frame showing [model] was drawn. Call it once per model, and once more for the model on screen
+   * after each return to the front. A model another owner published, an older one, or a repeat in
+   * the same foreground interval is not a report and changes nothing.
+   */
   internal fun presented(model: ThreadModel) {
-    if (model.owner !== owner.modelOwner) return
+    if (!open.load() || model.owner !== owner.modelOwner) return
+    val now = front()
+    if (model.revision < lastReported || (model.revision == lastReported && now.epoch == reportedFront)) return
+    lastReported = model.revision
+    reportedFront = now.epoch
     owner.markViewed()
-    owner.presented(model.revision)
+    owner.presented(model.revision, model.proof, visible, now.epoch)
   }
 
   internal val presenterWork: Pair<Long, Long>
@@ -111,6 +125,10 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
 
   fun release() {
     if (open.exchange(false)) released(owner)
+  }
+
+  private companion object {
+    const val NOT_REPORTED = Long.MIN_VALUE
   }
 }
 
@@ -228,7 +246,7 @@ private constructor(
   private val parts =
     EngineParts(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
-      config.elapsedMs, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills,
+      config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills,
     ) { message -> mailbox.post(Call.FromOwner(message)) }
   private val shellOwner = ShellOwner(parts)
   private val wire =
@@ -253,6 +271,7 @@ private constructor(
   private var info: ServerInfo? = null
   private var probing: SessionPort? = null
   private var inFront = true
+  private var frontEpoch = Long.MIN_VALUE
   private var leftFrontCount = 0L
   private var closing = false
   private var grace: Job? = null
@@ -295,7 +314,7 @@ private constructor(
       }
       if (owner.tryLease()) {
         mailbox.post(Call.Leased(owner))
-        return ThreadLease(owner) { released -> released.unlease(); mailbox.post(Call.Released(released)) }
+        return ThreadLease(owner, config.front) { released -> released.unlease(); mailbox.post(Call.Released(released)) }
       }
       threads.compareAndSet(current, current - thread)
     }
@@ -388,7 +407,10 @@ private constructor(
         }
         reconcile(trim = false)
       }
-      Call.Lifecycle -> if (config.front().inFront) cameToFront() else leftFront()
+      Call.Lifecycle -> {
+        val now = config.front()
+        if (now.inFront) cameToFront(now.epoch) else leftFront()
+      }
       Call.Shed -> reconcile(trim = false)
       is Call.FromOwner -> fromOwner(call.message)
       is Call.FromCache -> fromCache(call.event)
@@ -540,11 +562,25 @@ private constructor(
       }
       is EngineMessage.BaseUnusable -> mirror.forget(message.thread)
       is EngineMessage.Hurry -> if (isCurrent(message.owner) && session == null && wire.isRunning) wire.hurry()
+      is EngineMessage.Visit -> visit(message.owner, message.request)
       is EngineMessage.Forbidden -> {
         forbidden += message.thread
         write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
       }
     }
+  }
+
+  private fun visit(owner: ThreadOwner, request: VisitRequest) {
+    val live = session
+    val goes =
+      live != null && isCurrent(owner) && grant.isCurrent && epoch == request.session && request.visible.holds() &&
+        config.front().epoch == request.front && ThreadGate.visit(owner.view.value, epoch)
+    if (!goes) {
+      owner.visited(request, left = false)
+      return
+    }
+    val outcome = live.commands.dispatch(CommandWire.visit(outbox.freshId(), owner.thread, isoInstant(request.visitedAt.epochMs)))
+    outcome.invokeOnCompletion { failure -> owner.visited(request, left = failure == null && outcome.getCompleted() == DispatchOutcome.Accepted) }
   }
 
   private fun write(change: CacheChange, seq: Seq) {
@@ -643,7 +679,11 @@ private constructor(
       }
   }
 
-  private fun cameToFront() {
+  private fun cameToFront(interval: Long) {
+    if (interval != frontEpoch) {
+      frontEpoch = interval
+      for (entry in residents.values) if (entry.owner.isLeased) entry.owner.cameToFront()
+    }
     if (inFront || closing) return
     inFront = true
     grace?.cancel()
