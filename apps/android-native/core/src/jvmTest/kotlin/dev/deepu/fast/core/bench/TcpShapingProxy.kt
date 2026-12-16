@@ -140,6 +140,14 @@ class TcpShapingProxy(
     sockets.clear()
   }
 
+  fun awaitNoSockets() {
+    val deadline = System.nanoTime() + 15_000_000_000L
+    while (sockets.isNotEmpty()) {
+      check(System.nanoTime() < deadline) { "${sockets.size} proxied sockets are still open" }
+      Thread.sleep(5)
+    }
+  }
+
   fun resetStats() {
     tcpConnections.set(0)
     txWireBytes.set(0)

@@ -1,17 +1,12 @@
 package dev.deepu.fast.core.present
 
-/**
- * An immutable list stored as 64-entry chunks behind a flat directory. A write copies the chunks it
- * touches and the directory, and shares every other chunk with the list it came from.
- */
-class ChunkedList<T> private constructor(private val chunks: Array<Array<Any?>>, override val size: Int) : AbstractList<T>(), RandomAccess {
+internal class ChunkedList<T> private constructor(private val chunks: Array<Array<Any?>>, override val size: Int) : AbstractList<T>(), RandomAccess {
   @Suppress("UNCHECKED_CAST")
   override fun get(index: Int): T {
     if (index < 0 || index >= size) throw IndexOutOfBoundsException("index $index, size $size")
     return chunks[index ushr SHIFT][index and MASK] as T
   }
 
-  /** This list with [value] at [index]. */
   fun set(index: Int, value: T): ChunkedList<T> {
     if (index < 0 || index >= size) throw IndexOutOfBoundsException("index $index, size $size")
     val directory = chunks.copyOf()
@@ -21,7 +16,6 @@ class ChunkedList<T> private constructor(private val chunks: Array<Array<Any?>>,
     return ChunkedList(directory, size)
   }
 
-  /** The first [from] entries of this list followed by [tail]. */
   fun withTail(from: Int, tail: List<T>): ChunkedList<T> {
     if (from < 0 || from > size) throw IndexOutOfBoundsException("from $from, size $size")
     val total = from + tail.size
@@ -43,7 +37,6 @@ class ChunkedList<T> private constructor(private val chunks: Array<Array<Any?>>,
     return ChunkedList(directory as Array<Array<Any?>>, total)
   }
 
-  /** This list with [value] added at the end. */
   operator fun plus(value: T): ChunkedList<T> {
     val slot = size and MASK
     val directory: Array<Array<Any?>>

@@ -71,6 +71,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private var rowHasBasis = false
   private var rowCursor = Seq.None
   private var handoff: Job? = null
+  private var flushAsked = false
 
   override val holdsAttach: Boolean
     get() = !storedHandled
@@ -101,7 +102,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     when (message) {
       is ShellMessage.StoredLoaded -> storedLoaded(message)
       is ShellMessage.BaseLoaded -> subscription.baseLoaded(message.attempt, message.gen, stored, if (stored == null) BaseMismatch.Absent else null)
-      ShellMessage.Flush -> if (isDue()) write()
+      ShellMessage.Flush -> flushAsked = true
       is ShellMessage.Receipts -> {
         receipts = message.receipts
         presentList()
@@ -116,20 +117,22 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
         rowHasBasis = false
         rowCursor = Seq.None
       }
-      is ShellMessage.Close -> {
-        dropStream()
-        when (message.unwritten) {
-          Unwritten.Store -> {
-            if (isDue()) write()
-            val pending = handoff
-            if (pending == null) message.stored.complete(Unit) else pending.invokeOnCompletion { message.stored.complete(Unit) }
-          }
-          Unwritten.Drop -> message.stored.complete(Unit)
-        }
-        firstPaint.complete(Unit)
-        stop()
-      }
+      is ShellMessage.Close -> endAfterTurn(message)
     }
+  }
+
+  override fun finish(message: ShellMessage) {
+    if (message !is ShellMessage.Close) return
+    dropStream()
+    when (message.unwritten) {
+      Unwritten.Store -> {
+        if (isDue()) write()
+        val pending = handoff
+        if (pending == null) message.stored.complete(Unit) else pending.invokeOnCompletion { message.stored.complete(Unit) }
+      }
+      Unwritten.Drop -> message.stored.complete(Unit)
+    }
+    firstPaint.complete(Unit)
   }
 
   override fun undelivered(message: ShellMessage, cause: Throwable?) {
@@ -200,6 +203,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     if (paintHandled) {
       paintHandled = false
       firstPaint.complete(Unit)
+    }
+    if (flushAsked) {
+      flushAsked = false
+      if (isDue()) write()
     }
   }
 

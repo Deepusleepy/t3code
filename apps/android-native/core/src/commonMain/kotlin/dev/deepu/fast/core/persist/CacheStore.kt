@@ -53,6 +53,11 @@ sealed interface CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
+  /** The base can no longer be resumed from: its cursor and resume blob go and its paint stays, replaced by [paint] when one is given. */
+  class ThreadUnresumable(override val owner: Owner, val thread: ThreadId, override val revision: Long, val paint: Blob? = null) : CacheChange {
+    override val key = CacheKey(owner, CacheResource.Thread(thread))
+  }
+
   /** Authoritative deletion: the rows go, older pending writes for them are fenced, and only a new base brings the thread back. */
   class ThreadDeleted(override val owner: Owner, val thread: ThreadId, override val revision: Long) : Deletion {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
@@ -454,7 +459,7 @@ private constructor(
     val key = change.key
     if (hidden.load().owner(key.owner)) return false
     val queued = pending[key]
-    if (change is CacheChange.ThreadPaint && key in tombstones && queued !is CacheChange.ThreadBase) return false
+    if ((change is CacheChange.ThreadPaint || change is CacheChange.ThreadUnresumable) && key in tombstones && queued !is CacheChange.ThreadBase) return false
     val newest = accepted[key]
     if (newest == null && change.revision <= acceptedFloor) return false
     if (newest != null && change.revision <= newest && retryable[key] != change.revision) return false
@@ -464,11 +469,25 @@ private constructor(
       tombstones += key
       if (tombstones.size > MAX_TOMBSTONES) tombstones.remove(tombstones.first())
     }
-    pending[key] =
-      if (change is CacheChange.ThreadPaint && queued is CacheChange.ThreadBase) CacheChange.ThreadBase(queued.owner, queued.thread, change.revision, queued.basis, queued.seq, change.paint, queued.resume)
-      else change
+    pending[key] = merged(queued, change)
     return true
   }
+
+  private fun merged(queued: CacheChange?, change: CacheChange): CacheChange =
+    when {
+      change is CacheChange.ThreadPaint && queued is CacheChange.ThreadBase -> CacheChange.ThreadBase(queued.owner, queued.thread, change.revision, queued.basis, queued.seq, change.paint, queued.resume)
+      change is CacheChange.ThreadPaint && queued is CacheChange.ThreadUnresumable -> CacheChange.ThreadUnresumable(change.owner, change.thread, change.revision, change.paint)
+      change is CacheChange.ThreadUnresumable && change.paint == null -> CacheChange.ThreadUnresumable(change.owner, change.thread, change.revision, paintOf(queued))
+      else -> change
+    }
+
+  private fun paintOf(queued: CacheChange?): Blob? =
+    when (queued) {
+      is CacheChange.ThreadBase -> queued.paint
+      is CacheChange.ThreadPaint -> queued.paint
+      is CacheChange.ThreadUnresumable -> queued.paint
+      else -> null
+    }
 
   private fun boundFences() {
     if (accepted.size <= MAX_FENCES) return
@@ -580,6 +599,15 @@ private constructor(
         val thread = change.thread.value
         exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, change.paint)
         exec("INSERT INTO thread_meta(env, gen, thread, paint_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint_bytes = excluded.paint_bytes", env, gen, thread, change.paint.size)
+      }
+      is CacheChange.ThreadUnresumable -> {
+        val thread = change.thread.value
+        exec("DELETE FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        exec("UPDATE thread_meta SET seq = NULL, resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        change.paint?.let { paint ->
+          exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, paint)
+          exec("INSERT INTO thread_meta(env, gen, thread, paint_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint_bytes = excluded.paint_bytes", env, gen, thread, paint.size)
+        }
       }
       is CacheChange.ThreadDeleted -> deleteThread(change.owner, change.thread)
       is CacheChange.Shell ->

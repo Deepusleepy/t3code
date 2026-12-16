@@ -53,7 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal sealed interface ThreadMessage {
-  data object Opened : ThreadMessage
+  class Opened(val lease: Long) : ThreadMessage
 
   data object Refused : ThreadMessage
 
@@ -87,11 +87,11 @@ internal sealed interface ThreadMessage {
 
   data object Present : ThreadMessage
 
-  class Presented(val revision: Long, val proof: VisitProof?, val visible: StillVisible, val front: Long) : ThreadMessage
+  class Presented(val revision: Long, val proof: VisitProof?, val visible: StillVisible, val front: Long, val lease: Long) : ThreadMessage
 
   class Visited(val request: VisitRequest, val left: Boolean) : ThreadMessage
 
-  data object Front : ThreadMessage
+  class Front(val epoch: Long) : ThreadMessage
 
   class Viewport(val first: String, val last: String) : ThreadMessage
 
@@ -147,6 +147,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var approxBytes = 0L
   private var reportedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
+  private var flushAsked = false
 
   val isLeased: Boolean
     get() = leases.load() > 0
@@ -182,8 +183,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   /** Marks the thread as gone, unless a lease arrived first. */
   fun tryRetire(): Boolean = leases.compareAndSet(0, RETIRED)
 
-  fun opened() {
-    post(ThreadMessage.Opened)
+  fun opened(lease: Long) {
+    post(ThreadMessage.Opened(lease))
   }
 
   fun refused() {
@@ -223,18 +224,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Receipts(receipts))
   }
 
-  /** A frame showing [revision] was drawn, in foreground interval [front], on a screen that shows it while [visible] holds. */
-  fun presented(revision: Long, proof: VisitProof?, visible: StillVisible, front: Long) {
-    post(ThreadMessage.Presented(revision, proof, visible, front))
+  /** A frame showing [revision] was drawn under [lease], in foreground interval [front], on a screen that shows it while [visible] holds. */
+  fun presented(revision: Long, proof: VisitProof?, visible: StillVisible, front: Long, lease: Long) {
+    post(ThreadMessage.Presented(revision, proof, visible, front, lease))
   }
 
   fun visited(request: VisitRequest, left: Boolean) {
     post(ThreadMessage.Visited(request, left))
   }
 
-  /** The app came back to the front: nothing drawn before counts for a visit. */
-  fun cameToFront() {
-    post(ThreadMessage.Front)
+  /** The app came back to the front for interval [epoch]: nothing drawn before it counts for a visit. */
+  fun cameToFront(epoch: Long) {
+    post(ThreadMessage.Front(epoch))
   }
 
   fun viewport(first: String, last: String) {
@@ -261,20 +262,20 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   override fun receive(message: ThreadMessage) {
     when (message) {
-      ThreadMessage.Opened -> {
+      is ThreadMessage.Opened -> {
         subscription.renew()
         loadPaint()
-        visits.opened()
+        visits.opened(message.lease)
         val held = presenter ?: newPresenter()
         held.leased(published.value.state)
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
         presenter?.presented(message.revision)
-        visits.presented(message.proof, message.visible, message.front)
+        visits.presented(message.proof, message.visible, message.front, message.lease)
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
-      ThreadMessage.Front -> visits.reset()
+      is ThreadMessage.Front -> visits.cameToFront(message.epoch)
       is ThreadMessage.Viewport -> presenter?.viewport(message.first, message.last, published.value.state)
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)
       is ThreadMessage.Parsed -> {
@@ -318,18 +319,20 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       is ThreadMessage.FillFailed -> fillFailed(message)
       is ThreadMessage.Settled -> writes.settled(message.mark)
       is ThreadMessage.Encoded -> encoded(message)
-      ThreadMessage.Flush -> writes.flush()
+      ThreadMessage.Flush -> flushAsked = true
       ThreadMessage.WriteLost -> writes.lost()
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
       is ThreadMessage.Receipts -> followReceipts(message.receipts)
-      is ThreadMessage.Retire -> {
-        publish(ThreadPresenter.ended(models.value))
-        dropStream()
-        if (message.unwritten == Unwritten.Drop) writes.dropped()
-        writes.last(message.stored)
-        stop()
-      }
+      is ThreadMessage.Retire -> endAfterTurn(message)
     }
+  }
+
+  override fun finish(message: ThreadMessage) {
+    if (message !is ThreadMessage.Retire) return
+    publish(ThreadPresenter.ended(models.value))
+    dropStream()
+    if (message.unwritten == Unwritten.Drop) writes.dropped()
+    writes.last(message.stored)
   }
 
   override fun undelivered(message: ThreadMessage, cause: Throwable?) {
@@ -396,6 +399,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
     }
     present(changes, inPlace)
+    if (flushAsked) {
+      flushAsked = false
+      writes.flush()
+    }
   }
 
   /**
@@ -436,6 +443,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     presenter = created
     return created
   }
+
+  override fun storedBaseRefused() = parts.toEngine(EngineMessage.BaseUnusable(thread))
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) =
     fetch({ failure ->

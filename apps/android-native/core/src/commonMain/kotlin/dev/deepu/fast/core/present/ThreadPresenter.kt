@@ -504,7 +504,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     window.rebuilt()
     rows = window.apply(rows, index, lane)
     val outcomes = view.controls
-    val controls = controls(receipts, outcomes)
+    val controls = if (blocked) NO_CONTROLS else controls(receipts, outcomes)
     val current = status == ThreadStatus.Current
     val requests = if (shows) cards.derive(state!!, current) { controls.byRequest[it.value] } else emptyList()
     val stop = if (shows) stop(state!!, controls.byRun) else null
@@ -518,7 +518,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       ThreadModel(
         revision = 0,
         status = status,
-        header = header(state, project),
+        header = if (blocked) NO_HEADER else header(state, project),
         rows = rows,
         older = if (shows) older(state) else OlderHistory.None,
         stop = stop,
@@ -832,6 +832,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery
 
     private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap(), emptySet())
+    private val NO_HEADER = ThreadHeader("", null, null, null)
     private val SEND = ComposerModel(SendOffer.Send)
     private val QUEUE = ComposerModel(SendOffer.Queue)
     private val UNAVAILABLE = ComposerModel(SendOffer.Unavailable)

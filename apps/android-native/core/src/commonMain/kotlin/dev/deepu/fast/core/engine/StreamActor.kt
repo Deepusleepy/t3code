@@ -50,7 +50,16 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     object : Mailbox<Turn<V, M>>(scope, parts.onError) {
       override fun handle(message: Turn<V, M>) = dispatch(message)
 
-      override fun turnEnded(inPlace: Boolean) = turnEnded(subscription.takeChanges(), inPlace)
+      override fun turnEnded(inPlace: Boolean) {
+        try {
+          turnEnded(subscription.takeChanges(), inPlace)
+        } finally {
+          ending?.let { last ->
+            ending = null
+            end(last)
+          }
+        }
+      }
 
       override fun undelivered(message: Turn<V, M>, cause: Throwable?) {
         if (message is Turn.Own) this@StreamActor.undelivered(message.message, cause)
@@ -69,6 +78,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private var deadlineTimer: Job? = null
   private var retryTimer: Job? = null
   @Volatile private var live = false
+  private var ending: M? = null
 
   /** For an owner that lost the race to exist and never got a message. */
   fun discard() {
@@ -147,6 +157,29 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   /** [values] weighing [chars] of wire text reached the machine in this turn. */
   protected open fun received(values: List<V>, chars: Int) = Unit
+
+  /**
+   * Ends the owner with [message]: no later message runs, and [finish] gets it once this turn's
+   * changes went through [turnEnded], so what the turn changed is written or sent before the end.
+   */
+  protected fun endAfterTurn(message: M) {
+    ending = message
+    mailbox.stop()
+  }
+
+  /** The last work of an owner [endAfterTurn] ended, inside its last turn. */
+  protected open fun finish(message: M) = Unit
+
+  private fun end(last: M) {
+    try {
+      finish(last)
+    } catch (failure: Throwable) {
+      parts.onError(failure)
+      undelivered(last, failure)
+    } finally {
+      stop()
+    }
+  }
 
   /** Ends the owner after the message being handled. Its timers, reads and fetches end with it. */
   protected fun stop() {

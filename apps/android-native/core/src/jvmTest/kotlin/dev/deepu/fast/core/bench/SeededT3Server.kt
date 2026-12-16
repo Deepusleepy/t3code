@@ -47,6 +47,7 @@ data class ServerStats(
   val configRpcs: Long,
   val configTxBytes: Long,
   val configRxBytes: Long,
+  val configDecodedBytes: Long,
   val visitCommands: Long,
   val chunkFrames: Long,
   val expectedAcks: Long,
@@ -57,7 +58,7 @@ data class ServerStats(
 )
 
 /** One subscribe as the server read it: the stream, the raw payload text, and the flags it carried. */
-data class SubscribeRecord(val stream: String, val payload: String, val flags: Set<String>, val snapshotForm: Set<String>?)
+data class SubscribeRecord(val stream: String, val payload: String, val flags: Set<String>, val snapshotForm: Set<String>?, val thread: String?, val markerOnly: Boolean)
 
 /** Server-side bytes of one frame on the socket: header plus payload, after compression. */
 private fun frameBytes(payloadSize: Int, masked: Boolean): Long =
@@ -72,6 +73,8 @@ class SeededT3Server(
 
   private val running = AtomicBoolean(true)
   private val connections = CopyOnWriteArrayList<Socket>()
+  private val framesInHand = AtomicLong(0)
+  @Volatile private var lastFrameAtNs = System.nanoTime()
   private val activeThreadStreams = CopyOnWriteArrayList<ActiveThreadStream>()
 
   private class ActiveThreadStream(
@@ -98,6 +101,7 @@ class SeededT3Server(
   private val configRpcs = AtomicLong(0)
   private val configTxBytes = AtomicLong(0)
   private val configRxBytes = AtomicLong(0)
+  private val configDecodedBytes = AtomicLong(0)
   private val visitCommands = AtomicLong(0)
   private val chunkFrames = AtomicLong(0)
   private val streamChunks = ConcurrentHashMap<String, AtomicLong>()
@@ -174,7 +178,8 @@ class SeededT3Server(
 
   private fun owedAcks(key: String): Long {
     val delivered = deliveredAcks(key)
-    return if (endedEarly(key)) minOf(delivered, streamAcks[key]?.get() ?: 0L) else delivered
+    val acked = streamAcks[key]?.get() ?: 0L
+    return if (endedEarly(key)) acked.coerceIn((delivered - 1).coerceAtLeast(0L), delivered) else delivered
   }
 
   private fun streamKeys(): Set<String> = streamChunks.keys + streamAcks.keys
@@ -182,6 +187,14 @@ class SeededT3Server(
   private fun endedEarly(key: String): Boolean = key in interruptedStreams || key.substringBefore('/').toLong() in closedSockets
 
   private fun inFlightAtInterrupt(): Long = streamKeys().sumOf { if (endedEarly(it)) deliveredAcks(it) - owedAcks(it) else 0L }
+
+  fun awaitIdle(quietMs: Long = 250) {
+    val deadline = System.nanoTime() + 15_000_000_000L
+    while (framesInHand.get() > 0 || System.nanoTime() - lastFrameAtNs < quietMs * 1_000_000) {
+      check(System.nanoTime() < deadline) { "the server is still busy: ${framesInHand.get()} frames in hand" }
+      Thread.sleep(5)
+    }
+  }
 
   fun resetStats() {
     acksAtReset = streamAcks.values.sumOf { it.get() }
@@ -203,6 +216,7 @@ class SeededT3Server(
     configRpcs.set(0)
     configTxBytes.set(0)
     configRxBytes.set(0)
+    configDecodedBytes.set(0)
     visitCommands.set(0)
     chunkFrames.set(0)
     windowsSinceReset.clear()
@@ -228,6 +242,7 @@ class SeededT3Server(
       configRpcs = configRpcs.get(),
       configTxBytes = configTxBytes.get(),
       configRxBytes = configRxBytes.get(),
+      configDecodedBytes = configDecodedBytes.get(),
       visitCommands = visitCommands.get(),
       chunkFrames = chunkFrames.get(),
       expectedAcks = streamKeys().sumOf { owedAcks(it) } - acksAtReset,
@@ -415,6 +430,8 @@ class SeededT3Server(
 
   private fun flagsOf(payload: JsonObject): Set<String> =
     payload.entries.filter { (_, value) -> (value as? JsonPrimitive)?.content == "true" }.mapTo(LinkedHashSet()) { it.key }
+
+  private fun isMarkerOnly(values: List<JsonElement>): Boolean = values.size == 1 && (values[0] as? JsonObject)?.string("kind") == "synchronized"
 
   private fun snapshotForm(values: List<JsonElement>): Set<String>? {
     val snapshot = values.firstOrNull { (it as? JsonObject)?.string("kind") == "snapshot" } as? JsonObject ?: return null
@@ -970,17 +987,16 @@ class SeededT3Server(
       sendWsText(frame)
     }
 
-    fun sendExitSuccess(requestId: String, value: JsonElement): Long {
-      val frame =
-        JsonObject(
-          mapOf(
-            "_tag" to JsonPrimitive("Exit"),
-            "requestId" to JsonPrimitive(requestId),
-            "exit" to JsonObject(mapOf("_tag" to JsonPrimitive("Success"), "value" to value)),
-          )
-        ).toString()
-      return sendWsText(frame)
-    }
+    fun exitFrame(requestId: String, value: JsonElement): String =
+      JsonObject(
+        mapOf(
+          "_tag" to JsonPrimitive("Exit"),
+          "requestId" to JsonPrimitive(requestId),
+          "exit" to JsonObject(mapOf("_tag" to JsonPrimitive("Success"), "value" to value)),
+        )
+      ).toString()
+
+    fun sendExitSuccess(requestId: String, value: JsonElement): Long = sendWsText(exitFrame(requestId, value))
 
     val connStreams = ArrayList<ActiveThreadStream>()
     val din = DataInputStream(input)
@@ -1001,88 +1017,98 @@ class SeededT3Server(
         din.readFully(payload)
         if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
 
-        when (opcode) {
-          0x8 -> {
-            synchronized(writeLock) { writeWsFrame(output, 0x8, false, ByteArray(0)) }
-            break
-          }
-          0x9 -> synchronized(writeLock) { writeWsFrame(output, 0xA, false, payload) }
-          0x1 -> {
-            val decodedBytes = if (rsv1 && inflater != null) inflateMessage(inflater, payload) else payload
-            val text = decodedBytes.decodeToString()
-            val elem = WireJson.parseToJsonElement(text)
-            val frames = if (elem is JsonArray) elem.map { it as JsonObject } else listOf(elem as JsonObject)
-            for (frame in frames) {
-              when (frame.string("_tag")) {
-                "Ping" -> {
-                  pingFrames.incrementAndGet()
-                  sendWsText("""{"_tag":"Pong"}""")
-                }
-                "Ack" -> {
-                  ackFrames.incrementAndGet()
-                  frame.string("requestId")?.let { streamAcks.computeIfAbsent("$socketId/$it") { AtomicLong(0) }.incrementAndGet() }
-                }
-                "Interrupt" -> {
-                  interruptFrames.incrementAndGet()
-                  val targetId = frame.string("requestId")
-                  if (targetId != null) {
-                    interruptedStreams.add("$socketId/$targetId")
-                    val removed = connStreams.filter { it.requestId == targetId }
-                    connStreams.removeAll(removed)
-                    activeThreadStreams.removeAll(removed)
+        framesInHand.incrementAndGet()
+        try {
+          when (opcode) {
+            0x8 -> {
+              synchronized(writeLock) { writeWsFrame(output, 0x8, false, ByteArray(0)) }
+              break
+            }
+            0x9 -> synchronized(writeLock) { writeWsFrame(output, 0xA, false, payload) }
+            0x1 -> {
+              val decodedBytes = if (rsv1 && inflater != null) inflateMessage(inflater, payload) else payload
+              val text = decodedBytes.decodeToString()
+              val elem = WireJson.parseToJsonElement(text)
+              val frames = if (elem is JsonArray) elem.map { it as JsonObject } else listOf(elem as JsonObject)
+              for (frame in frames) {
+                when (frame.string("_tag")) {
+                  "Ping" -> {
+                    pingFrames.incrementAndGet()
+                    sendWsText("""{"_tag":"Pong"}""")
                   }
-                }
-                "Request" -> {
-                  val reqId = frame.string("id") ?: continue
-                  val tag = frame.string("tag") ?: continue
-                  streamTags["$socketId/$reqId"] = tag
-                  val reqPayload = frame.obj("payload") ?: JsonObject(emptyMap())
-                  when (tag) {
-                    "server.getConfig" -> {
-                      configRpcs.incrementAndGet()
-                      configTxBytes.addAndGet(frameBytes(payload.size, masked))
-                      configRxBytes.addAndGet(sendExitSuccess(reqId, serverConfig()))
+                  "Ack" -> {
+                    ackFrames.incrementAndGet()
+                    frame.string("requestId")?.let { streamAcks.computeIfAbsent("$socketId/$it") { AtomicLong(0) }.incrementAndGet() }
+                  }
+                  "Interrupt" -> {
+                    interruptFrames.incrementAndGet()
+                    val targetId = frame.string("requestId")
+                    if (targetId != null) {
+                      interruptedStreams.add("$socketId/$targetId")
+                      val removed = connStreams.filter { it.requestId == targetId }
+                      connStreams.removeAll(removed)
+                      activeThreadStreams.removeAll(removed)
                     }
-                    "orchestration.subscribeShell" -> {
-                      subscribeShellCalls.incrementAndGet()
-                      val chunks = handleSubscribeShell(reqPayload)
-                      subscribes.add(SubscribeRecord("shell", reqPayload.toString(), flagsOf(reqPayload), snapshotForm(chunks.flatten())))
-                      for (chunk in chunks) sendChunk(reqId, chunk)
-                    }
-                    "orchestration.subscribeThread" -> {
-                      subscribeThreadCalls.incrementAndGet()
-                      val tid = reqPayload.string("threadId")
-                      val values = handleSubscribeThread(reqPayload)
-                      subscribes.add(SubscribeRecord("thread", reqPayload.toString(), flagsOf(reqPayload), snapshotForm(values)))
-                      sendChunk(reqId, values)
-                      if (tid != null) {
-                        val sub = ActiveThreadStream(tid, reqId, reqPayload.bool("acceptTextDeltas") == true) { evs -> sendChunk(reqId, evs) }
-                        connStreams.add(sub)
-                        activeThreadStreams.add(sub)
+                  }
+                  "Request" -> {
+                    val reqId = frame.string("id") ?: continue
+                    val tag = frame.string("tag") ?: continue
+                    streamTags["$socketId/$reqId"] = tag
+                    val reqPayload = frame.obj("payload") ?: JsonObject(emptyMap())
+                    when (tag) {
+                      "server.getConfig" -> {
+                        configRpcs.incrementAndGet()
+                        check(frames.size == 1) { "a config request shared its message with ${frames.size - 1} other frames, so its bytes cannot be attributed" }
+                        configTxBytes.addAndGet(frameBytes(payload.size, masked))
+                        val reply = exitFrame(reqId, serverConfig())
+                        configDecodedBytes.addAndGet(reply.toByteArray(Charsets.UTF_8).size.toLong())
+                        configRxBytes.addAndGet(sendWsText(reply))
                       }
-                    }
-                    "orchestration.dispatchCommand" -> {
-                      if (reqPayload.string("type") == "thread.visit") {
-                        visitCommands.incrementAndGet()
-                        recordVisit(reqPayload)
-                      } else {
-                        dispatchCommandCalls.incrementAndGet()
+                      "orchestration.subscribeShell" -> {
+                        subscribeShellCalls.incrementAndGet()
+                        val chunks = handleSubscribeShell(reqPayload)
+                        val values = chunks.flatten()
+                        subscribes.add(SubscribeRecord("shell", reqPayload.toString(), flagsOf(reqPayload), snapshotForm(values), null, isMarkerOnly(values)))
+                        for (chunk in chunks) sendChunk(reqId, chunk)
                       }
-                      sendExitSuccess(reqId, JsonObject(mapOf("sequence" to JsonPrimitive(appSequence))))
-                    }
-                    "orchestration.getOlderSettledThreads" -> {
-                      getOlderSettledCalls.incrementAndGet()
-                      sendExitSuccess(reqId, handleOlderSettled(reqPayload))
-                    }
-                    "orchestration.getTurnItem" -> {
-                      getTurnItemCalls.incrementAndGet()
-                      sendExitSuccess(reqId, handleGetTurnItem(reqPayload))
+                      "orchestration.subscribeThread" -> {
+                        subscribeThreadCalls.incrementAndGet()
+                        val tid = reqPayload.string("threadId")
+                        val values = handleSubscribeThread(reqPayload)
+                        subscribes.add(SubscribeRecord("thread", reqPayload.toString(), flagsOf(reqPayload), snapshotForm(values), tid, isMarkerOnly(values)))
+                        sendChunk(reqId, values)
+                        if (tid != null) {
+                          val sub = ActiveThreadStream(tid, reqId, reqPayload.bool("acceptTextDeltas") == true) { evs -> sendChunk(reqId, evs) }
+                          connStreams.add(sub)
+                          activeThreadStreams.add(sub)
+                        }
+                      }
+                      "orchestration.dispatchCommand" -> {
+                        if (reqPayload.string("type") == "thread.visit") {
+                          visitCommands.incrementAndGet()
+                          recordVisit(reqPayload)
+                        } else {
+                          dispatchCommandCalls.incrementAndGet()
+                        }
+                        sendExitSuccess(reqId, JsonObject(mapOf("sequence" to JsonPrimitive(appSequence))))
+                      }
+                      "orchestration.getOlderSettledThreads" -> {
+                        getOlderSettledCalls.incrementAndGet()
+                        sendExitSuccess(reqId, handleOlderSettled(reqPayload))
+                      }
+                      "orchestration.getTurnItem" -> {
+                        getTurnItemCalls.incrementAndGet()
+                        sendExitSuccess(reqId, handleGetTurnItem(reqPayload))
+                      }
                     }
                   }
                 }
               }
             }
           }
+        } finally {
+          lastFrameAtNs = System.nanoTime()
+          framesInHand.decrementAndGet()
         }
       }
     } finally {
