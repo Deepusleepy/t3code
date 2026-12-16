@@ -10,12 +10,15 @@ import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
+import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedLabels
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.RunFoldRow
+import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.WorkAction
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.domain.NoticeLevel as ItemNoticeLevel
 
@@ -578,8 +581,8 @@ internal class SegmentDeriver(
     val user = entry.user
     if (user != null) {
       val messageId = user.messageId.value
-      if (user.freshContext) emit(rows.divider("new-session:$messageId", DividerKind.NewSession, "New session", false, false), foldKey)
-      user.modelSwitchTo?.let { emit(rows.divider("model-switch:$messageId", DividerKind.ModelSwitch, "Switched to $it", false, false), foldKey) }
+      if (user.freshContext) emit(rows.divider("new-session:$messageId", DividerKind.NewSession, FeedLabel.Stock.NewSession, false, false), foldKey)
+      user.modelSwitchTo?.let { emit(rows.divider("model-switch:$messageId", DividerKind.ModelSwitch, FeedLabel.SwitchedTo(it), false, false), foldKey) }
       val header = user.header
       val delivery = if (header.status == ItemStatus.Failed) Delivery.Failed else Delivery.Sent
       val attachments = if (user.attachments.isEmpty()) emptyList() else user.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.isImage) }
@@ -617,7 +620,7 @@ internal class SegmentDeriver(
         emit(
           rows.work(
             "answer:${activity.key}",
-            answer?.heading?.let(FeedLabels::compact) ?: activity.summary,
+            answer?.heading?.let { FeedLabel.Said(FeedLabels.compact(it)) } ?: activity.summary,
             live = false,
             failed = false,
             entries = listOf(WorkEntry(activity.itemId, activity.kind, activity.rowLabel, answer?.answerText, false, false, null)),
@@ -765,10 +768,10 @@ internal class SegmentDeriver(
         if (live) activities.lastOrNull { !it.thoughtHead.isNullOrBlank() }?.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty() else ""
       val summary =
         when {
-          live && thought.isNotEmpty() -> thought
-          live -> if (latest.lifecycle == Lifecycle.InProgress) "Thinking" else "Thought"
+          live && thought.isNotEmpty() -> FeedLabel.Said(thought)
+          live -> Activity.thought(latest.lifecycle == Lifecycle.InProgress)
           single != null -> single.singleCallLabel()
-          else -> "Thought (×${activities.size})"
+          else -> FeedLabel.Thought(live = false, count = activities.size)
         }
       val text =
         if (single != null) (single.item as TurnItem.Reasoning).text
@@ -781,18 +784,18 @@ internal class SegmentDeriver(
         live ->
           if (latest.isReasoning) {
             val thought = latest.thoughtHead?.let { FeedLabels.compact(FeedLabels.liveThoughtLine(it)) }.orEmpty()
-            if (thought.isNotEmpty()) (if (latest.lifecycle == Lifecycle.InProgress) "Thinking" else "Thought") else latest.liveSummary(true)
+            if (thought.isNotEmpty()) Activity.thought(latest.lifecycle == Lifecycle.InProgress) else latest.liveSummary(true)
           } else {
             latest.liveSummary(true)
           }
-        single != null && single.toolLike && single.action != ToolAction.Edit -> single.singleCallLabel()
+        single != null && single.toolLike && single.action != WorkAction.Edit -> single.singleCallLabel()
         single != null && !single.toolLike -> single.summary
         else -> ToolGroupSummary.summarize(activities)
       }
     val entries =
       activities.map { activity ->
         val activityLive = isWorking && activity === latest && activity.lifecycle == Lifecycle.InProgress && activity.runId == activeRunId
-        val label = if (activity.isReasoning) FeedLabels.compact(FeedLabels.liveThoughtLine(activity.thoughtHead.orEmpty())).ifEmpty { "Thought" } else activity.rowLabel
+        val label = if (activity.isReasoning) Activity.thoughtLabel(activity.thoughtHead.orEmpty()) else activity.rowLabel
         val entryDetail =
           if (activity.isReasoning && (activity.item as TurnItem.Reasoning).streaming) {
             if (activity.item.text.isEmpty) null else RowFactory.preview(activity.item.text)
@@ -843,37 +846,24 @@ internal fun maxNullable(left: Long?, right: Long?): Long? =
   }
 
 internal object ToolGroupSummary {
-  private fun priority(action: ToolAction): Int =
+  private fun priority(action: WorkAction): Int =
     when (action) {
-      ToolAction.Command, ToolAction.Edit, ToolAction.ThreadCreate -> 0
-      ToolAction.Other, ToolAction.Update -> 2
+      WorkAction.Command, WorkAction.Edit, WorkAction.ThreadCreate -> 0
+      WorkAction.Tool, WorkAction.Update -> 2
       else -> 1
     }
 
-  private fun count(action: ToolAction, activities: List<Activity>): Int {
-    if (action != ToolAction.Edit && action != ToolAction.Read) return activities.size
+  private fun count(action: WorkAction, activities: List<Activity>): Int {
+    if (action != WorkAction.Edit && action != WorkAction.Read) return activities.size
     val files = HashSet<String>()
     var without = 0
     for (activity in activities) if (activity.files.isEmpty()) without++ else files.addAll(activity.files)
     return files.size + without
   }
 
-  private fun label(action: ToolAction, count: Int): String =
-    when (action) {
-      ToolAction.Read -> FeedLabels.plural(count, "Read 1 file", "Read $count files")
-      ToolAction.Edit -> FeedLabels.plural(count, "Changed 1 file", "Changed $count files")
-      ToolAction.Command -> FeedLabels.plural(count, "Ran 1 command", "Ran $count commands")
-      ToolAction.ThreadCreate -> FeedLabels.plural(count, "Created 1 thread", "Created $count threads")
-      ToolAction.Search -> FeedLabels.plural(count, "Searched the web 1 time", "Searched the web $count times")
-      ToolAction.FileSearch -> "Searched files"
-      ToolAction.CodeSearch -> FeedLabels.plural(count, "Searched code 1 time", "Searched code $count times")
-      ToolAction.Other -> FeedLabels.plural(count, "Used 1 tool", "Used $count tools")
-      ToolAction.Update -> FeedLabels.plural(count, "Received 1 update", "Received $count updates")
-    }
+  private val ACTIONS = WorkAction.entries
 
-  private val ACTIONS = ToolAction.entries
-
-  fun summarize(all: List<Activity>): String {
+  fun summarize(all: List<Activity>): FeedLabel {
     var nonReasoningCount = 0
     var nonApprovalCount = 0
     for (i in all.indices) {
@@ -883,11 +873,11 @@ internal object ToolGroupSummary {
         if (a.item !is TurnItem.ApprovalRequest) nonApprovalCount++
       }
     }
-    if (all.isNotEmpty() && nonReasoningCount == 0) return if (all.size == 1) "Thought" else "Thought (×${all.size})"
+    if (nonReasoningCount == 0) return if (all.size == 1) Activity.THOUGHT else FeedLabel.Thought(live = false, count = all.size)
     val includeApprovals = nonApprovalCount == 0
     val stepCount = if (includeApprovals) nonReasoningCount else nonApprovalCount
     val slotByAction = IntArray(ACTIONS.size) { -1 }
-    val bucketActions = ArrayList<ToolAction>(4)
+    val bucketActions = ArrayList<WorkAction>(4)
     val bucketItems = ArrayList<ArrayList<Activity>>(4)
     for (i in all.indices) {
       val a = all[i]
@@ -904,10 +894,9 @@ internal object ToolGroupSummary {
       }
     }
     val orderCount = bucketItems.size
-    if (orderCount == 0) return ""
     if (orderCount == 1) {
       val action = bucketActions[0]
-      return label(action, count(action, bucketItems[0]))
+      return FeedLabel.Tally(Steps(action, count(action, bucketItems[0])), null, 0)
     }
     var best1 = -1
     var best2 = -1
@@ -926,11 +915,6 @@ internal object ToolGroupSummary {
     val m1 = bucketItems[firstIdx]
     val a2 = bucketActions[secondIdx]
     val m2 = bucketItems[secondIdx]
-    val l1 = label(a1, count(a1, m1))
-    val l2 = label(a2, count(a2, m2)).replaceFirstChar { it.lowercaseChar() }
-    val remaining = stepCount - m1.size - m2.size
-    if (remaining <= 0) return "$l1 and $l2"
-    val l3 = FeedLabels.plural(remaining, "performed 1 other action", "performed $remaining other actions")
-    return "$l1, $l2, and $l3"
+    return FeedLabel.Tally(Steps(a1, count(a1, m1)), Steps(a2, count(a2, m2)), maxOf(stepCount - m1.size - m2.size, 0))
   }
 }

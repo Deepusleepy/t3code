@@ -155,14 +155,14 @@ class DeriverParityTest {
       when (row) {
         is UserMessageRow -> "${row.text}|${row.sentAtEpochMs}|${row.attachments.map { dev.deepu.fast.core.model.AttachmentChip(it.id, it.name, it.mimeType, it.isImage) }}"
         is AssistantMessageRow -> "${row.messageId.value}|${row.streaming}|${MarkdownParser.parse(row.text.toString())}"
-        is ReasoningRow -> "${row.text}|${row.streaming}|${row.summary}"
+        is ReasoningRow -> "${row.text}|${row.streaming}|${OldWords.say(row.summary)}"
         is RunFoldRow -> "${row.kind}|${row.startedAtEpochMs}|${row.endedAtEpochMs}|${row.hiddenRowCount}|${row.agentCount}"
-        is WorkGroupRow -> "${row.summary}|${row.live}|${row.failed}|" + row.entries.joinToString(";") { "${it.itemId.value},${it.kind},${it.label},${it.detail},${it.live},${it.failed},${it.exitCode}" }
-        is SubagentRow -> "${row.title}|${row.providerInstanceId}|${row.status}|${row.startedAtEpochMs}|${row.endedAtEpochMs}"
+        is WorkGroupRow -> "${OldWords.say(row.summary)}|${row.live}|${row.failed}|" + row.entries.joinToString(";") { "${it.itemId.value},${it.kind},${OldWords.say(it.label)},${it.detail},${it.live},${it.failed},${it.exitCode}" }
+        is SubagentRow -> "${OldWords.say(row.title)}|${row.providerInstanceId}|${row.status}|${row.startedAtEpochMs}|${row.endedAtEpochMs}"
         is PlanRow -> "${row.streaming}|${MarkdownParser.parse(row.text.toString())}"
         is ErrorRow -> "${row.failureClass}|${row.message}|${row.atEpochMs}"
         is NoticeRow -> "${row.level}|${row.text}"
-        is DividerRow -> "${row.kind}|${row.label}|${row.active}|${row.failed}"
-        is UnsupportedRow -> "${row.itemType}|${row.title}"
+        is DividerRow -> "${row.kind}|${OldWords.say(row.label)}|${row.active}|${row.failed}"
+        is UnsupportedRow -> "${row.itemType}|${OldWords.say(row.title)}"
       }
 }

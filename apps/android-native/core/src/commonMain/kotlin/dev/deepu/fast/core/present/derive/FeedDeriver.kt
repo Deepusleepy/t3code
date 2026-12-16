@@ -13,6 +13,7 @@ import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
+import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.ReasoningRow
 import dev.deepu.fast.core.present.SubagentRow
@@ -382,7 +383,7 @@ internal class FeedDeriver {
       if (item.header.status.isActive) waitingOn++
     }
     if (waitingOn > 0 && last is SubagentRow && last.status == SubagentStatus.Working) return null
-    val label = if (waitingOn > 0) (if (waitingOn == 1) "Waiting on 1 agent" else "Waiting on $waitingOn agents") else "Thinking"
+    val label = if (waitingOn > 0) FeedLabel.WaitingOn(waitingOn) else Activity.THINKING
     val prior = thinkingRow
     val row =
       if (prior is ReasoningRow && prior.summary == label) prior

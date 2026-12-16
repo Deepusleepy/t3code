@@ -1,7 +1,5 @@
 package dev.deepu.fast.core.present
 
-import kotlin.math.roundToLong
-
 internal object FeedLabels {
   const val LABEL_MAX_LENGTH = 200
 
@@ -52,16 +50,6 @@ internal object FeedLabels {
     }
     return out.toString()
   }
-
-  fun joinClauses(items: List<String>): String =
-    when (items.size) {
-      0 -> ""
-      1 -> items[0]
-      2 -> "${items[0]} and ${items[1]}"
-      else -> items.dropLast(1).joinToString(", ") + ", and " + items.last()
-    }
-
-  fun plural(count: Int, one: String, other: String): String = if (count == 1) one else other
 
   private val MARKDOWN_LINK = Regex("""!?\[([^\]]*)]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)""")
   private val LINE_MARKER = Regex("""(?m)^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+""")
@@ -304,17 +292,5 @@ internal object FeedLabels {
     val match = ROOT_AGENT_PATH.find(display) ?: return display
     val name = match.groupValues[1].replace(NAME_SEPARATORS, " ").trim()
     return name.split(' ').joinToString(" ") { word -> word.replaceFirstChar { it.uppercaseChar() } }.ifEmpty { display }
-  }
-
-  fun formatTokens(count: Long): String =
-    when {
-      count >= 1_000_000 -> trimDecimal(count / 1_000_000.0) + "M"
-      count >= 1_000 -> trimDecimal(count / 1_000.0) + "K"
-      else -> count.toString()
-    }
-
-  private fun trimDecimal(value: Double): String {
-    val tenths = (value * 10).roundToLong()
-    return if (tenths % 10 == 0L) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}"
   }
 }

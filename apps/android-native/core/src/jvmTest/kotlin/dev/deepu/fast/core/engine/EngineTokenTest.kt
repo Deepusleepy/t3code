@@ -10,6 +10,7 @@ import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.model.MdCode
 import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.ReasoningRow
 import dev.deepu.fast.core.present.ThreadModel
@@ -273,7 +274,7 @@ class EngineTokenTest {
     assertEquals(derivesBefore, lease.presenterWork.first)
     val row = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
     assertEquals(text, row.text.toString())
-    assertEquals("Inspecting", row.summary)
+    assertEquals(FeedLabel.Said("Inspecting"), row.summary)
     assertEquals(text, row.preview)
     while (text.length < 700) {
       val chunk = "more reasoning words to cross the six hundred char preview cap. "
@@ -331,7 +332,7 @@ class EngineTokenTest {
     val group = lease.model.value.rows.filterIsInstance<WorkGroupRow>().single { row -> row.entries.any { it.itemId.value == reasoningId } }
     val entry = group.entries.single { it.itemId.value == reasoningId }
     assertEquals(WorkKind.Reasoning, entry.kind)
-    assertEquals(text.trim(), entry.label)
+    assertEquals(FeedLabel.Said(text.trim()), entry.label)
     assertEquals(text, entry.detail)
     assertEquals(derivesBefore, lease.presenterWork.first)
 

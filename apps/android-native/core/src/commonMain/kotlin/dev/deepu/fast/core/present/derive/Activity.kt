@@ -8,20 +8,23 @@ import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.TodoStepStatus
 import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.present.CallState
+import dev.deepu.fast.core.present.CompactionState
+import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedLabels
+import dev.deepu.fast.core.present.WorkAction
 import dev.deepu.fast.core.present.WorkKind
 
 internal enum class Lifecycle { InProgress, Idle, Completed, Failed, Declined, Stopped }
 
 internal enum class ActivityStatus { Success, Failure, Neutral }
 
-internal enum class ToolAction { Read, Edit, Command, ThreadCreate, FileSearch, CodeSearch, Search, Other, Update }
 
 internal class Activity(
   val key: String,
   val itemId: ItemId,
   val item: TurnItem,
-  val summary: String,
+  val summary: FeedLabel,
   private val rawDetail: String?,
   val kind: WorkKind,
   val toolLike: Boolean,
@@ -29,7 +32,7 @@ internal class Activity(
   val status: ActivityStatus?,
   val lifecycle: Lifecycle,
   val displayFailure: Boolean,
-  val action: ToolAction,
+  val action: WorkAction,
   val files: List<String>,
   val command: String?,
   val questionAnswer: QuestionAnswerView?,
@@ -113,34 +116,28 @@ internal class Activity(
         .also { settledCopy = it }
   }
 
-  private var cachedRowLabel: String? = null
-  val rowLabel: String
+  private var cachedRowLabel: FeedLabel? = null
+  val rowLabel: FeedLabel
     get() = cachedRowLabel ?: computeRowLabel().also { cachedRowLabel = it }
 
-  private fun computeRowLabel(): String {
+  private fun computeRowLabel(): FeedLabel {
     if (item is TurnItem.Fork) return summary
-    questionAnswer?.heading?.let { if (it.isNotEmpty()) return FeedLabels.compact(it) }
-    if (!command.isNullOrBlank()) return FeedLabels.compact(FeedLabels.commandDisplayText(command))
+    questionAnswer?.heading?.let { if (it.isNotEmpty()) return FeedLabel.Said(FeedLabels.compact(it)) }
+    if (!command.isNullOrBlank()) return FeedLabel.Said(FeedLabels.compact(FeedLabels.commandDisplayText(command)))
     commandlessLabel(Lifecycle.Completed)?.let { return it }
     if (item is TurnItem.FileSearch) return summary
-    if (action == ToolAction.CodeSearch || action == ToolAction.Search) {
+    if (action == WorkAction.CodeSearch || action == WorkAction.WebSearch) {
       if (item is TurnItem.DynamicTool) searchLabel(input)?.let { return it }
     }
-    if (action == ToolAction.Read && item is TurnItem.DynamicTool) {
-      val first = files.firstOrNull() ?: return "Read file"
-      return readLabel(first, files.size - 1)
-    }
-    val isSearch = action == ToolAction.CodeSearch || action == ToolAction.Search || action == ToolAction.FileSearch
-    val preview =
-      command
-        ?: (if (isSearch) null else workDetail)
-        ?: when (files.size) {
-          0 -> null
-          1 -> files[0]
-          else -> "${files[0]} +${files.size - 1} more"
-        }
-    return preview?.let { FeedLabels.compact(it).ifEmpty { summary } } ?: summary
+    if (action == WorkAction.Read && item is TurnItem.DynamicTool) return readLabel(files.firstOrNull(), maxOf(files.size - 1, 0))
+    val isSearch = action == WorkAction.CodeSearch || action == WorkAction.WebSearch || action == WorkAction.FileSearch
+    val text = command ?: (if (isSearch) null else workDetail)
+    if (text != null) return said(text)
+    if (files.size > 1) return FeedLabel.Files(FeedLabels.compact(files[0]), files.size - 1)
+    return files.firstOrNull()?.let(::said) ?: summary
   }
+
+  private fun said(text: String): FeedLabel = FeedLabels.compact(text).let { if (it.isEmpty()) summary else FeedLabel.Said(it) }
 
   private val workDetail: String?
     get() =
@@ -149,36 +146,29 @@ internal class Activity(
         else -> detail
       }
 
-  fun commandlessLabel(status: Lifecycle): String? {
+  fun commandlessLabel(status: Lifecycle): FeedLabel? {
     if (item !is TurnItem.CommandExecution || item.input.isNotBlank()) return null
     val title = item.header.title
-    return if (title == null || title in GENERIC_COMMAND_TITLES) genericCommandLabel(status) else null
+    return if (title == null || title in GENERIC_COMMAND_TITLES) FeedLabel.Command(null, callState(status)) else null
   }
 
-  fun liveSummary(presentTense: Boolean): String {
+  fun liveSummary(presentTense: Boolean): FeedLabel {
     val status = liveStatus(presentTense)
     if (isReasoning) {
-      val text = thoughtHead?.trim().orEmpty()
-      return FeedLabels.compact(text.ifEmpty { if (status == Lifecycle.InProgress) "Thinking" else "Thought" })
+      val text = FeedLabels.compact(thoughtHead?.trim().orEmpty())
+      return if (text.isEmpty()) thought(status == Lifecycle.InProgress) else FeedLabel.Said(text)
     }
     val command = command?.trim()
-    if (!command.isNullOrEmpty()) {
-      val program = FeedLabels.commandProgramName(command) ?: return genericCommandLabel(status)
-      return when (status) {
-        Lifecycle.InProgress -> "Running $program"
-        Lifecycle.Failed -> "Failed $program"
-        Lifecycle.Declined -> "Declined $program"
-        Lifecycle.Stopped -> "Stopped $program"
-        else -> "Ran $program"
-      }
-    }
-    return commandlessLabel(status) ?: FeedLabels.compact(detail ?: summary)
+    if (!command.isNullOrEmpty()) return FeedLabel.Command(FeedLabels.commandProgramName(command), callState(status))
+    commandlessLabel(status)?.let { return it }
+    val detail = detail ?: return summary.compacted()
+    return FeedLabel.Said(FeedLabels.compact(detail))
   }
 
-  fun singleCallLabel(): String {
-    if (isReasoning) return FeedLabels.compact(thoughtHead.orEmpty()).ifEmpty { "Thought" }
+  fun singleCallLabel(): FeedLabel {
+    if (isReasoning) return FeedLabels.compact(thoughtHead.orEmpty()).let { if (it.isEmpty()) THOUGHT else FeedLabel.Said(it) }
     val command = command?.trim()
-    return if (!command.isNullOrEmpty()) FeedLabels.truncate(command, FeedLabels.LABEL_MAX_LENGTH) else summary
+    return if (!command.isNullOrEmpty()) FeedLabel.Said(FeedLabels.truncate(command, FeedLabels.LABEL_MAX_LENGTH)) else summary
   }
 
   private fun liveStatus(presentTense: Boolean): Lifecycle =
@@ -190,39 +180,35 @@ internal class Activity(
   companion object {
     const val LIVE_THOUGHT_CHARS = 4_000
     private val GENERIC_COMMAND_TITLES = setOf("Ran command", "Run command", "Command")
+    val THINKING = FeedLabel.Thought(live = true, count = 1)
+    val THOUGHT = FeedLabel.Thought(live = false, count = 1)
 
-    fun genericCommandLabel(status: Lifecycle): String =
+    fun thought(live: Boolean): FeedLabel.Thought = if (live) THINKING else THOUGHT
+
+    fun thoughtLabel(head: String): FeedLabel = FeedLabels.compact(FeedLabels.liveThoughtLine(head)).let { if (it.isEmpty()) THOUGHT else FeedLabel.Said(it) }
+
+    private fun callState(status: Lifecycle): CallState =
       when (status) {
-        Lifecycle.InProgress -> "Running command"
-        Lifecycle.Failed -> "Failed command"
-        Lifecycle.Declined -> "Declined command"
-        Lifecycle.Stopped -> "Stopped command"
-        else -> "Ran command"
+        Lifecycle.InProgress -> CallState.Running
+        Lifecycle.Failed -> CallState.Failed
+        Lifecycle.Declined -> CallState.Declined
+        Lifecycle.Stopped -> CallState.Stopped
+        else -> CallState.Ran
       }
 
-    fun readLabel(path: String, extra: Int): String {
-      val trimmed = path.trim()
-      if (trimmed.isEmpty()) return if (extra > 0) "Read file +$extra more" else "Read file"
-      return if (extra > 0) "Read $trimmed +$extra more" else "Read $trimmed"
-    }
+    fun readLabel(path: String?, more: Int): FeedLabel.Read = FeedLabel.Read(path?.trim()?.ifEmpty { null }, more)
 
     private val QUERY_KEYS = listOf("pattern", "query", "searchTerm", "regex", "grep", "needle")
     private val GLOB_KEYS = listOf("glob", "globPattern", "include", "filePattern")
     private val TARGET_KEYS = listOf("path", "directory", "dir", "cwd", "root")
 
-    fun searchLabel(input: JsonTree?): String? {
+    fun searchLabel(input: JsonTree?): FeedLabel.Search? {
       val record = input as? JsonTree.Obj ?: return null
       val query = QUERY_KEYS.firstNotNullOfOrNull { record.string(it)?.trim()?.takeIf(String::isNotEmpty) }
       val glob = GLOB_KEYS.firstNotNullOfOrNull { record.string(it)?.trim()?.takeIf(String::isNotEmpty) }
       val target = TARGET_KEYS.firstNotNullOfOrNull { record.string(it)?.trim()?.takeIf(String::isNotEmpty) }
-      return when {
-        query != null && target != null -> "Searched $query in $target"
-        glob != null && target != null -> "Searched files $glob in $target"
-        glob != null -> "Searched files $glob"
-        query != null -> "Searched $query"
-        target != null -> "Searched in $target"
-        else -> null
-      }
+      if (query == null && glob == null && target == null) return null
+      return FeedLabel.Search(query, glob, target)
     }
 
     private val PATH_KEYS = setOf("path", "file_path", "filePath", "filename", "file", "paths", "files", "notebook_path", "target_file")
@@ -276,7 +262,7 @@ internal object ActivityFactory {
     val files =
       when (item) {
         is TurnItem.FileChange -> item.paths
-        is TurnItem.DynamicTool -> if (dynamicClass == ToolAction.Read || dynamicClass == ToolAction.Edit) Activity.collectPaths(input) else emptyList()
+        is TurnItem.DynamicTool -> if (dynamicClass == WorkAction.Read || dynamicClass == WorkAction.Edit) Activity.collectPaths(input) else emptyList()
         else -> emptyList()
       }
     val displayFailure = displayFailure(item, lifecycle)
@@ -361,37 +347,37 @@ internal object ActivityFactory {
     }
   }
 
-  private fun classifyDynamic(item: TurnItem.DynamicTool, input: JsonTree?): ToolAction {
+  private fun classifyDynamic(item: TurnItem.DynamicTool, input: JsonTree?): WorkAction {
     val kind = (input as? JsonTree.Obj)?.string("kind")?.lowercase()
     val name = item.toolName?.trim()?.takeIf { it.isNotEmpty() && !it.contains("__") && !it.contains('.') && !it.contains('/') }
       ?.replace(TOOL_NAME_SEPARATORS, "")?.lowercase()
     return when {
-      kind == "execute" -> ToolAction.Command
-      kind == "edit" || kind == "move" || kind == "delete" || kind == "write" -> ToolAction.Edit
-      kind == "search" || name in CODE_SEARCH_TOOLS -> ToolAction.CodeSearch
-      kind == "read" -> ToolAction.Read
-      name == "terminal" || name == "bash" || name == "shell" -> ToolAction.Command
-      name == "read" || name == "readfile" -> ToolAction.Read
-      name == "edit" || name == "write" || name == "multiedit" || name == "applypatch" -> ToolAction.Edit
-      else -> ToolAction.Other
+      kind == "execute" -> WorkAction.Command
+      kind == "edit" || kind == "move" || kind == "delete" || kind == "write" -> WorkAction.Edit
+      kind == "search" || name in CODE_SEARCH_TOOLS -> WorkAction.CodeSearch
+      kind == "read" -> WorkAction.Read
+      name == "terminal" || name == "bash" || name == "shell" -> WorkAction.Command
+      name == "read" || name == "readfile" -> WorkAction.Read
+      name == "edit" || name == "write" || name == "multiedit" || name == "applypatch" -> WorkAction.Edit
+      else -> WorkAction.Tool
     }
   }
 
-  private fun action(item: TurnItem, dynamicClass: ToolAction?, files: List<String>): ToolAction =
+  private fun action(item: TurnItem, dynamicClass: WorkAction?, files: List<String>): WorkAction =
     when (item) {
-      is TurnItem.ThreadCreated -> ToolAction.ThreadCreate
-      is TurnItem.ApprovalRequest -> if (item.requestKind == RequestKind.FileRead) ToolAction.Read else ToolAction.Other
-      is TurnItem.UserInputRequest -> ToolAction.Other
-      is TurnItem.CommandExecution -> ToolAction.Command
-      is TurnItem.FileChange -> ToolAction.Edit
-      is TurnItem.WebSearch -> if (item.header.title?.contains(GREP_WORD) == true) ToolAction.CodeSearch else ToolAction.Search
-      is TurnItem.FileSearch -> ToolAction.CodeSearch
-      is TurnItem.DynamicTool -> dynamicClass ?: ToolAction.Other
-      is TurnItem.Reasoning, is TurnItem.Subagent -> ToolAction.Other
-      else -> if (files.isNotEmpty()) ToolAction.Edit else ToolAction.Update
+      is TurnItem.ThreadCreated -> WorkAction.ThreadCreate
+      is TurnItem.ApprovalRequest -> if (item.requestKind == RequestKind.FileRead) WorkAction.Read else WorkAction.Tool
+      is TurnItem.UserInputRequest -> WorkAction.Tool
+      is TurnItem.CommandExecution -> WorkAction.Command
+      is TurnItem.FileChange -> WorkAction.Edit
+      is TurnItem.WebSearch -> if (item.header.title?.contains(GREP_WORD) == true) WorkAction.CodeSearch else WorkAction.WebSearch
+      is TurnItem.FileSearch -> WorkAction.CodeSearch
+      is TurnItem.DynamicTool -> dynamicClass ?: WorkAction.Tool
+      is TurnItem.Reasoning, is TurnItem.Subagent -> WorkAction.Tool
+      else -> if (files.isNotEmpty()) WorkAction.Edit else WorkAction.Update
     }
 
-  private fun kind(item: TurnItem, dynamicClass: ToolAction?): WorkKind =
+  private fun kind(item: TurnItem, dynamicClass: WorkAction?): WorkKind =
     when (item) {
       is TurnItem.Reasoning -> WorkKind.Reasoning
       is TurnItem.CommandExecution -> WorkKind.Command
@@ -400,10 +386,10 @@ internal object ActivityFactory {
       is TurnItem.WebSearch -> WorkKind.Web
       is TurnItem.DynamicTool ->
         when (dynamicClass) {
-          ToolAction.Read -> WorkKind.Read
-          ToolAction.CodeSearch, ToolAction.Search -> WorkKind.Search
-          ToolAction.Command -> WorkKind.Command
-          ToolAction.Edit -> WorkKind.Edit
+          WorkAction.Read -> WorkKind.Read
+          WorkAction.CodeSearch, WorkAction.WebSearch -> WorkKind.Search
+          WorkAction.Command -> WorkKind.Command
+          WorkAction.Edit -> WorkKind.Edit
           else -> WorkKind.Tool
         }
       is TurnItem.Subagent, is TurnItem.Notification -> WorkKind.Agent
@@ -415,59 +401,64 @@ internal object ActivityFactory {
       else -> WorkKind.Tool
     }
 
-  private fun summary(item: TurnItem, dynamicClass: ToolAction?, files: List<String>, input: JsonTree?): String {
+  private fun summary(item: TurnItem, dynamicClass: WorkAction?, files: List<String>, input: JsonTree?): FeedLabel {
     when (item) {
-      is TurnItem.Notification -> return item.summary
-      is TurnItem.SystemNotice -> return item.message
+      is TurnItem.Notification -> return FeedLabel.Said(item.summary)
+      is TurnItem.SystemNotice -> return FeedLabel.Said(item.message)
       is TurnItem.Compaction -> return compactionLabel(item)
       else -> {}
     }
     val title = item.header.title
-    if (item is TurnItem.Subagent) return FeedLabels.formatSubagentTitle(title ?: "Subagent")
-    if (title != null) return title.replaceFirstChar { it.uppercaseChar() }
+    if (item is TurnItem.Subagent) return title?.let { FeedLabel.Said(FeedLabels.formatSubagentTitle(it)) } ?: FeedLabel.Stock.Subagent
+    if (title != null) return FeedLabel.Said(title.replaceFirstChar { it.uppercaseChar() })
     return when (item) {
-      is TurnItem.Reasoning -> "Thinking"
-      is TurnItem.CommandExecution -> "Command"
-      is TurnItem.FileChange -> if (item.paths.size > 1) "Changed ${item.paths.size} files" else "Changed ${item.fileName}"
-      is TurnItem.FileSearch -> item.pattern?.let { "Searched files $it" } ?: "Searched files"
-      is TurnItem.WebSearch -> "Searched the web"
-      is TurnItem.ApprovalRequest -> "Approval requested"
-      is TurnItem.UserInputRequest -> "Input requested"
-      is TurnItem.Checkpoint -> "Checkpoint captured"
-      is TurnItem.RunInterruptRequest -> "Interrupt requested"
-      is TurnItem.RunInterruptResult -> "Run interrupted"
-      is TurnItem.Error -> if (item.failureClass == "usage_limit") "Usage limit reached" else "Provider error"
-      is TurnItem.Handoff -> "Context handed off"
-      is TurnItem.Fork -> "Thread forked"
-      is TurnItem.ThreadCreated -> "Thread created"
-      is TurnItem.SecretRequest -> item.label
-      is TurnItem.FeedbackRequest -> "Feedback request"
-      is TurnItem.HandoffRequest -> "Move this thread"
-      is TurnItem.LinkRequest -> "Link account"
+      is TurnItem.Reasoning -> Activity.THINKING
+      is TurnItem.CommandExecution -> FeedLabel.Stock.Command
+      is TurnItem.FileChange -> FeedLabel.Changed(item.fileName, item.paths.size)
+      is TurnItem.FileSearch -> item.pattern?.let { FeedLabel.Search(null, it, null) } ?: FeedLabel.Stock.FileSearch
+      is TurnItem.WebSearch -> FeedLabel.Stock.WebSearch
+      is TurnItem.ApprovalRequest -> FeedLabel.Stock.ApprovalRequested
+      is TurnItem.UserInputRequest -> FeedLabel.Stock.InputRequested
+      is TurnItem.Checkpoint -> FeedLabel.Stock.Checkpoint
+      is TurnItem.RunInterruptRequest -> FeedLabel.Stock.InterruptRequested
+      is TurnItem.RunInterruptResult -> FeedLabel.Stock.RunInterrupted
+      is TurnItem.Error -> if (item.failureClass == "usage_limit") FeedLabel.Stock.UsageLimit else FeedLabel.Stock.ProviderError
+      is TurnItem.Handoff -> FeedLabel.Stock.Handoff
+      is TurnItem.Fork -> FeedLabel.Stock.Fork
+      is TurnItem.ThreadCreated -> FeedLabel.Stock.ThreadCreated
+      is TurnItem.SecretRequest -> FeedLabel.Said(item.label)
+      is TurnItem.FeedbackRequest -> FeedLabel.Stock.FeedbackRequest
+      is TurnItem.HandoffRequest -> FeedLabel.Stock.MoveThread
+      is TurnItem.LinkRequest -> FeedLabel.Stock.LinkAccount
       is TurnItem.DynamicTool ->
         when (dynamicClass) {
-          ToolAction.Read -> Activity.readLabel(files.firstOrNull() ?: "", 0)
-          ToolAction.CodeSearch, ToolAction.Search -> Activity.searchLabel(input) ?: item.toolName ?: "Tool call"
-          else -> item.toolName ?: "Tool call"
+          WorkAction.Read -> Activity.readLabel(files.firstOrNull(), 0)
+          WorkAction.CodeSearch, WorkAction.WebSearch -> Activity.searchLabel(input) ?: toolName(item)
+          else -> toolName(item)
         }
-      is TurnItem.ProposedPlan -> "Proposed plan"
-      is TurnItem.TodoList -> "Plan updated"
-      is TurnItem.UserMessage -> "User message"
-      is TurnItem.AssistantMessage -> "Assistant message"
-      is TurnItem.Unknown -> item.type.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
-      is TurnItem.Notification, is TurnItem.SystemNotice, is TurnItem.Compaction, is TurnItem.Subagent -> ""
+      is TurnItem.ProposedPlan -> FeedLabel.Stock.ProposedPlan
+      is TurnItem.TodoList -> FeedLabel.Stock.PlanUpdated
+      is TurnItem.UserMessage -> FeedLabel.Stock.UserMessage
+      is TurnItem.AssistantMessage -> FeedLabel.Stock.AssistantMessage
+      is TurnItem.Unknown -> FeedLabel.Unknown(item.type)
+      is TurnItem.Notification, is TurnItem.SystemNotice, is TurnItem.Compaction, is TurnItem.Subagent -> FeedLabel.Said("")
     }
   }
 
-  fun compactionLabel(item: TurnItem.Compaction): String =
-    when {
-      item.header.status == ItemStatus.Failed -> "Context compaction failed"
-      item.header.status == ItemStatus.Cancelled || item.header.status == ItemStatus.Interrupted -> "Context compaction stopped"
-      item.header.status.isActive -> "Compacting context"
-      item.beforeTokens != null && item.afterTokens != null ->
-        "Context compacted ${FeedLabels.formatTokens(item.beforeTokens)} → ${FeedLabels.formatTokens(item.afterTokens)} tokens"
-      else -> "Context compacted"
-    }
+  private fun toolName(item: TurnItem.DynamicTool): FeedLabel = item.toolName?.let(FeedLabel::Said) ?: FeedLabel.Stock.ToolCall
+
+  fun compactionLabel(item: TurnItem.Compaction): FeedLabel.Compaction {
+    val status = item.header.status
+    val state =
+      when {
+        status == ItemStatus.Failed -> CompactionState.Failed
+        status == ItemStatus.Cancelled || status == ItemStatus.Interrupted -> CompactionState.Stopped
+        status.isActive -> CompactionState.Running
+        else -> CompactionState.Done
+      }
+    val counted = state == CompactionState.Done && item.beforeTokens != null && item.afterTokens != null
+    return FeedLabel.Compaction(state, item.beforeTokens.takeIf { counted }, item.afterTokens.takeIf { counted })
+  }
 
   private fun preview(item: TurnItem): String? =
     when (item) {
@@ -530,3 +521,5 @@ internal object ActivityFactory {
       else -> null
     }
 }
+
+private fun FeedLabel.compacted(): FeedLabel = if (this is FeedLabel.Said) FeedLabel.Said(FeedLabels.compact(text)) else this

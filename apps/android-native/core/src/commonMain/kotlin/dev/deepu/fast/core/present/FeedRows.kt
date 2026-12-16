@@ -189,7 +189,7 @@ class ReasoningRow(
   val text: TextChunks,
   val preview: String,
   val streaming: Boolean,
-  val summary: String,
+  val summary: FeedLabel,
 ) : FeedRow {
   companion object {
     const val PREVIEW_CHARS = 600
@@ -212,7 +212,7 @@ enum class FoldKind { Working, Worked, Stopped, Continued, Pending }
 class WorkGroupRow(
   override val key: String,
   override val foldKey: String?,
-  val summary: String,
+  val summary: FeedLabel,
   val live: Boolean,
   val failed: Boolean,
   val entries: List<WorkEntry>,
@@ -221,7 +221,7 @@ class WorkGroupRow(
 data class WorkEntry(
   val itemId: ItemId,
   val kind: WorkKind,
-  val label: String,
+  val label: FeedLabel,
   val detail: String?,
   val live: Boolean,
   val failed: Boolean,
@@ -234,7 +234,7 @@ class SubagentRow(
   override val key: String,
   override val foldKey: String?,
   val itemId: ItemId,
-  val title: String,
+  val title: FeedLabel,
   val providerInstanceId: String?,
   val status: SubagentStatus,
   val startedAtEpochMs: Long?,
@@ -269,7 +269,7 @@ class DividerRow(
   override val key: String,
   override val foldKey: String?,
   val kind: DividerKind,
-  val label: String,
+  val label: FeedLabel,
   val active: Boolean,
   val failed: Boolean,
 ) : FeedRow
@@ -282,5 +282,5 @@ class UnsupportedRow(
   override val foldKey: String?,
   val itemId: ItemId,
   val itemType: String,
-  val title: String,
+  val title: FeedLabel,
 ) : FeedRow

@@ -10,6 +10,7 @@ import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
@@ -50,7 +51,7 @@ internal class RowFactory {
   fun assistant(id: MessageId, text: TextChunks, streaming: Boolean) =
     AssistantMessageRow(null, id, text, null, streaming)
 
-  fun reasoning(key: String, itemId: ItemId, text: TextChunks, streaming: Boolean, summary: String): ReasoningRow {
+  fun reasoning(key: String, itemId: ItemId, text: TextChunks, streaming: Boolean, summary: FeedLabel): ReasoningRow {
     val prior = findByKey(key) as? ReasoningRow
     val preview = if (prior != null && prior.text === text) prior.preview else preview(text)
     return ReasoningRow(key, null, itemId, text, preview, streaming, summary)
@@ -59,10 +60,10 @@ internal class RowFactory {
   fun runFold(key: String, runId: RunId, kind: FoldKind, start: Long?, end: Long?, hidden: Int, agents: Int) =
     RunFoldRow(key, null, runId, kind, start, end, hidden, agents)
 
-  fun work(key: String, summary: String, live: Boolean, failed: Boolean, entries: List<WorkEntry>) =
+  fun work(key: String, summary: FeedLabel, live: Boolean, failed: Boolean, entries: List<WorkEntry>) =
     WorkGroupRow(key, null, summary, live, failed, entries)
 
-  fun subagent(key: String, itemId: ItemId, title: String, provider: String?, status: SubagentStatus, start: Long?, end: Long?) =
+  fun subagent(key: String, itemId: ItemId, title: FeedLabel, provider: String?, status: SubagentStatus, start: Long?, end: Long?) =
     SubagentRow(key, null, itemId, title, provider, status, start, end)
 
   fun plan(key: String, itemId: ItemId, markdown: TextChunks, streaming: Boolean) = PlanRow(key, null, itemId, markdown, null, streaming)
@@ -71,9 +72,9 @@ internal class RowFactory {
 
   fun notice(key: String, itemId: ItemId, level: NoticeLevel, text: String) = NoticeRow(key, null, itemId, level, text)
 
-  fun divider(key: String, kind: DividerKind, label: String, active: Boolean, failed: Boolean) = DividerRow(key, null, kind, label, active, failed)
+  fun divider(key: String, kind: DividerKind, label: FeedLabel, active: Boolean, failed: Boolean) = DividerRow(key, null, kind, label, active, failed)
 
-  fun unsupported(key: String, itemId: ItemId, type: String, title: String) = UnsupportedRow(key, null, itemId, type, title)
+  fun unsupported(key: String, itemId: ItemId, type: String, title: FeedLabel) = UnsupportedRow(key, null, itemId, type, title)
 
   fun finalize(draft: FeedRow, foldKey: String? = draft.foldKey, hiddenCount: Int? = null): FeedRow {
     val placed = SameRow.placed(draft, foldKey, hiddenCount)

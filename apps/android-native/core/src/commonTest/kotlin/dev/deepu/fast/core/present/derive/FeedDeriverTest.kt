@@ -8,9 +8,12 @@ import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.feed.FeedFixtures
 import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.CallState
+import dev.deepu.fast.core.present.CompactionState
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
@@ -84,11 +87,11 @@ class FeedDeriverTest {
     assertNull(fold.endedAtEpochMs)
     val group = rows.filterIsInstance<WorkGroupRow>().single()
     assertTrue(group.live)
-    assertEquals("Running vp", group.summary)
+    assertEquals(FeedLabel.Command("vp", CallState.Running), group.summary)
     assertTrue(group.entries.last().live)
     val thinking = assertIs<ReasoningRow>(rows.last())
     assertEquals(FeedDeriver.LIVE_ACTIVITY_ROW_KEY, thinking.key)
-    assertEquals("Thinking", thinking.summary)
+    assertEquals(FeedLabel.Thought(live = true, count = 1), thinking.summary)
     assertTrue(rows.indexOf(fold) < rows.indexOf(group))
     assertTrue(rows.none { it.foldKey != null }, "nothing of a live run hides yet\n${rows.describe()}")
   }
@@ -169,7 +172,7 @@ class FeedDeriverTest {
     assertEquals("Connection lost", error.message)
     val compaction = assertIs<DividerRow>(visible.keyed("divider:local:t1:i9"))
     assertEquals(DividerKind.Compaction, compaction.kind)
-    assertEquals("Context compacted 549K → 16.8K tokens", compaction.label)
+    assertEquals(FeedLabel.Compaction(CompactionState.Done, 549_000, 16_800), compaction.label)
     val unknown = assertIs<UnsupportedRow>(visible.keyed(item("i11")))
     assertEquals("mystery_future_item", unknown.itemType)
     assertTrue(visible.any { it.key == "assistant:m2" })
@@ -178,16 +181,16 @@ class FeedDeriverTest {
     assertFalse("user:async-answer:rq9" in keys, "folded question answers do not repeat as bubbles")
     assertFalse("user:m10" in keys, "pending queued turns are suppressed")
     assertFalse("assistant:m9" in keys, "blank replies are suppressed")
-    assertTrue(rows.filterIsInstance<WorkGroupRow>().flatMap { it.entries }.none { it.label.contains("Preparing workspace") })
+    assertTrue(rows.filterIsInstance<WorkGroupRow>().flatMap { it.entries }.none { (it.label as? FeedLabel.Said)?.text?.contains("Preparing workspace") == true })
   }
 
   @Test
   fun subagentsRenderAsRowsAndTheThinkingRowWaitsOnThem() {
     val rows = derive("subagents.json")
     val agents = rows.filterIsInstance<SubagentRow>()
-    assertEquals(listOf("Code Reviewer" to SubagentStatus.Working, "tester" to SubagentStatus.Done), agents.map { it.title to it.status }, rows.describe())
+    assertEquals(listOf(FeedLabel.Said("Code Reviewer") to SubagentStatus.Working, FeedLabel.Said("tester") to SubagentStatus.Done), agents.map { it.title to it.status }, rows.describe())
     val thinking = assertIs<ReasoningRow>(rows.last())
-    assertEquals("Waiting on 1 agent", thinking.summary)
+    assertEquals(FeedLabel.WaitingOn(1), thinking.summary)
   }
 
   @Test
@@ -215,7 +218,7 @@ class FeedDeriverTest {
             """,
           ),
         )
-    assertEquals(listOf("Thought (×2)", "Afterthought with spaces"), settled.filterIsInstance<ReasoningRow>().map { it.summary }, settled.describe())
+    assertEquals(listOf(FeedLabel.Thought(live = false, count = 2), FeedLabel.Said("Afterthought with spaces")), settled.filterIsInstance<ReasoningRow>().map { it.summary }, settled.describe())
 
     val live =
       FeedDeriver()
@@ -231,7 +234,7 @@ class FeedDeriverTest {
           ),
         )
     val reasoning = live.filterIsInstance<ReasoningRow>()
-    assertEquals(listOf("Planning the fix"), reasoning.filter { it.key != FeedDeriver.LIVE_ACTIVITY_ROW_KEY }.map { it.summary }, live.describe())
+    assertEquals(listOf(FeedLabel.Said("Planning the fix")), reasoning.filter { it.key != FeedDeriver.LIVE_ACTIVITY_ROW_KEY }.map { it.summary }, live.describe())
     assertTrue(reasoning.first().streaming)
   }
 

@@ -290,13 +290,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
             return null
           }
           val head = thoughtHead(item.text)
-          val thought = FeedLabels.compact(FeedLabels.liveThoughtLine(head))
-          val label = thought.ifEmpty { "Thought" }
+          val label = Activity.thoughtLabel(head)
           val detail = if (item.text.isEmpty) null else RowFactory.preview(item.text)
           val summary =
             if (row.live && entryIndex == row.entries.lastIndex) {
-              if (thought.isNotEmpty()) (if (item.streaming) "Thinking" else "Thought")
-              else FeedLabels.compact(head.trim().ifEmpty { if (item.streaming) "Thinking" else "Thought" })
+              if (label is FeedLabel.Said) Activity.thought(item.streaming)
+              else FeedLabels.compact(head.trim()).let { if (it.isEmpty()) Activity.thought(item.streaming) else FeedLabel.Said(it) }
             } else {
               row.summary
             }
@@ -328,10 +327,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private fun thoughtHead(text: TextChunks): String =
     if (text.length <= Activity.LIVE_THOUGHT_CHARS) text.toString() else text.slice(0, Activity.LIVE_THOUGHT_CHARS)
 
-  private fun liveReasoningSummary(row: ReasoningRow, item: TurnItem.Reasoning): String {
-    if (row.text.length >= Activity.LIVE_THOUGHT_CHARS && row.summary != "Thinking" && row.summary != "Thought") return row.summary
-    val thought = FeedLabels.compact(FeedLabels.liveThoughtLine(thoughtHead(item.text)))
-    return if (thought.isNotEmpty()) thought else if (item.streaming) "Thinking" else "Thought"
+  private fun liveReasoningSummary(row: ReasoningRow, item: TurnItem.Reasoning): FeedLabel {
+    val summary = row.summary
+    if (row.text.length >= Activity.LIVE_THOUGHT_CHARS && !(summary is FeedLabel.Thought && summary.count == 1)) return summary
+    val thought = Activity.thoughtLabel(thoughtHead(item.text))
+    return if (thought is FeedLabel.Said) thought else Activity.thought(item.streaming)
   }
 
   /** A frame showing [revision] was drawn: every patch up to it is reported. */
