@@ -16,108 +16,213 @@ data class ItemRef(val source: ThreadId, val item: ItemId, val visibility: Visib
     get() = visibility == Visibility.Local
 }
 
-internal class CompactRefList(
-  private val itemIds: Array<String>,
-  private val ordinals: IntArray,
-  private val longOrdinals: LongArray?,
+internal class CompactRefList private constructor(
+  override val size: Int,
+  private val itemChunks: Array<Array<String>>,
+  private val ordinalChunks: Array<IntArray>,
+  private val longOrdinalChunks: Array<LongArray?>?,
   private val commonSource: String,
-  private val sources: Array<String>?,
-  private val visibilities: ByteArray?,
+  private val sourceChunks: Array<Array<String>?>?,
+  private val visChunks: Array<ByteArray?>?,
 ) : AbstractList<ItemRef>(), RandomAccess {
-  override val size: Int
-    get() = itemIds.size
+  fun itemIdAt(index: Int): String = itemChunks[index ushr SHIFT][index and MASK]
 
-  fun itemIdAt(index: Int): String = itemIds[index]
+  fun sourceAt(index: Int): String = sourceChunks?.get(index ushr SHIFT)?.get(index and MASK) ?: commonSource
 
-  fun sourceAt(index: Int): String = sources?.get(index) ?: commonSource
+  fun visibilityAt(index: Int): Visibility {
+    val chunk = visChunks?.get(index ushr SHIFT) ?: return Visibility.Local
+    return VISIBILITIES[chunk[index and MASK].toInt()]
+  }
 
-  fun visibilityAt(index: Int): Visibility = if (visibilities == null) Visibility.Local else VISIBILITIES[visibilities[index].toInt()]
+  fun isLocalAt(index: Int): Boolean {
+    val chunk = visChunks?.get(index ushr SHIFT) ?: return true
+    return chunk[index and MASK].toInt() == LOCAL_ORDINAL
+  }
 
-  fun isLocalAt(index: Int): Boolean = visibilities == null || visibilities[index].toInt() == LOCAL_ORDINAL
-
-  fun ordinalAt(index: Int): Long = longOrdinals?.get(index) ?: ordinals[index].toLong()
+  fun ordinalAt(index: Int): Long {
+    val c = index ushr SHIFT
+    val s = index and MASK
+    return longOrdinalChunks?.get(c)?.get(s) ?: ordinalChunks[c][s].toLong()
+  }
 
   override fun get(index: Int): ItemRef {
     if (index < 0 || index >= size) throw IndexOutOfBoundsException("index $index, size $size")
-    return ItemRef(ThreadId(sourceAt(index)), ItemId(itemIds[index]), visibilityAt(index), ordinalAt(index))
+    return ItemRef(ThreadId(sourceAt(index)), ItemId(itemIdAt(index)), visibilityAt(index), ordinalAt(index))
   }
 
+  @Suppress("UNCHECKED_CAST")
   fun appending(next: ItemRef): CompactRefList {
     val n = size
-    val nextItems = itemIds.copyOf(n + 1)
-    nextItems[n] = next.item.value
-    val nextLongs: LongArray?
-    val nextInts: IntArray
-    if (longOrdinals != null || next.ordinal < 0L || next.ordinal > Int.MAX_VALUE.toLong()) {
-      nextInts = EMPTY_INTS
-      nextLongs = LongArray(n + 1) { if (it < n) ordinalAt(it) else next.ordinal }
+    val slot = n and MASK
+    val newChunk = slot == 0
+    val c = n ushr SHIFT
+    val nextCount = if (newChunk) itemChunks.size + 1 else itemChunks.size
+    val baseSource = if (n == 0) next.source.value else commonSource
+
+    val nextItems =
+      if (newChunk) {
+        Array(nextCount) { if (it < itemChunks.size) itemChunks[it] else arrayOf(next.item.value) }
+      } else {
+        itemChunks.copyOf().also { dir ->
+          val old = dir[c]
+          val copy = old.copyOf(slot + 1) as Array<String>
+          copy[slot] = next.item.value
+          dir[c] = copy
+        }
+      }
+
+    val needsLong = next.ordinal < 0L || next.ordinal > Int.MAX_VALUE.toLong()
+    val existingLong = if (!newChunk) longOrdinalChunks?.get(c) else null
+    val nextLongs: Array<LongArray?>?
+    val nextOrds: Array<IntArray>
+    if (existingLong != null || needsLong) {
+      nextOrds = if (newChunk) Array(nextCount) { if (it < ordinalChunks.size) ordinalChunks[it] else EMPTY_INTS } else ordinalChunks
+      val dir =
+        if (longOrdinalChunks == null) arrayOfNulls<LongArray?>(nextCount)
+        else if (newChunk) longOrdinalChunks.copyOf(nextCount)
+        else longOrdinalChunks.copyOf()
+      dir[c] =
+        if (newChunk) longArrayOf(next.ordinal)
+        else if (existingLong != null) existingLong.copyOf(slot + 1).also { it[slot] = next.ordinal }
+        else LongArray(slot + 1) { if (it < slot) ordinalChunks[c][it].toLong() else next.ordinal }
+      nextLongs = dir
     } else {
-      nextLongs = null
-      nextInts = ordinals.copyOf(n + 1)
-      nextInts[n] = next.ordinal.toInt()
+      nextLongs = if (longOrdinalChunks != null && newChunk) longOrdinalChunks.copyOf(nextCount) else longOrdinalChunks
+      nextOrds =
+        if (newChunk) {
+          Array(nextCount) { if (it < ordinalChunks.size) ordinalChunks[it] else intArrayOf(next.ordinal.toInt()) }
+        } else {
+          ordinalChunks.copyOf().also { dir ->
+            val copy = dir[c].copyOf(slot + 1)
+            copy[slot] = next.ordinal.toInt()
+            dir[c] = copy
+          }
+        }
     }
-    val nextSources =
-      if (sources != null) {
-        sources.copyOf(n + 1).also { it[n] = next.source.value }
-      } else if (next.source.value != commonSource) {
-        Array(n + 1) { if (it < n) commonSource else next.source.value }
+
+    val existingSources = if (!newChunk) sourceChunks?.get(c) else null
+    val nextSources: Array<Array<String>?>? =
+      if (existingSources != null || next.source.value != baseSource) {
+        val dir =
+          if (sourceChunks == null) arrayOfNulls<Array<String>?>(nextCount)
+          else if (newChunk) sourceChunks.copyOf(nextCount)
+          else sourceChunks.copyOf()
+        dir[c] =
+          if (newChunk) arrayOf(next.source.value)
+          else if (existingSources != null) (existingSources.copyOf(slot + 1) as Array<String>).also { it[slot] = next.source.value }
+          else Array(slot + 1) { if (it < slot) baseSource else next.source.value }
+        dir
+      } else if (sourceChunks != null && newChunk) {
+        sourceChunks.copyOf(nextCount)
       } else {
-        null
+        sourceChunks
       }
-    val nextVis =
-      if (visibilities != null) {
-        visibilities.copyOf(n + 1).also { it[n] = next.visibility.ordinal.toByte() }
-      } else if (next.visibility != Visibility.Local) {
-        ByteArray(n + 1) { if (it < n) LOCAL_ORDINAL.toByte() else next.visibility.ordinal.toByte() }
+
+    val existingVis = if (!newChunk) visChunks?.get(c) else null
+    val nextVis: Array<ByteArray?>? =
+      if (existingVis != null || next.visibility != Visibility.Local) {
+        val dir =
+          if (visChunks == null) arrayOfNulls<ByteArray?>(nextCount)
+          else if (newChunk) visChunks.copyOf(nextCount)
+          else visChunks.copyOf()
+        dir[c] =
+          if (newChunk) byteArrayOf(next.visibility.ordinal.toByte())
+          else if (existingVis != null) existingVis.copyOf(slot + 1).also { it[slot] = next.visibility.ordinal.toByte() }
+          else ByteArray(slot + 1) { if (it < slot) LOCAL_ORDINAL.toByte() else next.visibility.ordinal.toByte() }
+        dir
+      } else if (visChunks != null && newChunk) {
+        visChunks.copyOf(nextCount)
       } else {
-        null
+        visChunks
       }
-    @Suppress("UNCHECKED_CAST")
-    return CompactRefList(nextItems as Array<String>, nextInts, nextLongs, commonSource, nextSources as Array<String>?, nextVis)
+
+    return CompactRefList(n + 1, nextItems, nextOrds, nextLongs, baseSource, nextSources, nextVis)
   }
 
   fun sharedPrefix(other: CompactRefList): Int {
     val limit = minOf(size, other.size)
     var at = 0
-    while (
-      at < limit &&
-        itemIds[at] == other.itemIds[at] &&
-        ordinalAt(at) == other.ordinalAt(at) &&
-        sourceAt(at) == other.sourceAt(at) &&
-        visibilityAt(at) == other.visibilityAt(at)
-    ) {
+    val sameBase = commonSource == other.commonSource
+    while (at < limit) {
+      val c = at ushr SHIFT
+      val rem = limit - at
+      if (
+        (at and MASK) == 0 &&
+          rem >= CHUNK &&
+          itemChunks[c] === other.itemChunks[c] &&
+          ordinalChunks[c] === other.ordinalChunks[c] &&
+          longOrdinalChunks?.get(c) === other.longOrdinalChunks?.get(c) &&
+          visChunks?.get(c) === other.visChunks?.get(c) &&
+          ((sourceChunks?.get(c) == null && other.sourceChunks?.get(c) == null && sameBase) ||
+            (sourceChunks?.get(c) != null && sourceChunks[c] === other.sourceChunks?.get(c)))
+      ) {
+        at += CHUNK
+        continue
+      }
+      if (
+        itemIdAt(at) != other.itemIdAt(at) ||
+          ordinalAt(at) != other.ordinalAt(at) ||
+          sourceAt(at) != other.sourceAt(at) ||
+          visibilityAt(at) != other.visibilityAt(at)
+      ) {
+        return at
+      }
       at++
     }
     return at
   }
 
   companion object {
+    private const val SHIFT = 6
+    private const val CHUNK = 1 shl SHIFT
+    private const val MASK = CHUNK - 1
     private val VISIBILITIES = Visibility.entries
     private val LOCAL_ORDINAL = Visibility.Local.ordinal
-    private val EMPTY_STRINGS = emptyArray<String>()
     private val EMPTY_INTS = IntArray(0)
-    val Empty = CompactRefList(EMPTY_STRINGS, EMPTY_INTS, null, "", null, null)
+    val Empty = CompactRefList(0, emptyArray(), emptyArray(), null, "", null, null)
 
     fun of(source: List<ItemRef>): CompactRefList {
       if (source is CompactRefList) return source
       val n = source.size
       if (n == 0) return Empty
       val firstSource = source[0].source.value
-      var allSameSource = true
-      var allLocal = true
-      var needsLong = false
-      for (i in 0 until n) {
-        val ref = source[i]
-        if (ref.source.value != firstSource) allSameSource = false
-        if (ref.visibility != Visibility.Local) allLocal = false
-        if (ref.ordinal < 0L || ref.ordinal > Int.MAX_VALUE.toLong()) needsLong = true
+      val chunkCount = (n + MASK) ushr SHIFT
+      val itemChunks = arrayOfNulls<Array<String>>(chunkCount)
+      val ordinalChunks = arrayOfNulls<IntArray>(chunkCount)
+      var longOrdinalChunks: Array<LongArray?>? = null
+      var sourceChunks: Array<Array<String>?>? = null
+      var visChunks: Array<ByteArray?>? = null
+      for (c in 0 until chunkCount) {
+        val base = c shl SHIFT
+        val len = minOf(CHUNK, n - base)
+        var chunkNeedsLong = false
+        var chunkDiffSource = false
+        var chunkNonLocal = false
+        for (s in 0 until len) {
+          val ref = source[base + s]
+          if (ref.ordinal < 0L || ref.ordinal > Int.MAX_VALUE.toLong()) chunkNeedsLong = true
+          if (ref.source.value != firstSource) chunkDiffSource = true
+          if (ref.visibility != Visibility.Local) chunkNonLocal = true
+        }
+        itemChunks[c] = Array(len) { source[base + it].item.value }
+        if (chunkNeedsLong) {
+          ordinalChunks[c] = EMPTY_INTS
+          val dir = longOrdinalChunks ?: arrayOfNulls<LongArray?>(chunkCount).also { longOrdinalChunks = it }
+          dir[c] = LongArray(len) { source[base + it].ordinal }
+        } else {
+          ordinalChunks[c] = IntArray(len) { source[base + it].ordinal.toInt() }
+        }
+        if (chunkDiffSource) {
+          val dir = sourceChunks ?: arrayOfNulls<Array<String>?>(chunkCount).also { sourceChunks = it }
+          dir[c] = Array(len) { source[base + it].source.value }
+        }
+        if (chunkNonLocal) {
+          val dir = visChunks ?: arrayOfNulls<ByteArray?>(chunkCount).also { visChunks = it }
+          dir[c] = ByteArray(len) { source[base + it].visibility.ordinal.toByte() }
+        }
       }
-      val itemIds = Array(n) { source[it].item.value }
-      val ordinals = if (needsLong) EMPTY_INTS else IntArray(n) { source[it].ordinal.toInt() }
-      val longOrdinals = if (needsLong) LongArray(n) { source[it].ordinal } else null
-      val sources = if (allSameSource) null else Array(n) { source[it].source.value }
-      val visibilities = if (allLocal) null else ByteArray(n) { source[it].visibility.ordinal.toByte() }
-      return CompactRefList(itemIds, ordinals, longOrdinals, firstSource, sources, visibilities)
+      @Suppress("UNCHECKED_CAST")
+      return CompactRefList(n, itemChunks as Array<Array<String>>, ordinalChunks as Array<IntArray>, longOrdinalChunks, firstSource, sourceChunks, visChunks)
     }
   }
 }
