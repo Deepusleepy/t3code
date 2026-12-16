@@ -84,7 +84,7 @@ internal object HeapCost {
   private const val TEXT_CHUNKS_BYTES = 24L
   private const val ATTACHMENT_BYTES = 128L
   private const val ITEM_HEADER_BYTES = 40L
-  private const val USER_ITEM_BYTES = 48L
+  private const val USER_ITEM_BYTES = 32L
   private const val ASSISTANT_ITEM_BYTES = 32L
   private const val OTHER_ITEM_BYTES = 48L
   private const val REQUEST_BYTES = 96L
@@ -93,6 +93,6 @@ internal object HeapCost {
   private const val PLAN_BYTES = 64L
   private const val CHECKPOINT_BYTES = 64L
   private const val COMPACT_REF_BYTES = 8L
-  private const val PRESENTED_ROW_BYTES = 76L
+  private const val PRESENTED_ROW_BYTES = 36L
   private const val FOREGROUND_CACHE_BYTES_PER_ROW = 220L
 }

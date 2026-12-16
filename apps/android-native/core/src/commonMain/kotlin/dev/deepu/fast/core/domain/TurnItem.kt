@@ -316,21 +316,160 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class UserMessage(
+  class UserMessage private constructor(
+    private val packed: Int,
     override val header: ItemHeader,
-    val messageId: MessageId,
+    private val rawMessageId: String,
     val text: String,
-    val attachments: List<Attachment>,
-    val inputIntent: InputIntent,
-    val createdBy: String,
-    val creationSource: String,
-    val freshContext: Boolean,
-    val modelSwitchTo: String?,
+    private val extras: Extras?,
   ) : TurnItem {
+    private class Extras(val attachments: List<Attachment>, val createdBy: String, val creationSource: String, val modelSwitchTo: String?)
+
+    constructor(
+      header: ItemHeader,
+      messageId: MessageId,
+      text: String,
+      attachments: List<Attachment>,
+      inputIntent: InputIntent,
+      createdBy: String,
+      creationSource: String,
+      freshContext: Boolean,
+      modelSwitchTo: String?,
+    ) : this(
+      packed = packFlags(inputIntent, freshContext, createdBy, creationSource),
+      header = header,
+      rawMessageId = messageId.value,
+      text = text,
+      extras =
+        if (
+          attachments.isNotEmpty() ||
+            modelSwitchTo != null ||
+            createdByCode(createdBy) == CODE_OTHER ||
+            creationSourceCode(creationSource) == CODE_OTHER
+        ) {
+          Extras(attachments, createdBy, creationSource, modelSwitchTo)
+        } else {
+          null
+        },
+    )
+
+    val messageId: MessageId
+      get() = MessageId(rawMessageId)
+
+    val attachments: List<Attachment>
+      get() = extras?.attachments ?: emptyList()
+
+    val inputIntent: InputIntent
+      get() = INTENTS[packed and INTENT_MASK]
+
+    val createdBy: String
+      get() =
+        when ((packed ushr CREATED_BY_SHIFT) and CODE_MASK) {
+          1 -> "user"
+          2 -> "agent"
+          3 -> ""
+          else -> extras!!.createdBy
+        }
+
+    val creationSource: String
+      get() =
+        when ((packed ushr SOURCE_SHIFT) and SOURCE_MASK) {
+          1 -> "mobile"
+          2 -> "desktop"
+          3 -> "web"
+          4 -> "provider"
+          5 -> "app"
+          6 -> ""
+          else -> extras!!.creationSource
+        }
+
+    val freshContext: Boolean
+      get() = (packed and FRESH_BIT) != 0
+
+    val modelSwitchTo: String?
+      get() = extras?.modelSwitchTo
+
     val isQueuedTurn: Boolean
       get() = inputIntent == InputIntent.QueuedTurn
 
-    override fun withHeader(header: ItemHeader) = copy(header = header)
+    fun copy(
+      header: ItemHeader = this.header,
+      messageId: MessageId = this.messageId,
+      text: String = this.text,
+      attachments: List<Attachment> = this.attachments,
+      inputIntent: InputIntent = this.inputIntent,
+      createdBy: String = this.createdBy,
+      creationSource: String = this.creationSource,
+      freshContext: Boolean = this.freshContext,
+      modelSwitchTo: String? = this.modelSwitchTo,
+    ): UserMessage = UserMessage(header, messageId, text, attachments, inputIntent, createdBy, creationSource, freshContext, modelSwitchTo)
+
+    override fun withHeader(header: ItemHeader) = UserMessage(packed, header, rawMessageId, text, extras)
+
+    override fun equals(other: Any?): Boolean =
+      this === other ||
+        (other is UserMessage &&
+          header == other.header &&
+          rawMessageId == other.rawMessageId &&
+          text == other.text &&
+          inputIntent == other.inputIntent &&
+          freshContext == other.freshContext &&
+          createdBy == other.createdBy &&
+          creationSource == other.creationSource &&
+          modelSwitchTo == other.modelSwitchTo &&
+          attachments == other.attachments)
+
+    override fun hashCode(): Int {
+      var result = header.hashCode()
+      result = 31 * result + rawMessageId.hashCode()
+      result = 31 * result + text.hashCode()
+      result = 31 * result + attachments.hashCode()
+      result = 31 * result + inputIntent.hashCode()
+      result = 31 * result + createdBy.hashCode()
+      result = 31 * result + creationSource.hashCode()
+      result = 31 * result + freshContext.hashCode()
+      result = 31 * result + (modelSwitchTo?.hashCode() ?: 0)
+      return result
+    }
+
+    override fun toString(): String =
+      "UserMessage(header=$header, messageId=$messageId, text=$text, attachments=$attachments, inputIntent=$inputIntent, createdBy=$createdBy, creationSource=$creationSource, freshContext=$freshContext, modelSwitchTo=$modelSwitchTo)"
+
+    private companion object {
+      val INTENTS = InputIntent.entries
+      const val INTENT_MASK = 0x7
+      const val FRESH_BIT = 1 shl 3
+      const val CREATED_BY_SHIFT = 4
+      const val CODE_MASK = 0x3
+      const val SOURCE_SHIFT = 6
+      const val SOURCE_MASK = 0x7
+      const val CODE_OTHER = 0
+
+      fun createdByCode(value: String): Int =
+        when (value) {
+          "user" -> 1
+          "agent" -> 2
+          "" -> 3
+          else -> CODE_OTHER
+        }
+
+      fun creationSourceCode(value: String): Int =
+        when (value) {
+          "mobile" -> 1
+          "desktop" -> 2
+          "web" -> 3
+          "provider" -> 4
+          "app" -> 5
+          "" -> 6
+          else -> CODE_OTHER
+        }
+
+      fun packFlags(intent: InputIntent, freshContext: Boolean, createdBy: String, creationSource: String): Int =
+        (intent.ordinal and INTENT_MASK) or
+          (if (freshContext) FRESH_BIT else 0) or
+          (createdByCode(createdBy) shl CREATED_BY_SHIFT) or
+          (creationSourceCode(creationSource) shl SOURCE_SHIFT)
+    }
   }
 
   class AssistantMessage private constructor(

@@ -27,8 +27,8 @@ import dev.deepu.fast.core.present.WorkGroupRow
 internal class RowFactory {
   val previous = HashMap<String, FeedRow>()
 
-  fun user(key: String, id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery) =
-    UserMessageRow(key, null, id, text, attachments, sentAt, delivery)
+  fun user(id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery) =
+    UserMessageRow(null, id, text, attachments, sentAt, delivery)
 
   fun assistant(id: MessageId, text: TextChunks, streaming: Boolean) =
     AssistantMessageRow(null, id, text, null, streaming)

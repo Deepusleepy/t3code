@@ -583,7 +583,7 @@ internal class SegmentDeriver(
       val header = user.header
       val delivery = if (header.status == ItemStatus.Failed) Delivery.Failed else Delivery.Sent
       val attachments = if (user.attachments.isEmpty()) emptyList() else user.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.isImage) }
-      emit(rows.user("user:$messageId", user.messageId, user.text, attachments, header.startedAtMs ?: header.updatedAtMs ?: 0L, delivery), foldKey)
+      emit(rows.user(user.messageId, user.text, attachments, header.startedAtMs ?: header.updatedAtMs ?: 0L, delivery), foldKey)
       return
     }
     val assistant = entry.assistant!!
