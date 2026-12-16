@@ -222,9 +222,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     for (at in 0 until dirtyCount) {
       val row = rows[dirtyRows[at]]
       if (row !is AssistantMessageRow) continue
-      if (!window.isWanted(row.key)) continue
+      val key = if (row.messageId.value == lastMessageTarget && lastMessageKey != null) lastMessageKey!! else row.key
+      if (!window.isWanted(key)) continue
       val item = state.items[dirtyItems[at]!!] as? TurnItem.AssistantMessage ?: return false
-      if (!window.patchesInline(row.key, item.text, inlineOpenBlockChars, LONG_FENCE_CHARS)) return false
+      if (!window.patchesInline(key, item.text, inlineOpenBlockChars, LONG_FENCE_CHARS)) return false
     }
     return true
   }
@@ -246,9 +247,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
             return null
           }
           if (row.text === item.text) continue
-          val key = row.key
+          val key = if (row.messageId.value == lastMessageTarget && lastMessageKey != null) lastMessageKey!! else row.key
           val blocks = window.patched(key, item.text, leased && window.isWanted(key))
-          next = next.set(position, AssistantMessageRow(key, row.foldKey, row.messageId, item.text, blocks, row.streaming))
+          next = next.set(position, row.withPatched(item.text, blocks))
         }
         is ReasoningRow -> {
           val item = state.items[itemId] as? TurnItem.Reasoning
@@ -777,7 +778,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     fun sameButBlocks(held: FeedRow, row: FeedRow): Boolean =
       held === row ||
         when (held) {
-          is AssistantMessageRow -> row is AssistantMessageRow && held.key == row.key && held.foldKey == row.foldKey && held.messageId == row.messageId && held.text === row.text && held.streaming == row.streaming && row.blocks == null
+          is AssistantMessageRow -> row is AssistantMessageRow && held.messageId == row.messageId && held.customKey == row.customKey && held.foldKey == row.foldKey && held.text === row.text && held.streaming == row.streaming && row.blocks == null
           is PlanRow -> row is PlanRow && held.key == row.key && held.foldKey == row.foldKey && held.itemId == row.itemId && held.text === row.text && held.streaming == row.streaming && row.blocks == null
           is UserMessageRow -> held.delivery is Delivery.Pending && row is UserMessageRow && samePending(held, row)
           else -> false

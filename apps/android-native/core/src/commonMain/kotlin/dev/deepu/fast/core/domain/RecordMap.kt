@@ -4,7 +4,7 @@ package dev.deepu.fast.core.domain
  * An immutable id-keyed map in first-insertion order.
  */
 class RecordMap<V : Any> private constructor(
-  private val base: Map<String, V>,
+  private val base: Base,
   private val recentKeys: Array<String>,
   private val recentSlots: ByteArray,
   private val recentValues: Array<Any>,
@@ -17,7 +17,7 @@ class RecordMap<V : Any> private constructor(
   @Suppress("UNCHECKED_CAST")
   operator fun get(id: String): V? {
     val at = recentIndexOf(id)
-    return if (at >= 0) recentValues[at] as V else base[id]
+    return (if (at >= 0) recentValues[at] else base.get(id)) as V?
   }
 
   operator fun contains(id: String): Boolean = get(id) != null
@@ -29,11 +29,10 @@ class RecordMap<V : Any> private constructor(
       values[at] = value
       return RecordMap(base, recentKeys, recentSlots, values, recentInBase, size)
     }
-    val inBase = base.containsKey(id)
+    val inBase = base.indexOf(id) >= 0
     val count = recentKeys.size
     if (count >= RECENT_CAP || (!inBase && count >= FOLD_NEW_AT)) {
-      val folded = merged(size + 1)
-      folded[id] = value
+      val folded = foldWith(id, value)
       return RecordMap(folded, NO_KEYS, NO_SLOTS, NO_VALUES, 0, folded.size)
     }
     val keys = recentKeys.copyOf(count + 1)
@@ -51,65 +50,74 @@ class RecordMap<V : Any> private constructor(
   fun remove(id: String): RecordMap<V> {
     if (get(id) == null) return this
     if (size == 1) return empty()
-    val folded = merged(size)
-    folded.remove(id)
-    return RecordMap(folded, NO_KEYS, NO_SLOTS, NO_VALUES, 0, folded.size)
+    val builder = Builder<V>(size - 1)
+    forEachEntry { key, value -> if (key != id) builder.put(key, value) }
+    return builder.build()
   }
 
-  @Suppress("UNCHECKED_CAST")
   fun removeAll(ids: Set<String>): RecordMap<V> {
     if (ids.isEmpty() || isEmpty) return this
     var present = 0
     for (id in ids) if (get(id) != null) present++
     if (present == 0) return this
     if (present == size) return empty()
-    val folded = LinkedHashMap<String, V>((size - present) * 4 / 3 + 1)
+    val builder = Builder<V>(size - present)
+    forEachEntry { key, value -> if (key !in ids) builder.put(key, value) }
+    return builder.build()
+  }
+
+  @Suppress("UNCHECKED_CAST")
+  fun forEach(action: (V) -> Unit) {
+    val baseKeys = base.keys
+    val baseValues = base.values
     if (recentInBase == 0) {
-      for ((id, value) in base) if (id !in ids) folded[id] = value
+      for (i in baseValues.indices) action(baseValues[i] as V)
     } else {
-      for ((id, value) in base) {
-        if (id !in ids) {
-          val at = recentIndexOf(id)
-          folded[id] = if (at >= 0) recentValues[at] as V else value
-        }
+      for (i in baseKeys.indices) {
+        val at = recentIndexOf(baseKeys[i])
+        action((if (at >= 0) recentValues[at] else baseValues[i]) as V)
+      }
+    }
+    if (recentKeys.size > recentInBase) {
+      for (at in recentKeys.indices) if (base.indexOf(recentKeys[at]) < 0) action(recentValues[at] as V)
+    }
+  }
+
+  @Suppress("UNCHECKED_CAST")
+  internal fun forEachEntry(action: (String, V) -> Unit) {
+    val baseKeys = base.keys
+    val baseValues = base.values
+    if (recentInBase == 0) {
+      for (i in baseKeys.indices) action(baseKeys[i], baseValues[i] as V)
+    } else {
+      for (i in baseKeys.indices) {
+        val id = baseKeys[i]
+        val at = recentIndexOf(id)
+        action(id, (if (at >= 0) recentValues[at] else baseValues[i]) as V)
       }
     }
     if (recentKeys.size > recentInBase) {
       for (at in recentKeys.indices) {
         val id = recentKeys[at]
-        if (id !in ids && !base.containsKey(id)) folded[id] = recentValues[at] as V
+        if (base.indexOf(id) < 0) action(id, recentValues[at] as V)
       }
-    }
-    return owning(folded)
-  }
-
-  @Suppress("UNCHECKED_CAST")
-  fun forEach(action: (V) -> Unit) {
-    if (recentInBase == 0) {
-      for (value in base.values) action(value)
-    } else {
-      for ((id, value) in base) {
-        val at = recentIndexOf(id)
-        action(if (at >= 0) recentValues[at] as V else value)
-      }
-    }
-    if (recentKeys.size > recentInBase) {
-      for (at in recentKeys.indices) if (!base.containsKey(recentKeys[at])) action(recentValues[at] as V)
     }
   }
 
   @Suppress("UNCHECKED_CAST")
   fun any(predicate: (V) -> Boolean): Boolean {
+    val baseKeys = base.keys
+    val baseValues = base.values
     if (recentInBase == 0) {
-      for (value in base.values) if (predicate(value)) return true
+      for (i in baseValues.indices) if (predicate(baseValues[i] as V)) return true
     } else {
-      for ((id, value) in base) {
-        val at = recentIndexOf(id)
-        if (predicate(if (at >= 0) recentValues[at] as V else value)) return true
+      for (i in baseKeys.indices) {
+        val at = recentIndexOf(baseKeys[i])
+        if (predicate((if (at >= 0) recentValues[at] else baseValues[i]) as V)) return true
       }
     }
     if (recentKeys.size > recentInBase) {
-      for (at in recentKeys.indices) if (!base.containsKey(recentKeys[at]) && predicate(recentValues[at] as V)) return true
+      for (at in recentKeys.indices) if (base.indexOf(recentKeys[at]) < 0 && predicate(recentValues[at] as V)) return true
     }
     return false
   }
@@ -126,11 +134,26 @@ class RecordMap<V : Any> private constructor(
     return true
   }
 
-  fun toMap(): Map<String, V> = if (recentKeys.isEmpty()) base else merged(size)
+  fun toMap(): Map<String, V> {
+    if (isEmpty) return emptyMap()
+    val out = LinkedHashMap<String, V>(size * 4 / 3 + 1)
+    forEachEntry { id, value -> out[id] = value }
+    return out
+  }
 
-  override fun equals(other: Any?): Boolean = this === other || (other is RecordMap<*> && size == other.size && toMap() == other.toMap())
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is RecordMap<*> || size != other.size) return false
+    var same = true
+    forEachEntry { id, value -> if (same && other[id] != value) same = false }
+    return same
+  }
 
-  override fun hashCode(): Int = toMap().hashCode()
+  override fun hashCode(): Int {
+    var sum = 0
+    forEachEntry { id, value -> sum += id.hashCode() xor value.hashCode() }
+    return sum
+  }
 
   override fun toString(): String = toMap().toString()
 
@@ -145,12 +168,169 @@ class RecordMap<V : Any> private constructor(
     }
   }
 
-  @Suppress("UNCHECKED_CAST")
-  private fun merged(capacity: Int): LinkedHashMap<String, V> {
-    val merged = LinkedHashMap<String, V>(capacity * 4 / 3 + 1)
-    merged.putAll(base)
-    for (at in recentKeys.indices) merged[recentKeys[at]] = recentValues[at] as V
-    return merged
+  private fun foldWith(extraId: String, extraValue: V): Base {
+    val builder = Builder<V>(size + 1)
+    forEachEntry { id, value -> builder.put(id, value) }
+    builder.put(extraId, extraValue)
+    return builder.buildBase()
+  }
+
+  internal class Builder<V : Any>(initialCapacity: Int = 16) {
+    private var keys = arrayOfNulls<String>(maxOf(initialCapacity, 4))
+    private var values = arrayOfNulls<Any>(keys.size)
+    private var count = 0
+    private var table = IntArray(tableSizeFor(maxOf(initialCapacity, 4)))
+
+    val size: Int
+      get() = count
+
+    @Suppress("UNCHECKED_CAST")
+    operator fun get(id: String): V? {
+      val at = indexOf(id)
+      return if (at >= 0) values[at] as V else null
+    }
+
+    operator fun contains(id: String): Boolean = indexOf(id) >= 0
+
+    fun put(id: String, value: V) {
+      val mask = table.size - 1
+      var slot = mix(id.hashCode()) and mask
+      while (true) {
+        val raw = table[slot]
+        if (raw == 0) {
+          if (count == keys.size) {
+            val nextCap = keys.size * 2
+            keys = keys.copyOf(nextCap)
+            values = values.copyOf(nextCap)
+          }
+          val at = count++
+          keys[at] = id
+          values[at] = value
+          table[slot] = at + 1
+          if (count * 4 >= table.size * 3) rehash(table.size * 2)
+          return
+        }
+        val at = raw - 1
+        if (keys[at] == id) {
+          values[at] = value
+          return
+        }
+        slot = (slot + 1) and mask
+      }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun replaceValue(id: String, expected: V, replacement: V) {
+      val at = indexOf(id)
+      if (at >= 0 && values[at] === expected) values[at] = replacement
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun forEachMutable(transform: (String, V) -> V) {
+      for (i in 0 until count) {
+        val id = keys[i]!!
+        val current = values[i] as V
+        val next = transform(id, current)
+        if (next !== current) values[i] = next
+      }
+    }
+
+    private fun indexOf(id: String): Int {
+      val mask = table.size - 1
+      var slot = mix(id.hashCode()) and mask
+      while (true) {
+        val raw = table[slot]
+        if (raw == 0) return -1
+        val at = raw - 1
+        if (keys[at] == id) return at
+        slot = (slot + 1) and mask
+      }
+    }
+
+    private fun rehash(newCap: Int) {
+      val next = IntArray(newCap)
+      val mask = newCap - 1
+      for (i in 0 until count) {
+        var slot = mix(keys[i]!!.hashCode()) and mask
+        while (next[slot] != 0) slot = (slot + 1) and mask
+        next[slot] = i + 1
+      }
+      table = next
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun buildBase(): Base {
+      if (count == 0) return EMPTY_BASE
+      val finalKeys = (if (count == keys.size) keys else keys.copyOf(count)) as Array<String>
+      val finalValues = (if (count == values.size) values else values.copyOf(count)) as Array<Any>
+      val cap = tableSizeFor(count)
+      return if (count <= SHORT_INDEX_MAX) {
+        val slots = ShortArray(cap)
+        val mask = cap - 1
+        for (i in 0 until count) {
+          var slot = mix(finalKeys[i].hashCode()) and mask
+          while (slots[slot].toInt() != 0) slot = (slot + 1) and mask
+          slots[slot] = (i + 1).toShort()
+        }
+        Base(finalKeys, finalValues, slots, null)
+      } else {
+        val slots =
+          if (table.size == cap) table
+          else
+            IntArray(cap).also { next ->
+              val mask = cap - 1
+              for (i in 0 until count) {
+                var slot = mix(finalKeys[i].hashCode()) and mask
+                while (next[slot] != 0) slot = (slot + 1) and mask
+                next[slot] = i + 1
+              }
+            }
+        Base(finalKeys, finalValues, null, slots)
+      }
+    }
+
+    fun build(): RecordMap<V> = if (count == 0) empty() else RecordMap(buildBase(), NO_KEYS, NO_SLOTS, NO_VALUES, 0, count)
+  }
+
+  internal class Base(
+    val keys: Array<String>,
+    val values: Array<Any>,
+    private val shortSlots: ShortArray?,
+    private val intSlots: IntArray?,
+  ) {
+    val size: Int
+      get() = keys.size
+
+    fun indexOf(id: String): Int {
+      if (keys.isEmpty()) return -1
+      val sSlots = shortSlots
+      if (sSlots != null) {
+        val mask = sSlots.size - 1
+        var slot = mix(id.hashCode()) and mask
+        while (true) {
+          val raw = sSlots[slot].toInt() and 0xFFFF
+          if (raw == 0) return -1
+          val at = raw - 1
+          if (keys[at] == id) return at
+          slot = (slot + 1) and mask
+        }
+      }
+      val iSlots = intSlots!!
+      val mask = iSlots.size - 1
+      var slot = mix(id.hashCode()) and mask
+      while (true) {
+        val raw = iSlots[slot]
+        if (raw == 0) return -1
+        val at = raw - 1
+        if (keys[at] == id) return at
+        slot = (slot + 1) and mask
+      }
+    }
+
+    fun get(id: String): Any? {
+      val at = indexOf(id)
+      return if (at >= 0) values[at] else null
+    }
   }
 
   companion object {
@@ -158,20 +338,32 @@ class RecordMap<V : Any> private constructor(
     const val RECENT_CAP = 128
     private const val SLOT_COUNT = RECENT_CAP * 2
     private const val SLOT_MASK = SLOT_COUNT - 1
+    private const val SHORT_INDEX_MAX = 65_534
     private const val NO_ENTRY: Byte = 0
     private val NO_KEYS = emptyArray<String>()
     private val NO_SLOTS = ByteArray(0)
     private val NO_VALUES = emptyArray<Any>()
-    private val EMPTY = RecordMap<Any>(emptyMap(), NO_KEYS, NO_SLOTS, NO_VALUES, 0, 0)
+    private val EMPTY_BASE = Base(NO_KEYS, NO_VALUES, null, null)
+    private val EMPTY = RecordMap<Any>(EMPTY_BASE, NO_KEYS, NO_SLOTS, NO_VALUES, 0, 0)
 
-    private fun slotOf(id: String): Int {
-      val hash = id.hashCode()
-      return (hash xor (hash ushr 16)) and SLOT_MASK
+    private fun mix(hash: Int): Int = hash xor (hash ushr 16)
+
+    private fun slotOf(id: String): Int = mix(id.hashCode()) and SLOT_MASK
+
+    private fun tableSizeFor(count: Int): Int {
+      var cap = 4
+      while (cap * 3 < count * 4) cap = cap shl 1
+      return cap
     }
 
     @Suppress("UNCHECKED_CAST") fun <V : Any> empty(): RecordMap<V> = EMPTY as RecordMap<V>
 
     /** Takes ownership of [records]; the caller must not change it afterwards. */
-    fun <V : Any> owning(records: Map<String, V>): RecordMap<V> = if (records.isEmpty()) empty() else RecordMap(records, NO_KEYS, NO_SLOTS, NO_VALUES, 0, records.size)
+    fun <V : Any> owning(records: Map<String, V>): RecordMap<V> {
+      if (records.isEmpty()) return empty()
+      val builder = Builder<V>(records.size)
+      for ((id, value) in records) builder.put(id, value)
+      return builder.build()
+    }
   }
 }

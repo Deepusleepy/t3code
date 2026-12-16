@@ -349,7 +349,7 @@ internal class MarkdownWindow {
 
     fun withBlocks(row: FeedRow, blocks: List<MdBlock>?): FeedRow =
       when (row) {
-        is AssistantMessageRow -> if (row.blocks === blocks) row else AssistantMessageRow(row.key, row.foldKey, row.messageId, row.text, blocks, row.streaming)
+        is AssistantMessageRow -> row.withBlocks(blocks)
         is PlanRow -> if (row.blocks === blocks) row else PlanRow(row.key, row.foldKey, row.itemId, row.text, blocks, row.streaming)
         else -> row
       }

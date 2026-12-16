@@ -587,7 +587,7 @@ internal class SegmentDeriver(
       return
     }
     val assistant = entry.assistant!!
-    emit(rows.assistant("assistant:${assistant.messageId.value}", assistant.messageId, assistant.text, assistant.streaming), foldKey)
+    emit(rows.assistant(assistant.messageId, assistant.text, assistant.streaming), foldKey)
   }
 
   private fun emitGroup(entry: GroupEntry, foldKey: String?, activeTail: Boolean, failedRun: Boolean) {

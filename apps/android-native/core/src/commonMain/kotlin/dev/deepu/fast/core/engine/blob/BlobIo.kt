@@ -141,11 +141,11 @@ internal class In(val r: BlobReader) {
   inline fun <V : Any> records(read: () -> V, key: (V) -> String): RecordMap<V> {
     val size = r.count()
     if (size == 0) return RecordMap.empty()
-    val out = LinkedHashMap<String, V>(size * 4 / 3 + 1)
+    val out = RecordMap.Builder<V>(size)
     repeat(size) {
       val value = read()
-      out[key(value)] = value
+      out.put(key(value), value)
     }
-    return RecordMap.owning(out)
+    return out.build()
   }
 }

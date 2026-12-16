@@ -30,18 +30,162 @@ enum class RunStatus {
     get() = this == Completed || this == Interrupted || this == Failed || this == Cancelled || this == RolledBack
 }
 
-data class Run(
-  val id: RunId,
-  val ordinal: Long,
-  val status: RunStatus,
-  val userMessageId: MessageId,
+class Run private constructor(
+  private val flags: Int,
+  private val requestedAtMs: Long,
+  private val startedDelta: Int,
+  private val completedDelta: Int,
+  private val rawId: String,
+  private val rawUserMessageId: String,
   val providerInstanceId: String,
-  val requestedAt: Timestamp,
-  val startedAt: Timestamp,
-  val completedAt: Timestamp,
+  private val extras: Extras?,
 ) {
+  private class Extras(val ordinal: Long, val startedAtMs: Long, val completedAtMs: Long)
+
+  constructor(
+    id: RunId,
+    ordinal: Long,
+    status: RunStatus,
+    userMessageId: MessageId,
+    providerInstanceId: String,
+    requestedAt: Timestamp,
+    startedAt: Timestamp,
+    completedAt: Timestamp,
+  ) : this(
+    flags = packFlags(status, ordinal, requestedAt, startedAt, completedAt),
+    requestedAtMs = requestedAt.epochMs,
+    startedDelta = packDelta(requestedAt, startedAt),
+    completedDelta = packDelta(requestedAt, completedAt),
+    rawId = id.value,
+    rawUserMessageId = userMessageId.value,
+    providerInstanceId = providerInstanceId,
+    extras =
+      if (
+        ordinal !in 0L..MAX_INLINE_ORDINAL ||
+          timeMode(requestedAt, startedAt) == MODE_EXTRAS ||
+          timeMode(requestedAt, completedAt) == MODE_EXTRAS
+      ) {
+        Extras(ordinal, startedAt.epochMs, completedAt.epochMs)
+      } else {
+        null
+      },
+  )
+
+  val id: RunId
+    get() = RunId(rawId)
+
+  val ordinal: Long
+    get() {
+      val packed = (flags ushr ORDINAL_SHIFT) and ORDINAL_MASK
+      return if (packed == ORDINAL_EXTRAS) extras!!.ordinal else packed.toLong()
+    }
+
+  val status: RunStatus
+    get() = STATUSES[flags and STATUS_MASK]
+
+  val userMessageId: MessageId
+    get() = MessageId(rawUserMessageId)
+
+  val requestedAt: Timestamp
+    get() = Timestamp(requestedAtMs)
+
+  val startedAt: Timestamp
+    get() = unpackTime((flags ushr STARTED_SHIFT) and MODE_MASK, startedDelta, extras?.startedAtMs ?: 0L)
+
+  val completedAt: Timestamp
+    get() = unpackTime((flags ushr COMPLETED_SHIFT) and MODE_MASK, completedDelta, extras?.completedAtMs ?: 0L)
+
   val isHeld: Boolean
     get() = status == RunStatus.Queued || (status == RunStatus.Cancelled && !startedAt.isPresent)
+
+  private fun unpackTime(mode: Int, delta: Int, overflow: Long): Timestamp =
+    when (mode) {
+      MODE_SAME -> Timestamp(requestedAtMs)
+      MODE_DELTA -> Timestamp(requestedAtMs + delta.toLong())
+      MODE_ABSENT_OR_MALFORMED -> Timestamp(if (delta == 0) Timestamp.ABSENT else Timestamp.MALFORMED)
+      else -> Timestamp(overflow)
+    }
+
+  fun copy(
+    id: RunId = this.id,
+    ordinal: Long = this.ordinal,
+    status: RunStatus = this.status,
+    userMessageId: MessageId = this.userMessageId,
+    providerInstanceId: String = this.providerInstanceId,
+    requestedAt: Timestamp = this.requestedAt,
+    startedAt: Timestamp = this.startedAt,
+    completedAt: Timestamp = this.completedAt,
+  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt)
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is Run) return false
+    return rawId == other.rawId &&
+      ordinal == other.ordinal &&
+      status == other.status &&
+      rawUserMessageId == other.rawUserMessageId &&
+      providerInstanceId == other.providerInstanceId &&
+      requestedAtMs == other.requestedAtMs &&
+      startedAt == other.startedAt &&
+      completedAt == other.completedAt
+  }
+
+  override fun hashCode(): Int {
+    var result = rawId.hashCode()
+    result = 31 * result + ordinal.hashCode()
+    result = 31 * result + status.hashCode()
+    result = 31 * result + rawUserMessageId.hashCode()
+    result = 31 * result + providerInstanceId.hashCode()
+    result = 31 * result + requestedAtMs.hashCode()
+    result = 31 * result + startedAt.hashCode()
+    result = 31 * result + completedAt.hashCode()
+    return result
+  }
+
+  override fun toString(): String =
+    "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt)"
+
+  private companion object {
+    val STATUSES = RunStatus.entries
+    const val STATUS_MASK = 0xF
+    const val STARTED_SHIFT = 4
+    const val COMPLETED_SHIFT = 6
+    const val MODE_MASK = 0x3
+    const val ORDINAL_SHIFT = 8
+    const val ORDINAL_MASK = 0xFFFFFF
+    const val ORDINAL_EXTRAS = ORDINAL_MASK
+    const val MAX_INLINE_ORDINAL = (ORDINAL_EXTRAS - 1).toLong()
+
+    const val MODE_SAME = 0
+    const val MODE_DELTA = 1
+    const val MODE_ABSENT_OR_MALFORMED = 2
+    const val MODE_EXTRAS = 3
+
+    fun timeMode(base: Timestamp, value: Timestamp): Int {
+      if (value == base) return MODE_SAME
+      if (!value.isPresent) return MODE_ABSENT_OR_MALFORMED
+      if (base.isPresent) {
+        val diff = value.epochMs - base.epochMs
+        if (diff in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && base.epochMs + diff == value.epochMs) return MODE_DELTA
+      }
+      return MODE_EXTRAS
+    }
+
+    fun packDelta(base: Timestamp, value: Timestamp): Int =
+      when (timeMode(base, value)) {
+        MODE_DELTA -> (value.epochMs - base.epochMs).toInt()
+        MODE_ABSENT_OR_MALFORMED -> if (value.epochMs == Timestamp.ABSENT) 0 else 1
+        else -> 0
+      }
+
+    fun packFlags(status: RunStatus, ordinal: Long, requestedAt: Timestamp, startedAt: Timestamp, completedAt: Timestamp): Int {
+      val ord = if (ordinal in 0L..MAX_INLINE_ORDINAL) ordinal.toInt() else ORDINAL_EXTRAS
+      return (status.ordinal and STATUS_MASK) or
+        (timeMode(requestedAt, startedAt) shl STARTED_SHIFT) or
+        (timeMode(requestedAt, completedAt) shl COMPLETED_SHIFT) or
+        (ord shl ORDINAL_SHIFT)
+    }
+  }
 }
 
 enum class AttemptStatus {
@@ -66,16 +210,207 @@ enum class MessageRole {
 
 data class Attachment(val id: String, val name: String, val mimeType: String, val isImage: Boolean)
 
-data class Message(
-  val id: MessageId,
-  val runId: RunId?,
-  val role: MessageRole,
-  val text: TextChunks,
-  val complete: Boolean,
-  val attachments: List<Attachment>,
-  val createdAt: Timestamp,
-  val updatedAt: Timestamp,
-)
+class Message private constructor(
+  private val flags: Int,
+  private val createdAtMs: Long,
+  private val updatedDelta: Int,
+  private val rawId: String,
+  private val rawRunId: String?,
+  private val rawText: Any,
+  private val extras: Extras?,
+) {
+  private class Extras(val attachments: List<Attachment>, val updatedAtMs: Long)
+
+  constructor(
+    id: MessageId,
+    runId: RunId?,
+    role: MessageRole,
+    text: TextChunks,
+    complete: Boolean,
+    attachments: List<Attachment>,
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  ) : this(
+    flags = packFlags(role, complete, createdAt, updatedAt),
+    createdAtMs = createdAt.epochMs,
+    updatedDelta = packDelta(createdAt, updatedAt),
+    rawId = id.value,
+    rawRunId = runId?.value,
+    rawText = if (role == MessageRole.User && complete && text.chunks.isEmpty()) text.tail else text,
+    extras =
+      if (attachments.isNotEmpty() || timeMode(createdAt, updatedAt) == MODE_EXTRAS) {
+        Extras(attachments, updatedAt.epochMs)
+      } else {
+        null
+      },
+  )
+
+  internal constructor(
+    id: MessageId,
+    runId: RunId?,
+    role: MessageRole,
+    text: String,
+    complete: Boolean,
+    attachments: List<Attachment>,
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  ) : this(
+    flags = packFlags(role, complete, createdAt, updatedAt),
+    createdAtMs = createdAt.epochMs,
+    updatedDelta = packDelta(createdAt, updatedAt),
+    rawId = id.value,
+    rawRunId = runId?.value,
+    rawText = if (role == MessageRole.User && complete) text else TextChunks.of(text),
+    extras =
+      if (attachments.isNotEmpty() || timeMode(createdAt, updatedAt) == MODE_EXTRAS) {
+        Extras(attachments, updatedAt.epochMs)
+      } else {
+        null
+      },
+  )
+
+  val id: MessageId
+    get() = MessageId(rawId)
+
+  val runId: RunId?
+    get() = rawRunId?.let(::RunId)
+
+  val role: MessageRole
+    get() = ROLES[flags and ROLE_MASK]
+
+  val text: TextChunks
+    get() = rawText as? TextChunks ?: TextChunks.of(rawText as String)
+
+  val complete: Boolean
+    get() = (flags and COMPLETE_BIT) != 0
+
+  val attachments: List<Attachment>
+    get() = extras?.attachments ?: emptyList()
+
+  val createdAt: Timestamp
+    get() = Timestamp(createdAtMs)
+
+  val updatedAt: Timestamp
+    get() =
+      when ((flags ushr UPDATED_SHIFT) and MODE_MASK) {
+        MODE_SAME -> Timestamp(createdAtMs)
+        MODE_DELTA -> Timestamp(createdAtMs + updatedDelta.toLong())
+        MODE_ABSENT_OR_MALFORMED -> Timestamp(if (updatedDelta == 0) Timestamp.ABSENT else Timestamp.MALFORMED)
+        else -> Timestamp(extras!!.updatedAtMs)
+      }
+
+  internal val textLength: Int
+    get() = (rawText as? String)?.length ?: (rawText as TextChunks).length
+
+  internal val holdsTextChunks: Boolean
+    get() = rawText is TextChunks
+
+  internal fun rawString(): String? =
+    when (val t = rawText) {
+      is String -> t
+      is TextChunks -> if (t.chunks.isEmpty()) t.tail else null
+      else -> null
+    }
+
+  internal fun textMatchesString(other: String): Boolean =
+    when (val t = rawText) {
+      is String -> t === other || t == other
+      is TextChunks -> t.length == other.length && (if (t.chunks.isEmpty()) t.tail == other else t.toString() == other)
+      else -> false
+    }
+
+  internal fun textMatchesChunks(other: TextChunks): Boolean =
+    when (val t = rawText) {
+      is TextChunks -> t.sameText(other)
+      is String -> other.length == t.length && (if (other.chunks.isEmpty()) other.tail == t else other.toString() == t)
+      else -> false
+    }
+
+  internal fun textString(): String = (rawText as? String) ?: (rawText as TextChunks).toString()
+
+  fun copy(
+    id: MessageId = this.id,
+    runId: RunId? = this.runId,
+    role: MessageRole = this.role,
+    text: TextChunks = this.text,
+    complete: Boolean = this.complete,
+    attachments: List<Attachment> = this.attachments,
+    createdAt: Timestamp = this.createdAt,
+    updatedAt: Timestamp = this.updatedAt,
+  ): Message = Message(id, runId, role, text, complete, attachments, createdAt, updatedAt)
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is Message) return false
+    return rawId == other.rawId &&
+      rawRunId == other.rawRunId &&
+      role == other.role &&
+      complete == other.complete &&
+      createdAtMs == other.createdAtMs &&
+      updatedAt == other.updatedAt &&
+      attachments == other.attachments &&
+      sameText(other)
+  }
+
+  private fun sameText(other: Message): Boolean {
+    if (rawText === other.rawText) return true
+    return when (val a = rawText) {
+      is String -> other.textMatchesString(a)
+      is TextChunks -> other.textMatchesChunks(a)
+      else -> false
+    }
+  }
+
+  override fun hashCode(): Int {
+    var result = rawId.hashCode()
+    result = 31 * result + (rawRunId?.hashCode() ?: 0)
+    result = 31 * result + role.hashCode()
+    result = 31 * result + textString().hashCode()
+    result = 31 * result + complete.hashCode()
+    result = 31 * result + attachments.hashCode()
+    result = 31 * result + createdAtMs.hashCode()
+    result = 31 * result + updatedAt.hashCode()
+    return result
+  }
+
+  override fun toString(): String =
+    "Message(id=$id, runId=$runId, role=$role, text=$text, complete=$complete, attachments=$attachments, createdAt=$createdAt, updatedAt=$updatedAt)"
+
+  private companion object {
+    val ROLES = MessageRole.entries
+    const val ROLE_MASK = 0x3
+    const val COMPLETE_BIT = 1 shl 2
+    const val UPDATED_SHIFT = 3
+    const val MODE_MASK = 0x3
+
+    const val MODE_SAME = 0
+    const val MODE_DELTA = 1
+    const val MODE_ABSENT_OR_MALFORMED = 2
+    const val MODE_EXTRAS = 3
+
+    fun timeMode(base: Timestamp, value: Timestamp): Int {
+      if (value == base) return MODE_SAME
+      if (!value.isPresent) return MODE_ABSENT_OR_MALFORMED
+      if (base.isPresent) {
+        val diff = value.epochMs - base.epochMs
+        if (diff in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && base.epochMs + diff == value.epochMs) return MODE_DELTA
+      }
+      return MODE_EXTRAS
+    }
+
+    fun packDelta(base: Timestamp, value: Timestamp): Int =
+      when (timeMode(base, value)) {
+        MODE_DELTA -> (value.epochMs - base.epochMs).toInt()
+        MODE_ABSENT_OR_MALFORMED -> if (value.epochMs == Timestamp.ABSENT) 0 else 1
+        else -> 0
+      }
+
+    fun packFlags(role: MessageRole, complete: Boolean, createdAt: Timestamp, updatedAt: Timestamp): Int =
+      (role.ordinal and ROLE_MASK) or
+        (if (complete) COMPLETE_BIT else 0) or
+        (timeMode(createdAt, updatedAt) shl UPDATED_SHIFT)
+  }
+}
 
 enum class RequestStatus {
   Pending,

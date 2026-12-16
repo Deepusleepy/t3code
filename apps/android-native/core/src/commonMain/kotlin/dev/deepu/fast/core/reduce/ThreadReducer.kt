@@ -232,17 +232,16 @@ object ThreadReducer {
   }
 
   private fun isListedFromTail(state: ThreadState, item: TurnItem): Boolean {
-    val id = item.header.id
+    val id = item.header.id.value
     val ordinal = item.header.ordinal
-    val own = state.meta.id
+    val own = state.meta.id.value
     val pages = state.timeline.pages
     for (pageIndex in pages.size - 1 downTo 0) {
-      val refs = pages[pageIndex].refs
-      for (index in refs.size - 1 downTo 0) {
-        val ref = refs[index]
-        if (!ref.isLocal) continue
-        if (ref.ordinal < ordinal) return false
-        if (ref.item == id && ref.source == own) return true
+      val page = pages[pageIndex]
+      for (index in page.size - 1 downTo 0) {
+        if (!page.isLocalAt(index)) continue
+        if (page.ordinalAt(index) < ordinal) return false
+        if (page.itemIdAt(index) == id && page.sourceAt(index) == own) return true
       }
     }
     return false
@@ -341,8 +340,20 @@ object ThreadReducer {
           val restored =
             DedupedBodies.restore(event.item, event.omission, { messages[it]?.text }, { checkpoints[it] }, { subagents[it] })
               ?: return ThreadReduction.Rejected(Rejection.MissingBody(event.item.header.id))
-          turnItem(restored, event.meta)
-          val ordinal = restored.header.ordinal
+          val shared =
+            when (restored) {
+              is TurnItem.UserMessage -> {
+                val raw = messages[restored.messageId.value]?.rawString()
+                if (raw != null && raw !== restored.text && raw == restored.text) restored.copy(text = raw) else restored
+              }
+              is TurnItem.AssistantMessage -> {
+                val msg = messages[restored.messageId.value]
+                if (msg != null && msg.holdsTextChunks && msg.text !== restored.text && msg.textMatchesChunks(restored.text)) restored.copy(text = msg.text) else restored
+              }
+              else -> restored
+            }
+          turnItem(shared, event.meta)
+          val ordinal = shared.header.ordinal
           if (timeline.isPartial && (watermark == ThreadState.NO_WATERMARK || ordinal > watermark)) watermark = ordinal
         }
         is ThreadEvent.Unreduced -> if (event.touches) touch(event.meta)

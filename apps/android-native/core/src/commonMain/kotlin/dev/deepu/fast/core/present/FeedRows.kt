@@ -17,14 +17,71 @@ sealed interface FeedRow {
 }
 
 /** [blocks] null means the row renders [text] plain. */
-class AssistantMessageRow(
-  override val key: String,
-  override val foldKey: String?,
+class AssistantMessageRow private constructor(
+  private val keyOrFold: Any?,
   val messageId: MessageId,
   val text: TextChunks,
   val blocks: List<MdBlock>?,
   val streaming: Boolean,
-) : FeedRow
+) : FeedRow {
+  private class Custom(val key: String?, val foldKey: String?)
+
+  constructor(
+    key: String,
+    foldKey: String?,
+    messageId: MessageId,
+    text: TextChunks,
+    blocks: List<MdBlock>?,
+    streaming: Boolean,
+  ) : this(
+    keyOrFold = pack(if (isStandardKey(key, messageId.value)) null else key, foldKey),
+    messageId = messageId,
+    text = text,
+    blocks = blocks,
+    streaming = streaming,
+  )
+
+  internal constructor(
+    foldKey: String?,
+    messageId: MessageId,
+    text: TextChunks,
+    blocks: List<MdBlock>?,
+    streaming: Boolean,
+  ) : this(keyOrFold = foldKey, messageId = messageId, text = text, blocks = blocks, streaming = streaming)
+
+  override val key: String
+    get() = customKey ?: "$PREFIX${messageId.value}"
+
+  override val foldKey: String?
+    get() =
+      when (val held = keyOrFold) {
+        is String -> held
+        is Custom -> held.foldKey
+        else -> null
+      }
+
+  internal val customKey: String?
+    get() = (keyOrFold as? Custom)?.key
+
+  internal fun withBlocks(blocks: List<MdBlock>?): AssistantMessageRow =
+    if (this.blocks === blocks) this else AssistantMessageRow(keyOrFold, messageId, text, blocks, streaming)
+
+  internal fun withPatched(text: TextChunks, blocks: List<MdBlock>?): AssistantMessageRow =
+    AssistantMessageRow(keyOrFold, messageId, text, blocks, streaming)
+
+  internal fun withFold(foldKey: String?): AssistantMessageRow =
+    if (this.foldKey == foldKey) this else AssistantMessageRow(pack(customKey, foldKey), messageId, text, blocks, streaming)
+
+  private companion object {
+    const val PREFIX = "assistant:"
+
+    fun isStandardKey(key: String, id: String): Boolean =
+      key.length == PREFIX.length + id.length && key.startsWith(PREFIX) && key.endsWith(id)
+
+    fun pack(customKey: String?, foldKey: String?): Any? =
+      if (customKey == null) foldKey else Custom(customKey, foldKey)
+  }
+}
 
 class UserMessageRow(
   override val key: String,

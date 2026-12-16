@@ -17,10 +17,12 @@ import dev.deepu.fast.core.present.WorkGroupRow
 internal object SameRow {
   fun same(a: FeedRow, b: FeedRow): Boolean {
     if (a === b) return true
+    if (a is AssistantMessageRow && b is AssistantMessageRow) {
+      return a.messageId == b.messageId && a.customKey == b.customKey && a.foldKey == b.foldKey && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming
+    }
     if (a.key != b.key || a.foldKey != b.foldKey) return false
     return when (a) {
-      is AssistantMessageRow ->
-        b is AssistantMessageRow && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming && a.messageId == b.messageId
+      is AssistantMessageRow -> false
       is PlanRow -> b is PlanRow && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming && a.itemId == b.itemId
       is ReasoningRow ->
         b is ReasoningRow && a.text === b.text && a.preview == b.preview && a.streaming == b.streaming && a.summary == b.summary && a.itemId == b.itemId
@@ -46,7 +48,7 @@ internal object SameRow {
     val hidden = if (row is RunFoldRow && row.kind != FoldKind.Working) hiddenCount ?: row.hiddenRowCount else null
     if (row.foldKey == foldKey && (row !is RunFoldRow || hidden == null || hidden == row.hiddenRowCount)) return row
     return when (row) {
-      is AssistantMessageRow -> AssistantMessageRow(row.key, foldKey, row.messageId, row.text, row.blocks, row.streaming)
+      is AssistantMessageRow -> row.withFold(foldKey)
       is PlanRow -> PlanRow(row.key, foldKey, row.itemId, row.text, row.blocks, row.streaming)
       is ReasoningRow -> ReasoningRow(row.key, foldKey, row.itemId, row.text, row.preview, row.streaming, row.summary)
       is UserMessageRow -> UserMessageRow(row.key, foldKey, row.messageId, row.text, row.attachments, row.sentAtEpochMs, row.delivery)

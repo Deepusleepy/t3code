@@ -178,15 +178,10 @@ internal class FeedDeriver {
       val page = pages[index]
       val before = held.getOrNull(index) ?: return shared
       if (page === before) {
-        shared += page.refs.size
+        shared += page.size
         continue
       }
-      val refs = page.refs
-      val limit = minOf(refs.size, before.refs.size)
-      var at = 0
-      val heldRefs = before.refs
-      while (at < limit && refs[at] === heldRefs[at]) at++
-      return shared + at
+      return shared + page.sharedPrefix(before)
     }
     return shared
   }
