@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ fun StopControl.failed(): Boolean = operation?.canRetry == true
 @Composable
 fun Composer(
   text: TextFieldState,
+  claims: IntState,
   composer: ComposerModel,
   stop: StopControl?,
   onSend: () -> Unit,
@@ -108,7 +110,7 @@ fun Composer(
           },
         )
         val slot = sendSlot(composer, stop, text.text.isNotBlank())
-        key(stop?.run, slot) { SendButton(slot, onSend) { if (stop != null) onStop(stop) } }
+        key(stop?.run, slot, claims.intValue) { SendButton(slot, onSend) { if (stop != null) onStop(stop) } }
       }
     }
   }

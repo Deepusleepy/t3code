@@ -461,6 +461,27 @@ class T3CoreTest {
   }
 
   @Test
+  fun aResetKilledAfterTheSecretsWentFinishesAtTheNextStart() = runTest {
+    val rig = paired()
+    val userPath = rig.temp.paths.user
+    rig.files = DatabaseFiles { path -> if (path != userPath) JvmDatabaseFiles.delete(path) }
+    val core = rig.restart()
+    rig.pass()
+    assertEquals(listOf(env), core.environments.value.map { it.id })
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+    assertEquals(emptyMap(), rig.vault.secrets, "the kill came after the secrets were gone")
+    rig.files = JvmDatabaseFiles
+    val restarted = rig.restart()
+    rig.pass()
+    assertIs<Startup.Ready>(restarted.startup.value)
+    assertEquals(emptyList(), restarted.environments.value, "the reset the user asked for is finished, not left half done")
+    assertEquals(emptyList(), restarted.threads.value.rows)
+  }
+
+  @Test
   fun aResetWhoseVaultRefusesStillClosesBothDatabases() = runTest {
     val rig = paired()
     rig.vault.failClears = true

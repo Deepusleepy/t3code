@@ -110,6 +110,7 @@ private constructor(
   abandoned: List<CredentialRef>,
   legacyAtOpen: LegacyMarker?,
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
+  val resetUnfinished: Boolean,
 ) {
   companion object {
     /**
@@ -167,7 +168,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy, startup.operations)
+      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy, startup.operations, startup.resetUnfinished)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -302,16 +303,22 @@ private constructor(
     }
 
   /**
-   * Closes the storage, then removes what [wipe] removes, in the same order: the old app's data is
-   * proven gone before user data is touched, so a process killed part way never starts empty with
-   * the old data still there to import. Throws when anything is left; [wipe] continues.
+   * Notes in user data that a reset started, closes the storage, then removes what [wipe] removes,
+   * in the same order: the old app's data is proven gone before user data is touched, so a process
+   * killed part way never starts empty with the old data still there to import, and user data goes
+   * last, so a start that finds the note finishes the reset ([resetUnfinished]). Throws when
+   * anything is left; [wipe] continues.
    */
   suspend fun fullReset(exists: (String) -> Boolean, legacySecrets: LegacySecrets?) =
     lifecycle.withLock {
       try {
-        cache.close()
+        user.resetStarted()
       } finally {
-        user.close()
+        try {
+          cache.close()
+        } finally {
+          user.close()
+        }
       }
       eraseOldAppFirstAndUserDataLast(paths, files, exists, vault, legacySecrets)
     }

@@ -43,6 +43,7 @@ internal class UserStartup(
   val registrations: List<Registration>,
   val staged: List<CredentialRef>,
   val operations: Map<EnvironmentId, List<StoredOperation>>,
+  val resetUnfinished: Boolean,
 )
 
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
@@ -153,6 +154,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     const val IMPORTED_GEN = 0L
     private const val NEXT_GEN = "next_gen"
     private const val CACHE_STALE = "cache_stale"
+    private const val RESET_STARTED = "reset_started"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown"
 
@@ -238,6 +240,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registrations = registrations,
       staged = staged,
       operations = operations,
+      resetUnfinished = RESET_STARTED in meta,
     )
   }
 
@@ -283,6 +286,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
       override suspend fun lower() = onStore { exec("DELETE FROM meta WHERE key = ?", CACHE_STALE) }
     }
+
+  internal suspend fun resetStarted() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO NOTHING", RESET_STARTED) }
 
   internal suspend fun cacheIsStale(): Boolean = onStore { queryOne("SELECT value FROM meta WHERE key = ?", CACHE_STALE) { true } ?: false }
 

@@ -167,6 +167,20 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
         return
       }
+    if (storage.resetUnfinished) {
+      try {
+        storage.fullReset(platform.fileExists, platform.legacySecrets)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Throwable) {
+        platform.onError(failure)
+        startups.value = Startup.Failed(StartupFailure.ResetIncomplete)
+        return
+      } finally {
+        storesJob.cancel()
+      }
+      return boot()
+    }
     val imported =
       try {
         storage.importLegacy(platform.fileExists, platform.legacySecrets)
