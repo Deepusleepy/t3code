@@ -14,7 +14,7 @@ import dev.deepu.fast.core.present.ChunkedList
  */
 class StreamingMarkdown internal constructor(
   val source: TextChunks,
-  val blocks: ChunkedList<MdBlock>,
+  internal val blocks: ChunkedList<MdBlock>,
   internal val openStart: Int,
   internal val joinStart: Int,
   internal val open: String,

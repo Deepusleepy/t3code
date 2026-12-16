@@ -218,6 +218,20 @@ class T3CoreTest {
   }
 
   @Test
+  fun aVaultReadThatThrowsIsRetriedAndNeverAsksToPairAgain() = runTest {
+    val rig = paired()
+    rig.pass(1_000)
+    rig.kill()
+    rig.vault.failReads = true
+    val core = rig.start()
+    rig.pass(5_000)
+    assertTrue(core.environments.value.none { it.link == LinkStatus.NeedsPairing }, "a vault that cannot read yet asks to pair again: ${core.environments.value.map { it.link }}")
+    rig.vault.failReads = false
+    rig.pass(60_000)
+    assertEquals(listOf(LinkStatus.Online), core.environments.value.map { it.link })
+  }
+
+  @Test
   fun theFirstReadyAlreadyHasTheStoredRows() = runTest {
     val rig = paired()
     rig.pass(1_000)

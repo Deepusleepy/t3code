@@ -249,7 +249,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
-        null
+        throw ConnectFailure(ConnectFailureKind.Unreachable, failure)
       }
     val credential = secret?.let { runCatching { WireJson.decodeFromString(Credential.serializer(), it) }.getOrNull() }
     if (credential == null || credential.binding != TokenBinding.Bearer || credential.isExpired(platform.nowMs()) || credential.environmentId != registration.owner.env) {

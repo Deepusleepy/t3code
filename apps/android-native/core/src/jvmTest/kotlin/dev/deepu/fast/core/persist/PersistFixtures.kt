@@ -117,6 +117,8 @@ class MemoryVault : SecretVault {
   /** When set, a write throws, as a Keystore that refuses does. */
   var failWrites = false
 
+  var failReads = false
+
   var warmed = false
 
   override suspend fun warm() {
@@ -124,7 +126,10 @@ class MemoryVault : SecretVault {
     warmed = true
   }
 
-  override suspend fun read(ref: CredentialRef): String? = secrets[ref]
+  override suspend fun read(ref: CredentialRef): String? {
+    if (failReads) throw IllegalStateException("the keystore is locked")
+    return secrets[ref]
+  }
 
   override suspend fun write(ref: CredentialRef, secret: String) {
     if (failWrites) throw IllegalStateException("vault refused the write")
