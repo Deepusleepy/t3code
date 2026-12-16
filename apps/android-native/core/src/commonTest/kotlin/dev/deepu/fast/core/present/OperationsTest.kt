@@ -5,8 +5,6 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.engine.ControlOutcome
-import dev.deepu.fast.core.engine.IntentRefusal
-import dev.deepu.fast.core.engine.ThreadIntents
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ControlCommand
@@ -103,11 +101,10 @@ class OperationsTest {
   }
 
   @Test
-  fun aRefusedIntentIsRefusedWithDiscardOnlyAndAnUnknownOperationIsNoOp() {
-    val refused = Operations.refused(id, ActionKind.Respond, ThreadIntents.shownAs(IntentRefusal.RequestChanged)!!)
+  fun aRefusedIntentIsRefusedWithDiscardOnly() {
+    val refused = Operations.refused(id, ActionKind.Respond, Refusal.RequestChanged)
     assertEquals(Row(OperationPhase.Refused, retry = false, discard = true), Row(refused.phase, refused.canRetry, refused.canDiscard))
     assertEquals(Refusal.RequestChanged, refused.refusal)
-    assertNull(ThreadIntents.shownAs(IntentRefusal.UnknownOperation))
   }
 
   @Test

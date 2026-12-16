@@ -5,6 +5,7 @@ import dev.deepu.fast.core.outbox.Departure
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.WaitReason
+import dev.deepu.fast.core.present.Refusal
 
 internal object ThreadGate {
   private val NOT_CURRENT = GateAnswer.Wait(WaitReason.ThreadNotCurrent)
@@ -38,22 +39,27 @@ internal object ThreadGate {
   private fun control(view: ThreadView?, departure: Departure.Control, session: Long): GateAnswer {
     if (view == null) return NOT_CURRENT
     val state = view.state.takeIf { view.source == ViewSource.Live }
-    val refusal = ThreadIntents.refusal(departure.command, departure.shown, state, view.freshness) ?: if (view.currentOn == session) null else IntentRefusal.NotCurrent
+    val refusal = ThreadIntents.refusal(departure.command, departure.shown, state, view.freshness) ?: if (view.currentOn == session) null else Refusal.NotCurrent
     return refusal?.let(::refused) ?: GateAnswer.Go
   }
 
-  fun refused(refusal: IntentRefusal): GateAnswer =
+  private fun refused(refusal: Refusal): GateAnswer =
     when (refusal) {
-      IntentRefusal.NotCurrent -> NOT_CURRENT
-      IntentRefusal.UnknownOperation -> error("a control is refused for its thread, never for an unknown operation")
-      IntentRefusal.Forbidden -> DENIED
-      IntentRefusal.ThreadDeleted -> GateAnswer.Over(OverReason.ThreadDeleted)
-      IntentRefusal.RunEnded -> GateAnswer.Over(OverReason.RunEnded)
-      IntentRefusal.RunNotExecuting -> GateAnswer.Over(OverReason.RunNotExecuting)
-      IntentRefusal.UnknownRequest -> GateAnswer.Over(OverReason.UnknownRequest)
-      IntentRefusal.RequestClosed -> GateAnswer.Over(OverReason.RequestClosed)
-      IntentRefusal.RequestChanged -> GateAnswer.Over(OverReason.RequestChanged)
-      IntentRefusal.PromptNotShown -> GateAnswer.Over(OverReason.PromptNotShown)
-      IntentRefusal.NotAnswerable -> GateAnswer.Over(OverReason.NotAnswerable)
+      Refusal.NotCurrent -> NOT_CURRENT
+      Refusal.Forbidden -> DENIED
+      else -> GateAnswer.Over(checkNotNull(over(refusal)) { "$refusal is the runtime's to give, never a thread's" })
+    }
+
+  fun over(refusal: Refusal): OverReason? =
+    when (refusal) {
+      Refusal.ThreadDeleted -> OverReason.ThreadDeleted
+      Refusal.RunEnded -> OverReason.RunEnded
+      Refusal.RunNotExecuting -> OverReason.RunNotExecuting
+      Refusal.UnknownRequest -> OverReason.UnknownRequest
+      Refusal.RequestClosed -> OverReason.RequestClosed
+      Refusal.RequestChanged -> OverReason.RequestChanged
+      Refusal.PromptNotShown -> OverReason.PromptNotShown
+      Refusal.NotAnswerable -> OverReason.NotAnswerable
+      Refusal.NotCurrent, Refusal.Forbidden, Refusal.Unpaired, Refusal.StaleDraft, Refusal.Storage -> null
     }
 }

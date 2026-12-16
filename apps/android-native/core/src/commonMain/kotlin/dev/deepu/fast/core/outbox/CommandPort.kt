@@ -61,27 +61,32 @@ enum class WaitReason {
   AccessDenied,
 }
 
-/** What proved an operation over. It is shown with a withheld or unconfirmed receipt, and a message stores it. */
-enum class OverReason {
+/**
+ * What proved an operation over. It is shown with a withheld or unconfirmed receipt, and a message stores it.
+ * [endsWhatItActedOn] is true when the host itself has moved past what the user acted on, so a decision
+ * that may already have reached the host is released. When false, the host may still take that decision,
+ * so it stays held.
+ */
+enum class OverReason(val endsWhatItActedOn: Boolean) {
   /** A message into a run: the run ended. */
-  TargetRunEnded,
+  TargetRunEnded(true),
 
   /** A message into a run: its thread is gone. */
-  TargetThreadGone,
-  ThreadDeleted,
-  RunEnded,
+  TargetThreadGone(true),
+  ThreadDeleted(true),
+  RunEnded(true),
 
   /** A stop: the run is waiting its turn, so there is nothing to stop. */
-  RunNotExecuting,
-  UnknownRequest,
-  RequestClosed,
-  RequestChanged,
+  RunNotExecuting(false),
+  UnknownRequest(true),
+  RequestClosed(true),
+  RequestChanged(false),
 
   /** A decision: the thread holds the request but not the card that says what it asks. */
-  PromptNotShown,
+  PromptNotShown(false),
 
   /** A decision: the card cannot be answered from this device, by the same rule that leaves its buttons off. */
-  NotAnswerable,
+  NotAnswerable(false),
 }
 
 sealed interface GateAnswer {

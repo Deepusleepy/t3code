@@ -164,6 +164,8 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
 
     fun editedAt(revision: Long): State = copy(edited = revision, refused = false)
 
+    fun refusedAt(attempted: Long): State = if (edited != attempted) this else copy(refused = true, due = if (due == Due.Timed) Due.None else due)
+
     val durable: String
       get() = join(pieces.map { it.text } + text)
 
@@ -374,7 +376,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   private suspend fun save(current: State): Boolean {
     val grant = drafts.grantFor(this)
     if (grant == null) {
-      swap { it.copy(due = Due.None, refused = true) }
+      swap { it.refusedAt(current.edited).copy(due = Due.None) }
       return false
     }
     val base = (current.load as Load.Read).base
@@ -390,7 +392,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
         drafts.report(failure)
         false
       }
-    change { if (stored) it.copy(busy = false, saved = maxOf(it.saved, edited)) else it.copy(busy = false, refused = it.edited == edited) }
+    change { if (stored) it.copy(busy = false, saved = maxOf(it.saved, edited), refused = false) else it.refusedAt(edited).copy(busy = false) }
     return stored
   }
 

@@ -4,11 +4,9 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
-import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
-import dev.deepu.fast.core.outbox.endsWhatItActedOn
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.freesItsCard
@@ -83,18 +81,18 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     return unknown
   }
 
-  fun resolve(state: ThreadState?, completions: Long, superseded: (OperationId) -> Unit): Boolean {
+  fun resolve(state: ThreadState?, freshness: Freshness, completions: Long, superseded: (OperationId) -> Unit): Boolean {
     var moved = false
     for ((operation, control) in open) {
       val earlier = outcomes[operation]
       val verdict = control.verdict
-      if (verdict is Verdict.UnknownUntilCaughtUp && completions <= verdict.pastCompletions) continue
+      if (freshness != Freshness.Deleted && verdict is Verdict.UnknownUntilCaughtUp && completions <= verdict.pastCompletions) continue
       if (earlier == ControlOutcome.Superseded) continue
-      val refusal = ThreadIntents.refusal(control.kind.command, control.kind.shown, state, Freshness.Current)
+      val refusal = ThreadIntents.refusal(control.kind.command, control.kind.shown, state, freshness)
       val outcome =
         when {
           refusal == null -> ControlOutcome.RetryOffered
-          (ThreadGate.refused(refusal) as? GateAnswer.Over)?.reason?.endsWhatItActedOn == true -> ControlOutcome.Superseded
+          ThreadGate.over(refusal)?.endsWhatItActedOn == true -> ControlOutcome.Superseded
           else -> ControlOutcome.AwaitingHost
         }
       if (outcome == earlier) continue

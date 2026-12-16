@@ -122,7 +122,7 @@ class LegacyImportTest {
     val vault = MemoryVault()
     val first = temp.open(backgroundScope, dispatcher, vault)
     assertIs<LegacyImportResult.Imported>(first.importLegacy(::exists, MemoryLegacySecrets(mapOf(e1 to desk))))
-    first.fullReset(::exists, null)
+    first.fullReset(::exists, null, onError = { throw it })
     assertTrue(vault.secrets.isEmpty())
     val reopened = temp.open(backgroundScope, dispatcher, vault)
     assertEquals(LegacyImportResult.NothingToImport, reopened.importLegacy(::exists, null))

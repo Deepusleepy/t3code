@@ -24,7 +24,7 @@ internal class Link(private val connector: SessionConnector, private val bounds:
 
   val state: StateFlow<LinkState> = published.asStateFlow()
 
-  @Volatile var ackWindow = 1
+  @Volatile var ackWindow: Lazy<Int> = lazyOf(1)
 
   val isRunning: Boolean
     get() = job?.isActive == true
@@ -50,7 +50,7 @@ internal class Link(private val connector: SessionConnector, private val bounds:
       var reason = "unreachable"
       val opened =
         try {
-          connector.connect(ackWindow)
+          connector.connect(ackWindow.value)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (failure: ConnectFailure) {

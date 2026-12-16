@@ -9,23 +9,24 @@ import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
-import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.withConnection
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -214,7 +215,7 @@ class EngineDispatchSafetyTest {
     rig.pass(200_000)
     val other = rig.engine.lease(t2)
     rig.pass(1_000)
-    assertIs<IntentResult.Refused>(other.submit(ThreadIntent.Retry(steer)))
+    assertEquals(IntentResult.UnknownOperation, other.submit(ThreadIntent.Retry(steer)))
     rig.pass(60_000)
     assertEquals(1, rig.ledger.committed.size)
     assertEquals(1, rig.commandIds().size)
@@ -296,7 +297,7 @@ class EngineDispatchSafetyTest {
     assertIs<ReceiptStatus.Rejected>(rig.status(operation))
     thread.happen(card("Delete the branch?", 125))
     rig.pass(100)
-    assertEquals(IntentRefusal.RequestChanged, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
+    assertEquals(Refusal.RequestChanged, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
     rig.pass(1_000)
     assertTrue(rig.ledger.committed.isEmpty())
     rig.assertQuiet()
@@ -320,7 +321,7 @@ class EngineDispatchSafetyTest {
     thread.happen(card("Delete the branch?", 125))
     val again = rig.engine.lease(T1)
     rig.pass(1_000)
-    assertEquals(IntentRefusal.RequestChanged, assertIs<IntentResult.Refused>(again.submit(ThreadIntent.Retry(operation))).reason)
+    assertEquals(Refusal.RequestChanged, assertIs<IntentResult.Refused>(again.submit(ThreadIntent.Retry(operation))).reason)
     rig.pass(1_000)
     assertTrue(rig.ledger.committed.isEmpty())
     rig.assertQuiet()
@@ -343,7 +344,7 @@ class EngineDispatchSafetyTest {
     assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[operation])
     thread.happen(card("Delete BB?", 126))
     rig.pass(100)
-    assertEquals(IntentRefusal.RequestChanged, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
+    assertEquals(Refusal.RequestChanged, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Retry(operation))).reason)
     rig.pass(1_000)
     assertTrue(rig.ledger.committed.isEmpty())
     rig.assertQuiet()
@@ -405,7 +406,7 @@ class EngineDispatchSafetyTest {
     val throughAThreadThatLeft = backgroundScope.async { lease.submit(hello) }
     rig.pass(1_000)
     assertTrue(throughAThreadThatLeft.isCompleted, "the caller is still waiting")
-    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(throughAThreadThatLeft.await()).reason)
+    assertEquals(Refusal.NotCurrent, assertIs<IntentResult.Refused>(throughAThreadThatLeft.await()).reason)
     rig.engine.close()
     assertNull(rig.engine.open(T1))
     assertTrue(rig.dispatches().isEmpty())

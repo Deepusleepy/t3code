@@ -9,6 +9,7 @@ import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.manifest
 import dev.deepu.fast.core.persist.paint
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.testing.Golden
@@ -284,7 +285,7 @@ class EngineLiveTest {
     assertNull(rig.storage.cache.paint(rig.owner, T1))
     assertNull(rig.storage.cache.resumeBase(rig.owner, T1))
     assertEquals(0, thread.openStreams)
-    assertEquals(IntentRefusal.ThreadDeleted, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Send("too late", emptyList(), SendMode.Auto, 2))).reason)
+    assertEquals(Refusal.ThreadDeleted, assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Send("too late", emptyList(), SendMode.Auto, 2))).reason)
     val asks = thread.asks.size
     rig.host.killAll()
     rig.pass(5_000)

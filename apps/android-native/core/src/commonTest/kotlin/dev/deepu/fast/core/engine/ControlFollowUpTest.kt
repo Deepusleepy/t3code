@@ -66,16 +66,16 @@ class ControlFollowUpTest {
     val tracker = ControlFollowUp(T1)
     val state = running()
     tracker.receipts(receipts(ReceiptStatus.Rejected("busy"), attempt = 1), completions = 0)
-    tracker.resolve(state, completions = 0) {}
+    tracker.resolve(state, Freshness.Current, completions = 0) {}
     assertEquals(ControlOutcome.RetryOffered, tracker.outcomes[id])
 
     assertTrue(tracker.receipts(receipts(ReceiptStatus.Failed, attempt = 2), completions = 0), "an ambiguous new attempt needs a catch-up")
     assertEquals(ControlOutcome.Checking, tracker.outcomes[id])
-    tracker.resolve(state, completions = 0) {}
+    tracker.resolve(state, Freshness.Current, completions = 0) {}
     assertEquals(ControlOutcome.Checking, tracker.outcomes[id], "no catch-up has happened since that attempt")
 
     assertFalse(tracker.receipts(receipts(ReceiptStatus.Failed, attempt = 2), completions = 0), "the same attempt again asks for nothing more")
-    tracker.resolve(state, completions = 1) {}
+    tracker.resolve(state, Freshness.Current, completions = 1) {}
     assertEquals(ControlOutcome.RetryOffered, tracker.outcomes[id])
   }
 
@@ -129,16 +129,16 @@ class ControlFollowUpTest {
         val released = ArrayList<OperationId>()
         val receipt = Receipt(allow, T1, kind, status, attempt = 1)
         tracker.receipts(mapOf(allow to receipt), completions = 0)
-        tracker.resolve(state, completions = 1) { released += it }
+        tracker.resolve(state, Freshness.Current, completions = 1) { released += it }
         val seen = assertNotNull(Operations.describe(receipt, tracker.outcomes[allow]), "$status, $case")
         assertEquals(emptyList(), released, "$status, $case: nothing proves the host moved past the request")
         assertNotEquals(ControlOutcome.Superseded, tracker.outcomes[allow], "$status, $case")
         assertFalse(seen.freesItsCard || seen.canDiscard || seen.canRetry, "$status, $case: the card stays held, with nothing to tap, as $seen")
 
-        tracker.resolve(pending, completions = 1) { released += it }
+        tracker.resolve(pending, Freshness.Current, completions = 1) { released += it }
         assertEquals(ControlOutcome.RetryOffered, tracker.outcomes[allow], "$status, $case: the card as the user saw it is back")
 
-        tracker.resolve(pending.withRequest(RequestStatus.Resolved), completions = 1) { released += it }
+        tracker.resolve(pending.withRequest(RequestStatus.Resolved), Freshness.Current, completions = 1) { released += it }
         assertEquals(ControlOutcome.Superseded, tracker.outcomes[allow], "$status, $case")
         assertEquals(listOf(allow), released, "$status, $case: the host resolved the request")
       }
@@ -154,7 +154,7 @@ class ControlFollowUpTest {
       val tracker = ControlFollowUp(T1)
       val receipt = Receipt(allow, T1, kind, status, attempt = 1)
       tracker.receipts(mapOf(allow to receipt), completions = 0)
-      tracker.resolve(pending.withApproval { it.copy(prompt = "a different question") }, completions = 1) {}
+      tracker.resolve(pending.withApproval { it.copy(prompt = "a different question") }, Freshness.Current, completions = 1) {}
       val seen = assertNotNull(Operations.describe(receipt, tracker.outcomes[allow]))
       assertTrue(seen.freesItsCard && seen.canDiscard && !seen.canRetry, "$status: it provably did not apply, as $seen")
     }

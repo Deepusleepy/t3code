@@ -1,15 +1,27 @@
 package dev.deepu.fast.app.thread
 
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.mutableIntStateOf
 import dev.deepu.fast.core.runtime.ThreadHandle
 
 /**
  * The handle of one thread screen and its draft field. When the screen leaves, the field's last text
  * is handed to the handle before it closes; a composition thrown away before it was used closes
- * the handle only.
+ * the handle only. [claims] counts the times a claim replaced the field's text under the user.
  */
 class OpenThread(val handle: ThreadHandle, val field: TextFieldState) : RememberObserver {
+  private val claimed = mutableIntStateOf(0)
+  val claims: IntState = claimed
+
+  fun claim() {
+    val text = handle.claim(field.text.toString()) ?: return
+    field.setTextAndPlaceCursorAtEnd(text)
+    claimed.intValue++
+  }
+
   override fun onRemembered() = Unit
 
   override fun onForgotten() {

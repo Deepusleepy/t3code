@@ -70,8 +70,8 @@ class EngineConfig internal constructor(
   val onError: (Throwable) -> Unit,
   val bounds: EngineBounds = EngineBounds(),
   val limits: StreamLimits = StreamLimits(),
-  /** The acknowledgement window the host's descriptor advertised, or 1 when it named none. */
-  val ackWindow: Int = 1,
+  /** The acknowledgement window the host's descriptor advertised, or 1 when it named none. Read only when the first socket opens. */
+  val ackWindow: Lazy<Int> = lazyOf(1),
   /** The host's name as the list shows it beside each of its threads. */
   val label: String? = null,
   internal val operationsReadAtOpen: List<StoredOperation>? = null,
@@ -647,9 +647,7 @@ private constructor(
   }
 
   private fun readShell() {
-    config.storage.cache.readShellAsync(config.owner, parts.scope) { row, failure ->
-      shellOwner.storedLoadedOffMain(row, failure)
-    }
+    config.storage.cache.readShellAsync(config.owner, parts.scope, shellOwner::storedLoadedOffMain)
   }
 
   private fun readMirror() {
@@ -680,7 +678,7 @@ private constructor(
   private fun hostSaid(from: SessionPort, known: ServerInfo) {
     if (session !== from) return
     info = known
-    wire.ackWindow = known.ackWindow ?: 1
+    wire.ackWindow = lazyOf(known.ackWindow ?: 1)
     forms.host(known.build)
     shellOwner.serverInfo(epoch, known)
     for (entry in residents.values) if (entry.attachedEpoch == epoch) entry.owner.serverInfo(epoch, known)

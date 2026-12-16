@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -108,7 +107,7 @@ fun ThreadScreen(
   val transcript = rememberTranscriptHandle()
   LaunchedEffect(handle) { snapshotFlow { foldToggled.value }.collect(handle::folds) }
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
-  LaunchedEffect(handle) { handle.unclaimed.collect { handle.claim(field.text.toString())?.let(field::setTextAndPlaceCursorAtEnd) } }
+  LaunchedEffect(handle) { handle.unclaimed.collect { open.claim() } }
   LaunchedEffect(handle, autoSend) {
     if (autoSend == null) return@LaunchedEffect
     val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
@@ -149,7 +148,7 @@ fun ThreadScreen(
             Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
             ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
           }
-          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.composer, model.stop, handle, field, transcript)
+          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.composer, model.stop, handle, field, open.claims, transcript)
         }
         PresentedMark(handle, model, fronts)
       }
@@ -197,6 +196,7 @@ private fun BottomPanels(
   stop: StopControl?,
   handle: ThreadHandle,
   field: TextFieldState,
+  claims: IntState,
   transcript: TranscriptHandle,
 ) {
   countComposition("BottomPanels")
@@ -243,11 +243,14 @@ private fun BottomPanels(
     if (card !is QuestionCard) {
       Composer(
         text = field,
+        claims = claims,
         composer = composer,
         stop = stop,
-        onSend = {
-          transcript.followNextAppend()
-          handle.send(field.text.toString(), composer)?.let { field.clearText() }
+        onSend = { shown ->
+          if (field.text.contentEquals(shown)) {
+            transcript.followNextAppend()
+            handle.send(shown.toString(), composer)?.let { field.clearText() }
+          }
         },
         onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
       )
@@ -258,11 +261,11 @@ private fun BottomPanels(
 @Composable
 private fun rememberPendingCardStates(requests: List<RequestCard>, shown: RequestCard?, requestsAreLive: Boolean): SaveableStateHolder {
   val holder = rememberSaveableStateHolder()
-  val held = rememberSaveable(saver = keySetSaver) { mutableSetOf() }
+  val held = rememberSaveable(saver = requestByKeySaver) { mutableMapOf() }
   SideEffect {
-    if (shown != null) held += shown.key
+    if (shown != null) held[shown.key] = shown.request.value
     if (!requestsAreLive) return@SideEffect
-    val gone = held.filter { key -> requests.none { it.key == key } }
+    val gone = held.filter { (key, request) -> requests.none { it.key == key || (it is WaitingCard && it.request.value == request) } }.keys
     for (key in gone) {
       holder.removeState(key)
       held -= key
@@ -271,7 +274,8 @@ private fun rememberPendingCardStates(requests: List<RequestCard>, shown: Reques
   return holder
 }
 
-private val keySetSaver = listSaver<MutableSet<String>, String>({ it.toList() }, { it.toMutableSet() })
+private val requestByKeySaver =
+  listSaver<MutableMap<String, String>, String>({ it.flatMap { (key, request) -> listOf(key, request) } }, { it.chunked(2).associateTo(mutableMapOf()) { (key, request) -> key to request } })
 
 @Composable
 private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelect: (RequestCard) -> Unit) {

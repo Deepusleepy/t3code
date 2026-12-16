@@ -13,6 +13,7 @@ import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.pair
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
 import kotlin.test.Test
@@ -191,7 +192,7 @@ class EngineGateTest {
     assertTrue(newer.gen > rig.owner.gen)
     rig.pass(5_000)
     assertEquals(emptyList(), rig.host.requestsFor(CommandLedger.DISPATCH).map { it.payload.string("text") })
-    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(auto("later"))).reason)
+    assertEquals(Refusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(auto("later"))).reason)
     assertEquals(listOf(rig.owner.gen), rig.storage.user.operations(rig.owner.env).map { it.gen }, "nothing of the old grant's engine is stored under the new grant")
   }
 

@@ -461,6 +461,87 @@ class T3CoreTest {
   }
 
   @Test
+  fun aResetKilledAfterTheSecretsWentFinishesAtTheNextStart() = runTest {
+    val rig = paired()
+    val userPath = rig.temp.paths.user
+    rig.files = DatabaseFiles { path -> if (path != userPath) JvmDatabaseFiles.delete(path) }
+    val core = rig.restart()
+    rig.pass()
+    assertEquals(listOf(env), core.environments.value.map { it.id })
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+    assertEquals(emptyMap(), rig.vault.secrets, "the kill came after the secrets were gone")
+    rig.files = JvmDatabaseFiles
+    val restarted = rig.restart()
+    rig.pass()
+    assertIs<Startup.Ready>(restarted.startup.value)
+    assertEquals(emptyList(), restarted.environments.value, "the reset the user asked for is finished, not left half done")
+    assertEquals(emptyList(), restarted.threads.value.rows)
+  }
+
+  @Test
+  fun aResetFromTheRecoveryScreenKilledBeforeUserDataWentFinishesAtTheNextStart() = runTest {
+    val rig = paired()
+    rig.storeDraft(rig.ref(1), "please erase")
+    rig.kill()
+    val userPath = rig.temp.paths.user
+    rig.files = DatabaseFiles { path -> if (path != userPath) JvmDatabaseFiles.delete(path) }
+    rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
+    val core = rig.start()
+    rig.settle()
+    assertEquals(Startup.Failed(StartupFailure.StorageUnopenable), core.startup.value)
+    rig.driver.failStatement = null
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+    rig.files = JvmDatabaseFiles
+    val restarted = rig.restart()
+    rig.pass()
+    assertIs<Startup.Ready>(restarted.startup.value)
+    assertEquals(emptyList(), restarted.environments.value, "the reset the user asked for is finished, not left half done")
+    assertNull(rig.stored(rig.ref(1)).first, "the draft the user asked to erase is gone")
+  }
+
+  @Test
+  fun aResetThatLeftOnlyTheCacheNeverShowsItsTitlesToTheNextPairing() = runTest {
+    val rig = paired()
+    assertEquals(FakeWorld.TITLES.toSet(), rig.core.threads.value.rows.map { it.title }.toSet())
+    val cachePath = rig.temp.paths.cache
+    rig.files = DatabaseFiles { path -> if (path != cachePath) JvmDatabaseFiles.delete(path) }
+    val core = rig.restart()
+    rig.pass()
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+    rig.files = JvmDatabaseFiles
+    val restarted = rig.restart()
+    rig.pass()
+    assertIs<Startup.Ready>(restarted.startup.value)
+    rig.host.refuseUpgrades = 503
+    rig.pair()
+    rig.pass()
+    assertEquals(emptyList(), restarted.threads.value.rows.map { it.title }, "titles the user asked to erase stay erased")
+  }
+
+  @Test
+  fun aResetWhoseStartCannotBeMarkedStillErasesEverything() = runTest {
+    val rig = paired()
+    File(rig.temp.paths.resetStarted).mkdirs()
+    val reported = rig.errors.size
+    val resetting = async { rig.core.reset() }
+    rig.pass()
+    resetting.await()
+    assertIs<Startup.Ready>(rig.core.startup.value)
+    assertEquals(emptyList(), rig.core.environments.value)
+    assertEquals(emptyMap(), rig.vault.secrets)
+    assertTrue(rig.errors.size > reported, "the mark that could not be written is reported")
+  }
+
+  @Test
   fun aResetWhoseVaultRefusesStillClosesBothDatabases() = runTest {
     val rig = paired()
     rig.vault.failClears = true

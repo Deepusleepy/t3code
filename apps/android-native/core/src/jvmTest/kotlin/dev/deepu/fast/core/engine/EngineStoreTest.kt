@@ -10,6 +10,7 @@ import dev.deepu.fast.core.persist.manifest
 import dev.deepu.fast.core.persist.paint
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
 import dev.deepu.fast.core.runtime.Residents
@@ -322,7 +323,7 @@ class EngineStoreTest {
     val third = rig.engine.lease(c.id)
     rig.pass(1_000)
     assertEquals(listOf(0, 1, 1), listOf(a.openStreams, b.openStreams, c.openStreams))
-    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(first.submit(ThreadIntent.Stop(dev.deepu.fast.core.RunId("r1")))).reason)
+    assertEquals(Refusal.NotCurrent, assertIs<IntentResult.Refused>(first.submit(ThreadIntent.Stop(dev.deepu.fast.core.RunId("r1")))).reason)
 
     b.happen(json(lifecycle.event(61).toString().replace("\"t1\"", "\"tb\"")))
     rig.pass(100)
