@@ -37,7 +37,7 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
     if (!engineLive || text.isBlank() || shown.offer == SendOffer.Unavailable) return null
     val operation = OperationId(newId())
     val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
-    return if (slot.reserve(bind, operation, text, ParkedSubmit(lease, newId(), mode, attachments.toList()))) operation else null
+    return if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, attachments.toList(), lease::submit, lease::unsent))) operation else null
   }
 
   override fun act(action: ThreadAction) {
