@@ -47,7 +47,6 @@ import dev.deepu.fast.core.markdown.MdParagraph
 import dev.deepu.fast.core.markdown.MdQuote
 import dev.deepu.fast.core.markdown.MdRule
 import dev.deepu.fast.core.markdown.MdTable
-import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
@@ -198,7 +197,7 @@ class TranscriptActions(
   val onToggle: (String) -> Unit,
   val onToggleFold: (String) -> Unit,
   val onLoadOlder: () -> Unit,
-  val onRetry: (OperationId) -> Unit,
+  val onRetry: (OperationModel) -> Unit,
   val onDiscard: (OperationModel) -> Unit,
   val onViewport: (firstRow: String, lastRow: String) -> Unit,
 )

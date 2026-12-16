@@ -216,7 +216,7 @@ private fun BottomPanels(model: ThreadModel, handle: ThreadHandle, field: TextFi
         },
         onStop = { stop ->
           val pending = stop.operation
-          if (pending != null && pending.canRetry) handle.retry(pending.id) else handle.act(ThreadAction.Stop(stop))
+          if (pending != null && pending.canRetry) handle.retry(pending) else handle.act(ThreadAction.Stop(stop))
         },
       )
     }

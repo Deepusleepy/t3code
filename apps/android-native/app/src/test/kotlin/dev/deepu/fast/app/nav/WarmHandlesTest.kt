@@ -107,9 +107,9 @@ class WarmHandlesTest {
 
     override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? = null
 
-    override fun act(action: ThreadAction): OperationId? = null
+    override fun act(action: ThreadAction) = Unit
 
-    override fun retry(operation: OperationId) = Unit
+    override fun retry(operation: OperationModel) = Unit
 
     override fun discard(operation: OperationModel) = Unit
 

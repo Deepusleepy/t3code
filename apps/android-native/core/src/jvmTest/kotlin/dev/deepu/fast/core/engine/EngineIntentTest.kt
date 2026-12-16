@@ -15,6 +15,7 @@ import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.Reopened
@@ -607,6 +608,49 @@ class EngineIntentTest {
   }
 
   @Test
+  fun aChangedPromptOnTheSameStillPendingRequestKeepsTheDecisionThatMayHaveLandedAcrossEvictionAndRestart() = runTest {
+    val (rig, thread, lease) = unansweredApproval()
+    val allow = rig.decide(lease)
+    thread.happen(lifecycle.event(52).replacing("event", "payload", "prompt", value = "A different question").at(125))
+    rig.pass(1_000)
+    fun ThreadLease.assertHeld(case: String) {
+      val card = model.value.requests.single { it.request == rq1 }
+      val held = assertNotNull(card.operation, case)
+      assertEquals(allow, held.id, case)
+      assertFalse(card.answerable || held.canDiscard || held.canRetry, "$case: $held")
+      assertEquals(ReceiptStatus.Uncertain, rig.engine.receipts.value[allow]?.status, case)
+    }
+    lease.assertHeld("after the catch-up")
+    assertEquals(IntentResult.Issued(allow), lease.tap(ApprovalDecision.Decline))
+    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), lease.discard(allow))
+    rig.pass(1_000)
+
+    lease.release()
+    rig.pass(200_000)
+    val evicted = rig.engine.lease(T1)
+    rig.pass(1_000)
+    evicted.assertHeld("after an eviction")
+    assertEquals(IntentResult.Issued(allow), evicted.tap(ApprovalDecision.Decline))
+    rig.pass(1_000)
+
+    evicted.release()
+    rig.restart()
+    val restarted = rig.engine.lease(T1)
+    rig.pass(5_000)
+    restarted.assertHeld("after a restart")
+    assertEquals(IntentResult.Issued(allow), restarted.tap(ApprovalDecision.Decline))
+    rig.pass(1_000)
+    assertEquals(1, rig.responds().size, "no second decision left while the first may have landed")
+
+    thread.happen(lifecycle.event(113).replacing("event", "payload", "status", value = "resolved").at(126))
+    rig.pass(1_000)
+    assertTrue(restarted.model.value.requests.none { it.request == rq1 })
+    assertEquals(1, rig.responds().size)
+    assertTrue(rig.ledger.committed.isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aDifferentChoiceTappedAfterTheRefusedOneWasDiscardedIsRefusedAndTheNextTapDecides() = runTest {
     val (rig, _, lease) = unansweredApproval()
     var refusals = 1
@@ -624,6 +668,39 @@ class EngineIntentTest {
     rig.pass(1_000)
     assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[decline]?.status)
     assertEquals(listOf<String?>("decline"), rig.ledger.committed.values.map { it.string("decision") })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDecisionThatCouldNotBeStoredShowsWhyFreesItsCardAndSendsNothing() = runTest {
+    val (rig, _, lease) = unansweredApproval()
+    rig.driver.failStatement = { sql -> if (sql.startsWith("INSERT INTO outbox")) java.io.IOException("disk full") else null }
+    val tapped = lease.respond(OperationId("allow"), ApprovalDecision.Accept)
+    rig.pass(1_000)
+    assertTrue(tapped.isCompleted)
+    val shown = lease.model.value
+    assertEquals(listOf(OperationId("allow") to Refusal.Storage), shown.operations.map { it.id to it.refusal })
+    assertTrue(shown.requests.single { it.request == rq1 }.answerable)
+    assertTrue(rig.responds().isEmpty())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun refusalsKeepTheNewestEightAndAreClearedWhenTheLastHandleCloses() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 113)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    val taps = (1..10).map { OperationId("stop-$it") }
+    for (tap in taps) assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), lease.submit(tap, ThreadIntent.Stop(RunId("gone"))).await())
+    rig.pass(100)
+    assertEquals(taps.takeLast(8), lease.model.value.operations.map { it.id })
+    lease.release()
+    rig.pass(1_000)
+    val again = rig.engine.lease(T1)
+    rig.pass(1_000)
+    assertEquals(emptyList(), again.model.value.operations.map { it.id })
     rig.assertQuiet()
   }
 

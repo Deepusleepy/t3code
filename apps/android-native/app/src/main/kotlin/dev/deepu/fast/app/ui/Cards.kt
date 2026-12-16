@@ -37,7 +37,6 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.outbox.AnswerValue
-import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ApprovalChoice
 import dev.deepu.fast.core.present.ChoiceKind
@@ -75,7 +74,7 @@ fun ChoiceKind.tone(): ButtonTone =
 fun ApprovalCardView(
   card: ApprovalCard,
   onRespond: (ApprovalChoice, feedback: String?) -> Unit,
-  onRetry: (OperationId) -> Unit,
+  onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
 ) {
   val theme = Fast.theme
@@ -116,7 +115,7 @@ fun ApprovalCardView(
 }
 
 @Composable
-fun OperationStatus(operation: OperationModel, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
+fun OperationStatus(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -126,7 +125,7 @@ fun OperationStatus(operation: OperationModel, onRetry: (OperationId) -> Unit, o
     Txt(Words.phase(operation), type.label, if (operation.canRetry) colors.dangerForeground else colors.foregroundMuted)
     if (operation.canRetry || operation.canDiscard) {
       Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-        if (operation.canRetry) FastButton("Try again", ButtonTone.Primary, onClick = { onRetry(operation.id) }, modifier = Modifier.weight(1f))
+        if (operation.canRetry) FastButton("Try again", ButtonTone.Primary, onClick = { onRetry(operation) }, modifier = Modifier.weight(1f))
         if (operation.canDiscard) FastButton("Discard", ButtonTone.Secondary, onClick = { onDiscard(operation) }, modifier = Modifier.weight(1f))
       }
     }
@@ -200,7 +199,7 @@ fun QuestionCardView(
   customAnswers: Map<String, TextFieldState>,
   onSubmit: (Map<String, AnswerValue>) -> Unit,
   onDismiss: () -> Unit,
-  onRetry: (OperationId) -> Unit,
+  onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
 ) {
   val theme = Fast.theme
@@ -312,7 +311,7 @@ private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: 
 }
 
 @Composable
-fun WaitingCardView(card: WaitingCard, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
+fun WaitingCardView(card: WaitingCard, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   CardFrame {
     Txt("Waiting for the host to send this request", Fast.type.footnote, Fast.colors.foregroundMuted)
     val operation = card.operation
@@ -321,7 +320,7 @@ fun WaitingCardView(card: WaitingCard, onRetry: (OperationId) -> Unit, onDiscard
 }
 
 @Composable
-fun OperationLine(operation: OperationModel, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
+fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -329,7 +328,7 @@ fun OperationLine(operation: OperationModel, onRetry: (OperationId) -> Unit, onD
     val decision = operation.decision
     val what = if (decision != null) Words.action(operation.kind) + ": " + Words.decision(decision) else Words.action(operation.kind)
     Txt("$what · ${Words.phase(operation)}", type.label, colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
-    if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation.id) }, maxLines = 1)
+    if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation) }, maxLines = 1)
     if (operation.canDiscard) Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
   }
 }

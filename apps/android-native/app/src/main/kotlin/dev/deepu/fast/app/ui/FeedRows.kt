@@ -31,7 +31,6 @@ import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.core.markdown.MdBlock
-import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
@@ -64,7 +63,7 @@ fun UserBubble(
   groupedWithNext: Boolean,
   expanded: Boolean,
   onToggle: (String) -> Unit,
-  onRetry: (OperationId) -> Unit,
+  onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
 ) {
   val theme = Fast.theme
@@ -124,7 +123,7 @@ fun UserBubble(
 }
 
 @Composable
-private fun RowScope.PendingLine(pending: Delivery.Pending, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
+private fun RowScope.PendingLine(pending: Delivery.Pending, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -138,7 +137,7 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, onRetry: (OperationI
     Modifier.weight(1f, fill = false),
     maxLines = 2,
   )
-  if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation.id) }, maxLines = 1)
+  if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation) }, maxLines = 1)
   if (operation.canDiscard) Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
 }
 

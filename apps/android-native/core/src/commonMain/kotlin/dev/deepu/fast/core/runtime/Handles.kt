@@ -34,8 +34,8 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
     return if (slot.reserve(operation, text, ParkedSubmit(lease, newId(), mode, attachments.toList()))) operation else null
   }
 
-  override fun act(action: ThreadAction): OperationId? {
-    if (!open.load()) return null
+  override fun act(action: ThreadAction) {
+    if (!open.load()) return
     val operation = OperationId(newId())
     val intent =
       when (action) {
@@ -45,15 +45,14 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
         is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown, action.card.operation)
       }
     lease.submit(operation, intent)
-    return operation
   }
 
-  override fun retry(operation: OperationId) {
-    if (open.load()) lease.submit(operation, ThreadIntent.Retry(operation))
+  override fun retry(operation: OperationModel) {
+    if (open.load() && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation.id))
   }
 
   override fun discard(operation: OperationModel) {
-    if (open.load()) lease.submit(operation.id, ThreadIntent.Discard(operation))
+    if (open.load() && operation.canDiscard) lease.submit(operation.id, ThreadIntent.Discard(operation))
   }
 
   override fun edit(text: String) {
@@ -91,9 +90,9 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
 
   override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? = null
 
-  override fun act(action: ThreadAction): OperationId? = null
+  override fun act(action: ThreadAction) = Unit
 
-  override fun retry(operation: OperationId) = Unit
+  override fun retry(operation: OperationModel) = Unit
 
   override fun discard(operation: OperationModel) = Unit
 

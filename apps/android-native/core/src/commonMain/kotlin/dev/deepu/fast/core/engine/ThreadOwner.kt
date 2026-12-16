@@ -63,7 +63,7 @@ internal sealed interface ThreadMessage {
 
   class Submit(val operation: OperationId, val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
 
-  class ControlAnswered(val key: ControlKey, val operation: OperationId, val result: ControlResult?) : ThreadMessage
+  class ControlAnswered(val key: ControlKey, val operation: OperationId, val kind: ActionKind, val result: ControlResult?) : ThreadMessage
 
   data object LoadOlder : ThreadMessage
 
@@ -283,6 +283,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       ThreadMessage.Retained ->
         if (!isLeased) {
           val held = presenter
+          if (refusals.isNotEmpty()) {
+            refusals = emptyList()
+            held?.invalidate()
+          }
           if (held != null) {
             publish(held.retain())
             reportPresentedBytes(held, force = true)
@@ -303,6 +307,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       is ThreadMessage.ControlAnswered -> {
         controls.answered(message.key, message.operation, message.result)
         if (message.result !is ControlResult.Stored) presenter?.controlAnswered(message.operation)
+        if (message.result == null) refused(message.operation, message.kind, Refusal.Storage)
       }
       ThreadMessage.LoadOlder -> loadOlder(subscription.state)
       is ThreadMessage.FillLoaded -> fillLoaded(message)
@@ -499,7 +504,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
-    refusals = refusals + Operations.refused(operation, kind, refusal)
+    refusals = (refusals + Operations.refused(operation, kind, refusal)).takeLast(MAX_REFUSALS)
     presenter?.invalidate()
   }
 
@@ -534,15 +539,16 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun issue(operation: OperationId, key: ControlKey, command: ControlCommand, shown: RequestShown?, replaces: Seen?, reply: CompletableDeferred<IntentResult>) {
     controls.submitted(key, operation)
     presenter?.controlSubmitted(operation, command)
+    val kind = Operations.kindOf(command)
     val stored = outbox.control(operation, command, shown, subscription.currentOn, replaces)
     stored.invokeOnCompletion { failure ->
       if (failure != null) {
-        post(ThreadMessage.ControlAnswered(key, operation, null))
+        post(ThreadMessage.ControlAnswered(key, operation, kind, null))
         reply.completeExceptionally(failure)
         return@invokeOnCompletion
       }
       val result = stored.getCompleted()
-      post(ThreadMessage.ControlAnswered(key, operation, result))
+      post(ThreadMessage.ControlAnswered(key, operation, kind, result))
       reply.complete(
         when (result) {
           is ControlResult.Duplicate -> IntentResult.Issued(result.holder)
@@ -688,6 +694,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     const val RETIRED = -1
     const val REPORT_GROWTH_BYTES = 64L * 1024
     const val HEAP_PER_WIRE_CHAR = 1L
+    const val MAX_REFUSALS = 8
     val CONTROL_CHANGES = Changes.Freshness + Changes.Completed + Changes.Replaced + Changes.Restored + Changes.Amended + Changes.Terminal + Changes.Cleared
   }
 }

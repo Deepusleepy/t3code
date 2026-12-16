@@ -90,7 +90,7 @@ sealed interface GateAnswer {
   /** Nothing current says it may go. It stays as it is, is asked about again on [Outbox.recheck] or the next tap, and shows [reason] meanwhile. */
   data class Wait(val reason: WaitReason) : GateAnswer
 
-  /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It never goes, now or later. */
+  /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It does not go now. A decision that may already have reached the host is held until the host resolves the request or refuses the command. */
   data class Over(val reason: OverReason) : GateAnswer
 }
 

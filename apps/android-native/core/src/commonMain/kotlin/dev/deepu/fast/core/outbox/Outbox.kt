@@ -31,6 +31,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+internal val OverReason.endsWhatItActedOn: Boolean
+  get() =
+    when (this) {
+      OverReason.TargetRunEnded, OverReason.TargetThreadGone, OverReason.ThreadDeleted, OverReason.RunEnded, OverReason.UnknownRequest, OverReason.RequestClosed -> true
+      OverReason.RunNotExecuting, OverReason.RequestChanged, OverReason.PromptNotShown, OverReason.NotAnswerable -> false
+    }
+
 /** What a tap on an operation led to. */
 enum class Reopened {
   /** It is on its way. */
@@ -464,8 +471,9 @@ private constructor(
       }
       is Control -> {
         op.waitingOn = null
+        if (!reason.endsWhatItActedOn && mayHaveApplied(op)) return
         op.superseded = true
-        if (op.dispatch == 0L) op.phase = ReceiptStatus.Withheld(reason)
+        if (op.dispatch == 0L && !op.mayHaveLeft) op.phase = ReceiptStatus.Withheld(reason)
         store.settle(grant, op.id)
       }
     }
@@ -534,7 +542,7 @@ private constructor(
       is GateAnswer.Wait -> return Reopened.Waiting
       is GateAnswer.Over -> {
         over(op, answer.reason)
-        return Reopened.Over
+        return if (op.superseded) Reopened.Over else Reopened.Waiting
       }
     }
     if (op.phase is ReceiptStatus.Rejected) rekeyRefused(op)
@@ -555,7 +563,7 @@ private constructor(
         op.refunds = 1
         refundsDue = true
         over(op, left.reason)
-        Reopened.Over
+        if (op.superseded) Reopened.Over else Reopened.Waiting
       }
     }
   }
@@ -636,6 +644,8 @@ private constructor(
       is Control -> op.phase == ReceiptStatus.Accepted || (op.superseded && op.phase != ReceiptStatus.Sending)
       is Imported -> false
     }
+
+  private fun mayHaveApplied(op: Control): Boolean = op.phase !is ReceiptStatus.Rejected && (op.mayHaveLeft || op.unresolvedSends.isNotEmpty())
 
   private fun provablyNotApplied(op: Control): Boolean =
     when (val phase = op.phase) {

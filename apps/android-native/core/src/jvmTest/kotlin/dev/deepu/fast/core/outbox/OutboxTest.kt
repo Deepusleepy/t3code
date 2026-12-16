@@ -1112,6 +1112,42 @@ class OutboxTest {
   }
 
   @Test
+  fun aDecisionThatMayHaveLandedKeepsItsRequestWhenARetryFindsTheCardChangedAndAcrossARestart() = runTest {
+    for (reason in listOf(OverReason.RequestChanged, OverReason.PromptNotShown, OverReason.NotAnswerable)) {
+      var answer: GateAnswer = GateAnswer.Go
+      val gate = DispatchGate { departure, _ -> if (departure is Departure.Control) answer else GateAnswer.Go }
+      val script = Scripted(ArrayDeque(listOf(DispatchOutcome.NoReply)))
+      val rig = rig(gate = gate)
+      rig.outbox.connect(scripted(script), SESSION)
+      val decline = ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null)
+      val allow = (rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
+      rig.outbox.awaitStatus(allow, ReceiptStatus.Uncertain)
+      answer = GateAnswer.Over(reason)
+      rig.outbox.retry(allow, t1, SESSION).await()
+      settle()
+      assertEquals(ReceiptStatus.Uncertain, rig.outbox.status(allow), "$reason: a retry that did not leave proves nothing about the first attempt")
+      assertFalse(rig.outbox.discard(rig.outbox.seen(allow)).await(), "$reason")
+      assertEquals(ControlResult.Duplicate(allow), rig.outbox.control(decline, shownQ1, SESSION, replaces = rig.outbox.seen(allow)).await(), "$reason")
+      rig.outbox.forget(t1)
+      settle()
+      assertEquals(ControlResult.Duplicate(allow), rig.outbox.control(decline, shownQ1, SESSION).await(), "$reason: leaving residency frees nothing")
+      rig.outbox.close()
+      val again = rig(rig.storage, gate = gate)
+      again.outbox.connect(scripted(script), SESSION)
+      assertEquals(ReceiptStatus.Uncertain, again.outbox.status(allow), "$reason: the holder is stored")
+      assertEquals(ControlResult.Duplicate(allow), again.outbox.control(decline, shownQ1, SESSION, replaces = again.outbox.seen(allow)).await(), "$reason")
+
+      answer = GateAnswer.Over(OverReason.RequestClosed)
+      assertEquals(Reopened.Over, again.outbox.retry(allow, t1, SESSION).await(), "$reason")
+      settle()
+      assertTrue(again.outbox.discard(again.outbox.seen(allow)).await(), "$reason: the host resolved the request")
+      assertEquals(1, script.payloads.size, "$reason")
+      again.outbox.close()
+      rig.storage.close()
+    }
+  }
+
+  @Test
   fun aReplaceWhoseHolderWasDiscardedFirstStoresAndSendsNothing() = runTest {
     val script = Scripted(ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"))))
     val rig = rig()

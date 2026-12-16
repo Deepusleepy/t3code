@@ -61,6 +61,9 @@ enum class ControlOutcome {
 
   /** The thread moved on: the decision landed or no longer applies. */
   Superseded,
+
+  /** The request is still open, but no longer as the user saw it. The decision may have landed, so it holds the request until the host settles it. */
+  AwaitingHost,
 }
 
 /**

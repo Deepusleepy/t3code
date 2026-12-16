@@ -80,12 +80,13 @@ internal object Operations {
         when (outcome) {
           ControlOutcome.Superseded -> of(OperationPhase.Over, retry = false, discard = true)
           ControlOutcome.RetryOffered -> of(OperationPhase.Held, retry = true, discard = false)
-          ControlOutcome.Checking, null -> of(OperationPhase.Held, retry = false, discard = false)
+          ControlOutcome.AwaitingHost, ControlOutcome.Checking, null -> of(OperationPhase.Held, retry = false, discard = false)
         }
       ReceiptStatus.Uncertain, ReceiptStatus.Failed ->
         when (outcome) {
           ControlOutcome.RetryOffered -> of(OperationPhase.NotApplied, retry = true, discard = false)
           ControlOutcome.Superseded -> of(OperationPhase.Over, retry = false, discard = true)
+          ControlOutcome.AwaitingHost -> of(OperationPhase.Unconfirmed, retry = false, discard = false)
           ControlOutcome.Checking, null -> of(OperationPhase.Checking, retry = false, discard = false)
         }
       ReceiptStatus.NotSent, is ReceiptStatus.Rejected -> {
@@ -93,6 +94,7 @@ internal object Operations {
         when (outcome) {
           ControlOutcome.RetryOffered -> of(OperationPhase.Failed, retry = true, discard = true, hostMessage)
           ControlOutcome.Superseded -> of(OperationPhase.Over, retry = false, discard = true, hostMessage)
+          ControlOutcome.AwaitingHost -> of(OperationPhase.Failed, retry = false, discard = true, hostMessage)
           ControlOutcome.Checking, null -> of(OperationPhase.Checking, retry = false, discard = false, hostMessage)
         }
       }
