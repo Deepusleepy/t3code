@@ -49,8 +49,8 @@ sealed interface LegacyImportResult {
  * interrupt, visit) are not carried. Nothing of the old app is ever deleted here.
  */
 class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: String, private val exists: (String) -> Boolean) {
-  internal suspend fun run(user: UserStore, vault: SecretVault, secrets: LegacySecrets?, newKey: () -> String): LegacyImportResult {
-    when (user.legacyMarker()) {
+  internal suspend fun run(user: UserStore, vault: SecretVault, secrets: LegacySecrets?, newKey: () -> String, marker: LegacyMarker?): LegacyImportResult {
+    when (marker) {
       LegacyMarker.Done, LegacyMarker.UnreadableSeen -> return LegacyImportResult.AlreadyImported
       LegacyMarker.Unreadable -> return LegacyImportResult.Unreadable
       null -> Unit

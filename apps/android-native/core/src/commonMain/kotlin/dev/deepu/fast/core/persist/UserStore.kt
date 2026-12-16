@@ -35,6 +35,14 @@ data class Draft(val revision: Long, val text: String?, val sent: SentRevision?)
 data class SentRevision(val revision: Long, val operation: OperationId)
 
 /** Per environment, the generation below which no cached row belongs to a live grant: its registration's, or for a forgotten host one no grant has had yet. */
+internal class UserStartup(
+  val cacheStale: Boolean,
+  val floors: GrantFloors,
+  val legacy: LegacyMarker?,
+  val registrations: List<Registration>,
+  val staged: List<CredentialRef>,
+)
+
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
   fun floor(env: EnvironmentId): Long = live[env] ?: unallocated
 }
@@ -166,7 +174,20 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
   }
 
+  private var registeredRows: List<Registration>? = null
+
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
+
+  private suspend fun <T> changingRegistrations(block: Sql.() -> T): T =
+    onStore {
+      try {
+        block()
+      } finally {
+        registeredRows = null
+      }
+    }
+
+  private fun Sql.registeredHosts(): List<Registration> = registeredRows ?: allRegistrations().also { registeredRows = it }
 
   /** A write that can cause a send or changes a draft: it lands only while [grant] is held and still the environment's registration. */
   private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T =
@@ -188,14 +209,27 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  suspend fun registrations(): List<Registration> = onStore { query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration) }
+  suspend fun registrations(): List<Registration> = onStore { registeredHosts() }
 
-  suspend fun registration(env: EnvironmentId): Registration? = onStore { registrationOf(env) }
+  internal suspend fun startup(): UserStartup =
+    onStore {
+      val meta = query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
+      val registrations = registeredHosts()
+      UserStartup(
+        cacheStale = CACHE_STALE in meta,
+        floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
+        legacy = meta[LEGACY_IMPORT]?.let { LegacyMarker.of(it) },
+        registrations = registrations,
+        staged = query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) },
+      )
+    }
+
+  suspend fun registration(env: EnvironmentId): Registration? = onStore { registeredHosts().firstOrNull { it.owner.env == env } }
 
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
   internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long): Registration =
-    onStore {
+    changingRegistrations {
       transaction {
         val previous = registrationOf(env)
         val gen = allocateGen()
@@ -215,7 +249,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   /** Returns a generation newer than any grant [env] has had. */
   internal suspend fun forget(env: EnvironmentId): Long =
-    onStore {
+    changingRegistrations {
       transaction {
         val registration = registrationOf(env)
         exec("DELETE FROM registrations WHERE env = ?", env.value)
@@ -397,7 +431,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
    * the done marker, and the stage rows of the refs it used cleared. False when an import already ended.
    */
   internal suspend fun commitLegacyImport(hosts: List<Pair<LegacyHost, CredentialRef>>, commands: List<LegacyCommand>): Boolean =
-    onStore {
+    changingRegistrations {
       transaction {
         if (importMarker() != null) return@transaction false
         for ((host, ref) in hosts) {
@@ -429,6 +463,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun Sql.holds(grant: GrantLease): Boolean = grant.isCurrent && registered(grant.owner)
 
   private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
+
+  private fun Sql.allRegistrations(): List<Registration> =
+    query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration)
 
   private fun Sql.importMarker(): LegacyMarker? = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { LegacyMarker.of(it.getLong(0)) }
 

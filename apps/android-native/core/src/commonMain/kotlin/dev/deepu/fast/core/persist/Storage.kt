@@ -100,6 +100,7 @@ private constructor(
   cache: CacheStore,
   val cacheEvents: CacheEventStream,
   abandoned: List<CredentialRef>,
+  legacyAtOpen: LegacyMarker?,
 ) {
   companion object {
     /**
@@ -118,29 +119,23 @@ private constructor(
     ): Storage {
       val events = CacheEventStream(budget.maxUnreadEvents)
       val user = UserStore.open(driver, paths.user, dispatchers.user)
-      val openCache = suspend {
-        if (user.cacheIsStale()) {
+      val cacheAfter: suspend (Boolean, GrantFloors) -> CacheStore = { stale, floors ->
+        if (stale) {
           files.delete(paths.cache)
           user.cacheStale.lower()
         }
-        CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, user.grantFloors(), user.cacheStale, budget)
+        CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, floors, user.cacheStale, budget)
       }
-      val cache =
+      val reopenCache = suspend { cacheAfter(user.cacheIsStale(), user.grantFloors()) }
+      val (startup, cache) =
         try {
-          openCache()
+          val startup = user.startup()
+          startup to cacheAfter(startup.cacheStale, startup.floors)
         } catch (failure: Throwable) {
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      val abandoned =
-        try {
-          user.stagedRefs()
-        } catch (failure: Throwable) {
-          runCatching { cache.close() }.exceptionOrNull()?.let(failure::addSuppressed)
-          runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
-          throw failure
-        }
-      return Storage(driver, paths, files, vault, newCredentialKey, openCache, user, cache, events, abandoned)
+      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy)
     }
 
     /**
@@ -160,6 +155,8 @@ private constructor(
   private val lifecycle = Mutex()
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
   private val abandoned = AtomicReference(abandoned)
+  private var legacyAtOpen: LegacyMarker? = legacyAtOpen
+  private var legacyRead = true
 
   /** Revisions for every cache change of this process. They outlive a cache that is thrown away and reopened. */
   val cacheRevisions = CacheRevisions()
@@ -169,7 +166,12 @@ private constructor(
 
   /** Carries the old app's hosts, credentials and unsent commands over once (see [LegacyImport]). */
   suspend fun importLegacy(exists: (String) -> Boolean, secrets: LegacySecrets?): LegacyImportResult =
-    lifecycle.withLock { LegacyImport(driver, paths.legacy, exists).run(user, vault, secrets, newCredentialKey) }
+    lifecycle.withLock {
+      val marker = if (legacyRead) legacyAtOpen else user.legacyMarker()
+      legacyRead = false
+      legacyAtOpen = null
+      LegacyImport(driver, paths.legacy, exists).run(user, vault, secrets, newCredentialKey, marker)
+    }
 
   /** The old database could not be read: the notice that says so stops showing. */
   suspend fun acknowledgeLegacyUnreadable() = lifecycle.withLock { user.acknowledgeLegacyUnreadable() }
