@@ -342,9 +342,8 @@ val renameBaselineProfileInternalsToRelease =
   }
 
 tasks.matching { it.name == "generateBaselineProfile" }.configureEach {
-  finalizedBy(renameBaselineProfileInternalsToRelease, pruneReleaseBaselineProfile)
+  finalizedBy(renameBaselineProfileInternalsToRelease)
 }
-pruneReleaseBaselineProfile.configure { mustRunAfter(renameBaselineProfileInternalsToRelease) }
 
 tasks.matching { it.name == "compileReleaseArtProfile" }.configureEach {
   dependsOn(verifyReleaseBaselineProfile)
