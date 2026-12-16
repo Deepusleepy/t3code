@@ -18,13 +18,13 @@ import kotlinx.serialization.json.longOrNull
 /**
  * A believable host behind a [FakeHost]: a few projects and threads, one of them 3,000 rows long,
  * discovery and token exchange over HTTP, and a scripted run for every message sent: the run
- * starts, its reply streams token by token, and it completes. A stop interrupts it. Every record
- * carries the fields the strict codecs require.
+ * starts, its reply streams token by token, and it completes. Each token, and then the completion,
+ * waits for [pace]. A stop interrupts it. Every record carries the fields the strict codecs require.
  */
 class FakeWorld(
   private val host: FakeHost,
   private val scope: CoroutineScope,
-  private val tokenDelayMs: Long = 30,
+  private val pace: suspend () -> Unit = { delay(TOKEN_DELAY_MS) },
   longRows: Int = LONG_ROWS,
   val environment: String = ENVIRONMENT,
   val origin: String = ORIGIN,
@@ -185,7 +185,7 @@ class FakeWorld(
       scope.launch {
         var offset = 0
         while (offset < text.length) {
-          delay(tokenDelayMs)
+          pace()
           val end = minOf(text.length, offset + TOKEN_CHARS)
           synchronized(this@FakeWorld) {
             val sequence = ++sequence
@@ -204,7 +204,7 @@ class FakeWorld(
           }
           offset = end
         }
-        delay(tokenDelayMs)
+        pace()
         synchronized(this@FakeWorld) { finish(world, run, turn, userMessage, assistant, item, ordinal, at, text, "completed") }
       }
   }
@@ -398,6 +398,7 @@ class FakeWorld(
     private const val SHELL = "orchestration.subscribeShell"
     private const val THREAD = "orchestration.subscribeThread"
     private const val TOKEN_CHARS = 11
+    private const val TOKEN_DELAY_MS = 30L
     private const val BASE_MS = 1_765_780_000_000L
     private const val LIVE_OFFSET_MS = 40L * 24 * 3_600_000
     private val BASE_TIME: String = time(0)

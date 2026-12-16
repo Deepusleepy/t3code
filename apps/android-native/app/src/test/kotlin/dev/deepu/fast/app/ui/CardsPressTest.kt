@@ -40,11 +40,14 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
 import java.time.Instant
 import kotlin.test.assertEquals
@@ -52,6 +55,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -71,7 +75,8 @@ class CardsPressTest {
   private val scope = coreScope()
   private val socketThread = fakeSocketThread()
   private val host = FakeHost(socketThread).apply { keepsFrames = false }
-  private val world = FakeWorld(host, socketThread, tokenDelayMs = 150)
+  private val tokens = Channel<Unit>(Channel.UNLIMITED)
+  private val world = FakeWorld(host, socketThread, pace = { tokens.receive() })
   private val ref = ThreadRef(EnvironmentId(world.environment), ThreadId(THREAD))
   private lateinit var core: T3Core
   private val counts = CompositionCounts()
@@ -268,15 +273,21 @@ class CardsPressTest {
     compose.onNode(hasContentDescription("Send")).performClick()
     awaitNode(hasContentDescription("Stop"))
     val probe = core.thread(ref)
-    fun revisionsAfter(start: Long, count: Int) = runBlocking { withTimeout(WAIT_MS) { probe.model.first { it.revision >= start + count } } }
-    revisionsAfter(probe.model.value.revision, 1)
-    compose.waitForIdle()
+    fun replyChars(model: ThreadModel) = model.rows.filterIsInstance<AssistantMessageRow>().lastOrNull { it.streaming }?.text?.length ?: 0
+    fun streamOneToken() {
+      val shown = replyChars(probe.model.value)
+      tokens.trySend(Unit)
+      val streamed = runBlocking { withTimeout(WAIT_MS) { probe.model.first { replyChars(it) > shown } } }
+      compose.waitForIdle()
+      probe.reportTheFrameRobolectricNeverDraws(streamed)
+    }
+    streamOneToken()
     val panels = counts["BottomPanels"]
     val composer = counts["Composer"]
-    val streamed = revisionsAfter(probe.model.value.revision, 3)
-    compose.waitForIdle()
+    repeat(3) { streamOneToken() }
+    val streaming = probe.model.value.stop != null
     probe.close()
-    assertTrue(streamed.stop != null, "the reply was still streaming at the end of the window")
+    assertTrue(streaming, "the reply was still streaming at the end of the window")
     assertEquals(panels to composer, counts["BottomPanels"] to counts["Composer"], "tokens arrived and the bottom of the screen stayed put")
 
     compose.onNode(hasSetTextAction()).performTextInput("x")
@@ -301,6 +312,8 @@ class CardsPressTest {
   }
 
   private fun feedbackField() = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasScrollAction()))
+
+  private fun ThreadHandle.reportTheFrameRobolectricNeverDraws(model: ThreadModel) = presented(model)
 
   private fun responses() = synchronized(world) { world.ledger.committed.values.filter { it.string("type") == RESPOND } }
 
