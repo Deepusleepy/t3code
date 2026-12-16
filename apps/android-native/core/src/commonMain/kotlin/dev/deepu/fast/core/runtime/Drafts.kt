@@ -5,7 +5,6 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
-import dev.deepu.fast.core.engine.ThreadLease
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
@@ -19,6 +18,7 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -29,7 +29,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal class ParkedSubmit(val lease: ThreadLease, val messageId: String, val mode: SendMode, val attachments: List<AttachmentRef>)
+internal class ParkedSubmit(
+  val messageId: String,
+  val mode: SendMode,
+  val attachments: List<AttachmentRef>,
+  val submit: (OperationId, ThreadIntent) -> Deferred<IntentResult>,
+  val unsent: (OperationId, Refusal) -> Unit,
+)
 
 @OptIn(ExperimentalAtomicApi::class)
 internal class Drafts(
@@ -361,7 +367,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
           parked = current.reserved.filter { it.parked != null }
           returned(current.copy(loading = false), parked)
         }?.let(::changed)
-        for (reservation in parked) checkNotNull(reservation.parked).lease.unsent(reservation.operation, Refusal.Storage)
+        for (reservation in parked) checkNotNull(reservation.parked).unsent(reservation.operation, Refusal.Storage)
         return false
       }
     val base = maxOf(stored?.revision ?: 0, stored?.sent?.revision ?: 0)
@@ -388,7 +394,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val intent = ThreadIntent.Send(reservation.text, parked.attachments, parked.mode, base + reservation.revision, DraftRemainder(base + local, remainder), parked.messageId)
     val result =
       try {
-        parked.lease.submit(reservation.operation, intent).await()
+        parked.submit(reservation.operation, intent).await()
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
