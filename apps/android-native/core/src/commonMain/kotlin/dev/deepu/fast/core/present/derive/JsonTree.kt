@@ -107,8 +107,15 @@ internal sealed interface JsonTree {
     }
 
     private fun string(): String {
-      pos++
-      val out = StringBuilder()
+      val start = ++pos
+      while (true) {
+        when (text[pos]) {
+          '"' -> return text.substring(start, pos++)
+          '\\' -> break
+          else -> pos++
+        }
+      }
+      val out = StringBuilder(pos - start + 16).append(text, start, pos)
       while (true) {
         val c = text[pos++]
         when (c) {

@@ -119,6 +119,8 @@ class CoreTokenPerfTest {
     val workers = CopyOnWriteArrayList<Thread>()
     fun pool(name: String) = Executors.newSingleThreadExecutor { work -> Thread(work, name).also { workers += it } }
     val pools = listOf("engine", "owners", "decode", "store").associateWith(::pool)
+    for (pool in pools.values) pool.submit {}.get()
+    check(workers.size == pools.size) { "every engine thread must exist before allocation is sampled" }
     val dispatchers = pools.mapValues { it.value.asCoroutineDispatcher() }
     val scope = CoroutineScope(SupervisorJob())
     val host = DirectHost(HeavyThread.conversation(TURNS))
