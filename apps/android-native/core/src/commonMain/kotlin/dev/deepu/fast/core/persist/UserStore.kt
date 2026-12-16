@@ -16,13 +16,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** Where a host's secret lives in the platform vault. The store never sees the secret itself. */
-@JvmInline
-value class CredentialRef(val key: String) {
-  companion object {
-    /** The entry the pre-import app kept under the environment id. */
-    fun legacy(env: EnvironmentId) = CredentialRef("legacy:${env.value}")
-  }
-}
+@JvmInline value class CredentialRef(val key: String)
 
 @JvmInline value class OperationId(val value: String)
 
@@ -145,6 +139,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       )
 
     internal const val LEGACY_IMPORT = "legacy_import"
+    private const val LEGACY_TRIES = "legacy_import_tries"
     const val IMPORTED_GEN = 0L
     private const val NEXT_GEN = "next_gen"
     private const val CACHE_STALE = "cache_stale"
@@ -214,9 +209,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  internal suspend fun orphanedCredentials(): List<CredentialRef> = onStore { query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) } }
+  internal suspend fun stagedRefs(): List<CredentialRef> = onStore { query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) } }
 
-  internal suspend fun releaseCredential(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
+  internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
   /** Returns a generation newer than any grant [env] has had. */
   internal suspend fun forget(env: EnvironmentId): Long =
@@ -378,18 +373,40 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun settle(grant: GrantLease, id: OperationId) = recording(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
 
-  internal suspend fun legacyImportDone(): Boolean = onStore { importDone() }
+  internal suspend fun legacyMarker(): LegacyMarker? = onStore { importMarker() }
 
-  internal suspend fun commitLegacyImport(hosts: List<LegacyHost>, commands: List<LegacyCommand>): Boolean =
+  /** Failed tries of the import that did not end it. */
+  internal suspend fun legacyTries(): Int = onStore { queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_TRIES) { it.getLong(0).toInt() } ?: 0 }
+
+  internal suspend fun countLegacyTry() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value = value + 1", LEGACY_TRIES) }
+
+  internal suspend fun markLegacy(marker: LegacyMarker) =
     onStore {
       transaction {
-        if (importDone()) return@transaction false
-        for (host in hosts) {
+        setMarker(marker)
+        exec("DELETE FROM meta WHERE key = ?", LEGACY_TRIES)
+      }
+    }
+
+  internal suspend fun acknowledgeLegacyUnreadable() =
+    onStore { exec("UPDATE meta SET value = ? WHERE key = ? AND value = ?", LegacyMarker.UnreadableSeen.code, LEGACY_IMPORT, LegacyMarker.Unreadable.code) }
+
+  /**
+   * Makes the import visible in one step: each host with the secret ref staged for it (a host the
+   * user paired again meanwhile keeps its newer registration), the commands held at [IMPORTED_GEN],
+   * the done marker, and the stage rows of the refs it used cleared. False when an import already ended.
+   */
+  internal suspend fun commitLegacyImport(hosts: List<Pair<LegacyHost, CredentialRef>>, commands: List<LegacyCommand>): Boolean =
+    onStore {
+      transaction {
+        if (importMarker() != null) return@transaction false
+        for ((host, ref) in hosts) {
           if (registrationOf(host.env) != null) continue
           exec(
             "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            host.env.value, allocateGen(), host.label, host.origin, host.descriptor, CredentialRef.legacy(host.env).key, host.addedAtMs,
+            host.env.value, allocateGen(), host.label, host.origin, host.descriptor, ref.key, host.addedAtMs,
           )
+          exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key)
         }
         for (command in commands) {
           val message = command.kind as? OperationKind.Message
@@ -399,7 +416,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             statusColumn(command.status), (command.status as? ReceiptStatus.Rejected)?.reason, command.attempts, command.firstSentAtMs, command.createdAtMs,
           )
         }
-        exec("INSERT INTO meta(key, value) VALUES (?, 1)", LEGACY_IMPORT)
+        setMarker(LegacyMarker.Done)
+        exec("DELETE FROM meta WHERE key = ?", LEGACY_TRIES)
         true
       }
     }
@@ -412,7 +430,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
 
-  private fun Sql.importDone(): Boolean = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { true } ?: false
+  private fun Sql.importMarker(): LegacyMarker? = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { LegacyMarker.of(it.getLong(0)) }
+
+  private fun Sql.setMarker(marker: LegacyMarker) =
+    exec("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", LEGACY_IMPORT, marker.code)
 
   private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
 
@@ -480,3 +501,14 @@ private fun statusColumn(status: ReceiptStatus.Progress): String =
     is ReceiptStatus.Rejected -> REJECTED
     else -> PENDING
   }
+
+/** How the one import of the old app's data ended. Unreadable shows a notice on every start until it is seen. */
+internal enum class LegacyMarker(val code: Long) {
+  Done(1),
+  Unreadable(2),
+  UnreadableSeen(3);
+
+  companion object {
+    fun of(code: Long): LegacyMarker = entries.firstOrNull { it.code == code } ?: Done
+  }
+}

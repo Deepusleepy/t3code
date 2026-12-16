@@ -5,6 +5,10 @@ import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Credential
+import dev.deepu.fast.core.auth.TokenBinding
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,7 +36,7 @@ class StorageTest {
   }
 
   @Test
-  fun aSecretStagedBeforeACrashIsDeletedOnNextOpen() = runTest {
+  fun aSecretStagedBeforeACrashIsDeletedAfterTheNextOpen() = runTest {
     val temp = TempStorage()
     val vault = MemoryVault()
     val dispatcher = StandardTestDispatcher(testScheduler)
@@ -43,6 +47,7 @@ class StorageTest {
     vault.write(abandoned, "half-paired")
     storage.close()
     val reopened = temp.open(backgroundScope, dispatcher, vault)
+    reopened.releaseAbandoned()
     assertEquals(mapOf(kept.credential to "kept"), vault.secrets)
     assertEquals(kept, reopened.user.registration(env))
     reopened.close()
@@ -103,6 +108,54 @@ class StorageTest {
       assertNotNull(storage.cache.paint(owner, thread))
       storage.close()
     }
+  }
+
+  @Test
+  fun cleanupRunningDuringAnImportOrAPairingNeverDeletesTheNewSecret() = runTest {
+    for (during in listOf("pairing", "import")) {
+      val temp = TempStorage()
+      val vault = MemoryVault()
+      val dispatcher = StandardTestDispatcher(testScheduler)
+      val crashed = CredentialRef("cred-crashed")
+      val first = temp.open(backgroundScope, dispatcher, vault)
+      first.user.stageCredential(crashed)
+      vault.write(crashed, "half-paired")
+      first.close()
+      if (during == "import") OldDatabase.write(temp.paths.legacy, 2) { host("e1", "Desk", "https://e1.example", 11) }
+      val storage = temp.open(backgroundScope, dispatcher, vault)
+      vault.holdAfterWrite = CompletableDeferred()
+      val credential = Credential(env, "https://e1.example", "token", TokenBinding.Bearer, emptyList(), 9_000_000_000_000)
+      val switching =
+        async {
+          if (during == "pairing") storage.pair("e1", secret = "new")
+          else storage.importLegacy({ File(it).exists() }, MemoryLegacySecrets(mapOf(env to credential)))
+        }
+      testScheduler.runCurrent()
+      val cleanup = async { storage.releaseAbandoned() }
+      testScheduler.runCurrent()
+      assertTrue(cleanup.isCompleted, "$during: cleanup waits on no lock while the vault is slow")
+      assertEquals(listOf(crashed), vault.deleted, during)
+      vault.holdAfterWrite!!.complete(Unit)
+      switching.await()
+      val registration = assertNotNull(storage.user.registration(env), during)
+      assertNotNull(vault.read(registration.credential), "$during: the new secret is still there")
+      storage.close()
+    }
+  }
+
+  @Test
+  fun aWipeLeavesNoDatabaseNoSecretAndNoLegacyFile() = runTest {
+    val temp = TempStorage()
+    val vault = MemoryVault()
+    val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
+    storage.pair("e1")
+    storage.close()
+    OldDatabase.write(temp.paths.legacy, 2) { host("e1", "Desk", "https://desk", 11) }
+    val legacy = MemoryLegacySecrets()
+    Storage.wipe(temp.paths, JvmDatabaseFiles, vault, legacy)
+    assertTrue(vault.secrets.isEmpty())
+    for (path in listOf(temp.paths.user, temp.paths.cache, temp.paths.legacy)) assertFalse(File(path).exists(), path)
+    assertTrue(legacy.discarded)
   }
 
   @Test

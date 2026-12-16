@@ -3,6 +3,7 @@ package dev.deepu.fast.core.persist
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.auth.Credential
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -15,9 +16,24 @@ import kotlinx.coroutines.withContext
 
 /** The platform's encrypted secret storage, addressed by the references user.db keeps. */
 interface SecretVault {
+  /** The secret written under [ref], or null when there is none or it can no longer be read. */
+  suspend fun read(ref: CredentialRef): String?
+
   suspend fun write(ref: CredentialRef, secret: String)
 
   suspend fun delete(ref: CredentialRef)
+
+  /** Deletes every secret and whatever key protects them. */
+  suspend fun clear()
+}
+
+/** The credentials the old app kept, read once by the import and removed only by a full reset. */
+interface LegacySecrets {
+  /** The old credential for [environment], validated against it and [origin]. Null when there is none or it does not match. Throws when it cannot be read right now. */
+  suspend fun read(environment: EnvironmentId, origin: String): Credential?
+
+  /** Removes the old file and key. Called by a full reset only. */
+  suspend fun discard()
 }
 
 class StoragePaths(val user: String, val cache: String, val legacy: String)
@@ -80,9 +96,13 @@ private constructor(
   val user: UserStore,
   cache: CacheStore,
   val cacheEvents: CacheEventStream,
+  abandoned: List<CredentialRef>,
 ) {
   companion object {
-    /** Opens user.db and the cache reader, then deletes secrets a crash left without a registration. */
+    /**
+     * Opens user.db and the cache reader, and lists the secrets an earlier process staged and never
+     * committed. [releaseAbandoned] deletes them later, off the start's critical path.
+     */
     suspend fun open(
       driver: SQLiteDriver,
       paths: StoragePaths,
@@ -109,14 +129,34 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      val storage = Storage(driver, paths, files, vault, newCredentialKey, openCache, user, cache, events)
-      storage.lifecycle.withLock { storage.releaseOrphans() }
-      return storage
+      val abandoned =
+        try {
+          user.stagedRefs()
+        } catch (failure: Throwable) {
+          runCatching { cache.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+          runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+          throw failure
+        }
+      return Storage(driver, paths, files, vault, newCredentialKey, openCache, user, cache, events, abandoned)
+    }
+
+    /**
+     * Removes everything this app and the old one stored, without opening either database: for a
+     * start that could not open its stores. Every secret, the three database files, then the old
+     * app's credentials.
+     */
+    suspend fun wipe(paths: StoragePaths, files: DatabaseFiles, vault: SecretVault, legacySecrets: LegacySecrets?) {
+      vault.clear()
+      files.delete(paths.user)
+      files.delete(paths.cache)
+      files.delete(paths.legacy)
+      legacySecrets?.discard()
     }
   }
 
   private val lifecycle = Mutex()
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
+  private val abandoned = AtomicReference(abandoned)
 
   /** Revisions for every cache change of this process. They outlive a cache that is thrown away and reopened. */
   val cacheRevisions = CacheRevisions()
@@ -124,7 +164,24 @@ private constructor(
   var cache: CacheStore = cache
     private set
 
-  suspend fun importLegacy(exists: (String) -> Boolean): LegacyImportResult = lifecycle.withLock { LegacyImport(driver, paths.legacy, exists).run(user) }
+  /** Carries the old app's hosts, credentials and unsent commands over once (see [LegacyImport]). */
+  suspend fun importLegacy(exists: (String) -> Boolean, secrets: LegacySecrets?): LegacyImportResult =
+    lifecycle.withLock { LegacyImport(driver, paths.legacy, exists).run(user, vault, secrets, newCredentialKey) }
+
+  /** The old database could not be read: the notice that says so stops showing. */
+  suspend fun acknowledgeLegacyUnreadable() = lifecycle.withLock { user.acknowledgeLegacyUnreadable() }
+
+  /**
+   * Deletes the secrets that processes before this one staged and never committed, as listed at
+   * open. It takes no lifecycle lock, so a slow vault holds up nothing, and it never touches a secret
+   * staged since open, by an import or a pairing still running.
+   */
+  suspend fun releaseAbandoned() {
+    for (ref in abandoned.exchange(emptyList())) {
+      vault.delete(ref)
+      user.unstage(ref)
+    }
+  }
 
   /**
    * Takes [owner]'s grant for an engine about to send through it. A grant the environment no longer
@@ -182,12 +239,12 @@ private constructor(
 
   /**
    * Deletes every secret, the old app's database (so the next start has nothing to import again),
-   * then both databases. The storage is closed afterwards.
+   * then both databases. The storage is closed afterwards. The old app's credentials are the
+   * caller's to discard.
    */
   suspend fun fullReset() =
     lifecycle.withLock {
-      val refs = user.registrations().map { it.credential } + user.orphanedCredentials()
-      for (ref in refs) vault.delete(ref)
+      vault.clear()
       cache.close()
       user.close()
       files.delete(paths.legacy)
@@ -217,9 +274,9 @@ private constructor(
   }
 
   private suspend fun releaseOrphans() {
-    for (ref in user.orphanedCredentials()) {
+    for (ref in user.stagedRefs()) {
       vault.delete(ref)
-      user.releaseCredential(ref)
+      user.unstage(ref)
     }
   }
 }

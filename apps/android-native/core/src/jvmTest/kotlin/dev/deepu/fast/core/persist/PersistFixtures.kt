@@ -6,7 +6,9 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.auth.Credential
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import java.nio.file.Files
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -88,13 +90,46 @@ class MemoryVault : SecretVault {
   val secrets = LinkedHashMap<CredentialRef, String>()
   val deleted = ArrayList<CredentialRef>()
 
+  /** When set, a write stores its secret and then waits here, as a slow vault does. */
+  var holdAfterWrite: CompletableDeferred<Unit>? = null
+
+  override suspend fun read(ref: CredentialRef): String? = secrets[ref]
+
   override suspend fun write(ref: CredentialRef, secret: String) {
     secrets[ref] = secret
+    holdAfterWrite?.await()
   }
 
   override suspend fun delete(ref: CredentialRef) {
     secrets.remove(ref)
     deleted += ref
+  }
+
+  override suspend fun clear() {
+    deleted += secrets.keys
+    secrets.clear()
+  }
+}
+
+class MemoryLegacySecrets(private val credentials: Map<EnvironmentId, Credential> = emptyMap()) : LegacySecrets {
+  val reads = ArrayList<EnvironmentId>()
+  var discarded = false
+
+  /** Environments whose read throws, as an unavailable Keystore does, until removed. */
+  val failing = HashSet<EnvironmentId>()
+
+  /** When set, every read waits here first. */
+  var gate: CompletableDeferred<Unit>? = null
+
+  override suspend fun read(environment: EnvironmentId, origin: String): Credential? {
+    gate?.await()
+    reads += environment
+    if (environment in failing) throw IllegalStateException("keystore unavailable")
+    return credentials[environment]?.takeIf { it.origin == origin }
+  }
+
+  override suspend fun discard() {
+    discarded = true
   }
 }
 

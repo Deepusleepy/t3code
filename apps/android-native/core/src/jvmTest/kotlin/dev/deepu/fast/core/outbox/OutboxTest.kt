@@ -26,6 +26,7 @@ import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
+import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.LegacyCommand
 import dev.deepu.fast.core.persist.LegacyHost
 import dev.deepu.fast.core.persist.OperationId
@@ -526,7 +527,7 @@ class OutboxTest {
     val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
     val payload = """{"type":"runtime-request.respond","commandId":"c-old","threadId":"t1","requestId":"q1","decision":"accept"}"""
     storage.user.commitLegacyImport(
-      listOf(LegacyHost(env, "Desk", "https://desk", "{}", 1)),
+      listOf(LegacyHost(env, "Desk", "https://desk", "{}", 1) to CredentialRef("cred-desk")),
       listOf(LegacyCommand("c-old", env, t1, OperationKind.ImportedControl, payload, if (attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved, attempts, 2, 3)),
     )
     return storage to payload

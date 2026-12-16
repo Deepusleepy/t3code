@@ -223,8 +223,18 @@ object CommandWire {
   }
 
   /** The message [message] wrote into [payload], or null for anything it could not have written. */
-  internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? {
-    val body = runCatching { Json.parseToJsonElement(payload) }.getOrNull() as? JsonObject ?: return null
+  internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? = parsed(payload)?.let { readMessage(it, createdAtMs) }
+
+  /** As [readMessage], for a stored row: the payload must also name the row's own thread, command id and message id. */
+  internal fun readMessage(payload: String, createdAtMs: Long, thread: ThreadId, commandId: String, messageId: String): MessageShown? {
+    val body = parsed(payload) ?: return null
+    if (body.text("threadId") != thread.value || body.text("commandId") != commandId || body.text("messageId") != messageId) return null
+    return readMessage(body, createdAtMs)
+  }
+
+  private fun parsed(payload: String): JsonObject? = runCatching { Json.parseToJsonElement(payload) }.getOrNull() as? JsonObject
+
+  private fun readMessage(body: JsonObject, createdAtMs: Long): MessageShown? {
     if (body.text("type") != "message.dispatch") return null
     if (body.text("threadId") == null || body.text("commandId") == null) return null
     val messageId = body.text("messageId") ?: return null
