@@ -30,6 +30,9 @@ interface SecretVault {
 
   /** Deletes every secret and whatever key protects them. */
   suspend fun clear()
+
+  /** Every file that holds the secrets, so a reset can prove each one is gone. */
+  val files: List<String>
 }
 
 /** The credentials the old app kept, read once by the import and removed only by a full reset. */
@@ -39,6 +42,9 @@ interface LegacySecrets {
 
   /** Removes the old file and key. Called by a full reset only. */
   suspend fun discard()
+
+  /** Every file that holds the old credentials, so a reset can prove each one is gone. */
+  val files: List<String>
 }
 
 class StoragePaths(val user: String, val cache: String, val legacy: String)
@@ -174,15 +180,31 @@ private constructor(
 
     /**
      * Removes everything this app and the old one stored, without opening either database: for a
-     * start that could not open its stores. Every secret, the three database files, then the old
-     * app's credentials.
+     * start that could not open its stores, or a reset that stopped part way. Throws when anything
+     * is left; running it again continues.
      */
-    suspend fun wipe(paths: StoragePaths, files: DatabaseFiles, vault: SecretVault, legacySecrets: LegacySecrets?) {
-      vault.clear()
-      files.delete(paths.user)
-      files.delete(paths.cache)
+    suspend fun wipe(paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?) =
+      eraseOldAppFirstAndUserDataLast(paths, files, exists, vault, legacySecrets)
+
+    private suspend fun eraseOldAppFirstAndUserDataLast(paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?) {
       files.delete(paths.legacy)
+      requireGone(databaseFiles(paths.legacy), exists)
       legacySecrets?.discard()
+      requireGone(legacySecrets?.files.orEmpty(), exists)
+      vault.clear()
+      requireGone(vault.files, exists)
+      files.delete(paths.cache)
+      files.delete(paths.user)
+      requireGone(databaseFiles(paths.cache) + databaseFiles(paths.user), exists)
+    }
+
+    private val DATABASE_SUFFIXES = listOf("", "-wal", "-shm", "-journal")
+
+    private fun databaseFiles(path: String) = DATABASE_SUFFIXES.map { path + it }
+
+    private fun requireGone(paths: List<String>, exists: (String) -> Boolean) {
+      val left = paths.filter(exists)
+      check(left.isEmpty()) { "reset left $left" }
     }
   }
 
@@ -280,18 +302,18 @@ private constructor(
     }
 
   /**
-   * Deletes every secret, the old app's database (so the next start has nothing to import again),
-   * then both databases. The storage is closed afterwards. The old app's credentials are the
-   * caller's to discard.
+   * Closes the storage, then removes what [wipe] removes, in the same order: the old app's data is
+   * proven gone before user data is touched, so a process killed part way never starts empty with
+   * the old data still there to import. Throws when anything is left; [wipe] continues.
    */
-  suspend fun fullReset() =
+  suspend fun fullReset(exists: (String) -> Boolean, legacySecrets: LegacySecrets?) =
     lifecycle.withLock {
-      vault.clear()
-      cache.close()
-      user.close()
-      files.delete(paths.legacy)
-      files.delete(paths.cache)
-      files.delete(paths.user)
+      try {
+        cache.close()
+      } finally {
+        user.close()
+      }
+      eraseOldAppFirstAndUserDataLast(paths, files, exists, vault, legacySecrets)
     }
 
   suspend fun close() =

@@ -12,7 +12,16 @@ import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadModel
 import kotlinx.coroutines.flow.StateFlow
 
-/** One open thread, bound to one engine for life. Nothing throws and nothing suspends; outcomes are data in [model]. */
+/**
+ * One open thread, bound to one engine for life. Nothing throws and nothing suspends; outcomes are
+ * data in [model].
+ *
+ * The newest handle of a thread owns its draft. Opening the thread again turns [send], [edit] and
+ * [claim] on every earlier handle into no-ops for good ([send] and [claim] return null), even after
+ * the newer handle closes. Earlier handles keep [model], [act], [retry] and [discard]. [send],
+ * [act], [retry], [discard], [edit] and [claim] do nothing once the host is paired again or
+ * forgotten.
+ */
 interface ThreadHandle {
   val ref: ThreadRef
   val model: StateFlow<ThreadModel>
@@ -32,7 +41,7 @@ interface ThreadHandle {
   /** [operation] is the model the user acted on. Applied only while it says `canDiscard`. Nothing happens once the operation went out again since. */
   fun discard(operation: OperationModel)
 
-  /** View state. None of these is an operation, so none returns an id. */
+  /** The field's text, saved as the draft. */
   fun edit(text: String)
 
   /** Puts every piece of unclaimed text in front of [field] and returns the new field text. Null: there was none, keep the field. */
@@ -48,7 +57,7 @@ interface ThreadHandle {
   /** A frame that shows [model] has been drawn. Once per model, and once more after each return to the front. */
   fun presented(model: ThreadModel)
 
-  /** Idempotent. After it every method is a no-op; send and act return null. */
+  /** Idempotent. After it every method is a no-op, and [send] and [claim] return null. */
   fun close()
 }
 

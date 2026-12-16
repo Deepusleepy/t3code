@@ -27,6 +27,9 @@ class LegacyCredentials(
   private val lock = Mutex()
   private var cache: Map<EnvironmentId, Credential>? = null
 
+  override val files: List<String>
+    get() = listOf(file.path)
+
   override suspend fun read(environment: EnvironmentId, origin: String): Credential? {
     val credential = lock.withLock { all()[environment] } ?: return null
     val expected = Origin.parse(origin) ?: return null

@@ -54,11 +54,11 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
   }
 
   override fun retry(operation: OperationModel) {
-    if (open.load() && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation.id))
+    if (engineLive && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation.id))
   }
 
   override fun discard(operation: OperationModel) {
-    if (open.load() && operation.canDiscard) lease.submit(operation.id, ThreadIntent.Discard(operation))
+    if (engineLive && operation.canDiscard) lease.submit(operation.id, ThreadIntent.Discard(operation))
   }
 
   override fun edit(text: String) {

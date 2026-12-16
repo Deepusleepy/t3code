@@ -42,9 +42,8 @@ import dev.deepu.fast.core.reduce.ThreadReduction
 import dev.deepu.fast.core.wire.ThreadStreamCodec
 import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.atomics.AtomicBoolean
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.concurrent.atomics.fetchAndDecrement
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,6 +53,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal sealed interface ThreadMessage {
   class Opened(val lease: Long) : ThreadMessage
+
+  class Closed(val visit: Long) : ThreadMessage
 
   data object Refused : ThreadMessage
 
@@ -106,10 +107,34 @@ internal sealed interface ThreadMessage {
   class SendDropped(val operation: OperationId, val refusal: Refusal?) : ThreadMessage
 }
 
+@kotlin.jvm.JvmInline
+private value class VisitLeases(val bits: Long) {
+  val open: Int
+    get() = bits.toInt()
+
+  val visit: Long
+    get() = bits ushr VISIT_SHIFT
+
+  val visitOfANewRefusal: Long
+    get() = if (open > 0) visit else visit + 1
+
+  fun leased() = VisitLeases(if (open == 0) ((visit + 1) shl VISIT_SHIFT) + 1 else bits + 1)
+
+  fun released() = VisitLeases(bits - 1)
+
+  companion object {
+    const val VISIT_SHIFT = 32
+    val NONE = VisitLeases(0)
+    val RETIRED = VisitLeases(-1)
+  }
+}
+
+private class VisitRefusal(val visit: Long, val model: OperationModel)
+
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox, initialProject: String? = null) :
   StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
-  private val leases = AtomicInt(0)
+  private val leases = AtomicLong(VisitLeases.NONE.bits)
   private val viewed = AtomicBoolean(false)
   private val published = MutableStateFlow(ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION))
   val view: StateFlow<ThreadView> = published.asStateFlow()
@@ -123,6 +148,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var paintArrived = false
   private var project: String? = initialProject
   private var threadReceipts: List<Receipt> = emptyList()
+  private var visitRefusals: List<VisitRefusal> = emptyList()
   private var refusals: List<OperationModel> = emptyList()
   private var presentedBytes = 0L
 
@@ -143,7 +169,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var flushAsked = false
 
   val isLeased: Boolean
-    get() = leases.load() > 0
+    get() = VisitLeases(leases.load()).open > 0
 
   val presenterWork: Pair<Long, Long>
     get() = presenter?.let { it.derives to it.patches } ?: (0L to 0L)
@@ -163,17 +189,29 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   fun tryLease(): Boolean {
     while (true) {
-      val held = leases.load()
-      if (held < 0) return false
-      if (leases.compareAndSet(held, held + 1)) return true
+      val held = VisitLeases(leases.load())
+      if (held.open < 0) return false
+      if (leases.compareAndSet(held.bits, held.leased().bits)) return true
     }
   }
 
   fun unlease() {
-    leases.fetchAndDecrement()
+    while (true) {
+      val held = VisitLeases(leases.load())
+      val next = held.released()
+      if (!leases.compareAndSet(held.bits, next.bits)) continue
+      if (next.open == 0) post(ThreadMessage.Closed(next.visit))
+      return
+    }
   }
 
-  fun tryRetire(): Boolean = leases.compareAndSet(0, RETIRED)
+  fun tryRetire(): Boolean {
+    while (true) {
+      val held = VisitLeases(leases.load())
+      if (held.open != 0) return false
+      if (leases.compareAndSet(held.bits, VisitLeases.RETIRED.bits)) return true
+    }
+  }
 
   fun opened(lease: Long) {
     post(ThreadMessage.Opened(lease))
@@ -285,13 +323,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
           project = message.title
           presenter?.invalidate()
         }
+      is ThreadMessage.Closed -> if (visitRefusals.any { it.visit <= message.visit }) showRefusals(visitRefusals.filter { it.visit > message.visit })
       ThreadMessage.Retained ->
         if (!isLeased) {
           val held = presenter
-          if (refusals.isNotEmpty()) {
-            refusals = emptyList()
-            held?.invalidate()
-          }
           if (held != null) {
             publish(held.retain())
             reportPresentedBytes(held, force = true)
@@ -513,15 +548,20 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
-    refusals = (refusals + Operations.refused(operation, kind, refusal)).takeLast(MAX_REFUSALS)
+    val visit = VisitLeases(leases.load()).visitOfANewRefusal
+    showRefusals((visitRefusals + VisitRefusal(visit, Operations.refused(operation, kind, refusal))).takeLast(MAX_REFUSALS))
+  }
+
+  private fun showRefusals(next: List<VisitRefusal>) {
+    visitRefusals = next
+    refusals = next.map { it.model }
     presenter?.invalidate()
   }
 
   private fun discard(seen: OperationModel, reply: CompletableDeferred<IntentResult>) {
     val operation = seen.id
     if (refusals.any { it.id == operation }) {
-      refusals = refusals.filter { it.id != operation }
-      presenter?.invalidate()
+      showRefusals(visitRefusals.filter { it.model.id != operation })
       reply.complete(IntentResult.Issued(operation))
       return
     }
@@ -700,7 +740,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private companion object {
-    const val RETIRED = -1
     const val REPORT_GROWTH_BYTES = 64L * 1024
     const val HEAP_PER_WIRE_CHAR = 1L
     const val MAX_REFUSALS = 8
