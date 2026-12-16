@@ -24,6 +24,7 @@ android {
     versionName = "0.1.0"
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
     buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
+    buildConfigField("boolean", "BENCH_BUILD", benchBuild.toString())
   }
   sourceSets.getByName("main").kotlin.srcDir(if (defaultClient == "fake") "src/fake/kotlin" else "src/nofake/kotlin")
   buildFeatures {
@@ -80,7 +81,25 @@ val checkReleaseClient =
     }
   }
 
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseClient) }
+val verifyReleaseHasNoFakeHost =
+  tasks.register("verifyReleaseHasNoFakeHost") {
+    val bench = benchBuild
+    val root = configurations.named("releaseRuntimeClasspath").flatMap { it.incoming.resolutionResult.rootComponent }
+    doLast {
+      val seen = HashSet<org.gradle.api.artifacts.component.ComponentIdentifier>()
+      val queue = ArrayDeque(listOf(root.get()))
+      var fakeHost = false
+      while (queue.isNotEmpty()) {
+        val component = queue.removeFirst()
+        if (!seen.add(component.id)) continue
+        if ((component.id as? ProjectComponentIdentifier)?.projectPath == ":fakehost") fakeHost = true
+        component.dependencies.filterIsInstance<org.gradle.api.artifacts.result.ResolvedDependencyResult>().forEach { queue.add(it.selected) }
+      }
+      if (fakeHost && !bench) throw GradleException("A release build must not contain :fakehost unless it is a benchmark build (-PbenchBuild=true).")
+    }
+  }
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseClient, verifyReleaseHasNoFakeHost) }
 
 abstract class VerifyBaselineProfileTask : DefaultTask() {
   @get:InputFiles
@@ -196,6 +215,7 @@ composeCompiler {
 
 dependencies {
   implementation(project(":core"))
+  if (defaultClient == "fake") implementation(project(":fakehost"))
   implementation("androidx.sqlite:sqlite-framework:2.5.2")
   implementation("androidx.activity:activity-compose:1.10.1")
   implementation("androidx.compose.foundation:foundation:1.10.6")

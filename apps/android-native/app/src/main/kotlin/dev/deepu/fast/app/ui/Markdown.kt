@@ -36,18 +36,18 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.theme.MdPalette
 import dev.deepu.fast.app.theme.SyntaxColors
-import dev.deepu.fast.core.model.CodeSpan
-import dev.deepu.fast.core.model.InlineStyle
-import dev.deepu.fast.core.model.MdBlock
-import dev.deepu.fast.core.model.MdCode
-import dev.deepu.fast.core.model.MdHeading
-import dev.deepu.fast.core.model.MdImage
-import dev.deepu.fast.core.model.MdInline
-import dev.deepu.fast.core.model.MdList
-import dev.deepu.fast.core.model.MdParagraph
-import dev.deepu.fast.core.model.MdQuote
-import dev.deepu.fast.core.model.MdRule
-import dev.deepu.fast.core.model.MdTable
+import dev.deepu.fast.core.markdown.CodeSpan
+import dev.deepu.fast.core.markdown.InlineStyle
+import dev.deepu.fast.core.markdown.MdBlock
+import dev.deepu.fast.core.markdown.MdCode
+import dev.deepu.fast.core.markdown.MdHeading
+import dev.deepu.fast.core.markdown.MdImage
+import dev.deepu.fast.core.markdown.MdInline
+import dev.deepu.fast.core.markdown.MdList
+import dev.deepu.fast.core.markdown.MdParagraph
+import dev.deepu.fast.core.markdown.MdQuote
+import dev.deepu.fast.core.markdown.MdRule
+import dev.deepu.fast.core.markdown.MdTable
 
 fun MdInline.toAnnotated(palette: MdPalette): AnnotatedString {
   if (spans.isEmpty()) return AnnotatedString(text)
@@ -92,7 +92,7 @@ fun MarkdownBlock(block: MdBlock, palette: MdPalette) {
     is MdList -> MdListView(block, palette)
     is MdQuote -> Quote(block, palette)
     is MdTable -> Table(block, palette)
-    MdRule -> Box(Modifier.fillMaxWidth().height(Fast.size.hairline).background(palette.rule))
+    is MdRule -> Box(Modifier.fillMaxWidth().height(Fast.size.hairline).background(palette.rule))
     is MdImage -> ImagePlaceholder(block, palette)
   }
 }

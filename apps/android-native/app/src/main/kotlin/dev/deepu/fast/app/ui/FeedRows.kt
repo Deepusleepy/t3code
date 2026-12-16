@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -29,27 +30,28 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.core.model.AssistantMessageRow
-import dev.deepu.fast.core.model.MdBlock
-import dev.deepu.fast.core.model.Delivery
-import dev.deepu.fast.core.model.DividerKind
-import dev.deepu.fast.core.model.DividerRow
-import dev.deepu.fast.core.model.ErrorRow
-import dev.deepu.fast.core.MessageId
-import dev.deepu.fast.core.feed.FeedLabels
-import dev.deepu.fast.core.model.FoldKind
-import dev.deepu.fast.core.model.NoticeLevel
-import dev.deepu.fast.core.model.NoticeRow
-import dev.deepu.fast.core.model.PlanRow
-import dev.deepu.fast.core.model.ReasoningRow
-import dev.deepu.fast.core.model.RunFoldRow
-import dev.deepu.fast.core.model.SubagentRow
-import dev.deepu.fast.core.model.SubagentStatus
-import dev.deepu.fast.core.model.UnsupportedRow
-import dev.deepu.fast.core.model.UserMessageRow
-import dev.deepu.fast.core.model.WorkEntry
-import dev.deepu.fast.core.model.WorkGroupRow
-import dev.deepu.fast.core.model.WorkKind
+import dev.deepu.fast.core.markdown.MdBlock
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.DividerKind
+import dev.deepu.fast.core.present.DividerRow
+import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FoldKind
+import dev.deepu.fast.core.present.NoticeLevel
+import dev.deepu.fast.core.present.NoticeRow
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.PlanRow
+import dev.deepu.fast.core.present.ReasoningRow
+import dev.deepu.fast.core.present.RunFoldRow
+import dev.deepu.fast.core.present.SubagentRow
+import dev.deepu.fast.core.present.SubagentStatus
+import dev.deepu.fast.core.present.UnsupportedRow
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.WorkEntry
+import dev.deepu.fast.core.present.WorkGroupRow
+import dev.deepu.fast.core.present.WorkKind
 
 val LocalIs24Hour = compositionLocalOf { false }
 
@@ -62,8 +64,8 @@ fun UserBubble(
   groupedWithNext: Boolean,
   expanded: Boolean,
   onToggle: (String) -> Unit,
-  onRetry: (MessageId) -> Unit,
-  onDiscard: (MessageId) -> Unit,
+  onRetry: (OperationId) -> Unit,
+  onDiscard: (OperationModel) -> Unit,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -102,23 +104,19 @@ fun UserBubble(
         }
       }
       val is24Hour = LocalIs24Hour.current
-      val time =
-        when (row.delivery) {
-          Delivery.Pending -> "Pending"
-          Delivery.Queued -> "Queued"
-          Delivery.Failed -> "Not sent"
-          Delivery.Sent ->
-            remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
-        }
+      val delivery = row.delivery
       Row(
         Modifier.padding(top = space.unit, end = space.unit / 2),
         horizontalArrangement = Arrangement.spacedBy(space.unit * 3),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Txt(time, type.labelMedium, if (row.delivery == Delivery.Failed) colors.dangerForeground else colors.foregroundMuted, maxLines = 1)
-        if (row.delivery == Delivery.Failed) {
-          Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(row.messageId) }, maxLines = 1)
-          Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(row.messageId) }, maxLines = 1)
+        when (delivery) {
+          Delivery.Sent -> {
+            val time = remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
+            Txt(time, type.labelMedium, colors.foregroundMuted, maxLines = 1)
+          }
+          Delivery.Failed -> Txt("Not sent", type.labelMedium, colors.dangerForeground, maxLines = 1)
+          is Delivery.Pending -> PendingLine(delivery, onRetry, onDiscard)
         }
       }
     }
@@ -126,16 +124,35 @@ fun UserBubble(
 }
 
 @Composable
+private fun RowScope.PendingLine(pending: Delivery.Pending, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  val operation = pending.operation
+  val failed = operation.canRetry && operation.phase != OperationPhase.Sending
+  val target = Words.target(pending.target, pending.targetLabel)
+  Txt(
+    if (target != null) "$target · ${Words.phase(operation)}" else Words.phase(operation),
+    type.labelMedium,
+    if (failed) colors.dangerForeground else colors.foregroundMuted,
+    Modifier.weight(1f, fill = false),
+    maxLines = 2,
+  )
+  if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation.id) }, maxLines = 1)
+  if (operation.canDiscard) Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
+}
+
+@Composable
 fun AssistantMessage(row: AssistantMessageRow, final: Boolean) {
   val theme = Fast.theme
-  MarkdownBlocks(
-    row.blocks,
-    theme.assistantMd,
+  val modifier =
     Modifier
       .fillMaxWidth()
       .padding(horizontal = theme.space.assistantPadH)
-      .padding(bottom = if (final && !row.streaming) theme.space.assistantGapFinal else theme.space.assistantGap),
-  )
+      .padding(bottom = if (final && !row.streaming) theme.space.assistantGapFinal else theme.space.assistantGap)
+  val blocks = row.blocks
+  if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, modifier)
+  else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground, modifier)
 }
 
 @Composable
@@ -175,7 +192,7 @@ fun RunFold(row: RunFoldRow, expanded: Boolean, onToggle: (String) -> Unit) {
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit),
   ) {
     val now = if (row.kind == FoldKind.Working) LocalTicker.current.now.value else 0L
-    Txt(FeedLabels.runFold(row, now), style, colors.foregroundMuted, maxLines = 1)
+    Txt(Words.runFold(row, now), style, colors.foregroundMuted, maxLines = 1)
     Icon(if (expanded) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
     Box(Modifier.weight(1f))
     if (row.agentCount > 0) {
@@ -248,7 +265,7 @@ fun WorkGroup(row: WorkGroupRow, expanded: Set<String>, onToggle: (String) -> Un
       val open = row.key in expanded
       WorkLine(
         glyph = row.entries.firstOrNull()?.kind?.glyph() ?: Glyphs.Tool,
-        label = row.summary,
+        label = remember(row.summary) { Words.say(row.summary) },
         live = row.live,
         failed = row.failed,
         chevron = open,
@@ -274,7 +291,7 @@ private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, onToggle: (St
   val open = key in expanded
   WorkLine(
     glyph = entry.kind.glyph(),
-    label = entry.label,
+    label = remember(entry.label) { Words.say(entry.label) },
     live = entry.live,
     failed = entry.failed,
     chevron = if (detail != null) open else null,
@@ -304,15 +321,15 @@ fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) 
   Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
     WorkLine(
       glyph = Glyphs.Sparkle,
-      label = row.summary.ifEmpty { if (row.streaming) "Thinking" else "Thought" },
+      label = remember(row.summary) { Words.say(row.summary) },
       live = row.streaming,
       failed = false,
       chevron = expanded,
       onClick = { onToggle(row.key) },
     )
-    if ((expanded || row.streaming) && row.text.isNotEmpty()) {
+    if ((expanded || row.streaming) && !row.text.isEmpty) {
       Txt(
-        row.text,
+        if (expanded) remember(row) { row.text.toString() } else row.preview,
         type.footnote,
         theme.colors.foregroundMuted,
         Modifier.padding(start = theme.space.unit * 7, top = theme.space.unit / 2, bottom = theme.space.unit),
@@ -341,7 +358,7 @@ fun Subagent(row: SubagentRow) {
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
     Icon(Glyphs.Robot, colors.iconMuted, theme.size.iconSmall)
-    Txt(row.title, type.footnoteMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
+    Txt(remember(row.title) { Words.say(row.title) }, type.footnoteMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
     val start = row.startedAtEpochMs
     if (start != null) {
       val end = row.endedAtEpochMs ?: LocalTicker.current.now.value
@@ -367,7 +384,9 @@ fun PlanCard(row: PlanRow) {
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap),
   ) {
     Txt("Proposed plan", theme.type.bodyBold, colors.foreground)
-    MarkdownBlocks(row.blocks, theme.assistantMd)
+    val blocks = row.blocks
+    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd)
+    else Txt(remember(row) { row.text.toString() }, theme.type.body, colors.foreground)
   }
 }
 
@@ -430,8 +449,9 @@ fun ContextDivider(row: DividerRow) {
     Rule(colors.separator, Modifier.weight(1f))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit)) {
       Icon(glyph, colors.iconMuted, theme.size.iconTiny)
-      if (row.active) ShimmerText(row.label, labelStyle)
-      else Txt(row.label, labelStyle, if (row.failed) colors.dangerForeground else colors.foregroundMuted, maxLines = 1)
+      val label = remember(row.label) { Words.say(row.label) }
+      if (row.active) ShimmerText(label, labelStyle)
+      else Txt(label, labelStyle, if (row.failed) colors.dangerForeground else colors.foregroundMuted, maxLines = 1)
     }
     Rule(colors.separator, Modifier.weight(1f))
   }
@@ -458,7 +478,7 @@ fun Unsupported(row: UnsupportedRow) {
   ) {
     Icon(Glyphs.AlertCircle, colors.iconMuted, theme.size.iconSmall)
     Column(Modifier.weight(1f)) {
-      Txt(row.title, theme.type.footnoteMedium, colors.foreground, maxLines = 1)
+      Txt(remember(row.title) { Words.say(row.title) }, theme.type.footnoteMedium, colors.foreground, maxLines = 1)
       Txt("Not in this app yet", theme.type.label, colors.foregroundMuted, maxLines = 1)
     }
   }

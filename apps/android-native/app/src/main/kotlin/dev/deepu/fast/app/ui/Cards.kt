@@ -28,8 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.text.input.clearText
-import dev.deepu.fast.core.feed.QuestionAnswers
-import dev.deepu.fast.core.feed.QuestionDraft
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
@@ -38,11 +36,17 @@ import androidx.compose.ui.graphics.SolidColor
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.core.model.Answer
-import dev.deepu.fast.core.model.ApprovalCard
-import dev.deepu.fast.core.model.ApprovalDecision
-import dev.deepu.fast.core.model.Question
-import dev.deepu.fast.core.model.QuestionCard
+import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.ApprovalChoice
+import dev.deepu.fast.core.present.ChoiceKind
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.QuestionAnswers
+import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.QuestionDraft
+import dev.deepu.fast.core.present.QuestionPrompt
+import dev.deepu.fast.core.present.WaitingCard
 
 @Composable
 private fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -60,59 +64,82 @@ private fun CardFrame(modifier: Modifier = Modifier, content: @Composable Column
   }
 }
 
-fun ApprovalDecision.tone(): ButtonTone =
+fun ChoiceKind.tone(): ButtonTone =
   when (this) {
-    ApprovalDecision.Accept -> ButtonTone.Primary
-    ApprovalDecision.AcceptForSession, ApprovalDecision.AcceptAlways -> ButtonTone.Secondary
-    ApprovalDecision.Decline, ApprovalDecision.Cancel -> ButtonTone.Danger
+    ChoiceKind.AllowOnce -> ButtonTone.Primary
+    ChoiceKind.AllowForSession, ChoiceKind.AllowAlways -> ButtonTone.Secondary
+    ChoiceKind.Decline, ChoiceKind.Cancel -> ButtonTone.Danger
   }
 
 @Composable
-fun ApprovalCardView(card: ApprovalCard, onDecision: (ApprovalDecision, feedback: String?) -> Unit) {
+fun ApprovalCardView(
+  card: ApprovalCard,
+  onRespond: (ApprovalChoice, feedback: String?) -> Unit,
+  onRetry: (OperationId) -> Unit,
+  onDiscard: (OperationModel) -> Unit,
+) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   CardFrame {
-    Txt(
-      "APPROVAL NEEDED",
-      type.eyebrow,
-      colors.foregroundMuted,
-      maxLines = 1,
-    )
-    Txt(card.title, type.headlineBold, colors.foreground)
-    Box(Modifier.heightIn(max = theme.size.approvalDetailMaxHeight).verticalScroll(rememberScrollState())) {
-      Txt(card.detail, type.footnoteMono, colors.foregroundMuted)
+    Txt(card.appName?.uppercase() ?: "APPROVAL NEEDED", type.eyebrow, colors.foregroundMuted, maxLines = 1)
+    Txt(card.title ?: Words.requestType(card.type), type.headlineBold, colors.foreground)
+    val prompt = card.prompt
+    if (prompt != null) {
+      Box(Modifier.heightIn(max = theme.size.approvalDetailMaxHeight).verticalScroll(rememberScrollState())) {
+        Txt(prompt, type.footnoteMono, colors.foregroundMuted)
+      }
     }
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
+    val operation = card.operation
+    if (operation != null) OperationStatus(operation, onRetry, onDiscard)
     if (!card.answerable) {
-      AnswerOnHost()
+      if (operation == null) AnswerOnHost()
       return@CardFrame
     }
     Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-      for (option in card.options) {
+      for (choice in card.choices) {
         FastButton(
-          option.label,
-          option.decision.tone(),
-          onClick = { onDecision(option.decision, null) },
+          choice.label ?: Words.choice(choice.kind),
+          choice.kind.tone(),
+          onClick = { onRespond(choice, null) },
           modifier = Modifier.fillMaxWidth(),
-          enabled = !card.inFlight,
         )
-        val warning = option.warning
+        val warning = choice.warning
         if (warning != null) Txt(warning, type.label, colors.warningForeground)
       }
-      if (card.supportsFeedback) DeclineWithFeedback(card, onDecline = { feedback -> onDecision(ApprovalDecision.Decline, feedback) })
+      val decline = card.choices.firstOrNull { it.kind == ChoiceKind.Decline }
+      if (card.takesFeedback && decline != null) DeclineWithFeedback(card.key, onDecline = { feedback -> onRespond(decline, feedback) })
     }
   }
 }
 
 @Composable
-private fun DeclineWithFeedback(card: ApprovalCard, onDecline: (String) -> Unit) {
+fun OperationStatus(operation: OperationModel, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
-  var open by rememberSaveable(card.requestId.value) { mutableStateOf(false) }
-  val feedback = rememberSaveable(card.requestId.value, saver = TextFieldState.Saver) { TextFieldState() }
+  val colors = theme.colors
+  val type = theme.type
+  val decision = operation.decision
+  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit)) {
+    if (decision != null) Txt("You chose: " + Words.decision(decision), type.footnoteMedium, colors.foreground)
+    Txt(Words.phase(operation), type.label, if (operation.canRetry) colors.dangerForeground else colors.foregroundMuted)
+    if (operation.canRetry || operation.canDiscard) {
+      Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+        if (operation.canRetry) FastButton("Try again", ButtonTone.Primary, onClick = { onRetry(operation.id) }, modifier = Modifier.weight(1f))
+        if (operation.canDiscard) FastButton("Discard", ButtonTone.Secondary, onClick = { onDiscard(operation) }, modifier = Modifier.weight(1f))
+      }
+    }
+  }
+}
+
+@Composable
+private fun DeclineWithFeedback(cardKey: String, onDecline: (String) -> Unit) {
+  val theme = Fast.theme
+  var open by rememberSaveable(cardKey) { mutableStateOf(false) }
+  val feedback = rememberSaveable(cardKey, saver = TextFieldState.Saver) { TextFieldState() }
   if (!open) {
-    FastButton("Decline with feedback", ButtonTone.Secondary, onClick = { open = true }, modifier = Modifier.fillMaxWidth(), enabled = !card.inFlight)
+    FastButton("Decline with feedback", ButtonTone.Secondary, onClick = { open = true }, modifier = Modifier.fillMaxWidth())
     return
   }
   CardTextField(feedback, "Tell the agent what to do instead")
@@ -131,7 +158,7 @@ private fun DeclineWithFeedback(card: ApprovalCard, onDecline: (String) -> Unit)
       ButtonTone.Danger,
       onClick = { onDecline(feedback.text.toString().trim()) },
       modifier = Modifier.weight(1f),
-      enabled = feedback.text.isNotBlank() && !card.inFlight,
+      enabled = feedback.text.isNotBlank(),
     )
   }
 }
@@ -171,18 +198,20 @@ private fun CardTextField(state: TextFieldState, placeholder: String) {
 fun QuestionCardView(
   card: QuestionCard,
   customAnswers: Map<String, TextFieldState>,
-  onSubmit: (Map<String, Answer>) -> Unit,
+  onSubmit: (Map<String, AnswerValue>) -> Unit,
   onDismiss: () -> Unit,
+  onRetry: (OperationId) -> Unit,
+  onDiscard: (OperationModel) -> Unit,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val selections = remember(card.requestId) { mutableStateMapOf<String, List<String>>() }
-  for (question in card.questions) {
-    val custom = customAnswers[question.id] ?: continue
-    LaunchedEffect(card.requestId, question.id) {
+  val selections = remember(card.key) { mutableStateMapOf<String, List<String>>() }
+  for (prompt in card.prompts) {
+    val custom = customAnswers[prompt.id] ?: continue
+    LaunchedEffect(card.key, prompt.id) {
       snapshotFlow { custom.text.toString() }.drop(1).filter { it.isNotEmpty() }.collect { text ->
-        selections[question.id] = QuestionAnswers.setCustom(question, draftOf(question, selections, customAnswers), text).selected
+        selections[prompt.id] = QuestionAnswers.setCustom(prompt, draftOf(prompt, selections, customAnswers), text).selected
       }
     }
   }
@@ -191,32 +220,34 @@ fun QuestionCardView(
       Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(theme.space.cardPad),
     ) {
-      for (question in card.questions) {
-        val custom = customAnswers[question.id]
+      for (prompt in card.prompts) {
+        val custom = customAnswers[prompt.id]
         QuestionBlock(
-          question,
-          draft = draftOf(question, selections, customAnswers),
+          prompt,
+          draft = draftOf(prompt, selections, customAnswers),
           custom = custom,
           enabled = card.answerable,
           onSelect = { value ->
-            val next = QuestionAnswers.toggle(question, draftOf(question, selections, customAnswers), value)
-            selections[question.id] = next.selected
+            val next = QuestionAnswers.toggle(prompt, draftOf(prompt, selections, customAnswers), value)
+            selections[prompt.id] = next.selected
             if (next.custom?.isEmpty() == true) custom?.clearText()
           },
         )
       }
     }
+    val operation = card.operation
+    if (operation != null) OperationStatus(operation, onRetry, onDiscard)
     if (!card.answerable) {
-      AnswerOnHost()
+      if (operation == null) AnswerOnHost()
       return@CardFrame
     }
-    val answers = QuestionAnswers.build(card.questions, card.questions.associate { it.id to draftOf(it, selections, customAnswers) })
+    val answers = QuestionAnswers.build(card.prompts, card.prompts.associate { it.id to draftOf(it, selections, customAnswers) })
     FastButton(
       "Submit answers",
       if (answers != null) ButtonTone.Primary else ButtonTone.Secondary,
       onClick = { if (answers != null) onSubmit(answers) },
       modifier = Modifier.fillMaxWidth(),
-      enabled = answers != null && !card.inFlight,
+      enabled = answers != null,
     )
     if (card.dismissible) {
       Txt(
@@ -230,45 +261,44 @@ fun QuestionCardView(
 }
 
 fun customAnswerFields(card: QuestionCard): Map<String, TextFieldState> =
-  card.questions.filter { it.allowCustomAnswer }.associate { it.id to TextFieldState(it.initialAnswer.orEmpty()) }
+  card.prompts.filter { it.allowsCustom }.associate { it.id to TextFieldState((it.initial as? AnswerValue.Single)?.value.orEmpty()) }
 
-private fun draftOf(question: Question, selections: Map<String, List<String>>, custom: Map<String, TextFieldState>): QuestionDraft =
-  QuestionDraft(selected = selections[question.id].orEmpty(), custom = custom[question.id]?.text?.toString())
+private fun draftOf(prompt: QuestionPrompt, selections: Map<String, List<String>>, custom: Map<String, TextFieldState>): QuestionDraft =
+  QuestionDraft(selected = selections[prompt.id].orEmpty(), custom = custom[prompt.id]?.text?.toString())
 
 @Composable
-private fun QuestionBlock(question: Question, draft: QuestionDraft, custom: TextFieldState?, enabled: Boolean, onSelect: (String) -> Unit) {
+private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: TextFieldState?, enabled: Boolean, onSelect: (String) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-    val header = question.header
+    val header = prompt.header
     if (header != null) Txt(header, type.footnoteMedium, colors.foregroundMuted)
-    Txt(question.prompt, type.body, colors.foreground)
-    if (question.multiSelect) {
+    Txt(prompt.prompt, type.body, colors.foreground)
+    if (prompt.multiple) {
       Txt(
-        if (question.minSelections > 1) "Select at least ${question.minSelections}" else "Select all that apply",
+        if (prompt.minSelections > 1) "Select at least ${prompt.minSelections}" else "Select all that apply",
         type.label,
         colors.foregroundMuted,
       )
     }
     val shape = theme.radius.optionGroupShape
     Column(Modifier.fillMaxWidth().background(colors.groupedCard, shape)) {
-      question.options.forEachIndexed { index, option ->
+      prompt.choices.forEachIndexed { index, choice ->
         if (index > 0) Box(Modifier.fillMaxWidth().height(theme.size.hairline).background(colors.borderSubtle))
-        val value = QuestionAnswers.optionValue(question, index)
-        val isSelected = QuestionAnswers.isSelected(question, draft, value)
+        val isSelected = QuestionAnswers.isSelected(prompt, draft, choice.value)
         Row(
           Modifier
             .fillMaxWidth()
             .heightIn(min = theme.size.optionMinHeight)
-            .tap(enabled) { onSelect(value) }
+            .tap(enabled) { onSelect(choice.value) }
             .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
         ) {
           Column(Modifier.weight(1f)) {
-            Txt(option.label, type.body, colors.foreground)
-            val description = option.description
+            Txt(choice.label, type.body, colors.foreground)
+            val description = choice.description
             if (description != null) Txt(description, type.footnote, colors.foregroundMuted)
           }
           Box(Modifier.size(theme.size.workIconSlot), contentAlignment = Alignment.Center) {
@@ -277,6 +307,29 @@ private fun QuestionBlock(question: Question, draft: QuestionDraft, custom: Text
         }
       }
     }
-    if (question.allowCustomAnswer && custom != null && enabled) CardTextField(custom, "Other answer")
+    if (prompt.allowsCustom && custom != null && enabled) CardTextField(custom, "Other answer")
+  }
+}
+
+@Composable
+fun WaitingCardView(card: WaitingCard, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
+  CardFrame {
+    Txt("Waiting for the host to send this request", Fast.type.footnote, Fast.colors.foregroundMuted)
+    val operation = card.operation
+    if (operation != null) OperationStatus(operation, onRetry, onDiscard)
+  }
+}
+
+@Composable
+fun OperationLine(operation: OperationModel, onRetry: (OperationId) -> Unit, onDiscard: (OperationModel) -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+    val decision = operation.decision
+    val what = if (decision != null) Words.action(operation.kind) + ": " + Words.decision(decision) else Words.action(operation.kind)
+    Txt("$what · ${Words.phase(operation)}", type.label, colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
+    if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation.id) }, maxLines = 1)
+    if (operation.canDiscard) Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
   }
 }

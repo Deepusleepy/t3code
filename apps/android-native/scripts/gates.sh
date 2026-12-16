@@ -24,7 +24,13 @@ gradle -PcoreOnly :core:compileKotlinIosArm64 :core:compileTestKotlinIosArm64
 gradle :app:testDebugUnitTest
 counts app/build/test-results/testDebugUnitTest
 gradle :app:compileDebugKotlin
-gradle -PfastClient=real :app:compileDebugKotlin
-echo "== scripts/old-runtime-unchanged.sh"
-scripts/old-runtime-unchanged.sh
+gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost
+echo "== scripts/old-runtime-unchanged.sh --core-only"
+scripts/old-runtime-unchanged.sh --core-only
+echo "== the app names no old runtime"
+stale_profile_until_unit_8=baseline-prof.txt
+if grep -rnE "core\.(model|sync|store|commands|feed)\.|FastClient|RpcSession|CredentialStore|StableHash|RowHash" --exclude="$stale_profile_until_unit_8" app/src baselineprofile/src; then
+  echo "the app still names the old runtime"
+  exit 1
+fi
 echo "gates green"

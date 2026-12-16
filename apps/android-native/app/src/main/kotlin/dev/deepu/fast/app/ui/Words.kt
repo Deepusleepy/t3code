@@ -1,0 +1,266 @@
+package dev.deepu.fast.app.ui
+
+import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.CallState
+import dev.deepu.fast.core.present.ChoiceKind
+import dev.deepu.fast.core.present.CompactionState
+import dev.deepu.fast.core.present.DecisionSummary
+import dev.deepu.fast.core.present.FeedLabel
+import dev.deepu.fast.core.present.FoldKind
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.RequestType
+import dev.deepu.fast.core.present.RunFoldRow
+import dev.deepu.fast.core.present.SendTarget
+import dev.deepu.fast.core.present.Steps
+import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.WorkAction
+import dev.deepu.fast.core.outbox.WaitReason
+import kotlin.math.roundToLong
+
+object Words {
+  fun say(label: FeedLabel): String =
+    when (label) {
+      is FeedLabel.Said -> label.text
+      is FeedLabel.Thought ->
+        when {
+          label.live -> "Thinking"
+          label.count == 1 -> "Thought"
+          else -> "Thought (×${label.count})"
+        }
+      is FeedLabel.WaitingOn -> if (label.agents == 1) "Waiting on 1 agent" else "Waiting on ${label.agents} agents"
+      is FeedLabel.Tally -> tally(label)
+      is FeedLabel.Command ->
+        when (label.state) {
+          CallState.Running -> "Running"
+          CallState.Ran -> "Ran"
+          CallState.Failed -> "Failed"
+          CallState.Declined -> "Declined"
+          CallState.Stopped -> "Stopped"
+        } + " " + (label.program ?: "command")
+      is FeedLabel.Read -> (label.path?.let { "Read $it" } ?: "Read file") + more(label.more)
+      is FeedLabel.Search -> {
+        val query = label.query
+        val glob = label.glob
+        val target = label.target
+        when {
+          query != null && target != null -> "Searched $query in $target"
+          glob != null && target != null -> "Searched files $glob in $target"
+          glob != null -> "Searched files $glob"
+          query != null -> "Searched $query"
+          else -> "Searched in $target"
+        }
+      }
+      is FeedLabel.Files -> label.path + more(label.more)
+      is FeedLabel.Changed -> if (label.files > 1) "Changed ${label.files} files" else "Changed ${label.file}"
+      is FeedLabel.SwitchedTo -> "Switched to ${label.model}"
+      is FeedLabel.Compaction ->
+        when (label.state) {
+          CompactionState.Failed -> "Context compaction failed"
+          CompactionState.Stopped -> "Context compaction stopped"
+          CompactionState.Running -> "Compacting context"
+          CompactionState.Done -> {
+            val before = label.beforeTokens
+            val after = label.afterTokens
+            if (before != null && after != null) "Context compacted ${tokens(before)} → ${tokens(after)} tokens" else "Context compacted"
+          }
+        }
+      is FeedLabel.Unknown -> label.type.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
+      FeedLabel.Stock.NewSession -> "New session"
+      FeedLabel.Stock.Command -> "Command"
+      FeedLabel.Stock.WebSearch -> "Searched the web"
+      FeedLabel.Stock.FileSearch -> "Searched files"
+      FeedLabel.Stock.ToolCall -> "Tool call"
+      FeedLabel.Stock.ApprovalRequested -> "Approval requested"
+      FeedLabel.Stock.InputRequested -> "Input requested"
+      FeedLabel.Stock.Checkpoint -> "Checkpoint captured"
+      FeedLabel.Stock.InterruptRequested -> "Interrupt requested"
+      FeedLabel.Stock.RunInterrupted -> "Run interrupted"
+      FeedLabel.Stock.UsageLimit -> "Usage limit reached"
+      FeedLabel.Stock.ProviderError -> "Provider error"
+      FeedLabel.Stock.Handoff -> "Context handed off"
+      FeedLabel.Stock.Fork -> "Thread forked"
+      FeedLabel.Stock.ThreadCreated -> "Thread created"
+      FeedLabel.Stock.FeedbackRequest -> "Feedback request"
+      FeedLabel.Stock.MoveThread -> "Move this thread"
+      FeedLabel.Stock.LinkAccount -> "Link account"
+      FeedLabel.Stock.ProposedPlan -> "Proposed plan"
+      FeedLabel.Stock.PlanUpdated -> "Plan updated"
+      FeedLabel.Stock.UserMessage -> "User message"
+      FeedLabel.Stock.AssistantMessage -> "Assistant message"
+      FeedLabel.Stock.Subagent -> "Subagent"
+    }
+
+  private fun more(count: Int) = if (count > 0) " +$count more" else ""
+
+  private fun tally(label: FeedLabel.Tally): String {
+    val first = steps(label.first)
+    val second = label.second?.let { steps(it).replaceFirstChar { char -> char.lowercaseChar() } } ?: return first
+    if (label.others <= 0) return "$first and $second"
+    val others = if (label.others == 1) "performed 1 other action" else "performed ${label.others} other actions"
+    return "$first, $second, and $others"
+  }
+
+  private fun steps(steps: Steps): String {
+    val n = steps.count
+    fun plural(one: String, other: String) = if (n == 1) one else other
+    return when (steps.action) {
+      WorkAction.Read -> plural("Read 1 file", "Read $n files")
+      WorkAction.Edit -> plural("Changed 1 file", "Changed $n files")
+      WorkAction.Command -> plural("Ran 1 command", "Ran $n commands")
+      WorkAction.ThreadCreate -> plural("Created 1 thread", "Created $n threads")
+      WorkAction.WebSearch -> plural("Searched the web 1 time", "Searched the web $n times")
+      WorkAction.FileSearch -> "Searched files"
+      WorkAction.CodeSearch -> plural("Searched code 1 time", "Searched code $n times")
+      WorkAction.Tool -> plural("Used 1 tool", "Used $n tools")
+      WorkAction.Update -> plural("Received 1 update", "Received $n updates")
+    }
+  }
+
+  private fun tokens(count: Long): String =
+    when {
+      count >= 1_000_000 -> decimal(count / 1_000_000.0) + "M"
+      count >= 1_000 -> decimal(count / 1_000.0) + "K"
+      else -> count.toString()
+    }
+
+  private fun decimal(value: Double): String {
+    val tenths = (value * 10).roundToLong()
+    return if (tenths % 10 == 0L) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}"
+  }
+
+  fun runFold(row: RunFoldRow, nowEpochMs: Long): String {
+    val start = row.startedAtEpochMs
+    val end = if (row.kind == FoldKind.Working) nowEpochMs else row.endedAtEpochMs
+    val duration = if (start != null && end != null) duration(end - start) else null
+    return when (row.kind) {
+      FoldKind.Working -> if (duration != null) "Working for $duration" else "Working"
+      FoldKind.Worked -> if (duration != null) "Worked for $duration" else "Worked"
+      FoldKind.Stopped -> if (duration != null) "You stopped after $duration" else "You stopped this response"
+      FoldKind.Continued -> if (duration != null) "Continued for $duration" else "Continued"
+      FoldKind.Pending -> "Pending"
+    }
+  }
+
+  fun duration(durationMs: Long): String {
+    if (durationMs < 0) return "0ms"
+    if (durationMs < 1_000) return "${maxOf(1L, durationMs)}ms"
+    if (durationMs < 10_000) {
+      val tenths = (durationMs / 100.0).roundToLong()
+      return if (tenths % 10 == 0L) "${tenths / 10}s" else "${tenths / 10}.${tenths % 10}s"
+    }
+    val totalSeconds = (durationMs / 1_000.0).roundToLong()
+    if (totalSeconds < 60) return "${totalSeconds}s"
+    val hours = totalSeconds / 3_600
+    val minutes = (totalSeconds % 3_600) / 60
+    val seconds = totalSeconds % 60
+    if (hours == 0L) return "${minutes}m ${seconds}s"
+    if (minutes > 0) return "${hours}h ${minutes}m ${seconds}s"
+    return if (seconds > 0) "${hours}h ${seconds}s" else "${hours}h"
+  }
+
+  fun status(status: ThreadStatus): String? =
+    when (status) {
+      ThreadStatus.Opening -> "Opening…"
+      ThreadStatus.Syncing -> "Syncing messages…"
+      ThreadStatus.Current -> null
+      ThreadStatus.Offline -> "Offline"
+      ThreadStatus.Retrying -> "Reconnecting…"
+      ThreadStatus.Paused -> "Paused"
+      ThreadStatus.Recovering -> "Catching up…"
+      ThreadStatus.Deleted -> "This thread was deleted"
+      ThreadStatus.Forbidden -> "No access to this thread"
+      ThreadStatus.Failed -> "Could not sync messages"
+      ThreadStatus.Unpaired -> "Pair this host again"
+    }
+
+  fun requestType(type: RequestType): String =
+    when (type) {
+      RequestType.Command -> "Run a command"
+      RequestType.FileChange -> "Change files"
+      RequestType.FileRead -> "Read files"
+      RequestType.Permission -> "Grant a permission"
+      RequestType.McpElicitation -> "A tool needs input"
+      RequestType.UserInput -> "Input needed"
+      RequestType.DynamicToolCall -> "Use a tool"
+      RequestType.AuthRefresh -> "Sign in again"
+      RequestType.Other -> "Approval needed"
+    }
+
+  fun choice(kind: ChoiceKind): String =
+    when (kind) {
+      ChoiceKind.AllowOnce -> "Allow once"
+      ChoiceKind.AllowForSession -> "Allow for this session"
+      ChoiceKind.AllowAlways -> "Always allow"
+      ChoiceKind.Decline -> "Decline"
+      ChoiceKind.Cancel -> "Cancel"
+    }
+
+  fun decision(summary: DecisionSummary): String =
+    when (summary) {
+      DecisionSummary.Stop -> "Stop"
+      DecisionSummary.Dismiss -> "Dismissed"
+      is DecisionSummary.Respond -> (summary.label ?: choice(summary.choice)) + (summary.feedback?.let { ": $it" } ?: "")
+      is DecisionSummary.Answer -> summary.answers.joinToString("; ") { it.choices.joinToString(", ").ifEmpty { "No answer" } }
+    }
+
+  fun action(kind: ActionKind): String =
+    when (kind) {
+      ActionKind.Send -> "Message"
+      ActionKind.Stop -> "Stop"
+      ActionKind.Respond -> "Decision"
+      ActionKind.Answer -> "Answer"
+      ActionKind.Dismiss -> "Dismissal"
+      ActionKind.Imported -> "Saved by the previous version"
+    }
+
+  fun phase(operation: OperationModel): String {
+    val waiting = operation.waitingOn
+    return when (operation.phase) {
+      OperationPhase.Sending -> "Sending"
+      OperationPhase.Waiting -> if (waiting != null) waiting(waiting) else "Waiting to send"
+      OperationPhase.Checking -> "Checking whether it went through"
+      OperationPhase.NotApplied -> "Did not go through"
+      OperationPhase.Failed -> operation.hostMessage ?: "Not sent"
+      OperationPhase.Unconfirmed -> "Not confirmed by the host"
+      OperationPhase.Held -> "Not sent yet"
+      OperationPhase.Over -> "No longer needed"
+      OperationPhase.Refused -> operation.refusal?.let(::refusal) ?: "Not sent"
+    }
+  }
+
+  fun waiting(reason: WaitReason): String =
+    when (reason) {
+      WaitReason.NoSession -> "Waiting for the connection"
+      WaitReason.SessionChanged -> "The connection restarted; tap to send again"
+      WaitReason.GrantReplaced -> "This host was paired again"
+      WaitReason.ThreadNotCurrent -> "Waiting for the thread to catch up"
+      WaitReason.AccessDenied -> "The host refused access"
+    }
+
+  fun refusal(refusal: Refusal): String =
+    when (refusal) {
+      Refusal.NotCurrent -> "The thread changed; check it and try again"
+      Refusal.ThreadDeleted -> "This thread was deleted"
+      Refusal.Forbidden -> "No access to this thread"
+      Refusal.RunEnded -> "The run already ended"
+      Refusal.RunNotExecuting -> "The run is not running"
+      Refusal.UnknownRequest -> "The host no longer has this request"
+      Refusal.RequestClosed -> "This request was already answered"
+      Refusal.RequestChanged -> "This request changed; check it again"
+      Refusal.PromptNotShown -> "Answer the question shown"
+      Refusal.NotAnswerable -> "This can't be answered from this app"
+      Refusal.Unpaired -> "Pair this host again"
+      Refusal.StaleDraft -> "The message changed; check it and send again"
+      Refusal.Storage -> "Could not save on this device"
+    }
+
+  fun target(target: SendTarget, label: String?): String? =
+    when (target) {
+      SendTarget.Auto -> null
+      SendTarget.Queue -> "Queued"
+      is SendTarget.Steer -> "Steers " + (label ?: "the running reply")
+      is SendTarget.Restart -> "Restarts " + (label ?: "the running reply")
+    }
+}

@@ -26,14 +26,14 @@ interface SecretSealer {
 }
 
 fun KeystoreSecretVault(noBackupDir: File): SealedSecretVault =
-  SealedSecretVault(File(noBackupDir, "vault.bin"), AndroidKeystoreSealer("fast.vault")) { unusable ->
+  SealedSecretVault(File(noBackupDir, "vault.bin"), KeystoreSealer("fast.vault")) { unusable ->
     Log.w("SealedSecretVault", "The vault can't be opened; discarding it so hosts can be paired again", unusable)
   }
 
 fun KeystoreLegacyCredentials(noBackupDir: File): LegacyCredentials =
-  LegacyCredentials(File(noBackupDir, "credentials.bin"), AndroidKeystoreSealer("fast.credentials"))
+  LegacyCredentials(File(noBackupDir, "credentials.bin"), KeystoreSealer("fast.credentials"))
 
-class AndroidKeystoreSealer(private val alias: String) : SecretSealer {
+class KeystoreSealer(private val alias: String) : SecretSealer {
   override fun seal(plain: ByteArray): ByteArray {
     val cipher = Cipher.getInstance(TRANSFORMATION)
     cipher.init(Cipher.ENCRYPT_MODE, key())

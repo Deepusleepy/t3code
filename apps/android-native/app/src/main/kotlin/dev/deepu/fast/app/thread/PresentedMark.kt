@@ -8,7 +8,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.remember
+import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.PerfMarks
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.ThreadHandle
 
 /**
@@ -18,10 +22,21 @@ import dev.deepu.fast.core.runtime.ThreadHandle
  */
 @Composable
 fun PresentedMark(handle: ThreadHandle, model: ThreadModel, fronts: IntState) {
+  val marked = if (BuildConfig.BENCH_BUILD) remember(handle) { BooleanArray(2) } else null
   Spacer(
     Modifier.size(1.dp).graphicsLayer().drawBehind {
       fronts.intValue
       handle.presented(model)
+      if (marked != null) {
+        if (!marked[0] && model.rows.isNotEmpty() && model.status != ThreadStatus.Current) {
+          marked[0] = true
+          PerfMarks.threadPaintStale(handle.ref)
+        }
+        if (!marked[1] && model.status == ThreadStatus.Current) {
+          marked[1] = true
+          PerfMarks.threadCurrent(handle.ref)
+        }
+      }
     }
   )
 }

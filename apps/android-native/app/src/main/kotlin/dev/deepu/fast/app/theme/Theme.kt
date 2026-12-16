@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import dev.deepu.fast.core.model.CodeToken
+import dev.deepu.fast.core.markdown.CodeToken
 
 @Immutable
 class FastColors(

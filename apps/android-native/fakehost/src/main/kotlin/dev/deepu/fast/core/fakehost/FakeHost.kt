@@ -117,6 +117,9 @@ class HostStream internal constructor(val request: ClientRequest, private val co
  * exits, ping and pong) on sockets and answers HTTP. Every frame in either direction takes
  * [latencyMs]; [faults] can kill a socket at any frame boundary, add delay to chosen frames (which
  * reorders them), or drop them.
+ *
+ * A socket delivers one frame at a time, so [scope] must run one coroutine at a time, and callers
+ * drive the host and its [FakeWorld] from that same thread.
  */
 class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTransport {
   var latencyMs: Long = 1

@@ -23,8 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import dev.deepu.fast.core.ConnectionStatus
-import dev.deepu.fast.core.EnvironmentSummary
 import dev.deepu.fast.app.ui.BottomNav
 import dev.deepu.fast.app.ui.NavTab
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,12 +47,14 @@ import dev.deepu.fast.app.ui.ShowMoreFooter
 import dev.deepu.fast.app.ui.ThreadCardRow
 import dev.deepu.fast.app.ui.ThreadSlimRow
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.core.FastClient
+import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.model.RowStatus
-import dev.deepu.fast.core.model.SyncState
-import dev.deepu.fast.core.model.ThreadListRow
-import dev.deepu.fast.core.model.ThreadListSection
+import dev.deepu.fast.core.present.RowStatus
+import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.present.ThreadListSection
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.T3Core
 
 @Immutable
 sealed interface HomeItem {
@@ -114,44 +114,39 @@ private fun RowStatus.ticks() = this == RowStatus.Working || this == RowStatus.P
 
 @Composable
 fun HomeScreen(
-  client: FastClient,
+  core: T3Core,
+  warm: WarmHandles,
   listState: LazyListState,
   onOpen: (ThreadRef) -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
 ) {
   val theme = Fast.theme
-  val list by client.threadList.collectAsStateWithLifecycle()
-  val environments by client.environments.collectAsStateWithLifecycle()
+  val list by core.threads.collectAsStateWithLifecycle()
+  val environments by core.environments.collectAsStateWithLifecycle()
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
-  val prefetch: (ThreadRef) -> Unit = remember(client) { client::prefetch }
+  val press: (ThreadRef) -> Any = remember(warm) { { ref -> warm.press(ref) } }
+  val cancel: (Any) -> Unit = remember(warm) { { press -> warm.cancel(press) } }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
     Box(Modifier.fillMaxSize()) {
       Column(Modifier.fillMaxSize().background(theme.colors.header)) {
         AppBar(
           title = "Fast",
-          subtitle =
-            when (list.sync) {
-              SyncState.Connecting -> "Connecting…"
-              SyncState.CatchingUp -> "Syncing threads…"
-              SyncState.Offline -> "You are offline"
-              SyncState.Failed -> "Not connected"
-              SyncState.Cached, SyncState.Live -> null
-            },
-          subtitleAccent = list.sync == SyncState.CatchingUp,
+          subtitle = linkSubtitle(environments),
+          subtitleAccent = false,
           onBack = null,
         ) {
           IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
           if (items.isEmpty()) {
-            HomeEmpty(environments, list.sync, onPair, Modifier.align(Alignment.Center))
+            HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
           } else {
             LazyColumn(
               state = listState,
@@ -174,8 +169,8 @@ fun HomeScreen(
                 when (val item = items[index]) {
                   is HomeItem.Divider -> DividerHeader(item.label)
                   is HomeItem.Thread -> {
-                    if (item.slim) ThreadSlimRow(item.row, onPrefetch = prefetch, onOpen = openThread)
-                    else ThreadCardRow(item.row, onPrefetch = prefetch, onOpen = openThread)
+                    if (item.slim) ThreadSlimRow(item.row, onPress = press, onCancel = cancel, onOpen = openThread)
+                    else ThreadCardRow(item.row, onPress = press, onCancel = cancel, onOpen = openThread)
                   }
                   is HomeItem.Shelf ->
                     ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
@@ -211,27 +206,40 @@ fun HomeScreen(
   }
 }
 
+fun linkSubtitle(environments: List<EnvironmentModel>): String? =
+  when {
+    environments.isEmpty() -> null
+    environments.any { it.link == LinkStatus.Connecting } -> "Connecting…"
+    environments.all { it.link == LinkStatus.Offline } -> "You are offline"
+    else -> {
+      val unpaired = environments.firstOrNull { it.link == LinkStatus.NeedsPairing }
+      val failed = environments.firstOrNull { it.link == LinkStatus.Failed }
+      when {
+        unpaired != null -> "${unpaired.label} needs pairing again"
+        failed != null -> "${failed.label} is not connected"
+        else -> null
+      }
+    }
+  }
+
 @Composable
-private fun HomeEmpty(environments: List<EnvironmentSummary>, sync: SyncState, onPair: () -> Unit, modifier: Modifier) {
+private fun HomeEmpty(environments: List<EnvironmentModel>, onPair: () -> Unit, modifier: Modifier) {
   when {
     environments.isEmpty() ->
       EmptyState("No environments connected", "Add an environment to load projects and start coding sessions.", modifier) {
         FastButton("Add environment", ButtonTone.Primary, onClick = onPair)
       }
-    environments.all { it.connection == ConnectionStatus.AuthExpired } ->
+    environments.all { it.link == LinkStatus.NeedsPairing } ->
       EmptyState("Sign-in expired", "Pair this environment again to load its threads.", modifier) {
         FastButton("Pair again", ButtonTone.Primary, onClick = onPair)
       }
-    sync == SyncState.Offline || sync == SyncState.Failed || environments.all { it.connection.unreachable } ->
+    environments.any { it.link == LinkStatus.Connecting } ->
+      EmptyState("Loading threads", "Loading projects and threads from the saved environment.", modifier)
+    environments.none { it.link == LinkStatus.Online } ->
       EmptyState("Environment unavailable", "The saved environment is offline. Check that it is running and reachable.", modifier)
-    sync == SyncState.Live ->
-      EmptyState("No threads yet", "Create a task to start a new coding runtime in one of your connected projects.", modifier)
-    else -> EmptyState("Loading threads", "Loading projects and threads from the saved environment.", modifier)
+    else -> EmptyState("No threads yet", "Create a task to start a new coding runtime in one of your connected projects.", modifier)
   }
 }
-
-private val ConnectionStatus.unreachable
-  get() = this == ConnectionStatus.Offline || this == ConnectionStatus.AuthExpired || this == ConnectionStatus.Reconnecting
 
 @Composable
 private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {

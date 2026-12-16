@@ -24,10 +24,12 @@ import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.PerfMarks
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.model.RowStatus
-import dev.deepu.fast.core.model.ThreadListRow
-import dev.deepu.fast.core.model.ThreadListSection
+import dev.deepu.fast.core.present.RowStatus
+import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.present.ThreadListSection
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class StatusLook(val glyph: Glyph, val label: String, val color: Color, val timed: Boolean)
 
@@ -50,16 +52,23 @@ fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
 
 private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatus.Working || this == RowStatus.Waiting
 
-fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Unit, onOpen: (ThreadRef) -> Unit): Modifier =
-  pointerInput(ref, onPress, onOpen) {
+const val WARM_AFTER_MS = 30L
+
+fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Any, onCancel: (Any) -> Unit, onOpen: (ThreadRef) -> Unit): Modifier =
+  pointerInput(ref, onPress, onCancel, onOpen) {
     detectTapGestures(
       onPress = {
-        onPress(ref)
-        tryAwaitRelease()
+        PerfMarks.touchDown(ref)
+        if (withTimeoutOrNull(WARM_AFTER_MS) { tryAwaitRelease() } == null) {
+          val press = onPress(ref)
+          if (!tryAwaitRelease()) onCancel(press)
+        }
       },
       onTap = { onOpen(ref) },
     )
   }
+
+fun ThreadListRow.displayTitle(): String = title ?: previewText ?: "Unsent message"
 
 @Composable
 fun ProjectBadge(title: String, modifier: Modifier = Modifier, bg: Color = Fast.colors.groupedCard, fg: Color = Fast.colors.foregroundMuted) {
@@ -101,7 +110,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
 }
 
 @Composable
-fun ThreadCardRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (ThreadRef) -> Unit) {
+fun ThreadCardRow(row: ThreadListRow, onPress: (ThreadRef) -> Any, onCancel: (Any) -> Unit, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -119,7 +128,7 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, onPrefetch, onOpen)
+      .openGesture(row.ref, onPress, onCancel, onOpen)
       .padding(horizontal = space.rowPadH, vertical = space.rowPadV)
   ) {
     Column {
@@ -131,7 +140,7 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (
           fg = if (busy) colors.busyForegroundMuted else colors.foregroundMuted,
         )
         Txt(
-          row.title,
+          row.displayTitle(),
           if (recede) type.body else type.bodyMedium,
           titleColor,
           Modifier.weight(1f),
@@ -177,7 +186,7 @@ fun ThreadCardRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (
 }
 
 @Composable
-fun ThreadSlimRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (ThreadRef) -> Unit) {
+fun ThreadSlimRow(row: ThreadListRow, onPress: (ThreadRef) -> Any, onCancel: (Any) -> Unit, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -186,14 +195,14 @@ fun ThreadSlimRow(row: ThreadListRow, onPrefetch: (ThreadRef) -> Unit, onOpen: (
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, onPrefetch, onOpen)
+      .openGesture(row.ref, onPress, onCancel, onOpen)
       .heightIn(min = theme.size.slimRowMinHeight)
       .padding(horizontal = space.rowPadH, vertical = space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(space.unit * 2),
   ) {
     ProjectBadge(row.projectTitle, bg = colors.slimProjectBg, fg = colors.slimProjectFg)
-    Txt(row.title, type.body, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
+    Txt(row.displayTitle(), type.body, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
     if (row.pinned) Icon(Glyphs.Pin, colors.iconMuted, theme.size.iconTiny)
     val snoozedUntil = row.snoozedUntilEpochMs
     val mono = type.footnoteMonoTnum

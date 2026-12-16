@@ -1,0 +1,62 @@
+package dev.deepu.fast.app.thread
+
+import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.markdown.MdBlock
+import dev.deepu.fast.core.markdown.MdInline
+import dev.deepu.fast.core.markdown.MdParagraph
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.NoticeLevel
+import dev.deepu.fast.core.present.NoticeRow
+import dev.deepu.fast.core.present.UserMessageRow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class TranscriptItemsTest {
+  private val user = UserMessageRow("user:u1", null, MessageId("u1"), "Hi", emptyList(), 0, Delivery.Sent)
+  private val reply = assistant("a1", blocks = 3, streaming = true)
+  private val notice = NoticeRow("notice:n1", null, ItemId("n1"), NoticeLevel.Info, "Note")
+  private val rows = listOf(user, reply, notice)
+
+  @Test
+  fun visibleBlocksOfASplitRowReportTheRowsKey() {
+    val items = TranscriptItems(rows, splitKey = reply.key)
+    assertEquals(5, items.count)
+    assertEquals(listOf("user:u1", "assistant:a1", "assistant:a1#1", "assistant:a1#2", "notice:n1"), (0 until items.count).map(items::keyOf))
+    assertEquals(listOf("user:u1", "assistant:a1", "assistant:a1", "assistant:a1", "notice:n1"), (0 until items.count).map(items::rowKeyOf))
+    assertEquals(listOf(TranscriptItems.WHOLE_ROW, 0, 1, 2, TranscriptItems.WHOLE_ROW), (0 until items.count).map(items::blockOf))
+    assertEquals(3, items.indexOfKey("assistant:a1#2"))
+    assertEquals(4, items.indexOfKey("notice:n1"))
+  }
+
+  @Test
+  fun everyOtherRowIsOneItemKeyedByItsRow() {
+    val items = TranscriptItems(rows, splitKey = null)
+    assertEquals(3, items.count)
+    assertEquals(rows.map { it.key }, (0 until items.count).map(items::keyOf))
+    assertEquals(rows.map { it.key }, (0 until items.count).map(items::rowKeyOf))
+    assertEquals(2, items.indexOfKey("notice:n1"))
+  }
+
+  @Test
+  fun aSplitKeyThatNamesNoSplittableRowSplitsNothing() {
+    assertEquals(3, TranscriptItems(rows, splitKey = "assistant:gone").count)
+    assertEquals(3, TranscriptItems(listOf(user, assistant("a1", blocks = 1, streaming = true), notice), splitKey = "assistant:a1").count)
+    assertEquals(3, TranscriptItems(listOf(user, assistant("a1", blocks = null, streaming = true), notice), splitKey = "assistant:a1").count)
+  }
+
+  @Test
+  fun onlyAStreamingReplyWithBlocksIsLive() {
+    assertEquals("assistant:a1", TranscriptItems.streamingSplitKey(rows))
+    assertNull(TranscriptItems.streamingSplitKey(listOf(user, assistant("a1", blocks = 3, streaming = false), notice)))
+    assertNull(TranscriptItems.streamingSplitKey(listOf(user, assistant("a1", blocks = null, streaming = true))))
+  }
+
+  private fun assistant(id: String, blocks: Int?, streaming: Boolean): AssistantMessageRow {
+    val parts: List<MdBlock>? = blocks?.let { n -> List(n) { MdParagraph(MdInline("p$it", emptyList())) } }
+    return AssistantMessageRow("assistant:$id", null, MessageId(id), TextChunks.of("text"), parts, streaming)
+  }
+}

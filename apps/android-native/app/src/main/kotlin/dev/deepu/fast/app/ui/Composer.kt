@@ -25,26 +25,31 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.core.model.ComposerState
-import dev.deepu.fast.core.RunId
-import dev.deepu.fast.core.model.RunControl
+import androidx.compose.runtime.key
+import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.SendOffer
+import dev.deepu.fast.core.present.StopControl
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
 
-fun sendSlot(composer: ComposerState, hasText: Boolean): SendSlot =
-  when {
-    hasText && composer.canSend -> if (composer.run is RunControl.Running) SendSlot.Queue else SendSlot.Send
-    composer.run is RunControl.Running -> SendSlot.Stop
-    composer.run is RunControl.Stopping -> SendSlot.Stopping
-    else -> SendSlot.Disabled
-  }
+fun sendSlot(composer: ComposerModel, stop: StopControl?, hasText: Boolean): SendSlot {
+  if (hasText && composer.offer == SendOffer.Send) return SendSlot.Send
+  if (hasText && composer.offer == SendOffer.Queue) return SendSlot.Queue
+  if (stop == null) return SendSlot.Disabled
+  val operation = stop.operation ?: return SendSlot.Stop
+  return if (operation.canRetry || operation.phase == OperationPhase.Over || operation.phase == OperationPhase.Refused) SendSlot.Stop else SendSlot.Stopping
+}
+
+fun StopControl.failed(): Boolean = operation?.canRetry == true
 
 @Composable
 fun Composer(
   text: TextFieldState,
-  composer: ComposerState,
+  composer: ComposerModel,
+  stop: StopControl?,
   onSend: () -> Unit,
-  onStop: (RunId) -> Unit,
+  onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val theme = Fast.theme
@@ -61,7 +66,7 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
-      if (composer.stopFailed) {
+      if (stop?.failed() == true) {
         Txt(
           "Stop didn't go through. Tap Stop to try again.",
           type.labelMedium,
@@ -101,9 +106,8 @@ fun Composer(
             }
           },
         )
-        val slot = sendSlot(composer, text.text.isNotBlank())
-        val shownRun = (composer.run as? RunControl.Running)?.runId
-        SendButton(slot, onSend) { shownRun?.let(onStop) }
+        val slot = sendSlot(composer, stop, text.text.isNotBlank())
+        key(stop?.run) { SendButton(slot, onSend) { if (stop != null) onStop(stop) } }
       }
     }
   }

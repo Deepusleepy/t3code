@@ -14,10 +14,12 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,29 +39,30 @@ import dev.deepu.fast.app.ui.Subagent
 import dev.deepu.fast.app.ui.Unsupported
 import dev.deepu.fast.app.ui.UserBubble
 import dev.deepu.fast.app.ui.WorkGroup
-import dev.deepu.fast.core.MessageId
-import dev.deepu.fast.core.model.AssistantMessageRow
-import dev.deepu.fast.core.model.DividerRow
-import dev.deepu.fast.core.model.ErrorRow
-import dev.deepu.fast.core.model.FeedRow
-import dev.deepu.fast.core.model.FoldKind
-import dev.deepu.fast.core.model.HistoryState
-import dev.deepu.fast.core.model.MdCode
-import dev.deepu.fast.core.model.MdHeading
-import dev.deepu.fast.core.model.MdImage
-import dev.deepu.fast.core.model.MdList
-import dev.deepu.fast.core.model.MdParagraph
-import dev.deepu.fast.core.model.MdQuote
-import dev.deepu.fast.core.model.MdRule
-import dev.deepu.fast.core.model.MdTable
-import dev.deepu.fast.core.model.NoticeRow
-import dev.deepu.fast.core.model.PlanRow
-import dev.deepu.fast.core.model.ReasoningRow
-import dev.deepu.fast.core.model.RunFoldRow
-import dev.deepu.fast.core.model.SubagentRow
-import dev.deepu.fast.core.model.UnsupportedRow
-import dev.deepu.fast.core.model.UserMessageRow
-import dev.deepu.fast.core.model.WorkGroupRow
+import dev.deepu.fast.core.markdown.MdCode
+import dev.deepu.fast.core.markdown.MdHeading
+import dev.deepu.fast.core.markdown.MdImage
+import dev.deepu.fast.core.markdown.MdList
+import dev.deepu.fast.core.markdown.MdParagraph
+import dev.deepu.fast.core.markdown.MdQuote
+import dev.deepu.fast.core.markdown.MdRule
+import dev.deepu.fast.core.markdown.MdTable
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.DividerRow
+import dev.deepu.fast.core.present.ErrorRow
+import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.FoldKind
+import dev.deepu.fast.core.present.NoticeRow
+import dev.deepu.fast.core.present.OlderHistory
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.PlanRow
+import dev.deepu.fast.core.present.ReasoningRow
+import dev.deepu.fast.core.present.RunFoldRow
+import dev.deepu.fast.core.present.SubagentRow
+import dev.deepu.fast.core.present.UnsupportedRow
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.WorkGroupRow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 
@@ -67,46 +70,77 @@ fun RunFoldRow.expandedByDefault(): Boolean = kind == FoldKind.Working || kind =
 
 fun RunFoldRow.isExpanded(toggled: Set<String>): Boolean = expandedByDefault() xor (key in toggled)
 
+/**
+ * The list items of [rows]: one per row, except the row keyed [splitKey], which renders one item
+ * per markdown block while it has more than one. Every item knows the row that owns it.
+ */
 @Immutable
-class TranscriptModel private constructor(
-  val rows: List<FeedRow>,
-  val foldToggled: Set<String>,
-  private val starts: IntArray,
-  internal val sourceAll: List<FeedRow>,
-) {
-  val count: Int = if (rows.isEmpty()) 0 else starts[rows.lastIndex] + itemsFor(rows.last())
+class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
+  private val split: Int
+  private val blocks: Int
 
-  fun rowIndexOf(item: Int): Int {
-    var low = 0
-    var high = rows.lastIndex
-    while (low < high) {
-      val mid = (low + high + 1) ushr 1
-      if (starts[mid] <= item) low = mid else high = mid - 1
+  init {
+    var at = -1
+    var size = 1
+    if (splitKey != null) {
+      for (index in rows.indices.reversed()) {
+        if (rows[index].key == splitKey) {
+          at = index
+          break
+        }
+      }
+      val parts = (rows.getOrNull(at) as? AssistantMessageRow)?.blocks?.size ?: 0
+      if (parts > 1) size = parts else at = -1
     }
-    return low
+    split = at
+    blocks = size
   }
 
-  fun blockOf(item: Int, rowIndex: Int): Int = item - starts[rowIndex]
+  val count: Int = rows.size + blocks - 1
+
+  fun rowIndexOf(item: Int): Int =
+    when {
+      split < 0 || item <= split -> item
+      item < split + blocks -> split
+      else -> item - blocks + 1
+    }
+
+  fun blockOf(item: Int): Int = if (split >= 0 && item >= split && item < split + blocks) item - split else WHOLE_ROW
+
+  fun rowKeyOf(item: Int): String = rows[rowIndexOf(item)].key
 
   fun keyOf(item: Int): String {
-    val r = rowIndexOf(item)
-    val row = rows[r]
-    return if (itemsFor(row) == 1) row.key else row.key + BLOCK_SEPARATOR + blockOf(item, r)
+    val block = blockOf(item)
+    val key = rowKeyOf(item)
+    return if (block <= 0) key else key + BLOCK_SEPARATOR + block
+  }
+
+  fun indexOfKey(key: String): Int {
+    val cut = key.lastIndexOf(BLOCK_SEPARATOR)
+    if (split >= 0 && cut > 0 && key.regionMatches(0, rows[split].key, 0, cut) && rows[split].key.length == cut) {
+      val block = key.substring(cut + 1).toIntOrNull()
+      if (block != null) return split + block.coerceAtMost(blocks - 1)
+    }
+    for (index in rows.indices.reversed()) {
+      if (rows[index].key == key) return if (split in 0 until index) index + blocks - 1 else index
+    }
+    return -1
   }
 
   fun contentTypeOf(item: Int): Int {
-    val r = rowIndexOf(item)
-    val row = rows[r]
-    if (row is AssistantMessageRow && row.blocks.size > 1) {
-      return when (row.blocks[blockOf(item, r)]) {
+    val row = rows[rowIndexOf(item)]
+    val block = blockOf(item)
+    if (block >= 0 && row is AssistantMessageRow) {
+      return when (row.blocks?.get(block)) {
         is MdParagraph -> TYPE_BLOCK_PARAGRAPH
         is MdHeading -> TYPE_BLOCK_HEADING
         is MdCode -> TYPE_BLOCK_CODE
         is MdList -> TYPE_BLOCK_LIST
         is MdQuote -> TYPE_BLOCK_QUOTE
         is MdTable -> TYPE_BLOCK_TABLE
-        MdRule -> TYPE_BLOCK_RULE
+        is MdRule -> TYPE_BLOCK_RULE
         is MdImage -> TYPE_BLOCK_IMAGE
+        null -> TYPE_ASSISTANT
       }
     }
     return when (row) {
@@ -124,23 +158,8 @@ class TranscriptModel private constructor(
     }
   }
 
-  fun indexOfKey(key: String): Int {
-    for (r in rows.indices) {
-      val rowKey = rows[r].key
-      if (!key.startsWith(rowKey)) continue
-      val block =
-        when {
-          key.length == rowKey.length -> 0
-          key[rowKey.length] == BLOCK_SEPARATOR -> key.substring(rowKey.length + 1).toIntOrNull() ?: continue
-          else -> continue
-        }
-      return starts[r] + block.coerceAtMost(itemsFor(rows[r]) - 1)
-    }
-    return -1
-  }
-
   companion object {
-    private const val BLOCK_SEPARATOR = '#'
+    const val BLOCK_SEPARATOR = '#'
     internal const val TYPE_HISTORY = 0
     private const val TYPE_USER = 1
     private const val TYPE_ASSISTANT = 2
@@ -162,57 +181,14 @@ class TranscriptModel private constructor(
     private const val TYPE_BLOCK_RULE = 106
     private const val TYPE_BLOCK_IMAGE = 107
 
-    val Empty = TranscriptModel(emptyList(), emptySet(), IntArray(0), emptyList())
+    const val WHOLE_ROW = -1
 
-    fun itemsFor(row: FeedRow): Int = if (row is AssistantMessageRow && row.blocks.size > 1) row.blocks.size else 1
-
-    fun build(all: List<FeedRow>, foldToggled: Set<String>, previous: TranscriptModel? = null): TranscriptModel {
-      if (previous != null && previous.foldToggled == foldToggled) {
-        if (all === previous.sourceAll) return previous
-        val prevAll = previous.sourceAll
-        if (all.size == prevAll.size && all.isNotEmpty()) {
-          val lastIdx = all.size - 1
-          val oldLast = prevAll[lastIdx]
-          val newLast = all[lastIdx]
-          if (
-            oldLast !is RunFoldRow &&
-              newLast !is RunFoldRow &&
-              oldLast.foldKey == newLast.foldKey &&
-              previous.rows.isNotEmpty() &&
-              previous.rows.last() === oldLast
-          ) {
-            var prefixSame = true
-            for (i in 0 until lastIdx) {
-              if (all[i] !== prevAll[i]) {
-                prefixSame = false
-                break
-              }
-            }
-            if (prefixSame) {
-              val nextRows = ArrayList<FeedRow>(previous.rows)
-              nextRows[nextRows.size - 1] = newLast
-              return TranscriptModel(nextRows, foldToggled, previous.starts, all)
-            }
-          }
-        }
+    fun streamingSplitKey(rows: List<FeedRow>): String? {
+      for (index in rows.indices.reversed()) {
+        val row = rows[index]
+        if (row is AssistantMessageRow) return if (row.streaming && row.blocks != null) row.key else null
       }
-      var collapsed: HashSet<String>? = null
-      for (i in all.indices) {
-        val row = all[i]
-        if (row is RunFoldRow && !row.isExpanded(foldToggled)) {
-          val set = collapsed ?: HashSet<String>().also { collapsed = it }
-          set += row.key
-        }
-      }
-      val hidden = collapsed
-      val rows = if (hidden == null) all else all.filter { row -> row.foldKey.let { it == null || it !in hidden } }
-      val starts = IntArray(rows.size)
-      var total = 0
-      for (i in rows.indices) {
-        starts[i] = total
-        total += itemsFor(rows[i])
-      }
-      return TranscriptModel(rows, foldToggled, starts, all)
+      return null
     }
   }
 }
@@ -222,176 +198,174 @@ class TranscriptActions(
   val onToggle: (String) -> Unit,
   val onToggleFold: (String) -> Unit,
   val onLoadOlder: () -> Unit,
-  val onRetry: (MessageId) -> Unit,
-  val onDiscard: (MessageId) -> Unit,
+  val onRetry: (OperationId) -> Unit,
+  val onDiscard: (OperationModel) -> Unit,
+  val onViewport: (firstRow: String, lastRow: String) -> Unit,
 )
-
-@Stable
-interface TranscriptHandle {
-  val atEnd: Boolean
-
-  fun scrollToEnd()
-
-  fun followNextAppend()
-}
-
-@Stable
-interface TranscriptRenderer {
-  @Composable fun rememberHandle(): TranscriptHandle
-
-  @Composable
-  fun Render(
-    model: TranscriptModel,
-    history: HistoryState,
-    expanded: Set<String>,
-    actions: TranscriptActions,
-    handle: TranscriptHandle,
-    modifier: Modifier,
-  )
-}
 
 private const val END_OFFSET = 1_000_000
 
 private const val HISTORY_KEY = "history"
 
-private class ComposeHandle(val list: LazyListState, following: Boolean) : TranscriptHandle {
-  var following = following
-  var model = TranscriptModel.Empty
-  var headerCount = 0
-  var followedKey: String? = null
-  var followedRevision: Long = -1
-  var lastHeight = -1
-  var lastIndex = -1
+@Stable
+class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean) {
+  internal var following = following
+  private var items: TranscriptItems? = null
+  private var headerCount = 0
+  private var followedRow: FeedRow? = null
+  internal var lastHeight = -1
+  internal var lastIndex = -1
 
-  override val atEnd: Boolean by derivedStateOf { !list.canScrollForward }
+  val atEnd: Boolean by derivedStateOf { !list.canScrollForward }
 
-  override fun scrollToEnd() {
+  fun scrollToEnd() {
     following = true
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
 
-  override fun followNextAppend() {
+  fun followNextAppend() {
     following = true
   }
 
-  fun update(next: TranscriptModel, nextHeaderCount: Int) {
+  internal fun update(next: TranscriptItems, nextHeaderCount: Int) {
     val previousHeaderCount = headerCount
     val previousLastIndex = lastIndex
-    val changed = next !== model || nextHeaderCount != previousHeaderCount
-    model = next
+    val changed = next !== items || nextHeaderCount != previousHeaderCount
+    items = next
     headerCount = nextHeaderCount
     lastIndex = next.count - 1 + nextHeaderCount
     val last = next.rows.lastOrNull() ?: return
-    val endChanged = last.key != followedKey || last.revision != followedRevision || lastIndex != previousLastIndex
-    followedKey = last.key
-    followedRevision = last.revision
+    val endChanged = last !== followedRow || lastIndex != previousLastIndex
+    followedRow = last
     if (following) {
       if (endChanged) list.requestScrollToItem(lastIndex, END_OFFSET)
     } else if (changed) {
-      keepReadingPosition(previousHeaderCount)
+      keepReadingPosition(next, previousHeaderCount)
     }
   }
 
-  private fun keepReadingPosition(previousHeaderCount: Int) {
+  private fun keepReadingPosition(next: TranscriptItems, previousHeaderCount: Int) {
     val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key != HISTORY_KEY } ?: return
     val key = anchor.key as? String ?: return
     val shifted = anchor.index - previousHeaderCount
-    val target =
-      if (shifted in 0 until model.count && model.keyOf(shifted) == key) shifted else model.indexOfKey(key).takeIf { it >= 0 } ?: return
+    val target = if (shifted in 0 until next.count && next.keyOf(shifted) == key) shifted else next.indexOfKey(key).takeIf { it >= 0 } ?: return
     val index = target + headerCount
     if (index != anchor.index) list.requestScrollToItem(index, -anchor.offset)
   }
 }
 
-object ComposeTranscript : TranscriptRenderer {
-  @Composable
-  override fun rememberHandle(): TranscriptHandle {
-    val list = rememberLazyListState(Int.MAX_VALUE / 2, END_OFFSET)
-    return rememberSaveable(list, saver = Saver(save = { it.following }, restore = { ComposeHandle(list, it) })) { ComposeHandle(list, true) }
-  }
+@Composable
+fun rememberTranscriptHandle(): TranscriptHandle {
+  val list = rememberLazyListState(Int.MAX_VALUE / 2, END_OFFSET)
+  return rememberSaveable(list, saver = Saver(save = { it.following }, restore = { TranscriptHandle(list, it) })) { TranscriptHandle(list, true) }
+}
 
-  @Composable
-  override fun Render(
-    model: TranscriptModel,
-    history: HistoryState,
-    expanded: Set<String>,
-    actions: TranscriptActions,
-    handle: TranscriptHandle,
-    modifier: Modifier,
-  ) {
-    val compose = handle as ComposeHandle
-    val list = compose.list
-    val theme = Fast.theme
-    val headerCount = if (history != HistoryState.Complete) 1 else 0
-    SideEffect { compose.update(model, headerCount) }
-    LaunchedEffect(list) {
-      snapshotFlow { list.isScrollInProgress }.distinctUntilChanged().collect { scrolling ->
-        compose.following = !scrolling && !list.canScrollForward
+@Composable
+fun Transcript(
+  rows: List<FeedRow>,
+  older: OlderHistory,
+  expanded: Set<String>,
+  foldToggled: Set<String>,
+  actions: TranscriptActions,
+  handle: TranscriptHandle,
+  modifier: Modifier,
+) {
+  val list = handle.list
+  val theme = Fast.theme
+  var held by remember { mutableStateOf<String?>(null) }
+  val live = remember(rows) { TranscriptItems.streamingSplitKey(rows) }
+  if (live != null && live != held) SideEffect { held = live }
+  val items = remember(rows, live, held) { TranscriptItems(rows, live ?: held) }
+  val headerCount = if (older != OlderHistory.None) 1 else 0
+  SideEffect { handle.update(items, headerCount) }
+  val currentLive by rememberUpdatedState(live)
+  val currentItems by rememberUpdatedState(items)
+  val currentHeaderCount by rememberUpdatedState(headerCount)
+  LaunchedEffect(list) {
+    snapshotFlow { list.isScrollInProgress }.distinctUntilChanged().collect { scrolling ->
+      handle.following = !scrolling && !list.canScrollForward
+    }
+  }
+  LaunchedEffect(list) {
+    snapshotFlow {
+        val key = held
+        key != null && currentLive == null && !list.isScrollInProgress &&
+          list.layoutInfo.visibleItemsInfo.none { item -> (item.key as? String)?.let { it == key || it.startsWith(key + TranscriptItems.BLOCK_SEPARATOR) } == true }
       }
-    }
-    val loadOlder by rememberUpdatedState(actions.onLoadOlder)
-    val canLoadOlder = history == HistoryState.HasOlder
-    LaunchedEffect(list, canLoadOlder) {
-      if (!canLoadOlder) return@LaunchedEffect
-      snapshotFlow { list.firstVisibleItemIndex < 4 }.distinctUntilChanged().filter { it }.collect { loadOlder() }
-    }
-    LazyColumn(
-      state = list,
-      modifier =
-        modifier.layout { measurable, constraints ->
-          val height = constraints.maxHeight
-          if (compose.lastHeight != height) {
-            if (compose.lastHeight >= 0 && compose.following && compose.lastIndex >= 0) {
-              list.requestScrollToItem(compose.lastIndex, END_OFFSET)
-            }
-            compose.lastHeight = height
+      .filter { it }
+      .collect { held = null }
+  }
+  LaunchedEffect(list) {
+    snapshotFlow {
+        val shown = currentItems
+        val offset = currentHeaderCount
+        val visible = list.layoutInfo.visibleItemsInfo
+        val first = (visible.firstOrNull { it.index >= offset }?.index ?: -1) - offset
+        val last = (visible.lastOrNull()?.index ?: -1) - offset
+        if (first < 0 || last < first || last >= shown.count) null else shown.rowKeyOf(first) to shown.rowKeyOf(last)
+      }
+      .distinctUntilChanged()
+      .collect { range -> if (range != null) actions.onViewport(range.first, range.second) }
+  }
+  val loadOlder by rememberUpdatedState(actions.onLoadOlder)
+  val canLoadOlder = older == OlderHistory.Available
+  LaunchedEffect(list, canLoadOlder) {
+    if (!canLoadOlder) return@LaunchedEffect
+    snapshotFlow { list.firstVisibleItemIndex < 4 }.distinctUntilChanged().filter { it }.collect { loadOlder() }
+  }
+  LazyColumn(
+    state = list,
+    modifier =
+      modifier.layout { measurable, constraints ->
+        val height = constraints.maxHeight
+        if (handle.lastHeight != height) {
+          if (handle.lastHeight >= 0 && handle.following && handle.lastIndex >= 0) {
+            list.requestScrollToItem(handle.lastIndex, END_OFFSET)
           }
-          val placeable = measurable.measure(constraints)
-          layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-        },
-      contentPadding =
-        PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom),
-    ) {
-      if (history != HistoryState.Complete) {
-        item(key = HISTORY_KEY, contentType = TranscriptModel.TYPE_HISTORY) { HistoryHeader(history, actions.onLoadOlder) }
-      }
-      items(
-        count = model.count,
-        key = model::keyOf,
-        contentType = model::contentTypeOf,
-      ) { item ->
-        val rows = model.rows
-        val r = model.rowIndexOf(item)
-        val row = rows[r]
-        val next = rows.getOrNull(r + 1)
-        if (row is AssistantMessageRow && TranscriptModel.itemsFor(row) > 1) {
-          val block = model.blockOf(item, r)
-          AssistantBlock(
-            row.blocks[block],
-            first = block == 0,
-            last = block == row.blocks.lastIndex,
-            final = !row.streaming && (next == null || next is UserMessageRow || next is DividerRow),
-          )
-        } else {
-          FeedRowView(row, next, expanded, model.foldToggled, actions)
+          handle.lastHeight = height
         }
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+      },
+    contentPadding =
+      PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom),
+  ) {
+    if (older != OlderHistory.None) {
+      item(key = HISTORY_KEY, contentType = TranscriptItems.TYPE_HISTORY) { HistoryHeader(older, actions.onLoadOlder) }
+    }
+    items(count = items.count, key = items::keyOf, contentType = items::contentTypeOf) { item ->
+      val shownRows = items.rows
+      val r = items.rowIndexOf(item)
+      val row = shownRows[r]
+      val next = shownRows.getOrNull(r + 1)
+      val block = items.blockOf(item)
+      val blocks = (row as? AssistantMessageRow)?.blocks
+      if (block >= 0 && blocks != null) {
+        AssistantBlock(
+          blocks[block],
+          first = block == 0,
+          last = block == blocks.lastIndex,
+          final = !(row as AssistantMessageRow).streaming && (next == null || next is UserMessageRow || next is DividerRow),
+        )
+      } else {
+        FeedRowView(row, next, expanded, foldToggled, actions)
       }
     }
   }
 }
 
 @Composable
-private fun HistoryHeader(history: HistoryState, onLoadOlder: () -> Unit) {
+private fun HistoryHeader(older: OlderHistory, onLoadOlder: () -> Unit) {
   Box(Modifier.fillMaxWidth().padding(bottom = Fast.space.unit * 3), contentAlignment = Alignment.Center) {
     FastButton(
-      when (history) {
-        HistoryState.LoadingOlder -> "Loading earlier activity"
-        HistoryState.OlderFailed -> "Couldn't load earlier activity. Retry"
+      when (older) {
+        OlderHistory.Loading -> "Loading earlier activity"
+        OlderHistory.Failed -> "Couldn't load earlier activity. Retry"
         else -> "Load earlier activity"
       },
       ButtonTone.Secondary,
       onClick = onLoadOlder,
-      enabled = history != HistoryState.LoadingOlder,
+      enabled = older != OlderHistory.Loading,
     )
   }
 }
