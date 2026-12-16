@@ -102,16 +102,15 @@ internal object ThreadBlob {
     out.records(state.runs) { run(out, it) }
     out.records(state.messages) { message(out, it) }
     out.records(state.requests) { request(out, it) }
-    out.records(state.items) { item(out, it) }
+    out.records(state.items) { item(out, it, state.messages) }
     out.records(state.deps.attempts) { attempt(out, it) }
     out.records(state.deps.subagents) { subagent(out, it) }
     out.records(state.deps.plans) { plan(out, it) }
     out.records(state.deps.checkpoints) { checkpoint(out, it) }
-    val inherited = state.deps.inherited.toMap()
-    out.w.count(inherited.size)
-    for ((key, value) in inherited) {
+    out.w.count(state.deps.inherited.size)
+    state.deps.inherited.forEachEntry { key, value ->
       out.id(key)
-      item(out, value)
+      item(out, value, state.messages)
     }
     val timeline = state.timeline
     out.opt(timeline.olderCursor)
@@ -137,17 +136,22 @@ internal object ThreadBlob {
     val runs = input.records({ run(input) }) { it.id.value }
     val messages = input.records({ message(input) }) { it.id.value }
     val requests = input.records({ request(input) }) { it.id.value }
-    val items = input.records({ item(input) }) { it.header.id.value }
+    val items = input.records({ item(input, messages) }) { it.header.id.value }
     val attempts = input.records({ attempt(input) }) { it.id }
     val subagents = input.records({ subagent(input) }) { it.id }
     val plans = input.records({ plan(input) }) { it.id }
     val checkpoints = input.records({ checkpoint(input) }) { it.id }
     val inheritedSize = input.r.count()
-    val inherited = LinkedHashMap<String, TurnItem>(inheritedSize * 4 / 3 + 1)
-    repeat(inheritedSize) {
-      val key = input.id()
-      inherited[key] = item(input)
-    }
+    val inherited =
+      if (inheritedSize == 0) dev.deepu.fast.core.domain.RecordMap.empty<TurnItem>()
+      else {
+        val builder = dev.deepu.fast.core.domain.RecordMap.Builder<TurnItem>(inheritedSize)
+        repeat(inheritedSize) {
+          val key = input.id()
+          builder.put(key, item(input, messages))
+        }
+        builder.build()
+      }
     val olderCursor = input.opt()
     val pages = input.list { Page(input.opt(), input.list { ref(input, own) }) }
     val gap = if (input.bool()) Gap(input.str(), ref(input, own), ref(input, own), LoadState.Idle) else null
@@ -160,7 +164,7 @@ internal object ThreadBlob {
       messages = messages,
       requests = requests,
       items = items,
-      deps = ThreadDeps(attempts, subagents, plans, checkpoints, dev.deepu.fast.core.domain.RecordMap.owning(inherited)),
+      deps = ThreadDeps(attempts, subagents, plans, checkpoints, inherited),
       timeline = Timeline(olderCursor, LoadState.Idle, pages, gap),
       watermark = watermark,
       cursor = cursor,
@@ -265,7 +269,7 @@ internal object ThreadBlob {
     out.id(message.id.value)
     out.optId(message.runId?.value)
     out.code(StoredCodes.messageRole, message.role)
-    out.text(message.text)
+    out.str(message.textString())
     out.bool(message.complete)
     out.list(message.attachments) { attachment(out, it) }
     out.time(message.createdAt)
@@ -277,7 +281,7 @@ internal object ThreadBlob {
       MessageId(input.id()),
       input.optId()?.let(::RunId),
       input.code(StoredCodes.messageRole),
-      input.text(),
+      input.str(),
       input.bool(),
       input.list { attachment(input) },
       input.time(),
@@ -464,7 +468,7 @@ internal object ThreadBlob {
       deferred = if (input.bool()) DeferredWork(input.str(), input.int(), input.long(), input.bool(), LoadState.Idle) else null,
     )
 
-  private fun item(out: Out, item: TurnItem) {
+  private fun item(out: Out, item: TurnItem, messages: dev.deepu.fast.core.domain.RecordMap<Message>) {
     when (item) {
       is TurnItem.Notification -> {
         begin(out, NOTIFICATION, item)
@@ -477,7 +481,9 @@ internal object ThreadBlob {
       is TurnItem.UserMessage -> {
         begin(out, USER_MESSAGE, item)
         out.id(item.messageId.value)
-        out.str(item.text)
+        val shared = messages[item.messageId.value]?.textMatchesString(item.text) == true
+        out.bool(shared)
+        if (!shared) out.str(item.text)
         out.list(item.attachments) { attachment(out, it) }
         out.code(StoredCodes.inputIntent, item.inputIntent)
         out.id(item.createdBy)
@@ -488,7 +494,9 @@ internal object ThreadBlob {
       is TurnItem.AssistantMessage -> {
         begin(out, ASSISTANT_MESSAGE, item)
         out.id(item.messageId.value)
-        out.text(item.text)
+        val shared = messages[item.messageId.value]?.textMatchesChunks(item.text) == true
+        out.bool(shared)
+        if (!shared) out.text(item.text)
         out.bool(item.streaming)
         val phase = item.phase
         out.bool(phase != null)
@@ -647,16 +655,25 @@ internal object ThreadBlob {
     header(out, item.header)
   }
 
-  private fun item(input: In): TurnItem {
+  private fun item(input: In, messages: dev.deepu.fast.core.domain.RecordMap<Message>): TurnItem {
     val kind = input.int()
     val header = header(input)
     return when (kind) {
       NOTIFICATION -> TurnItem.Notification(header, input.opt(), input.str(), input.str(), input.opt(), input.bool())
-      USER_MESSAGE ->
+      USER_MESSAGE -> {
+        val messageId = MessageId(input.id())
+        val shared = input.bool()
+        val text =
+          if (shared) {
+            val msg = messages[messageId.value] ?: throw BlobFormatException("missing shared user message ${messageId.value}")
+            msg.rawString() ?: msg.textString()
+          } else {
+            input.str()
+          }
         TurnItem.UserMessage(
           header,
-          MessageId(input.id()),
-          input.str(),
+          messageId,
+          text,
           input.list { attachment(input) },
           input.code(StoredCodes.inputIntent),
           input.id(),
@@ -664,16 +681,27 @@ internal object ThreadBlob {
           input.bool(),
           input.opt(),
         )
-      ASSISTANT_MESSAGE ->
+      }
+      ASSISTANT_MESSAGE -> {
+        val messageId = MessageId(input.id())
+        val shared = input.bool()
+        val text =
+          if (shared) {
+            val msg = messages[messageId.value] ?: throw BlobFormatException("missing shared assistant message ${messageId.value}")
+            msg.text
+          } else {
+            input.text()
+          }
         TurnItem.AssistantMessage(
           header,
-          MessageId(input.id()),
-          input.text(),
+          messageId,
+          text,
           input.bool(),
           if (input.bool()) input.code(StoredCodes.assistantPhase) else null,
           input.bool(),
           input.int(),
         )
+      }
       REASONING -> TurnItem.Reasoning(header, input.text(), input.bool(), input.detail())
       PROPOSED_PLAN -> TurnItem.ProposedPlan(header, input.id(), input.text(), input.bool())
       TODO_LIST -> TurnItem.TodoList(header, input.id(), input.list { TodoStep(input.str(), input.code(StoredCodes.todoStepStatus)) })

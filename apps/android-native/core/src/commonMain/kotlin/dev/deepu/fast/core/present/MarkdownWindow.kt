@@ -249,10 +249,39 @@ internal class MarkdownWindow {
     return attach(rows, at, row, current.blocks)
   }
 
-  /** Keeps the entries nearest the last viewport that fit the retained cap. */
+  /** Keeps the already-parsed entries nearest the last viewport that fit the retained cap. Never parses or queues lane work. */
   fun retain(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
     caps = WindowCaps.Retained
-    return apply(rows, index) {}
+    laneAsked = null
+    laneLineage = false
+    laneAppended = 0
+    sliced = ""
+    slicedText = null
+    val fit = fitting(rows, index)
+    wanted = fit
+    var out = rows
+    val iterator = entries.entries.iterator()
+    while (iterator.hasNext()) {
+      val (key, _) = iterator.next()
+      if (key in fit) continue
+      iterator.remove()
+      out = strip(out, index, key)
+    }
+    val streamingRow = streamingKey
+    if (streamingRow != null && streamingRow !in fit) {
+      dropStreaming()
+      out = strip(out, index, streamingRow)
+    }
+    return out
+  }
+
+  /** Retires an in-flight lane parse whose result arrived while unleased. */
+  fun retireParse(key: String, source: TextChunks) {
+    if (laneAsked?.key == key && laneAsked?.source === source) {
+      laneAsked = null
+      laneLineage = false
+      laneAppended = 0
+    }
   }
 
   fun lanePending(): Boolean = laneAsked != null
@@ -412,7 +441,7 @@ internal class MarkdownWindow {
 
     fun withBlocks(row: FeedRow, blocks: List<MdBlock>?): FeedRow =
       when (row) {
-        is AssistantMessageRow -> if (row.blocks === blocks) row else AssistantMessageRow(row.key, row.foldKey, row.messageId, row.text, blocks, row.streaming)
+        is AssistantMessageRow -> row.withBlocks(blocks)
         is PlanRow -> if (row.blocks === blocks) row else PlanRow(row.key, row.foldKey, row.itemId, row.text, blocks, row.streaming)
         else -> row
       }

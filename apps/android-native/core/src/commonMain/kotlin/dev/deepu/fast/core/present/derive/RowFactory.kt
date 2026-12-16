@@ -25,16 +25,33 @@ import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
 
 internal class RowFactory {
-  val previous = HashMap<String, FeedRow>()
+  private var segmentPrior: List<FeedRow>? = null
+  private var segmentMap: HashMap<String, FeedRow>? = null
+  private var fallbackPrior: (() -> Map<String, FeedRow>)? = null
+  private var fallbackMap: Map<String, FeedRow>? = null
 
-  fun user(key: String, id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery) =
-    UserMessageRow(key, null, id, text, attachments, sentAt, delivery)
+  fun begin(segmentRows: List<FeedRow>?, fallback: (() -> Map<String, FeedRow>)?) {
+    segmentPrior = segmentRows
+    segmentMap = null
+    fallbackPrior = fallback
+    fallbackMap = null
+  }
 
-  fun assistant(key: String, id: MessageId, text: TextChunks, streaming: Boolean) =
-    AssistantMessageRow(key, null, id, text, null, streaming)
+  fun end() {
+    segmentPrior = null
+    segmentMap = null
+    fallbackPrior = null
+    fallbackMap = null
+  }
+
+  fun user(id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery) =
+    UserMessageRow(null, id, text, attachments, sentAt, delivery)
+
+  fun assistant(id: MessageId, text: TextChunks, streaming: Boolean) =
+    AssistantMessageRow(null, id, text, null, streaming)
 
   fun reasoning(key: String, itemId: ItemId, text: TextChunks, streaming: Boolean, summary: String): ReasoningRow {
-    val prior = previous[key] as? ReasoningRow
+    val prior = findByKey(key) as? ReasoningRow
     val preview = if (prior != null && prior.text === text) prior.preview else preview(text)
     return ReasoningRow(key, null, itemId, text, preview, streaming, summary)
   }
@@ -60,11 +77,56 @@ internal class RowFactory {
 
   fun finalize(draft: FeedRow, foldKey: String? = draft.foldKey, hiddenCount: Int? = null): FeedRow {
     val placed = SameRow.placed(draft, foldKey, hiddenCount)
-    val prior = previous[draft.key]
-    return if (prior != null && SameRow.same(prior, placed)) prior else placed
+    val prior = findFor(draft) ?: return placed
+    return if (SameRow.same(prior, placed)) prior else placed
   }
 
+  private fun findFor(draft: FeedRow): FeedRow? {
+    val seg = segmentPrior
+    if (seg != null) {
+      if (seg.size <= LINEAR_SCAN_LIMIT) {
+        for (i in seg.indices) {
+          val row = seg[i]
+          if (sameIdentity(row, draft)) return row
+        }
+        return null
+      }
+      val map = segmentMap ?: HashMap<String, FeedRow>(seg.size * 2).also { m -> for (r in seg) m[r.key] = r; segmentMap = m }
+      return map[draft.key]
+    }
+    val fb = fallbackPrior ?: return null
+    val map = fallbackMap ?: fb().also { fallbackMap = it }
+    return map[draft.key]
+  }
+
+  private fun findByKey(key: String): FeedRow? {
+    val seg = segmentPrior
+    if (seg != null) {
+      if (seg.size <= LINEAR_SCAN_LIMIT) {
+        for (i in seg.indices) {
+          val row = seg[i]
+          if (row.key == key) return row
+        }
+        return null
+      }
+      val map = segmentMap ?: HashMap<String, FeedRow>(seg.size * 2).also { m -> for (r in seg) m[r.key] = r; segmentMap = m }
+      return map[key]
+    }
+    val fb = fallbackPrior ?: return null
+    val map = fallbackMap ?: fb().also { fallbackMap = it }
+    return map[key]
+  }
+
+  private fun sameIdentity(a: FeedRow, b: FeedRow): Boolean =
+    when (b) {
+      is UserMessageRow -> a is UserMessageRow && a.messageId == b.messageId && a.customKey == b.customKey
+      is AssistantMessageRow -> a is AssistantMessageRow && a.messageId == b.messageId && a.customKey == b.customKey
+      else -> a.key == b.key
+    }
+
   companion object {
+    private const val LINEAR_SCAN_LIMIT = 16
+
     fun preview(text: TextChunks): String {
       if (text.length <= ReasoningRow.PREVIEW_CHARS) return text.toString()
       val head = text.slice(0, ReasoningRow.PREVIEW_CHARS)
