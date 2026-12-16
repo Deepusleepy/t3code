@@ -65,7 +65,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var toggled: Set<String> = emptySet()
   private var lastMessageTarget: String? = null
   private var lastMessageRow = NO_ROW
-  private var lastMessageKey: String? = null
   private var lastItemTarget: String? = null
   private var lastItemSlot: ItemSlot? = null
   private var dirtyRows = IntArray(4)
@@ -80,6 +79,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var windowMoved = false
   private var windowTrimmed = false
   private var retained = false
+  internal var rowKeyBytes = 0L
+    private set
 
   var lane: (LaneParse) -> Unit = {}
 
@@ -106,7 +107,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   internal fun foregroundCacheBytes(): Long {
     var total = deriver.heapBytes()
-    if (index.isNotEmpty()) total += mapBytes(index.size, keyOwnedBytes = 64L, valueBytes = 16L)
+    if (index.isNotEmpty()) total += mapBytes(index.size, keyOwnedBytes = 0L, valueBytes = 16L)
     if (messageRows.isNotEmpty()) total += mapBytes(messageRows.size, keyOwnedBytes = 0L, valueBytes = 16L)
     if (itemSlots.isNotEmpty()) total += mapBytes(itemSlots.size, keyOwnedBytes = 0L, valueBytes = 24L)
     if (foldedMessages.isNotEmpty()) total += mapBytes(foldedMessages.size, keyOwnedBytes = 0L, valueBytes = 0L)
@@ -128,6 +129,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   fun note(delta: ThreadStreamValue.TextDelta, items: RecordMap<TurnItem>) {
+    if (retained) {
+      invalidate()
+      return
+    }
     ensureLookups(items)
     when (delta.target) {
       DeltaTarget.Message -> {
@@ -146,24 +151,20 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private fun noteMessage(messageId: String, itemId: String, chars: Int) {
-    val row: Int
-    val key: String?
-    if (messageId == lastMessageTarget) {
-      row = lastMessageRow
-      key = lastMessageKey
-    } else {
-      row = messageRows[messageId] ?: if (messageId in foldedMessages) FOLDED_ROW else NO_ROW
-      key = if (row >= 0) rows[row].key else null
-      lastMessageTarget = messageId
-      lastMessageRow = row
-      lastMessageKey = key
-    }
+    val row =
+      if (messageId == lastMessageTarget) lastMessageRow
+      else {
+        (messageRows[messageId] ?: if (messageId in foldedMessages) FOLDED_ROW else NO_ROW).also {
+          lastMessageTarget = messageId
+          lastMessageRow = it
+        }
+      }
     when (row) {
       NO_ROW -> unslot()
       FOLDED_ROW -> Unit
       else -> {
         markDirty(row, NO_ENTRY, itemId)
-        window.grew(key!!, chars)
+        window.grew(rows[row].key, chars)
       }
     }
   }
@@ -235,7 +236,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     for (at in 0 until dirtyCount) {
       val row = rows[dirtyRows[at]]
       if (row !is AssistantMessageRow) continue
-      val key = if (row.messageId.value == lastMessageTarget && lastMessageKey != null) lastMessageKey!! else row.key
+      val key = row.key
       if (!window.isWanted(key)) continue
       val item = state.items[dirtyItems[at]!!] as? TurnItem.AssistantMessage ?: return false
       if (!window.patchesInline(key, item.text, inlineOpenBlockChars, LONG_FENCE_CHARS)) return false
@@ -260,9 +261,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
             return null
           }
           if (row.text === item.text) continue
-          val key = if (row.messageId.value == lastMessageTarget && lastMessageKey != null) lastMessageKey!! else row.key
+          val key = row.key
           val blocks = window.patched(key, item.text, leased && window.isWanted(key))
           next = next.set(position, row.withPatched(item.text, blocks))
+          if (window.exceedsCap()) next = window.refit(next, index)
         }
         is ReasoningRow -> {
           val item = state.items[itemId] as? TurnItem.Reasoning
@@ -358,7 +360,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private fun applyWindow(view: ThreadView): ThreadModel? {
     ensureLookups(view.state?.items)
     val next = window.apply(rows, index, lane)
-    return republish(next, view)
+    return republish(next)
   }
 
   fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, view: ThreadView, leased: Boolean): ThreadModel? {
@@ -368,13 +370,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
     ensureLookups(view.state?.items)
     val next = window.parsed(key, source, doc, rows, index)
-    val model = republish(next, view)
+    val model = republish(next)
     if (!window.lanePending()) return applyWindow(view) ?: model
     return model
   }
 
-  fun retain(view: ThreadView): ThreadModel? {
+  fun retain(): ThreadModel? {
     retained = true
+    if (dirtyCount > 0 || needsDerive || unslotted) stale = true
     val hadLane = window.lanePending()
     val beforeBytes = window.bytes
     val next = window.retain(rows, index)
@@ -390,11 +393,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     derivedTimeline = null
     lastMessageTarget = null
     lastMessageRow = NO_ROW
-    lastMessageKey = null
     lastItemTarget = null
     lastItemSlot = null
     clearDirty()
-    return republish(next, view)
+    return republish(next)
   }
 
   fun leased(state: ThreadState?) {
@@ -437,11 +439,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
   }
 
-  private fun republish(next: ChunkedList<FeedRow>, view: ThreadView): ThreadModel? {
+  private fun republish(next: ChunkedList<FeedRow>): ThreadModel? {
     val prior = last ?: return null
     if (next === rows) return null
     rows = next
-    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, owner, proofOf(view))
+    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, owner, prior.proof)
     last = model
     return model
   }
@@ -483,7 +485,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     clearDirty()
     lastMessageTarget = null
     lastMessageRow = NO_ROW
-    lastMessageKey = null
     lastItemTarget = null
     lastItemSlot = null
     val state = view.state
@@ -635,14 +636,25 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   private fun place(next: List<FeedRow>, state: ThreadState?) {
     val current = rows
+    if (next.isEmpty()) {
+      if (current.isEmpty()) return
+      index = HashMap()
+      messageRows = HashMap()
+      itemSlots = HashMap()
+      rowKeyBytes = 0L
+      rows = ChunkedList.empty()
+      return
+    }
     if (current.isEmpty()) {
-      if (next.isEmpty()) return
       if (index.isEmpty() && next.size > 16) index = HashMap(next.size * 4 / 3 + 1)
       if (messageRows.isEmpty() && next.size > 16) messageRows = HashMap(next.size * 2 / 3 + 1)
       val items = state?.items
+      var keys = 0L
       for (position in next.indices) {
         val row = next[position]
-        index[row.key] = position
+        val key = row.key
+        index[key] = position
+        keys += keyBytes(key)
         when (row) {
           is AssistantMessageRow -> messageRows[row.messageId.value] = position
           is ReasoningRow -> {
@@ -658,6 +670,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           else -> Unit
         }
       }
+      rowKeyBytes = keys
       rows = current.withTail(0, next)
       return
     }
@@ -678,9 +691,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         tail?.add(row)
       }
     }
+    var removedKeys = 0L
     for (at in first until current.size) {
       val row = current[at]
       val key = row.key
+      removedKeys += keyBytes(key)
       if ((index[key] ?: -1) >= first) index.remove(key)
       when (row) {
         is AssistantMessageRow -> if ((messageRows[row.messageId.value] ?: -1) >= first) messageRows.remove(row.messageId.value)
@@ -701,10 +716,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
     val placed = tail ?: next.subList(first, next.size)
     val items = state?.items
+    var addedKeys = 0L
     for (at in placed.indices) {
       val row = placed[at]
       val position = first + at
-      index[row.key] = position
+      val key = row.key
+      index[key] = position
+      addedKeys += keyBytes(key)
       when (row) {
         is AssistantMessageRow -> messageRows[row.messageId.value] = position
         is ReasoningRow -> {
@@ -720,8 +738,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         else -> Unit
       }
     }
+    rowKeyBytes = (rowKeyBytes - removedKeys + addedKeys).coerceAtLeast(0L)
     rows = current.withTail(first, placed)
   }
+
+  private fun keyBytes(key: String): Long = if (key.isEmpty()) 0L else 40L + ((key.length + 7) and 7.inv()).toLong()
 
   private class Controls(val all: List<OperationModel>, val byRequest: Map<String, OperationModel>, val byRun: Map<String, OperationModel>, val settled: Set<OperationId>)
 
@@ -810,7 +831,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     fun sameButBlocks(held: FeedRow, row: FeedRow): Boolean =
       held === row ||
         when (held) {
-          is AssistantMessageRow -> row is AssistantMessageRow && held.messageId == row.messageId && held.customKey == row.customKey && held.foldKey == row.foldKey && held.text === row.text && held.streaming == row.streaming && row.blocks == null
+          is AssistantMessageRow -> row is AssistantMessageRow && held.key == row.key && held.messageId == row.messageId && held.foldKey == row.foldKey && held.text === row.text && held.streaming == row.streaming && row.blocks == null
           is PlanRow -> row is PlanRow && held.key == row.key && held.foldKey == row.foldKey && held.itemId == row.itemId && held.text === row.text && held.streaming == row.streaming && row.blocks == null
           is UserMessageRow -> held.delivery is Delivery.Pending && row is UserMessageRow && samePending(held, row)
           else -> false

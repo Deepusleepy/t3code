@@ -41,7 +41,7 @@ internal object HeapCost {
   }
 
   fun presentedBytes(presenter: ThreadPresenter): Long =
-    presenter.window.bytes + withHeadroom(presenter.rowCount.toLong() * PRESENTED_ROW_BYTES + presenter.foregroundCacheBytes())
+    presenter.window.bytes + withHeadroom(presenter.rowCount.toLong() * PRESENTED_ROW_BYTES + presenter.rowKeyBytes + presenter.foregroundCacheBytes())
 
   private fun withHeadroom(bytes: Long): Long = bytes + (bytes * HEADROOM_PERCENT) / 100L
 
@@ -94,6 +94,6 @@ internal object HeapCost {
   private const val CHECKPOINT_BYTES = 64L
   private const val COMPACT_REF_BYTES = 10L
   private const val PAGE_BYTES = 64L
-  private const val PRESENTED_ROW_BYTES = 40L
+  private const val PRESENTED_ROW_BYTES = 48L
   private const val HEADROOM_PERCENT = 7L
 }

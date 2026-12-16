@@ -78,26 +78,8 @@ internal class RowFactory {
 
   fun finalize(draft: FeedRow, foldKey: String? = draft.foldKey, hiddenCount: Int? = null): FeedRow {
     val placed = SameRow.placed(draft, foldKey, hiddenCount)
-    val prior = findFor(draft) ?: return placed
+    val prior = findByKey(draft.key) ?: return placed
     return if (SameRow.same(prior, placed)) prior else placed
-  }
-
-  private fun findFor(draft: FeedRow): FeedRow? {
-    val seg = segmentPrior
-    if (seg != null) {
-      if (seg.size <= LINEAR_SCAN_LIMIT) {
-        for (i in seg.indices) {
-          val row = seg[i]
-          if (sameIdentity(row, draft)) return row
-        }
-        return null
-      }
-      val map = segmentMap ?: HashMap<String, FeedRow>(seg.size * 2).also { m -> for (r in seg) m[r.key] = r; segmentMap = m }
-      return map[draft.key]
-    }
-    val fb = fallbackPrior ?: return null
-    val map = fallbackMap ?: fb().also { fallbackMap = it }
-    return map[draft.key]
   }
 
   private fun findByKey(key: String): FeedRow? {
@@ -117,13 +99,6 @@ internal class RowFactory {
     val map = fallbackMap ?: fb().also { fallbackMap = it }
     return map[key]
   }
-
-  private fun sameIdentity(a: FeedRow, b: FeedRow): Boolean =
-    when (b) {
-      is UserMessageRow -> a is UserMessageRow && a.messageId == b.messageId && a.customKey == b.customKey
-      is AssistantMessageRow -> a is AssistantMessageRow && a.messageId == b.messageId && a.customKey == b.customKey
-      else -> a.key == b.key
-    }
 
   companion object {
     private const val LINEAR_SCAN_LIMIT = 16

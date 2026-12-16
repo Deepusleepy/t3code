@@ -17,20 +17,14 @@ import dev.deepu.fast.core.present.WorkGroupRow
 internal object SameRow {
   fun same(a: FeedRow, b: FeedRow): Boolean {
     if (a === b) return true
-    if (a is AssistantMessageRow && b is AssistantMessageRow) {
-      return a.messageId == b.messageId && a.customKey == b.customKey && a.foldKey == b.foldKey && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming
-    }
-    if (a is UserMessageRow && b is UserMessageRow) {
-      return a.messageId == b.messageId && a.customKey == b.customKey && a.foldKey == b.foldKey && a.text == b.text &&
-        a.attachments == b.attachments && a.sentAtEpochMs == b.sentAtEpochMs && a.delivery == b.delivery
-    }
     if (a.key != b.key || a.foldKey != b.foldKey) return false
     return when (a) {
-      is AssistantMessageRow -> false
+      is AssistantMessageRow -> b is AssistantMessageRow && a.messageId == b.messageId && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming
       is PlanRow -> b is PlanRow && a.text === b.text && a.blocks === b.blocks && a.streaming == b.streaming && a.itemId == b.itemId
       is ReasoningRow ->
         b is ReasoningRow && a.text === b.text && a.preview == b.preview && a.streaming == b.streaming && a.summary == b.summary && a.itemId == b.itemId
-      is UserMessageRow -> false
+      is UserMessageRow ->
+        b is UserMessageRow && a.messageId == b.messageId && a.text == b.text && a.attachments == b.attachments && a.sentAtEpochMs == b.sentAtEpochMs && a.delivery == b.delivery
       is RunFoldRow ->
         b is RunFoldRow && a.runId == b.runId && a.kind == b.kind && a.startedAtEpochMs == b.startedAtEpochMs &&
           a.endedAtEpochMs == b.endedAtEpochMs && a.hiddenRowCount == b.hiddenRowCount && a.agentCount == b.agentCount

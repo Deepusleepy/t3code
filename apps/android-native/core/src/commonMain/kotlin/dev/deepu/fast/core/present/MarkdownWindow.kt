@@ -36,6 +36,8 @@ internal class MarkdownWindow {
   }
 
   private val entries = LinkedHashMap<String, Entry>()
+  private var entriesBytes = 0L
+  private var parsedCount = 0
   private var firstKey: String? = null
   private var lastKey: String? = null
   private var lastFirst = -1
@@ -60,14 +62,12 @@ internal class MarkdownWindow {
   private var sliced = ""
 
   val parsedRows: Int
-    get() = entries.values.count { it is Entry.Parsed } + if (streaming != null) 1 else 0
+    get() = parsedCount + if (streaming != null) 1 else 0
 
   val bytes: Long
-    get() {
-      var sum = if (streaming != null) streamingCost else 0L
-      for (entry in entries.values) if (entry is Entry.Parsed) sum += entry.cost
-      return sum
-    }
+    get() = entriesBytes + if (streaming != null) streamingCost else 0L
+
+  fun exceedsCap(): Boolean = bytes > caps.bytes || parsedRows > caps.rows
 
   fun viewport(first: String, last: String, index: Map<String, Int>): Boolean {
     val at = index[first] ?: return false
@@ -106,7 +106,7 @@ internal class MarkdownWindow {
   fun patched(key: String, text: TextChunks, wanted: Boolean): List<MdBlock>? {
     if (!wanted) {
       if (key == streamingKey) dropStreaming()
-      entries.remove(key)
+      removeEntry(key)
       return null
     }
     val follows = follows(key, text)
@@ -127,6 +127,13 @@ internal class MarkdownWindow {
     sliced = ""
     stream(key, text, doc?.takeIf { it.cost <= caps.bytes }, doc?.cost ?: 0L, 0, true)
     return streaming?.blocks
+  }
+
+  fun refit(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
+    if (!exceedsCap()) return rows
+    val fit = fitting(rows, index)
+    wanted = fit
+    return evict(rows, index, fit)
   }
 
   fun apply(rows: ChunkedList<FeedRow>, index: Map<String, Int>, lane: (LaneParse) -> Unit): ChunkedList<FeedRow> {
@@ -159,7 +166,7 @@ internal class MarkdownWindow {
               used += entry.cost
               out = attach(out, at, row, entry.doc.blocks)
             } else {
-              entries[key] = Entry.Measured(text, entry.cost)
+              putEntry(key, Entry.Measured(text, entry.cost))
               out = attach(out, at, row, null)
             }
             continue
@@ -175,7 +182,7 @@ internal class MarkdownWindow {
         if (key == streamingKey) {
           stream(key, text, shown, doc?.cost ?: 0L, 0, true)
         } else {
-          entries[key] = remembered(text, doc, shown)
+          putEntry(key, remembered(text, doc, shown))
         }
         out = attach(out, at, row, shown?.blocks)
       } else if (next == null && laneAsked == null) {
@@ -212,12 +219,23 @@ internal class MarkdownWindow {
     if (key == streamingKey || (descends && since > 0)) {
       val cost = current?.cost ?: 0L
       stream(key, text, current?.takeIf { cost <= caps.bytes }, cost, pending, descends)
-      return if (key in fitting(rows, index)) attach(rows, at, row, streaming?.blocks) else rows
+      val fit = fitting(rows, index)
+      if (key !in fit) {
+        if (streaming != null) dropStreaming()
+        return rows
+      }
+      wanted = fit
+      val out = if (exceedsCap()) evict(rows, index, fit) else rows
+      return attach(out, at, out[at], streaming?.blocks)
     }
-    entries[key] = remembered(text, current, null)
-    if (current == null || key !in fitting(rows, index)) return rows
-    entries[key] = Entry.Parsed(current)
-    return attach(rows, at, row, current.blocks)
+    putEntry(key, remembered(text, current, null))
+    if (current == null) return rows
+    val fit = fitting(rows, index)
+    if (key !in fit) return rows
+    putEntry(key, Entry.Parsed(current))
+    wanted = fit
+    val out = if (exceedsCap()) evict(rows, index, fit) else rows
+    return attach(out, at, out[at], current.blocks)
   }
 
   fun retain(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
@@ -227,13 +245,18 @@ internal class MarkdownWindow {
     laneAppended = 0
     sliced = ""
     slicedText = null
+    if (rows.isNotEmpty() && index.isEmpty()) return rows
     val fit = fitting(rows, index)
     wanted = fit
     var out = rows
     val iterator = entries.entries.iterator()
     while (iterator.hasNext()) {
-      val (key, _) = iterator.next()
+      val (key, entry) = iterator.next()
       if (key in fit) continue
+      if (entry is Entry.Parsed) {
+        entriesBytes -= entry.cost
+        parsedCount--
+      }
       iterator.remove()
       out = strip(out, index, key)
     }
@@ -273,7 +296,7 @@ internal class MarkdownWindow {
   private fun stream(key: String, source: TextChunks, doc: StreamingMarkdown?, cost: Long, pending: Int, provable: Boolean) {
     if (key != streamingKey) {
       settleStreaming()
-      entries.remove(key)
+      removeEntry(key)
     }
     streamingKey = key
     streamingSource = source
@@ -285,7 +308,27 @@ internal class MarkdownWindow {
 
   private fun settleStreaming() {
     val old = streamingKey ?: return
-    streaming?.let { entries[old] = Entry.Parsed(it) }
+    streaming?.let { putEntry(old, Entry.Parsed(it)) }
+  }
+
+  private fun putEntry(key: String, entry: Entry) {
+    val previous = entries.put(key, entry)
+    if (previous is Entry.Parsed) {
+      entriesBytes -= previous.cost
+      parsedCount--
+    }
+    if (entry is Entry.Parsed) {
+      entriesBytes += entry.cost
+      parsedCount++
+    }
+  }
+
+  private fun removeEntry(key: String) {
+    val previous = entries.remove(key)
+    if (previous is Entry.Parsed) {
+      entriesBytes -= previous.cost
+      parsedCount--
+    }
   }
 
   private fun remembered(text: TextChunks, doc: StreamingMarkdown?, shown: StreamingMarkdown?): Entry =
@@ -311,6 +354,8 @@ internal class MarkdownWindow {
       val (key, entry) = iterator.next()
       if (key in fit) continue
       if (entry is Entry.Parsed) {
+        entriesBytes -= entry.cost
+        parsedCount--
         iterator.remove()
         out = strip(out, index, key)
       } else if (index[key]?.let { textOf(out[it]) } !== entry.source) {
