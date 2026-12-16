@@ -217,10 +217,7 @@ fun QuestionCardView(
     }
   }
   CardFrame {
-    Column(
-      Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-      verticalArrangement = Arrangement.spacedBy(theme.space.cardPad),
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(theme.space.cardPad)) {
       for (prompt in card.prompts) {
         val custom = customAnswers[prompt.id]
         QuestionBlock(

@@ -211,22 +211,43 @@ class FakeWorld(
 
   /**
    * Starts a turn on [threadId] that waits on one request per entry, in order. A null prompt is a
-   * request whose card has not arrived; a blank one is a card that cannot be answered.
+   * request whose card has not arrived; a blank one is a card that cannot be answered. With
+   * [feedback] the host takes a reason along with a decline.
    */
-  fun ask(threadId: String, requests: List<Pair<String, String?>>) =
+  fun ask(threadId: String, requests: List<Pair<String, String?>>, feedback: Boolean = false) =
     synchronized(this) {
       val world = threads.getValue(threadId)
-      val turn = world.runs.size + 1
-      val at = now()
-      val run = "${world.id}-run-$turn"
-      world.activeRun = run
-      record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, "${world.id}-um-$turn", null))
+      val (run, at) = startWaiting(world)
       for ((id, prompt) in requests) {
-        record(world, "runtime-request.updated", request(id, "pending", at))
+        record(world, "runtime-request.updated", request(id, "pending", at, feedback = feedback))
         if (prompt != null) record(world, "turn-item.updated", approvalItem("${world.id}-ri-$id", world.id, run, id, prompt, world.items.size + 1L, at))
       }
       shellChanged(world)
     }
+
+  /**
+   * Starts a turn on [threadId] that waits on one question card per entry, in order, asking its
+   * prompt twice: which targets (any of api and web), then which branch (main, develop or a typed one).
+   */
+  fun askQuestions(threadId: String, requests: List<Pair<String, String>>) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val (run, at) = startWaiting(world)
+      for ((id, prompt) in requests) {
+        record(world, "runtime-request.updated", request(id, "pending", at, kind = "user_input"))
+        record(world, "turn-item.updated", questionItem("${world.id}-qi-$id", world.id, run, id, prompt, world.items.size + 1L, at))
+      }
+      shellChanged(world)
+    }
+
+  private fun startWaiting(world: World): Pair<String, String> {
+    val turn = world.runs.size + 1
+    val at = now()
+    val run = "${world.id}-run-$turn"
+    world.activeRun = run
+    record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, "${world.id}-um-$turn", null))
+    return run to at
+  }
 
   /** The host settles [requestId] on its own, as when it is answered elsewhere. */
   fun resolve(threadId: String, requestId: String) = synchronized(this) { answered(threads.getValue(threadId), requestId) }
@@ -438,10 +459,10 @@ class FakeWorld(
         "attachments" to EMPTY, "streaming" to JsonPrimitive(streaming), "createdAt" to str(at), "updatedAt" to str(at),
       )
 
-    private fun request(id: String, status: String, at: String) =
+    private fun request(id: String, status: String, at: String, kind: String = "command", feedback: Boolean = false) =
       obj(
-        "id" to str(id), "nodeId" to JsonNull, "providerTurnId" to JsonNull, "nativeRequestRef" to JsonNull, "kind" to str("command"), "status" to str(status),
-        "responseCapability" to obj("type" to str("live"), "providerSessionId" to str("fake-session")), "createdAt" to str(at),
+        "id" to str(id), "nodeId" to JsonNull, "providerTurnId" to JsonNull, "nativeRequestRef" to JsonNull, "kind" to str(kind), "status" to str(status),
+        "responseCapability" to liveCapability(feedback), "createdAt" to str(at),
         "resolvedAt" to if (status == "pending") JsonNull else str(at), "updatedAt" to str(at),
       )
 
@@ -452,6 +473,30 @@ class FakeWorld(
         "startedAt" to str(at), "completedAt" to JsonNull, "updatedAt" to str(at), "type" to str("approval_request"), "requestId" to str(request),
         "requestKind" to str("command"), "prompt" to str(prompt),
         "options" to JsonArray(listOf(obj("decision" to str("accept"), "label" to str("Allow")), obj("decision" to str("decline"), "label" to str("Decline")))),
+      )
+
+    private fun liveCapability(feedback: Boolean) =
+      if (feedback) obj("type" to str("live"), "providerSessionId" to str("fake-session"), "supportsFeedback" to JsonPrimitive(true))
+      else obj("type" to str("live"), "providerSessionId" to str("fake-session"))
+
+    private fun questionItem(id: String, thread: String, run: String, request: String, prompt: String, ordinal: Long, at: String) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to JsonNull, "providerTurnId" to JsonNull,
+        "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal), "status" to str("waiting"), "title" to JsonNull,
+        "startedAt" to str(at), "completedAt" to JsonNull, "updatedAt" to str(at), "type" to str("user_input_request"), "requestId" to str(request),
+        "questions" to
+          JsonArray(
+            listOf(
+              obj(
+                "id" to str("targets"), "header" to str(prompt), "question" to str("Which targets?"), "multiSelect" to JsonPrimitive(true), "allowCustomAnswer" to JsonPrimitive(false),
+                "options" to JsonArray(listOf(obj("label" to str("api"), "description" to JsonNull), obj("label" to str("web"), "description" to JsonNull))),
+              ),
+              obj(
+                "id" to str("branch"), "header" to JsonNull, "question" to str("Which branch?"),
+                "options" to JsonArray(listOf(obj("label" to str("main"), "description" to JsonNull), obj("label" to str("develop"), "description" to JsonNull))),
+              ),
+            )
+          ),
       )
 
     private fun userItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String) =

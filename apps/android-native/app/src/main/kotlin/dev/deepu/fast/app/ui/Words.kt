@@ -116,17 +116,14 @@ object Words {
     }
   }
 
-  private fun tokens(count: Long): String =
-    when {
-      count >= 1_000_000 -> decimal(count / 1_000_000.0) + "M"
-      count >= 1_000 -> decimal(count / 1_000.0) + "K"
-      else -> count.toString()
-    }
-
-  private fun decimal(value: Double): String {
-    val tenths = (value * 10).roundToLong()
-    return if (tenths % 10 == 0L) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}"
+  private fun tokens(count: Long): String {
+    if (count < 1_000) return count.toString()
+    val tenthsOfThousands = (count / 100.0).roundToLong()
+    if (tenthsOfThousands < 10_000) return oneDecimal(tenthsOfThousands) + "K"
+    return oneDecimal((count / 100_000.0).roundToLong()) + "M"
   }
+
+  private fun oneDecimal(tenths: Long): String = if (tenths % 10 == 0L) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}"
 
   fun runFold(row: RunFoldRow, nowEpochMs: Long): String {
     val start = row.startedAtEpochMs
