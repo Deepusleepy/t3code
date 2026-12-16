@@ -6,6 +6,7 @@ import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ApprovalChoice
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadModel
@@ -27,7 +28,8 @@ interface ThreadHandle {
   /** An operation that already exists. Applied only while its model says `canRetry` or `canDiscard`. Unknown ids do nothing. */
   fun retry(operation: OperationId)
 
-  fun discard(operation: OperationId)
+  /** [operation] is the model the user acted on. Nothing happens once the operation went out again since. */
+  fun discard(operation: OperationModel)
 
   /** View state. None of these is an operation, so none returns an id. */
   fun edit(text: String)

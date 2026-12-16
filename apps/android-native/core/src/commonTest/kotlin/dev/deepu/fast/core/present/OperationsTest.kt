@@ -29,8 +29,8 @@ class OperationsTest {
 
   private data class Row(val phase: OperationPhase, val retry: Boolean, val discard: Boolean)
 
-  private fun row(kind: OperationKind, status: ReceiptStatus, waitingOn: WaitReason? = null, outcome: ControlOutcome? = null, armed: Boolean = false): Row {
-    val model = Operations.describe(Receipt(id, thread, kind, status, waitingOn), outcome, armed)!!
+  private fun row(kind: OperationKind, status: ReceiptStatus, waitingOn: WaitReason? = null, outcome: ControlOutcome? = null): Row {
+    val model = Operations.describe(Receipt(id, thread, kind, status, waitingOn), outcome)!!
     return Row(model.phase, model.canRetry, model.canDiscard)
   }
 
@@ -54,11 +54,9 @@ class OperationsTest {
   }
 
   @Test
-  fun aWaitingMessageOffersRetryUnlessARetryIsAlreadyArmed() {
+  fun aWaitingMessageOffersRetry() {
     assertEquals(Row(OperationPhase.Waiting, retry = true, discard = true), row(message, ReceiptStatus.Saved, WaitReason.NoSession))
     assertEquals(Row(OperationPhase.Waiting, retry = true, discard = true), row(message, ReceiptStatus.Uncertain))
-    assertEquals(Row(OperationPhase.Waiting, retry = false, discard = true), row(message, ReceiptStatus.Saved, WaitReason.NoSession, armed = true))
-    assertEquals(Row(OperationPhase.Waiting, retry = false, discard = true), row(message, ReceiptStatus.Uncertain, armed = true))
     assertEquals(WaitReason.NoSession, Operations.describe(Receipt(id, thread, message, ReceiptStatus.Saved, WaitReason.NoSession), null)!!.waitingOn)
   }
 

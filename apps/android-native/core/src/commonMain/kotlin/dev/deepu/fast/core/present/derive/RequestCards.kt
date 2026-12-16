@@ -18,7 +18,6 @@ import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ApprovalChoice
 import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.QuestionChoice
 import dev.deepu.fast.core.present.QuestionPrompt
@@ -26,6 +25,7 @@ import dev.deepu.fast.core.present.RequestCard
 import dev.deepu.fast.core.present.RequestType
 import dev.deepu.fast.core.present.Requirement
 import dev.deepu.fast.core.present.WaitingCard
+import dev.deepu.fast.core.present.freesItsCard
 
 internal class RequestCards {
   private class Version(val shown: RequestShown, val n: Int, val key: String)
@@ -54,7 +54,7 @@ internal class RequestCards {
         }
       next[request.id.value] = version
       val operation = operations(request.id)
-      val open = operation == null || operation.phase == OperationPhase.Failed || operation.phase == OperationPhase.Over
+      val open = operation == null || operation.freesItsCard
       cards.add(card(record, version.key, operation, current && open && answerable(record)))
     }
     versions = next

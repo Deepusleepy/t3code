@@ -22,6 +22,7 @@ import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.derive.FeedDeriver
 import dev.deepu.fast.core.present.derive.RequestCards
@@ -35,6 +36,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private val index = HashMap<String, Int>()
   private var last: ThreadModel? = null
   private val submitting = LinkedHashMap<OperationId, MessageShown>()
+  private val submittingControls = LinkedHashMap<OperationId, ControlCommand>()
   private var proofRuns: RecordMap<Run>? = null
   private var proofCompleted: Run? = null
   private var derivedTimeline: Timeline? = null
@@ -262,7 +264,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     stop?.operation?.let { homed.add(it.id) }
     val operations = ArrayList<OperationModel>(refusals)
     operations.addAll(pending.others)
-    for (operation in controls.all) if (operation.id !in homed) operations.add(operation)
+    for (operation in controls.all) if (operation.id !in homed && operation.id !in controls.settled) operations.add(operation)
     val model =
       ThreadModel(
         revision = 0,
@@ -294,6 +296,15 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   /** The send stored nothing, or its receipt now stands for it. */
   fun submitted(operation: OperationId) {
     if (submitting.remove(operation) != null) needsDerive = true
+  }
+
+  fun controlSubmitted(operation: OperationId, command: ControlCommand) {
+    submittingControls[operation] = command
+    needsDerive = true
+  }
+
+  fun controlAnswered(operation: OperationId) {
+    if (submittingControls.remove(operation) != null) needsDerive = true
   }
 
   private class Pending(val rows: List<FeedRow>, val others: List<OperationModel>)
@@ -409,19 +420,17 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     rows = current.withTail(first, placed)
   }
 
-  private class Controls(val all: List<OperationModel>, val byRequest: Map<String, OperationModel>, val byRun: Map<String, OperationModel>)
+  private class Controls(val all: List<OperationModel>, val byRequest: Map<String, OperationModel>, val byRun: Map<String, OperationModel>, val settled: Set<OperationId>)
 
   private fun controls(receipts: Collection<Receipt>, outcomes: Map<OperationId, ControlOutcome>): Controls {
-    if (receipts.isEmpty()) return NO_CONTROLS
+    if (receipts.isEmpty() && submittingControls.isEmpty()) return NO_CONTROLS
     val all = ArrayList<OperationModel>()
     val byRequest = HashMap<String, OperationModel>()
     val byRun = HashMap<String, OperationModel>()
-    for (receipt in receipts) {
-      val kind = receipt.kind
-      if (kind is OperationKind.Message) continue
-      val model = Operations.describe(receipt, outcomes[receipt.id]) ?: continue
+    var settled: HashSet<OperationId>? = null
+    fun place(model: OperationModel, command: ControlCommand?) {
       all.add(model)
-      when (val command = (kind as? OperationKind.Control)?.command) {
+      when (command) {
         is ControlCommand.Stop -> byRun[command.run.value] = model
         is ControlCommand.Respond -> byRequest[command.request.value] = model
         is ControlCommand.Answer -> byRequest[command.request.value] = model
@@ -429,7 +438,16 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         null -> {}
       }
     }
-    return Controls(all, byRequest, byRun)
+    for (receipt in receipts) {
+      val kind = receipt.kind
+      if (kind is OperationKind.Message) continue
+      submittingControls.remove(receipt.id)
+      val model = Operations.describe(receipt, outcomes[receipt.id]) ?: continue
+      if (receipt.status == ReceiptStatus.Accepted) (settled ?: HashSet<OperationId>().also { settled = it }).add(model.id)
+      place(model, (kind as? OperationKind.Control)?.command)
+    }
+    for ((id, command) in submittingControls) place(Operations.submitting(id, Operations.kindOf(command)), command)
+    return Controls(all, byRequest, byRun, settled ?: emptySet())
   }
 
   private fun stop(state: ThreadState, byRun: Map<String, OperationModel>): StopControl? {
@@ -498,7 +516,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       held.key == row.key && held.foldKey == row.foldKey && held.messageId == row.messageId && held.text == row.text && held.attachments == row.attachments &&
         held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery
 
-    private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap())
+    private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap(), emptySet())
     private val SEND = ComposerModel(SendOffer.Send)
     private val QUEUE = ComposerModel(SendOffer.Queue)
     private val UNAVAILABLE = ComposerModel(SendOffer.Unavailable)

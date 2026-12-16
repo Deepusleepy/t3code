@@ -305,7 +305,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
       }
       is ThreadMessage.Submit -> submit(message.operation, message.intent, message.reply)
-      is ThreadMessage.ControlAnswered -> controls.answered(message.key, message.operation, message.result)
+      is ThreadMessage.ControlAnswered -> {
+        controls.answered(message.key, message.operation, message.result)
+        if (message.result !is ControlResult.Stored) presenter?.controlAnswered(message.operation)
+      }
       ThreadMessage.LoadOlder -> loadOlder(subscription.state)
       is ThreadMessage.FillLoaded -> fillLoaded(message)
       is ThreadMessage.FillFailed -> fillFailed(message)
@@ -513,7 +516,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         stored.answer(reply, IntentResult::Sent)
       }
       is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
-      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), reply)
+      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
     }
   }
 
@@ -522,7 +525,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     presenter?.needsDerive = true
   }
 
-  private fun discard(operation: OperationId, reply: CompletableDeferred<IntentResult>) {
+  private fun discard(seen: OperationModel, reply: CompletableDeferred<IntentResult>) {
+    val operation = seen.id
     if (refusals.any { it.id == operation }) {
       refusals = refusals.filter { it.id != operation }
       presenter?.needsDerive = true
@@ -534,22 +538,24 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
       return
     }
-    outbox.discard(Seen(operation, receipt.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.Refused(IntentRefusal.UnknownOperation) }
+    outbox.discard(Seen(operation, seen.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.Refused(IntentRefusal.UnknownOperation) }
   }
 
-  private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, reply: CompletableDeferred<IntentResult>) {
+  private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, seen: OperationModel?, reply: CompletableDeferred<IntentResult>) {
     val key = ControlKey.of(command)
     val holder = controls.holder(key)
-    when (ControlFollowUp.tap(holder, command, shown)) {
+    val same = holder is Holder.Known && holder.kind.command == command && holder.kind.shown == shown
+    when (ControlFollowUp.tap(holder, seen, same)) {
       Tap.Issue -> issue(operation, key, command, shown, null, reply)
       Tap.Drop -> reply.complete(IntentResult.Issued(checkNotNull(holder).operation))
       Tap.Retry -> outbox.retry(checkNotNull(holder).operation, thread, subscription.currentOn).answer(reply, IntentResult::Retried)
-      Tap.Replace -> issue(operation, key, command, shown, Seen(checkNotNull(holder).operation, (holder as Holder.Known).receipt.attempt), reply)
+      Tap.Replace -> issue(operation, key, command, shown, Seen(checkNotNull(seen).id, seen.attempt), reply)
     }
   }
 
   private fun issue(operation: OperationId, key: ControlKey, command: ControlCommand, shown: RequestShown?, replaces: Seen?, reply: CompletableDeferred<IntentResult>) {
     controls.submitted(key, operation)
+    presenter?.controlSubmitted(operation, command)
     val stored = outbox.control(operation, command, shown, subscription.currentOn, replaces)
     stored.invokeOnCompletion { failure ->
       if (failure != null) {
@@ -583,7 +589,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    val reopened = if (receipt.status is ReceiptStatus.Held) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
+    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
     reopened.answer(reply, IntentResult::Retried)
   }
 

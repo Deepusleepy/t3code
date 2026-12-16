@@ -69,8 +69,11 @@ sealed interface ReceiptStatus {
   data class Held(val reason: HoldReason) : ReceiptStatus
 }
 
-/** [attempt] names the operation's latest dispatch, 0 before any. [waitingOn] is why the operation was kept on this device the last time it could have left, or null when nothing held it. */
-data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus, val waitingOn: WaitReason? = null, val attempt: Long = 0)
+/**
+ * [attempt] names the operation's latest dispatch, 0 before any. [waitingOn] is why the operation was kept on this device the last time it could have left, or null when nothing held it.
+ * [armed] is a refused message the user sent again that goes on its own once the gate lets it. Its status stays [ReceiptStatus.Rejected] until it leaves.
+ */
+data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus, val waitingOn: WaitReason? = null, val attempt: Long = 0, val armed: Boolean = false)
 
 sealed interface SubmitResult {
   data class Submitted(val operation: StoredOperation) : SubmitResult

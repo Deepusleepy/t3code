@@ -13,8 +13,10 @@ import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.AnsweredPrompt
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ChoiceKind
+import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.Operations
@@ -28,6 +30,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -139,6 +142,21 @@ class RequestCardsTest {
     val settled = TypedFeed.load("settled-turn.json")
     assertTrue(cards(settled).isEmpty())
     assertNull(RequestShown.find(settled, RuntimeRequestId("rq1")))
+  }
+
+  @Test
+  fun aDecisionSummaryNamesWhatTheUserChoseByItsLabels() {
+    val state = TypedFeed.load("requests.json")
+    val question = assertNotNull(RequestShown.find(state, RuntimeRequestId("rq2"))).shown
+    val answers = mapOf("q1" to AnswerValue.Single("android"), "q2" to AnswerValue.Multi(listOf("Unit", "smoke only")))
+    val answer = OperationKind.Control(ControlCommand.Answer(ThreadId("t1"), RuntimeRequestId("rq2"), answers), question)
+    assertEquals(
+      DecisionSummary.Answer(listOf(AnsweredPrompt("Which OS?", listOf("Android")), AnsweredPrompt("Which checks?", listOf("Unit", "smoke only")))),
+      Operations.describe(Receipt(OperationId("op"), ThreadId("t1"), answer, ReceiptStatus.Sending), null)!!.decision,
+    )
+    val approval = assertNotNull(RequestShown.find(state, RuntimeRequestId("rq1"))).shown
+    val respond = OperationKind.Control(ControlCommand.Respond(ThreadId("t1"), RuntimeRequestId("rq1"), ApprovalDecision.Accept, null), approval)
+    assertEquals(DecisionSummary.Respond(ChoiceKind.AllowOnce, "Allow", null), Operations.describe(Receipt(OperationId("op"), ThreadId("t1"), respond, ReceiptStatus.Sending), null)!!.decision)
   }
 
   private fun operation(status: ReceiptStatus, outcome: ControlOutcome? = null): OperationModel {

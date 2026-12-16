@@ -2,14 +2,14 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadState
-import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
-import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.freesItsCard
 
 /** Who holds a control key of this thread, as far as its owner knows. */
 internal sealed interface Holder {
@@ -18,7 +18,7 @@ internal sealed interface Holder {
   /** Passed to the outbox and not in any receipts update yet. */
   class Submitted(override val operation: OperationId) : Holder
 
-  class Known(val receipt: Receipt, val kind: OperationKind.Control, val outcome: ControlOutcome?) : Holder {
+  class Known(val receipt: Receipt, val kind: OperationKind.Control) : Holder {
     override val operation: OperationId
       get() = receipt.id
   }
@@ -46,7 +46,7 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     class UnknownUntilCaughtUp(val pastCompletions: Long) : Verdict
   }
 
-  private class Open(val kind: OperationKind.Control, val verdict: Verdict)
+  private class Open(val kind: OperationKind.Control, val attempt: Long, val verdict: Verdict)
 
   private val open = LinkedHashMap<OperationId, Open>()
   private val submitted = HashMap<ControlKey, OperationId>()
@@ -67,10 +67,11 @@ internal class ControlFollowUp(private val thread: ThreadId) {
       if (receipt.thread == thread) (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[ControlKey.of(kind.command)] = receipt
     }
     keyed = nextKeyed ?: emptyMap()
-    val each = open.keys.iterator()
+    val each = open.entries.iterator()
     while (each.hasNext()) {
-      val operation = each.next()
-      if (isOpen(receipts[operation]?.status)) continue
+      val (operation, control) = each.next()
+      val receipt = receipts[operation]
+      if (receipt != null && isOpen(receipt.status) && receipt.attempt == control.attempt) continue
       each.remove()
       outcomes = outcomes - operation
     }
@@ -79,7 +80,7 @@ internal class ControlFollowUp(private val thread: ThreadId) {
       val kind = receipt.kind as? OperationKind.Control ?: continue
       if (receipt.thread != thread || receipt.id in open || !isOpen(receipt.status)) continue
       val refused = receipt.status is ReceiptStatus.Rejected
-      open[receipt.id] = Open(kind, if (refused) Verdict.RefusedByHost else Verdict.UnknownUntilCaughtUp(completions))
+      open[receipt.id] = Open(kind, receipt.attempt, if (refused) Verdict.RefusedByHost else Verdict.UnknownUntilCaughtUp(completions))
       if (refused) continue
       outcomes = outcomes + (receipt.id to ControlOutcome.Checking)
       unknown = true
@@ -115,7 +116,7 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     val known = keyed[key]
     submitted[key]?.let { if (known?.id != it) return Holder.Submitted(it) }
     known ?: return null
-    return Holder.Known(known, known.kind as OperationKind.Control, outcomes[known.id])
+    return Holder.Known(known, known.kind as OperationKind.Control)
   }
 
   /** [operation] went to the outbox for [key]. It holds the key until a receipts update names it or the outbox answers otherwise. */
@@ -134,22 +135,17 @@ internal class ControlFollowUp(private val thread: ThreadId) {
   }
 
   companion object {
-    fun tap(holder: Holder?, command: ControlCommand, shown: RequestShown?): Tap {
-      if (holder == null) return Tap.Issue
-      if (holder !is Holder.Known) return Tap.Drop
-      val same = holder.kind.command == command && holder.kind.shown == shown
-      val status = holder.receipt.status
+    fun tap(holder: Holder?, seen: OperationModel?, same: Boolean): Tap {
+      holder ?: return Tap.Issue
+      if (holder !is Holder.Known || seen == null || seen.id != holder.operation) return Tap.Drop
       return when {
-        status == ReceiptStatus.Sending || status == ReceiptStatus.Accepted -> Tap.Drop
-        holder.outcome == ControlOutcome.Superseded || status is ReceiptStatus.Withheld -> if (same) Tap.Drop else Tap.Replace
-        status == ReceiptStatus.NotSent || status is ReceiptStatus.Rejected -> if (same) Tap.Retry else Tap.Replace
-        holder.outcome == ControlOutcome.Checking -> Tap.Drop
-        status == ReceiptStatus.Uncertain || status == ReceiptStatus.Failed -> if (same) Tap.Retry else Tap.Drop
+        same -> if (seen.canRetry) Tap.Retry else Tap.Drop
+        seen.freesItsCard -> Tap.Replace
         else -> Tap.Drop
       }
     }
   }
 
   private fun isOpen(status: ReceiptStatus?): Boolean =
-    status == ReceiptStatus.Uncertain || status == ReceiptStatus.Failed || status == ReceiptStatus.NotSent || status is ReceiptStatus.Rejected
+    status == ReceiptStatus.Uncertain || status == ReceiptStatus.Failed || status == ReceiptStatus.NotSent || status is ReceiptStatus.Rejected || status is ReceiptStatus.Held
 }

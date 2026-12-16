@@ -59,6 +59,9 @@ data class OperationModel internal constructor(
   internal val attempt: Long,
 )
 
+internal val OperationModel.freesItsCard: Boolean
+  get() = phase == OperationPhase.Failed || phase == OperationPhase.Over
+
 /** What a stored stop or decision will send, as the user chose it. Read-only. The app words it. */
 sealed interface DecisionSummary {
   data object Stop : DecisionSummary

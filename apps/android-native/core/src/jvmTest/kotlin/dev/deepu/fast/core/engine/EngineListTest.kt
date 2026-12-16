@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -81,7 +82,7 @@ class EngineListTest {
     rig.pass(50)
     val row = assertNotNull(rig.row(unlisted))
     assertEquals(ThreadListSection.Unsent, row.section)
-    assertEquals("Unsent message", row.title)
+    assertNull(row.title)
     assertEquals(ThreadListSection.Active, assertNotNull(rig.row(T1)).section)
     rig.assertQuiet()
   }
