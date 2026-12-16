@@ -193,7 +193,7 @@ class MemoryLegacySecrets(private val credentials: Map<EnvironmentId, Credential
 }
 
 class TempStorage {
-  val dir: File = Files.createTempDirectory("fast-persist").toFile().also { it.deleteOnExit() }
+  val dir: File = Files.createTempDirectory(runRoot.toPath(), "store").toFile()
   val paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, File(dir, "fast.db").path)
   private var keys = 0
 
@@ -204,6 +204,11 @@ class TempStorage {
     driver: SQLiteDriver = BundledSQLiteDriver(),
     budget: CacheBudget = CacheBudget(),
   ): Storage = Storage.open(driver, paths, JvmDatabaseFiles, vault, StorageDispatchers(dispatcher, dispatcher, dispatcher), scope, { "cred-${++keys}" }, budget)
+
+  private companion object {
+    val runRoot: File =
+      Files.createTempDirectory("fast-persist").toFile().also { root -> Runtime.getRuntime().addShutdownHook(Thread { root.deleteRecursively() }) }
+  }
 }
 
 class CacheEvents(private val storage: Storage) {
