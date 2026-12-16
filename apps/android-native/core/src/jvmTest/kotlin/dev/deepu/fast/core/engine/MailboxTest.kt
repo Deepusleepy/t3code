@@ -158,7 +158,7 @@ class MailboxTest {
   }
 
   @Test
-  fun aMessageWhoseHandlingThrowsIsReportedAndAnsweredAndTheOwnerGoesOn() = runTest {
+  fun aThrowIsReportedAndAnswersOnlyTheMessageThatThrewAndTheNextIsHandled() = runTest {
     val owner = Recorded(backgroundScope + StandardTestDispatcher(testScheduler)) { message -> if (message == "bad") error("broken") }
     owner.box.post("bad")
     owner.box.post("good")
@@ -169,7 +169,7 @@ class MailboxTest {
   }
 
   @Test
-  fun anErrorThrownByOneMessageIsReportedAndAnsweredAndTheOwnerGoesOn() = runTest {
+  fun anErrorPostedOrDeliveredInPlaceAnswersOnlyThatMessageAndNeverEscapesTheScope() = runTest {
     val uncaught = ArrayList<Throwable>()
     val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, failure -> uncaught += failure })
     val owner = Recorded(scope) { message -> if (message != "good") throw StackOverflowError(message) }
@@ -188,7 +188,7 @@ class MailboxTest {
   }
 
   @Test
-  fun aScopeCancelledInsideATurnHandlesNothingMoreOfThatTurn() = runTest {
+  fun noMessageIsHandledAfterTheScopeIsCancelledAndEveryOneLeftIsAnswered() = runTest {
     val scope = CoroutineScope(Job() + StandardTestDispatcher(testScheduler))
     val owner = Recorded(scope) { message -> if (message == "last") scope.cancel() }
     owner.box.post("last")
