@@ -40,6 +40,8 @@ class EngineVisitTest {
   private fun recorded(at: String, sequence: Long): JsonObject =
     lifecycle.event(99).replacing("event", "payload", "lastVisitedAt", value = at).replacing("event", "occurredAt", value = at).at(sequence)
 
+  private fun completion(at: String): JsonObject = lifecycle.event(73).replacing("event", "occurredAt", value = at).replacing("event", "payload", "completedAt", value = at)
+
   private fun activity(at: String, sequence: Long): JsonObject = lifecycle.event(69).replacing("event", "occurredAt", value = at).at(sequence)
 
   @Test
@@ -122,13 +124,15 @@ class EngineVisitTest {
   @Test
   fun aFrameOfANewLeaseDrawnBeforeTheEngineSawTheLeaseSendsItsVisit() = runTest {
     val rig = visitingRig()
-    rig.thread(lifecycle, through = 72)
+    val thread = rig.thread(lifecycle, through = 72)
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     lease.draw()
     rig.pass(1_000)
     assertEquals(listOf(first), rig.visits())
+    thread.happen(activity(later, 73))
+    rig.pass(1_000)
     rig.turns.holding = true
     lease.release()
     val reopened = rig.engine.lease(T1)
@@ -136,10 +140,10 @@ class EngineVisitTest {
     rig.testRunCurrent()
     rig.turns.release()
     rig.pass(1_000)
-    assertEquals(listOf(first, first), rig.visits(), "the new lease's first frame is not suppressed by the old lease's visit nor wiped by the late open")
+    assertEquals(listOf(first, later), rig.visits(), "the new lease's first frame is not suppressed by the old lease's visit nor wiped by the late open")
     reopened.draw()
     rig.pass(1_000)
-    assertEquals(listOf(first, first), rig.visits())
+    assertEquals(listOf(first, later), rig.visits())
     rig.assertQuiet()
   }
 
@@ -160,7 +164,7 @@ class EngineVisitTest {
     lease.draw()
     rig.pass(100)
     assertEquals(listOf(first, first), rig.visits(), "the return to the front asks again without waiting for the old reply")
-    thread.happen(lifecycle.event(73))
+    thread.happen(completion(later))
     rig.pass(100)
     lease.draw()
     rig.pass(5_000)
@@ -168,6 +172,49 @@ class EngineVisitTest {
     rig.pass(20_000)
     assertEquals(3, rig.visits().size, "the completion goes once the return's visit is answered")
     rig.assertQuiet()
+  }
+
+  @Test
+  fun aVisitTheHostTookIsNotSentAgainOnTheNextSocketBeforeItsRecordArrives() = runTest {
+    val rig = visitingRig()
+    rig.thread(lifecycle, through = 72)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    lease.draw()
+    rig.pass(1_000)
+    assertEquals(listOf(first), rig.visits())
+    rig.host.killAll()
+    rig.pass(5_000)
+    lease.draw()
+    rig.pass(1_000)
+    assertEquals(listOf(first), rig.visits(), "the host already has this visit")
+    rig.assertQuiet()
+    rig.engine.close()
+  }
+
+  @Test
+  fun aThreadMarkedUnreadElsewhereAfterItsVisitIsVisitedAgainOnTheNextFrame() = runTest {
+    for (socket in listOf("same socket", "next socket")) {
+      val rig = visitingRig()
+      val thread = rig.thread(lifecycle, through = 72)
+      rig.start()
+      val lease = rig.engine.lease(T1)
+      rig.pass(1_000)
+      lease.draw()
+      rig.pass(1_000)
+      if (socket == "next socket") {
+        rig.host.killAll()
+        rig.pass(5_000)
+      }
+      thread.happen(lifecycle.event(99).replacing("event", "payload", "lastVisitedAt", value = "2026-12-15T07:00:00.000Z").replacing("event", "occurredAt", value = first).at(73))
+      rig.pass(100)
+      lease.draw()
+      rig.pass(1_000)
+      assertEquals(listOf(first, first), rig.visits(), socket)
+      rig.assertQuiet()
+      rig.engine.close()
+    }
   }
 
   @Test
@@ -259,14 +306,14 @@ class EngineVisitTest {
     rig.pass(1_000)
     lease.draw()
     rig.pass(100)
-    thread.happen(lifecycle.event(73))
+    thread.happen(completion(later))
     rig.pass(100)
     assertNotNull(lease.model.value.proof?.completedRun)
     lease.draw()
     rig.pass(1_000)
     assertEquals(1, rig.visits().size, "one visit in flight at a time")
     rig.pass(5_000)
-    assertEquals(listOf(first, first), rig.visits())
+    assertEquals(listOf(first, later), rig.visits())
     lease.draw()
     rig.pass(1_000)
     assertEquals(2, rig.visits().size)
@@ -282,13 +329,13 @@ class EngineVisitTest {
     rig.pass(1_000)
     lease.draw()
     rig.pass(100)
-    for (sequence in 71L..73L) {
-      thread.happen(lifecycle.event(sequence))
+    for (event in listOf(lifecycle.event(71), lifecycle.event(72), completion(later))) {
+      thread.happen(event)
       rig.pass(100)
       lease.draw()
       rig.pass(100)
     }
-    assertEquals(listOf(first, first), rig.visits())
+    assertEquals(listOf(first, later), rig.visits())
     rig.assertQuiet()
   }
 }

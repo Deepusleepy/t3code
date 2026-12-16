@@ -130,4 +130,5 @@ internal class EngineParts(
   val toEngine: (EngineMessage) -> Unit,
 ) {
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)
+  val visitMarks = VisitMarks()
 }

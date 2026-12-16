@@ -336,6 +336,7 @@ class SyncBenchmarkTest {
           val short = ref("t-short-tools")
           client.open(short)
           client.awaitThreadLive(short)
+          server.awaitIdle()
           client.lifecycle(BenchLifecycle.Background)
           delay(5_400)
           server.mutateThread("t-short-tools", turns = 1, toolsPerTurn = 1, sentinel = "BG_RESUME_OK")
@@ -545,10 +546,12 @@ class SyncBenchmarkTest {
     appendLine()
     for (r in rows) {
       appendLine(
-        "allowance ${r.name}: config rpcs=${r.configRpcs} tx=${r.configTx} rx=${r.configRx} decoded=${r.configDecoded}; flags tx=${r.flagTx}; acks=${r.acks} expected=${r.expectedAcks} windows=${r.ackWindows.distinct()} in flight at interrupt or close=${r.unackedOnInterrupt}; drafts r/w=${r.draftReads}/${r.draftWrites}" +
+        "allowance ${r.name}: config rpcs=${r.configRpcs} tx=${r.configTx} rx=${r.configRx} decoded=${r.configDecoded}; acks=${r.acks} expected=${r.expectedAcks} windows=${r.ackWindows.distinct()} in flight at interrupt or close=${r.unackedOnInterrupt}; drafts r/w=${r.draftReads}/${r.draftWrites}" +
           if (r.note.isEmpty()) "" else "; ${r.note}"
       )
     }
+    appendLine()
+    for (r in rows) if (r.flagTx > 0) appendLine("flags ${r.name}: tx=${r.flagTx}, the only bytes the wire gate subtracts")
     appendLine()
     for (r in rows) {
       appendLine(
