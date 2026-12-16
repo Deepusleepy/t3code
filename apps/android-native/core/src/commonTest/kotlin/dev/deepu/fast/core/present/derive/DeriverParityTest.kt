@@ -134,8 +134,14 @@ class DeriverParityTest {
     }
   }
 
-  private fun oldLine(row: OldFeedRow): String =
-    "${row::class.simpleName} ${row.key} ${row.foldKey} " +
+  private fun oldLine(row: OldFeedRow): String {
+    val key =
+      when (row) {
+        is OldUserMessageRow -> if (row.messageId.value.indexOf(':') < 0 && row.messageId.value != "live-activity-row" && row.messageId.value != "history") row.messageId.value else row.key
+        is OldAssistantMessageRow -> if (row.messageId.value.indexOf(':') < 0 && row.messageId.value != "live-activity-row" && row.messageId.value != "history") row.messageId.value else row.key
+        else -> row.key
+      }
+    return "${row::class.simpleName} $key ${row.foldKey} " +
       when (row) {
         is OldUserMessageRow -> "${row.text}|${row.sentAtEpochMs}|${row.attachments}"
         is OldAssistantMessageRow -> "${row.messageId.value}|${row.streaming}|${row.blocks}"
@@ -149,6 +155,7 @@ class DeriverParityTest {
         is OldDividerRow -> "${row.kind}|${row.label}|${row.active}|${row.failed}"
         is OldUnsupportedRow -> "${row.itemType}|${row.title}"
       }
+  }
 
   private fun newLine(row: FeedRow): String =
     "${row::class.simpleName} ${row.key} ${row.foldKey} " +

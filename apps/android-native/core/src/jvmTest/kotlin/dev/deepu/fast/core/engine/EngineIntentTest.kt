@@ -695,7 +695,7 @@ class EngineIntentTest {
     val stored = json(rig.storage.user.operations(EnvironmentId("e1")).single { it.id == steer }.payload)
     val mode = assertNotNull(stored.obj("dispatchMode"))
     val messageId = assertNotNull(stored.string("messageId"))
-    val rows = reopened.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.key == "user:$messageId" }
+    val rows = reopened.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.key == messageId }
     val row = rows.single()
     val pending = assertIs<Delivery.Pending>(row.delivery)
     assertEquals("steer_active", mode.string("type"))

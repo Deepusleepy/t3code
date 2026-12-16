@@ -69,7 +69,7 @@ class EngineTokenTest {
     assertEquals(Freshness.Current, lease.view.value.freshness)
     val state = lease.view.value.live()
     val shown = lease.model.value.rows
-    val at = shown.indexOfFirst { it.key == "assistant:m2" }
+    val at = shown.indexOfFirst { it.key == "m2" }
     lease.viewport(shown[maxOf(0, at - 1)].key, shown[minOf(shown.size - 1, at + 1)].key)
     rig.pass(100)
     return Streaming(rig, host, lease, models, state.cursor.value, state.messages["m2"]!!.text.toString()).also { it.drawn() }
@@ -233,7 +233,7 @@ class EngineTokenTest {
     s.rig.pass(100)
     s.drawn()
     assertNotNull(s.row().blocks)
-    s.lease.viewport("assistant:m2#3", "assistant:m2#9")
+    s.lease.viewport("m2#3", "m2#9")
     s.rig.pass(100)
     s.token("more ")
     s.rig.pass(100)

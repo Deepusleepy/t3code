@@ -448,8 +448,8 @@ class EngineStoreTest {
     rig.pass(2_000)
     assertEquals(Freshness.Current, first.view.value.freshness)
     val rows = first.model.value.rows
-    val idxA = rows.indexOfFirst { it.key == "assistant:$msgA" }
-    val idxB = rows.indexOfFirst { it.key == "assistant:$msgB" }
+    val idxA = rows.indexOfFirst { it.key == msgA }
+    val idxB = rows.indexOfFirst { it.key == msgB }
     assertTrue(idxA >= 0 && idxB >= 0)
     rig.decode.holding = true
     first.viewport(rows[idxA].key, rows[idxA + 1].key)
@@ -558,7 +558,7 @@ class EngineStoreTest {
     rig.pass(2_000)
     assertEquals(Freshness.Current, first.view.value.freshness)
     val shown = first.model.value.rows
-    val at = shown.indexOfFirst { it.key == "assistant:m2" }
+    val at = shown.indexOfFirst { it.key == "m2" }
     first.viewport(shown[maxOf(0, at - 1)].key, shown[minOf(shown.size - 1, at + 1)].key)
     rig.pass(100)
     first.presented(first.model.value)

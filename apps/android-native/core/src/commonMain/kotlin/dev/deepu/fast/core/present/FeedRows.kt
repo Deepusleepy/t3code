@@ -17,44 +17,84 @@ sealed interface FeedRow {
 }
 
 /** [blocks] null means the row renders [text] plain. */
-class AssistantMessageRow(
-  override val key: String,
-  override val foldKey: String?,
+class AssistantMessageRow private constructor(
+  private val keyOrFold: Any?,
   val messageId: MessageId,
   val text: TextChunks,
   val blocks: List<MdBlock>?,
   val streaming: Boolean,
 ) : FeedRow {
+  private class Custom(val key: String?, val foldKey: String?)
+
+  constructor(
+    key: String,
+    foldKey: String?,
+    messageId: MessageId,
+    text: TextChunks,
+    blocks: List<MdBlock>?,
+    streaming: Boolean,
+  ) : this(
+    keyOrFold = pack(if (key == messageId.value) null else key, foldKey),
+    messageId = messageId,
+    text = text,
+    blocks = blocks,
+    streaming = streaming,
+  )
+
   internal constructor(
     foldKey: String?,
     messageId: MessageId,
     text: TextChunks,
     blocks: List<MdBlock>?,
     streaming: Boolean,
-  ) : this("$PREFIX${messageId.value}", foldKey, messageId, text, blocks, streaming)
+  ) : this(
+    keyOrFold = pack(defaultCustomKey(PREFIX, messageId.value), foldKey),
+    messageId = messageId,
+    text = text,
+    blocks = blocks,
+    streaming = streaming,
+  )
+
+  override val key: String
+    get() = customKey ?: messageId.value
+
+  override val foldKey: String?
+    get() =
+      when (val held = keyOrFold) {
+        is String -> held
+        is Custom -> held.foldKey
+        else -> null
+      }
+
+  internal val customKey: String?
+    get() = (keyOrFold as? Custom)?.key
 
   internal fun withBlocks(blocks: List<MdBlock>?): AssistantMessageRow =
-    if (this.blocks === blocks) this else AssistantMessageRow(key, foldKey, messageId, text, blocks, streaming)
+    if (this.blocks === blocks) this else AssistantMessageRow(keyOrFold, messageId, text, blocks, streaming)
 
   internal fun withPatched(text: TextChunks, blocks: List<MdBlock>?): AssistantMessageRow =
-    AssistantMessageRow(key, foldKey, messageId, text, blocks, streaming)
+    AssistantMessageRow(keyOrFold, messageId, text, blocks, streaming)
 
   internal fun withFold(foldKey: String?): AssistantMessageRow =
-    if (this.foldKey == foldKey) this else AssistantMessageRow(key, foldKey, messageId, text, blocks, streaming)
+    if (this.foldKey == foldKey) this else AssistantMessageRow(pack(customKey, foldKey), messageId, text, blocks, streaming)
 
-  private companion object {
+  internal companion object {
     const val PREFIX = "assistant:"
+
+    fun keyFor(id: String): String = defaultCustomKey(PREFIX, id) ?: id
+
+    private fun pack(customKey: String?, foldKey: String?): Any? =
+      if (customKey == null) foldKey else Custom(customKey, foldKey)
   }
 }
 
 class UserMessageRow private constructor(
-  override val key: String,
   val sentAtEpochMs: Long,
   val messageId: MessageId,
   val text: String,
   private val extra: Any?,
 ) : FeedRow {
-  private class Extra(val foldKey: String?, val attachments: List<AttachmentChip>, val delivery: Delivery)
+  private class Extra(val customKey: String?, val foldKey: String?, val attachments: List<AttachmentChip>, val delivery: Delivery)
 
   constructor(
     key: String,
@@ -64,7 +104,12 @@ class UserMessageRow private constructor(
     attachments: List<AttachmentChip>,
     sentAtEpochMs: Long,
     delivery: Delivery,
-  ) : this(key, sentAtEpochMs, messageId, text, pack(foldKey, attachments, delivery))
+  ) : this(
+    sentAtEpochMs = sentAtEpochMs,
+    messageId = messageId,
+    text = text,
+    extra = pack(if (key == messageId.value) null else key, foldKey, attachments, delivery),
+  )
 
   internal constructor(
     foldKey: String?,
@@ -73,7 +118,10 @@ class UserMessageRow private constructor(
     attachments: List<AttachmentChip>,
     sentAtEpochMs: Long,
     delivery: Delivery,
-  ) : this("$PREFIX${messageId.value}", sentAtEpochMs, messageId, text, pack(foldKey, attachments, delivery))
+  ) : this(sentAtEpochMs = sentAtEpochMs, messageId = messageId, text = text, extra = pack(defaultCustomKey(PREFIX, messageId.value), foldKey, attachments, delivery))
+
+  override val key: String
+    get() = customKey ?: messageId.value
 
   override val foldKey: String?
     get() =
@@ -94,20 +142,26 @@ class UserMessageRow private constructor(
         else -> Delivery.Sent
       }
 
+  internal val customKey: String?
+    get() = (extra as? Extra)?.customKey
+
   internal fun withFold(foldKey: String?): UserMessageRow =
-    if (this.foldKey == foldKey) this else UserMessageRow(key, sentAtEpochMs, messageId, text, pack(foldKey, attachments, delivery))
+    if (this.foldKey == foldKey) this else UserMessageRow(sentAtEpochMs, messageId, text, pack(customKey, foldKey, attachments, delivery))
 
   private companion object {
     const val PREFIX = "user:"
 
-    fun pack(foldKey: String?, attachments: List<AttachmentChip>, delivery: Delivery): Any? =
+    fun pack(customKey: String?, foldKey: String?, attachments: List<AttachmentChip>, delivery: Delivery): Any? =
       when {
-        attachments.isEmpty() && delivery === Delivery.Sent -> foldKey
-        foldKey == null && attachments.isEmpty() -> delivery
-        else -> Extra(foldKey, attachments, delivery)
+        customKey == null && attachments.isEmpty() && delivery === Delivery.Sent -> foldKey
+        customKey == null && foldKey == null && attachments.isEmpty() -> delivery
+        else -> Extra(customKey, foldKey, attachments, delivery)
       }
   }
 }
+
+private fun defaultCustomKey(prefix: String, id: String): String? =
+  if (id.indexOf(':') < 0 && id != "live-activity-row" && id != "history") null else "$prefix$id"
 
 /** How a message stands: shown by the host as sent or failed, or still on this device. */
 sealed interface Delivery {

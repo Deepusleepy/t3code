@@ -88,7 +88,7 @@ class ThreadPresenterTest {
   fun twoOperationsWithOneMessageIdShowOneRowAndTheLaterIsDiscardOnly() {
     val model = ThreadPresenter().present(view(turns(2)), listOf(sent("later", "m-dup", 20), sent("first", "m-dup", 10)), null, emptyList())
     val pending = model.rows.filterIsInstance<UserMessageRow>().filter { it.delivery is Delivery.Pending }
-    assertEquals(listOf("user:m-dup" to OperationId("first")), pending.map { it.key to (it.delivery as Delivery.Pending).operation.id })
+    assertEquals(listOf("m-dup" to OperationId("first")), pending.map { it.key to (it.delivery as Delivery.Pending).operation.id })
     assertEquals("hi first", pending.single().text)
     val other = model.operations.single()
     assertEquals(OperationId("later") to (false to true), other.id to (other.canRetry to other.canDiscard))
@@ -100,9 +100,9 @@ class ThreadPresenterTest {
     val echoed = Message(MessageId("mu1"), RunId("r1"), MessageRole.User, TextChunks.of("Turn 1"), true, emptyList(), Timestamp(60), Timestamp(60))
     val state = turns.copy(messages = turns.messages.put("mu1", echoed))
     val model = ThreadPresenter().present(view(state), listOf(sent("shown", "mu1", 10, ReceiptStatus.Accepted), sent("waiting", "m-new", 20)), null, emptyList())
-    assertEquals(listOf("user:mu1", "user:m-new"), model.rows.filterIsInstance<UserMessageRow>().map { it.key }.filter { it == "user:mu1" || it == "user:m-new" })
+    assertEquals(listOf("mu1", "m-new"), model.rows.filterIsInstance<UserMessageRow>().map { it.key }.filter { it == "mu1" || it == "m-new" })
     assertEquals(listOf(OperationId("waiting")), model.rows.mapNotNull { ((it as? UserMessageRow)?.delivery as? Delivery.Pending)?.operation?.id })
-    assertEquals("user:m-new", model.rows.last().key)
+    assertEquals("m-new", model.rows.last().key)
   }
 
   @Test
@@ -276,8 +276,16 @@ class ThreadPresenterTest {
     val model = ThreadPresenter().present(view(turns(2)), emptyList(), null, emptyList())
     val user = model.rows.filterIsInstance<UserMessageRow>().first()
     val assistant = model.rows.filterIsInstance<AssistantMessageRow>().first()
+    assertSame(user.messageId.value, user.key, "UserMessageRow.key must reuse messageId.value without allocating")
+    assertSame(assistant.messageId.value, assistant.key, "AssistantMessageRow.key must reuse messageId.value without allocating")
     assertSame(user.key, user.key, "UserMessageRow.key must not allocate a new String per read")
     assertSame(assistant.key, assistant.key, "AssistantMessageRow.key must not allocate a new String per read")
+    val reservedUser = UserMessageRow(null, MessageId("history"), "hi", emptyList(), 1L, Delivery.Sent)
+    val reservedAssistant = AssistantMessageRow(null, MessageId("item:x"), TextChunks.of("yo"), null, false)
+    assertEquals("user:history", reservedUser.key)
+    assertEquals("assistant:item:x", reservedAssistant.key)
+    assertSame(reservedUser.key, reservedUser.key)
+    assertSame(reservedAssistant.key, reservedAssistant.key)
     val publicUser = UserMessageRow("user:m1", null, MessageId("m1"), "hi", emptyList(), 1L, Delivery.Sent)
     val publicAssistant = AssistantMessageRow("assistant:m2", null, MessageId("m2"), TextChunks.of("yo"), null, false)
     assertSame(publicUser.key, publicUser.key, "public UserMessageRow.key must not allocate a new String per read")
