@@ -76,7 +76,6 @@ internal object SettledCountKeys : KeyTable("settledCount") {
   val count = required("count")
 }
 
-/** Required keys apply to the plain form only: a compact row leaves out values equal to their documented default. */
 internal object ShellThreadKeys : KeyTable("thread") {
   val id = required("id")
   val projectId = required("projectId")
@@ -513,10 +512,6 @@ class ShellStreamCodec {
     return Project(ProjectId(id), title, workspaceRoot, identity, createdAt, updatedAt.orElse(createdAt))
   }
 
-  /**
-   * The members one shell row or patch carried. A full row becomes a [ThreadSummary] with the
-   * documented defaults filled in; a patch applies only what it carried to the held summary.
-   */
   private inner class Row(var patchOf: ThreadId?) : ThreadPatch {
     var present = 0L
     var seen = 0L

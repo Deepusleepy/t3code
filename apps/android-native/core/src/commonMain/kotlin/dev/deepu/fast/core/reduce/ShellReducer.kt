@@ -58,7 +58,6 @@ object ShellReducer {
     return ShellReduction.Applied(change(state).copy(cursor = sequence))
   }
 
-  /** Identity resolves late: a row without one keeps the identity held for the same project at the same root. */
   private fun retainIdentity(previous: Project?, next: Project): Project {
     val held = previous?.repositoryIdentity ?: return next
     if (next.repositoryIdentity != null || previous.workspaceRoot != next.workspaceRoot) return next
@@ -75,10 +74,6 @@ object ShellReducer {
     return out
   }
 
-  /**
-   * Enriches held projects only, matched by id and root. A resolved root takes the refreshed identity
-   * exactly, null included; any other root only fills an identity still missing.
-   */
   private fun refreshIdentities(state: ShellState, value: ShellStreamValue.IdentityRefresh): ShellReduction {
     var projects = state.projects
     for (incoming in value.projects) {

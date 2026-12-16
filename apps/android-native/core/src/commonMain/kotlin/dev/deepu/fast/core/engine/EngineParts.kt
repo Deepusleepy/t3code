@@ -8,6 +8,7 @@ import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.runtime.Front
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 
@@ -34,6 +35,12 @@ data class EngineBounds(
   val softPendingChars: Long = 2L * 1024 * 1024,
   /** Past this the stream is recovered instead of buffered. */
   val hardPendingChars: Long = 32L * 1024 * 1024,
+  /** Token patches published and not yet reported drawn. At this many the owner stops patching until a frame is drawn. */
+  val unpresentedPatches: Int = 2,
+  /** An open markdown block longer than this is patched on the owner's pool, not the socket reader. */
+  val inlineOpenBlockChars: Int = 4_096,
+  /** The quiet stretch after the last keystroke before a draft is written. */
+  val draftSaveMs: Long = 400,
 )
 
 enum class ViewSource {
@@ -54,6 +61,9 @@ enum class ControlOutcome {
 
   /** The thread moved on: the decision landed or no longer applies. */
   Superseded,
+
+  /** The request is still open, but no longer as the user saw it. The decision may have landed, so it holds the request until the host settles it. */
+  AwaitingHost,
 }
 
 /**
@@ -85,18 +95,21 @@ sealed interface LinkState {
 }
 
 internal sealed interface EngineMessage {
-  /** A change on its way to the cache. [seq] is the cursor the change makes durable, or [Seq.None]. */
   class Write(val change: CacheChange, val seq: Seq) : EngineMessage
 
-  class ModelBytes(val thread: ThreadId, val bytes: Long) : EngineMessage
+  class ModelBytes(val owner: ThreadOwner, val bytes: Long) : EngineMessage
 
-  /** The stored base of [thread] cannot be used: unreadable, or not that thread's. */
   class BaseUnusable(val thread: ThreadId) : EngineMessage
 
   class Forbidden(val thread: ThreadId) : EngineMessage
+
+  class Hurry(val owner: ThreadOwner) : EngineMessage
+
+  class Visit(val owner: ThreadOwner, val request: VisitRequest) : EngineMessage
+
+  data object ShellPublished : EngineMessage
 }
 
-/** What every owner of one engine shares. */
 internal class EngineParts(
   val owner: Owner,
   val forms: FormLedger,
@@ -106,6 +119,8 @@ internal class EngineParts(
   val nowMs: () -> Long,
   val faults: FaultSink,
   val onError: (Throwable) -> Unit,
+  val elapsedMs: () -> Long,
+  val front: () -> Front,
   val scope: CoroutineScope,
   val dispatchers: EngineDispatchers,
   val storage: Storage,
@@ -113,4 +128,5 @@ internal class EngineParts(
   val toEngine: (EngineMessage) -> Unit,
 ) {
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)
+  val visitMarks = VisitMarks()
 }

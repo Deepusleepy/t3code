@@ -5,23 +5,20 @@ import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.jvm.JvmInline
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** Where a host's secret lives in the platform vault. The store never sees the secret itself. */
-@JvmInline
-value class CredentialRef(val key: String) {
-  companion object {
-    /** The entry the pre-import app kept under the environment id. */
-    fun legacy(env: EnvironmentId) = CredentialRef("legacy:${env.value}")
-  }
-}
+@JvmInline value class CredentialRef(val key: String)
 
 @JvmInline value class OperationId(val value: String)
 
@@ -39,7 +36,15 @@ data class Draft(val revision: Long, val text: String?, val sent: SentRevision?)
 
 data class SentRevision(val revision: Long, val operation: OperationId)
 
-/** Per environment, the generation below which no cached row belongs to a live grant: its registration's, or for a forgotten host one no grant has had yet. */
+internal class UserStartup(
+  val cacheStale: Boolean,
+  val floors: GrantFloors,
+  val legacy: LegacyMarker?,
+  val registrations: List<Registration>,
+  val staged: List<CredentialRef>,
+  val operations: Map<EnvironmentId, List<StoredOperation>>,
+)
+
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
   fun floor(env: EnvironmentId): Long = live[env] ?: unallocated
 }
@@ -47,8 +52,10 @@ class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long
 /**
  * An immutable submission plus its delivery bookkeeping. Only a proven rejection may give it a new
  * command id. [firstSentAtMs] is null only while no send of that command id may have left this
- * device. [unreadable] is set when its stored reason is one this version cannot read; it then loads
- * as [ReceiptStatus.Failed], so only a tap sends it, and the gate is asked again first.
+ * device. [unreadable] is set when its stored status or reason is one this version cannot read; it
+ * then loads as [ReceiptStatus.Failed], so only a tap sends it, and the gate is asked again first.
+ * A stop or decision made on this device loads with [isControl] set, [kind] as
+ * [OperationKind.ImportedControl] and, for a decision, [shown] as the outbox stored it.
  */
 data class StoredOperation(
   val id: OperationId,
@@ -63,10 +70,18 @@ data class StoredOperation(
   val firstSentAtMs: Long?,
   val createdAtMs: Long,
   val order: Long,
-  val unreadable: UnreadableReason?,
+  val unreadable: Unreadable?,
+  val isControl: Boolean = false,
+  val shown: Blob? = null,
 )
 
-class UnreadableReason(val operation: OperationId, val stored: String?) : IllegalStateException("operation ${operation.value} holds a reason this version cannot read: $stored")
+/** A stored status or reason this version cannot read: [stored] is the reason column as found. */
+data class Unreadable(val stored: String?)
+
+class UnreadableOperation(val operation: OperationId, val stored: String?) : IllegalStateException("operation ${operation.value} holds a reason this version cannot read: $stored")
+
+/** The draft a send leaves behind: exactly [text], at [revision], which must be above every stored revision. */
+class DraftRemainder(val revision: Long, val text: String)
 
 internal class AttemptRefund(val id: OperationId, val attempts: Int, val neverLeft: Boolean, val withheld: OverReason?)
 
@@ -82,7 +97,10 @@ class NewSubmission(
   val payload: String,
   val createdAtMs: Long,
   val firstAttemptAtMs: Long? = null,
+  val remainder: DraftRemainder? = null,
 )
+
+internal class NewControl(val id: OperationId, val thread: ThreadId, val commandId: String, val payload: String, val shown: Blob?, val createdAtMs: Long, val firstAttemptAtMs: Long?)
 
 /** A write through a grant the environment no longer has, because it was paired again or forgotten, or a user's write through a released grant. Nothing was written. */
 class GrantRevoked(val owner: Owner) : IllegalStateException("generation ${owner.gen} of ${owner.env.value} is no longer its grant")
@@ -95,6 +113,7 @@ class GrantRevoked(val owner: Owner) : IllegalStateException("generation ${owner
  * grant that was paired again or forgotten ever lands. A write that can cause a send or changes a
  * draft also needs the grant to still be held; see [GrantLease].
  */
+@OptIn(ExperimentalAtomicApi::class)
 class UserStore private constructor(private val sql: Sql, private val dispatcher: CoroutineDispatcher) {
   companion object {
     internal val migrations =
@@ -120,27 +139,44 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE INDEX outbox_env ON outbox(env, seq)",
           ),
         ),
+        Migration(
+          3,
+          listOf(
+            "ALTER TABLE outbox ADD COLUMN control INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE outbox ADD COLUMN shown BLOB",
+          ),
+        ),
       )
 
     internal const val LEGACY_IMPORT = "legacy_import"
+    private const val LEGACY_TRIES = "legacy_import_tries"
     const val IMPORTED_GEN = 0L
     private const val NEXT_GEN = "next_gen"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
-      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq"
+      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown"
 
-    suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): UserStore {
+    internal suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): Pair<UserStore, UserStartup> {
       val serial = dispatcher.limitedParallelism(1)
-      return withContext(serial) { UserStore(openUser(driver, path, migrations), serial) }
+      return withContext(serial) {
+        val store = UserStore(openUser(driver, path, migrations), serial)
+        try {
+          store to store.readStartup()
+        } catch (failure: Throwable) {
+          runCatching { store.sql.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+          throw failure
+        }
+      }
     }
 
     internal fun openUser(driver: SQLiteDriver, path: String, migrations: List<Migration>): Sql {
       val sql = Sql(driver.open(path))
       try {
         sql.queryOne("PRAGMA busy_timeout=5000") {}
-        sql.queryOne("PRAGMA journal_mode=WAL") {}
         sql.script("PRAGMA synchronous=FULL")
-        sql.migrate(migrations)
+        val version = sql.queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
+        if (version < migrations.last().version) sql.queryOne("PRAGMA journal_mode=WAL") {}
+        sql.migrate(migrations, version)
         return sql
       } catch (failure: Throwable) {
         runCatching { sql.close() }.exceptionOrNull()?.let(failure::addSuppressed)
@@ -149,7 +185,22 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
   }
 
+  private val registered = AtomicReference<List<Registration>?>(null)
+
   private suspend fun <T> onStore(block: Sql.() -> T): T = withContext(dispatcher) { sql.block() }
+
+  private suspend fun <T> changingRegistrations(block: Sql.() -> T): T {
+    registered.store(null)
+    return onStore {
+      try {
+        block()
+      } finally {
+        registered.store(null)
+      }
+    }
+  }
+
+  private fun Sql.registeredHosts(): List<Registration> = registered.load() ?: allRegistrations().also { registered.store(it) }
 
   private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T =
     onStore {
@@ -169,14 +220,34 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  suspend fun registrations(): List<Registration> = onStore { query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration) }
+  suspend fun registrations(): List<Registration> = registered.load() ?: onStore { registeredHosts() }
 
-  suspend fun registration(env: EnvironmentId): Registration? = onStore { registrationOf(env) }
+  private fun readStartup(): UserStartup {
+    val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
+    val registrations = sql.registeredHosts()
+    val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
+    val operations = HashMap<EnvironmentId, MutableList<StoredOperation>>(registrations.size * 2)
+    if (registrations.isNotEmpty()) {
+      for (reg in registrations) operations[reg.owner.env] = ArrayList()
+      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op -> operations.getOrPut(op.env) { ArrayList() }.add(op) }
+    }
+    return UserStartup(
+      cacheStale = CACHE_STALE in meta,
+      floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
+      legacy = meta[LEGACY_IMPORT]?.let { LegacyMarker.of(it) },
+      registrations = registrations,
+      staged = staged,
+      operations = operations,
+    )
+  }
+
+  suspend fun registration(env: EnvironmentId): Registration? =
+    registered.load()?.firstOrNull { it.owner.env == env } ?: onStore { registeredHosts().firstOrNull { it.owner.env == env } }
 
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
   internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long): Registration =
-    onStore {
+    changingRegistrations {
       transaction {
         val previous = registrationOf(env)
         val gen = allocateGen()
@@ -190,13 +261,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  internal suspend fun orphanedCredentials(): List<CredentialRef> = onStore { query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) } }
+  internal suspend fun stagedRefs(): List<CredentialRef> = onStore { query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) } }
 
-  internal suspend fun releaseCredential(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
+  internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
-  /** Returns a generation newer than any grant [env] has had. */
   internal suspend fun forget(env: EnvironmentId): Long =
-    onStore {
+    changingRegistrations {
       transaction {
         val registration = registrationOf(env)
         exec("DELETE FROM registrations WHERE env = ?", env.value)
@@ -207,7 +277,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  /** Raised by the cache writer when a deletion could not be committed or marked in the cache file itself. */
   internal val cacheStale: CacheStaleFlag =
     object : CacheStaleFlag {
       override suspend fun raise() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO NOTHING", CACHE_STALE) }
@@ -247,8 +316,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   /**
-   * Stores the submission and clears that draft revision in one transaction, with its first attempt
-   * when [NewSubmission.firstAttemptAtMs] is set. Text typed after the tap has a newer revision and
+   * Stores the submission and updates the draft in one transaction, with its first attempt when
+   * [NewSubmission.firstAttemptAtMs] is set. With a [NewSubmission.remainder] the draft becomes
+   * exactly that remainder, and nothing is written unless its revision is above the stored one.
+   * Without one the submitted revision is cleared and text typed after the tap, at a newer revision,
    * stays. A second submission of the same revision returns the first. The grant is checked in the
    * same transaction, so a send through a grant that was paired again meanwhile stores nothing.
    */
@@ -264,19 +335,41 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           sent != null && revision == sent.revision -> return@transaction SubmitResult.Duplicate(sent.operation)
           sent != null && revision < sent.revision -> return@transaction SubmitResult.Stale
         }
+        val remainder = submission.remainder
+        if (remainder != null) {
+          val stored = queryOne("SELECT revision FROM drafts WHERE env = ? AND thread = ?", env, thread) { it.getLong(0) }
+          if (stored != null && remainder.revision <= stored) return@transaction SubmitResult.Stale
+        }
         if (!holds(submission.grant)) return@transaction SubmitResult.NotRegistered
         exec(
           "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
           submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
         )
-        exec(
-          "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
-          env, thread, revision, revision, submission.id.value,
-        )
+        if (remainder == null) {
+          exec(
+            "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
+            env, thread, revision, revision, submission.id.value,
+          )
+        } else {
+          exec(
+            "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET revision = excluded.revision, text = excluded.text, sent_revision = excluded.sent_revision, sent_op = excluded.sent_op",
+            env, thread, remainder.revision, remainder.text.ifBlank { null }, revision, submission.id.value,
+          )
+        }
         SubmitResult.Submitted(checkNotNull(operationOf(submission.id)))
       }
     }
   }
+
+  internal suspend fun storeControl(grant: GrantLease, control: NewControl, replacing: OperationId?) =
+    through(grant) {
+      if (replacing != null) exec("DELETE FROM outbox WHERE op = ?", replacing.value)
+      exec(
+        "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at, control, shown) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, '$PENDING', ?, ?, ?, 1, ?)",
+        control.id.value, grant.owner.env.value, control.thread.value, grant.owner.gen, control.commandId, control.payload,
+        if (control.firstAttemptAtMs == null) 0 else 1, control.firstAttemptAtMs, control.createdAtMs, control.shown,
+      )
+    }
 
   suspend fun operations(env: EnvironmentId): List<StoredOperation> =
     onStore { query("SELECT $OPERATION_COLUMNS FROM outbox WHERE env = ? ORDER BY seq", env.value, row = ::operation) }
@@ -286,11 +379,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = COALESCE(first_sent_at, ?) WHERE op = ?", count, firstSentAtMs, id.value)
     }
 
-  /**
-   * Gives back attempts proven never to have left this device. The first-send mark goes only when no
-   * send of the command id may have left at all, and an operation that was told it may have landed
-   * becomes withheld in the same commit.
-   */
   internal suspend fun refundAttempts(grant: GrantLease, refunds: List<AttemptRefund>) =
     recording(grant) {
       for (refund in refunds) {
@@ -322,22 +410,40 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       if (update("UPDATE outbox SET gen = ?, seq = ? WHERE op = ? AND message_id IS NOT NULL", grant.owner.gen, order, id.value) == 0) null else order
     }
 
+  internal suspend fun confirmControl(grant: GrantLease, id: OperationId): Boolean = through(grant) { update("UPDATE outbox SET gen = ? WHERE op = ? AND control = 1", grant.owner.gen, id.value) > 0 }
+
   internal suspend fun discard(grant: GrantLease, id: OperationId) = through(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
 
   internal suspend fun settle(grant: GrantLease, id: OperationId) = recording(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
 
-  internal suspend fun legacyImportDone(): Boolean = onStore { importDone() }
+  internal suspend fun legacyMarker(): LegacyMarker? = onStore { importMarker() }
 
-  internal suspend fun commitLegacyImport(hosts: List<LegacyHost>, commands: List<LegacyCommand>): Boolean =
+  internal suspend fun legacyTries(): Int = onStore { queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_TRIES) { it.getLong(0).toInt() } ?: 0 }
+
+  internal suspend fun countLegacyTry() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value = value + 1", LEGACY_TRIES) }
+
+  internal suspend fun markLegacy(marker: LegacyMarker) =
     onStore {
       transaction {
-        if (importDone()) return@transaction false
-        for (host in hosts) {
+        setMarker(marker)
+        exec("DELETE FROM meta WHERE key = ?", LEGACY_TRIES)
+      }
+    }
+
+  internal suspend fun acknowledgeLegacyUnreadable() =
+    onStore { exec("UPDATE meta SET value = ? WHERE key = ? AND value = ?", LegacyMarker.UnreadableSeen.code, LEGACY_IMPORT, LegacyMarker.Unreadable.code) }
+
+  internal suspend fun commitLegacyImport(hosts: List<Pair<LegacyHost, CredentialRef>>, commands: List<LegacyCommand>): Boolean =
+    changingRegistrations {
+      transaction {
+        if (importMarker() != null) return@transaction false
+        for ((host, ref) in hosts) {
           if (registrationOf(host.env) != null) continue
           exec(
             "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            host.env.value, allocateGen(), host.label, host.origin, host.descriptor, CredentialRef.legacy(host.env).key, host.addedAtMs,
+            host.env.value, allocateGen(), host.label, host.origin, host.descriptor, ref.key, host.addedAtMs,
           )
+          exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key)
         }
         for (command in commands) {
           val message = command.kind as? OperationKind.Message
@@ -347,12 +453,17 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             statusColumn(command.status), (command.status as? ReceiptStatus.Rejected)?.reason, command.attempts, command.firstSentAtMs, command.createdAtMs,
           )
         }
-        exec("INSERT INTO meta(key, value) VALUES (?, 1)", LEGACY_IMPORT)
+        setMarker(LegacyMarker.Done)
+        exec("DELETE FROM meta WHERE key = ?", LEGACY_TRIES)
         true
       }
     }
 
-  suspend fun close() = withContext(dispatcher + NonCancellable) { sql.close() }
+  suspend fun close() =
+    withContext(dispatcher + NonCancellable) {
+      registered.store(null)
+      sql.close()
+    }
 
   private fun Sql.withheld(id: OperationId, reason: OverReason) = exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value)
 
@@ -360,7 +471,13 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
 
-  private fun Sql.importDone(): Boolean = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { true } ?: false
+  private fun Sql.allRegistrations(): List<Registration> =
+    query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration)
+
+  private fun Sql.importMarker(): LegacyMarker? = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { LegacyMarker.of(it.getLong(0)) }
+
+  private fun Sql.setMarker(marker: LegacyMarker) =
+    exec("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", LEGACY_IMPORT, marker.code)
 
   private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
 
@@ -387,6 +504,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     val reason = row.text(10)
     val isOver = state == WITHHELD || state == UNCONFIRMED
     val over = if (isOver) OverReason.entries.firstOrNull { it.name == reason } else null
+    val unreadable = (isOver && over == null) || (state == REJECTED && reason == null)
     val status =
       when (state) {
         FAILED -> ReceiptStatus.Failed
@@ -400,7 +518,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       env = EnvironmentId(row.getText(1)),
       thread = ThreadId(row.getText(2)),
       gen = row.getLong(3),
-      kind = row.text(4)?.let { OperationKind.Message(it, row.getText(5), row.long(6)) } ?: OperationKind.ImportedControl,
+      kind = row.text(4)?.let { id -> CommandWire.readMessage(row.getText(8), row.getLong(13))?.let { OperationKind.Message(id, row.getText(5), row.long(6), it) } } ?: OperationKind.ImportedControl,
       commandId = row.getText(7),
       payload = row.getText(8),
       status = status,
@@ -408,7 +526,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       firstSentAtMs = row.long(12),
       createdAtMs = row.getLong(13),
       order = row.getLong(14),
-      unreadable = if (isOver && over == null) UnreadableReason(id, reason) else null,
+      unreadable = if (unreadable) Unreadable(reason) else null,
+      isControl = row.getLong(15) != 0L,
+      shown = row.blob(16),
     )
   }
 }
@@ -425,3 +545,13 @@ private fun statusColumn(status: ReceiptStatus.Progress): String =
     is ReceiptStatus.Rejected -> REJECTED
     else -> PENDING
   }
+
+internal enum class LegacyMarker(val code: Long) {
+  Done(1),
+  Unreadable(2),
+  UnreadableSeen(3);
+
+  companion object {
+    fun of(code: Long): LegacyMarker = entries.firstOrNull { it.code == code } ?: Done
+  }
+}

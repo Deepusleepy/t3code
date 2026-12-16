@@ -9,10 +9,12 @@ import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
+import dev.deepu.fast.core.persist.manifest
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
@@ -45,7 +47,7 @@ class EngineProofTest {
     val thread = rig.thread(lifecycle, through = 60)
     rig.host.faults.delay(5_000) { it.connection == 0 && it.tag == "Exit" && it.text.contains("serverVersion") }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(500)
     assertEquals(Seq(60), lease.view.value.state?.cursor)
     rig.host.killAll()
@@ -56,7 +58,7 @@ class EngineProofTest {
     rig.pass(1_000)
     thread.answers = true
     rig.restart()
-    rig.engine.open(T1)
+    rig.engine.lease(T1)
     rig.pass(2_000)
     assertNull(thread.asks.last(), "${thread.asks}")
     rig.assertQuiet()
@@ -67,7 +69,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 60)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(Freshness.Current, lease.view.value.freshness)
     rig.build = "0.9.1"
@@ -84,7 +86,7 @@ class EngineProofTest {
     assertTrue(thread.asks.size >= 3 && thread.asks[1] == 60L && thread.asks[2] == null, "${thread.asks}")
     assertNotEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(Seq(60), lease.view.value.state?.cursor)
-    rig.engine.background()
+    rig.background()
     rig.pass(1_000)
     assertEquals(60, rig.storage.cache.manifest(rig.owner, T1)?.seq)
   }
@@ -96,12 +98,12 @@ class EngineProofTest {
     val thread = rig.thread(lifecycle, through = 113)
     thread.sendsCompletionMarker = false
     rig.start()
-    rig.engine.open(T1)
+    rig.engine.lease(T1)
     rig.pass(2_000)
     assertEquals(113, rig.storage.cache.manifest(rig.owner, T1)?.seq)
     thread.answers = false
     rig.restart()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(5_000)
     assertNotEquals(Freshness.Current, lease.view.value.freshness)
     val shown = lease.view.value.state?.let { RequestShown.of(it, rq1) }
@@ -119,7 +121,7 @@ class EngineProofTest {
     thread.sendsCompletionMarker = false
     rig.host.faults.delay(100) { it.tag == "Chunk" }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     assertEquals(listOf<Long?>(null), thread.asks)
     assertTrue(rig.faultsOf(T1).isEmpty(), "${rig.faultsOf(T1)}")
@@ -133,8 +135,8 @@ class EngineProofTest {
     val first = rig.thread(lifecycle, through = 60)
     rig.thread(lifecycle, through = 60, id = t2)
     rig.start()
-    val one = rig.engine.open(T1)
-    val two = rig.engine.open(t2)
+    val one = rig.engine.lease(T1)
+    val two = rig.engine.lease(t2)
     rig.pass(2_000)
     one.release()
     two.release()
@@ -149,7 +151,7 @@ class EngineProofTest {
     }
     first.answers = false
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     val seen = rig.watch(lease)
     rig.pass(2_000)
     assertTrue(seen.none { it.state?.meta?.id == t2 }, "another thread's rows were shown")
@@ -162,7 +164,7 @@ class EngineProofTest {
     val thread = rig.thread(window, through = 90, shaped = true)
     rig.pages = { HttpResponse(200, window.page("cursor-1")) }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     val gate = CompletableDeferred<Unit>()
     rig.fills.gate = gate
@@ -185,7 +187,7 @@ class EngineProofTest {
     rig.thread(window, through = 90, shaped = true)
     rig.pages = { HttpResponse(200, window.page("cursor-1")) }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     rig.fills.gate = CompletableDeferred()
     lease.loadOlder()
@@ -202,18 +204,18 @@ class EngineProofTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 60)
     rig.start()
-    rig.engine.open(T1).also { rig.pass(1_000) }.release()
+    rig.engine.lease(T1).also { rig.pass(1_000) }.release()
     rig.pass(1_000)
     rig.restart()
     thread.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(Freshness.Forbidden, lease.view.value.freshness)
     assertNull(lease.view.value.state)
     lease.release()
     rig.pass(200_000)
     val asks = thread.asks.size
-    val again = rig.engine.open(T1)
+    val again = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(Freshness.Forbidden, again.view.value.freshness)
     assertNull(again.view.value.state)
@@ -227,15 +229,15 @@ class EngineProofTest {
     rig.host.latencyMs = 100
     rig.thread(lifecycle, through = 60)
     rig.start()
-    rig.engine.open(T1)
+    rig.engine.lease(T1)
     rig.pass(5_000)
-    rig.engine.background()
+    rig.background()
     rig.pass(20)
-    rig.engine.foreground()
+    rig.foreground()
     rig.pass(20)
-    rig.engine.background()
+    rig.background()
     rig.pass(20)
-    rig.engine.foreground()
+    rig.foreground()
     rig.pass(10_000)
     assertEquals(1, rig.host.connections.size)
     assertEquals(LinkState.Online, rig.engine.link.value)
@@ -247,14 +249,14 @@ class EngineProofTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 60)
     rig.start()
-    rig.engine.open(T1)
+    rig.engine.lease(T1)
     rig.pass(1_000)
-    rig.engine.background()
+    rig.background()
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
     rig.pass(16_000)
     rig.host.refuseUpgrades = null
-    rig.engine.foreground()
+    rig.foreground()
     rig.pass(2_000)
     assertEquals(LinkState.Online, rig.engine.link.value)
     rig.assertQuiet()
@@ -265,7 +267,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 60)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val unreadable = json("""{"kind":"event","sequence":61,"event":7}""")
     thread.inject(unreadable)
@@ -286,8 +288,8 @@ class EngineProofTest {
     val streaming = rig.thread(lifecycle, through = 70)
     val retained = rig.thread(lifecycle, through = 60, id = t2)
     rig.start()
-    rig.engine.open(t2).also { rig.pass(1_000) }.release()
-    rig.engine.open(T1)
+    rig.engine.lease(t2).also { rig.pass(1_000) }.release()
+    rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(1, retained.openStreams)
     val chunk = "x".repeat(5_000)
@@ -310,7 +312,7 @@ class EngineProofTest {
     val thread = rig.thread(lifecycle, through = 113)
     thread.sendsCompletionMarker = false
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     val seen = lease.approval()
     assertEquals(113, rig.storage.cache.manifest(rig.owner, T1)?.seq)
@@ -343,7 +345,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 113)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     val seen = lease.approval()
     val refused = JsonObject(lifecycle.snapshot + ("historyGapCursor" to JsonPrimitive("gap")) + ("snapshotSequence" to JsonPrimitive(125)))
@@ -368,7 +370,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 113)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     val seen = lease.approval()
     thread.inject(JsonObject(lifecycle.snapshot + ("historyGapCursor" to JsonPrimitive("gap")) + ("snapshotSequence" to JsonPrimitive(125))))
@@ -390,7 +392,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 113)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     rig.commandScript = { CommandLedger.refusal(it) }
     val refused = assertIs<IntentResult.Issued>(lease.submit(lease.approval())).operation
@@ -405,7 +407,7 @@ class EngineProofTest {
     assertEquals(listOf<Long?>(null), thread.asks.drop(asked), "the tap asked for the thread whole, once")
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertTrue(rig.ledger.committed.isEmpty(), "${rig.ledger.kinds()}")
-    assertEquals(IntentResult.Retried(true), lease.submit(ThreadIntent.Retry(refused)))
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(refused)))
     rig.pass(500)
     assertEquals(listOf<String?>("runtime-request.respond"), rig.ledger.kinds())
     rig.assertQuiet()
@@ -416,7 +418,7 @@ class EngineProofTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     thread.inject(JsonObject(lifecycle.snapshot + ("historyGapCursor" to JsonPrimitive("gap")) + ("snapshotSequence" to JsonPrimitive(125))))
     rig.pass(500)

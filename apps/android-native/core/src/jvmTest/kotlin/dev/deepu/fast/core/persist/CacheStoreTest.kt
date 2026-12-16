@@ -273,9 +273,9 @@ class CacheStoreTest {
   @Test
   fun shellsCountAgainstTheByteCapAndCanBeEvicted() = runTest {
     val s = opened(CacheBudget(maxBytes = 8, maxThreads = 100))
-    s.cache.submit(CacheChange.ShellPaint(s.owner, 1, sized(9, 1)))
+    s.cache.submit(CacheChange.Shell(s.owner, 1, sized(5, 1), sized(5, 2)))
     s.cache.flush()
-    assertNull(s.cache.shellPaint(s.owner))
+    assertNull(s.cache.shell(s.owner), "the basis counts toward the cap with the state")
     assertTrue(CacheEvent.Evicted(CacheKey(s.owner, CacheResource.Shell)) in s.events)
     s.storage.close()
   }
@@ -319,12 +319,10 @@ class CacheStoreTest {
     assertEquals(mapOf(t1 to 0L, t2 to 1L, t3 to 2L), s.cache.manifests(s.owner).mapValues { it.value.seq })
     assertEquals(9L, s.cache.manifests(s.owner).getValue(t2).lastOpenMs)
     s.storage.close()
-    for (sql in listOf(CacheStore.MANIFEST, CacheStore.MANIFESTS)) {
-      val plan = ArrayList<String>()
-      withConnection(s.temp.paths.cache) { connection -> connection.prepare("EXPLAIN QUERY PLAN $sql").use { while (it.step()) plan += it.getText(3) } }
-      assertEquals(1, plan.size, plan.joinToString())
-      assertTrue(plan.single().startsWith("SEARCH thread_meta USING PRIMARY KEY"), plan.joinToString())
-    }
+    val plan = ArrayList<String>()
+    withConnection(s.temp.paths.cache) { connection -> connection.prepare("EXPLAIN QUERY PLAN ${CacheStore.MANIFESTS}").use { while (it.step()) plan += it.getText(3) } }
+    assertEquals(1, plan.size, plan.joinToString())
+    assertTrue(plan.single().startsWith("SEARCH thread_meta USING PRIMARY KEY"), plan.joinToString())
   }
 
   private fun rows(path: String, thread: ThreadId): Long {
@@ -388,6 +386,25 @@ class CacheStoreTest {
     val reopened = s.temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
     assertNull(reopened.cache.resumeBase(s.owner, t1), "a deleted thread must not come back after a restart")
     assertNull(reopened.cache.paint(s.owner, t1))
+    reopened.close()
+  }
+
+  @Test
+  fun aListDeletionThatFailedReadsAsGoneIsRetriedAndStaysGoneAfterARestart() = runTest {
+    val s = opened()
+    s.cache.submit(CacheChange.Shell(s.owner, 1, bytes(7), bytes(1, 2)))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON shell_cache BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    s.cache.submit(CacheChange.ShellGone(s.owner, 2))
+    s.cache.flush()
+    assertTrue(s.events.any { it is CacheEvent.WriteFailed })
+    assertNull(s.cache.shell(s.owner), "a list whose deletion failed must not read again")
+    s.cache.submit(CacheChange.Shell(s.owner, 1, bytes(7), bytes(1, 2)))
+    s.cache.flush()
+    assertNull(s.cache.shell(s.owner), "older output stays fenced")
+    s.storage.close()
+    val reopened = s.temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+    assertNull(reopened.cache.shell(s.owner), "a refused list must not paint again after a restart")
     reopened.close()
   }
 

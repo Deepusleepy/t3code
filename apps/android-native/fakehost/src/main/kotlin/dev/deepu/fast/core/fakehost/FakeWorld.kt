@@ -1,0 +1,521 @@
+package dev.deepu.fast.core.fakehost
+
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.string
+import java.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+/**
+ * A believable host behind a [FakeHost]: a few projects and threads, one of them 3,000 rows long,
+ * discovery and token exchange over HTTP, and a scripted run for every message sent: the run
+ * starts, its reply streams token by token, and it completes. Each token, and then the completion,
+ * waits for [pace]. A stop interrupts it. Every record carries the fields the strict codecs require.
+ */
+class FakeWorld(
+  private val host: FakeHost,
+  private val scope: CoroutineScope,
+  private val pace: suspend () -> Unit = { delay(TOKEN_DELAY_MS) },
+  longRows: Int = LONG_ROWS,
+  val environment: String = ENVIRONMENT,
+  val origin: String = ORIGIN,
+  longThreads: Int = 1,
+  private val answers: List<String> = ANSWERS,
+) {
+  val pairingLink = "$origin/pair#token=$CODE"
+
+  private class World(val id: String, val projectId: String, val title: String) {
+    val runs = ArrayList<JsonObject>()
+    val messages = ArrayList<JsonObject>()
+    val items = ArrayList<JsonObject>()
+    val requests = ArrayList<JsonObject>()
+    val log = ArrayList<JsonObject>()
+    var sequence = 0L
+    var base = 0L
+    var updatedAt = BASE_TIME
+    var lastVisitedAt: String? = BASE_TIME
+    var activeRun: String? = null
+    var reply: Job? = null
+    var lastText = ""
+  }
+
+  private val threads = LinkedHashMap<String, World>()
+  private val threadStreams = ArrayList<Pair<String, HostStream>>()
+  private val shellStreams = ArrayList<HostStream>()
+  private val shellLog = ArrayList<Pair<Long, String>>()
+  private var sequence = 0L
+  private var clock = 0L
+  val ledger: CommandLedger
+
+  /** The name discovery gives the host. A pairing after a change stores the new one. */
+  @Volatile var label: String = LABEL
+
+  init {
+    for ((index, title) in TITLES.withIndex()) {
+      val world = World("thread-${index + 1}", if (index % 2 == 0) "project-app" else "project-site", title)
+      threads[world.id] = world
+      seed(world, if (index < longThreads) longRows / 2 else 3 + index)
+    }
+    host.onHttp(::http)
+    host.onCall(CONFIG) { Reply.Success(config()) }
+    host.onStream(SHELL) { stream -> subscribeShell(stream) }
+    host.onStream(THREAD) { stream -> subscribeThread(stream) }
+    ledger = CommandLedger(host) { request -> command(request.payload); null }
+  }
+
+  val threadIds: List<String>
+    get() = synchronized(this) { threads.keys.toList() }
+
+  fun itemCount(threadId: String): Int = synchronized(this) { threads.getValue(threadId).items.size }
+
+  private fun seed(world: World, turns: Int) {
+    for (turn in 1..turns) {
+      val at = time(turn.toLong() * 60_000)
+      val run = "${world.id}-run-$turn"
+      val user = "${world.id}-um-$turn"
+      val assistant = "${world.id}-am-$turn"
+      val prompt = PROMPTS[(turn + world.id.length) % PROMPTS.size]
+      val answer = answers[(turn * 7 + world.id.length) % answers.size]
+      world.runs += run(run, world.id, turn.toLong(), "completed", at, user, at)
+      world.messages += message(user, world.id, run, "user", prompt, false, at)
+      world.messages += message(assistant, world.id, run, "assistant", answer, false, at)
+      world.items += userItem("${world.id}-ui-$turn", world.id, run, user, prompt, world.items.size + 1L, at)
+      world.items += assistantItem("${world.id}-ai-$turn", world.id, run, assistant, answer, world.items.size + 1L, at, streaming = false)
+      world.updatedAt = at
+      world.lastText = answer
+    }
+    world.lastVisitedAt = if (world.id in UNREAD) time((turns - 1).toLong() * 60_000) else world.updatedAt
+    world.sequence = ++sequence
+    world.base = world.sequence
+  }
+
+  private fun http(request: HttpRequest): HttpResponse =
+    when {
+      request.method == "GET" && request.url.endsWith("/.well-known/t3/environment") ->
+        HttpResponse(200, """{"environmentId":"$environment","label":"$label","serverVersion":"0.9.0","orchestrationProtocolVersion":2,"capabilities":{}}""")
+      request.method == "POST" && request.url.endsWith("/oauth/token") ->
+        if ("subject_token=$CODE" in request.body.orEmpty()) HttpResponse(200, """{"access_token":"fake-access-token","token_type":"Bearer","expires_in":31536000,"scope":"orchestration"}""")
+        else HttpResponse(401, """{"error":"invalid_grant"}""")
+      else -> HttpResponse(404, "")
+    }
+
+  private fun config(): JsonObject =
+    obj(
+      "environment" to obj("environmentId" to str(environment), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31)),
+      "threadResumeCompletionMarker" to JsonPrimitive(true),
+      "shellResumeCompletionMarker" to JsonPrimitive(true),
+    )
+
+  private fun subscribeShell(stream: HostStream) =
+    synchronized(this) {
+      shellStreams.removeAll { !it.open }
+      shellStreams += stream
+      val after = (stream.request.payload["afterSequence"] as? JsonPrimitive)?.longOrNull
+      val values = ArrayList<JsonElement>()
+      if (after == null || after > sequence) {
+        values += obj("kind" to str("snapshot"), "snapshot" to shellSnapshot())
+      } else {
+        val touched = LinkedHashMap<String, Long>()
+        for ((at, id) in shellLog) if (at > after) touched[id] = at
+        for ((id, at) in touched) values += threadUpdated(threads.getValue(id), at)
+      }
+      values += HostWire.shellSynchronized(sequence)
+      stream.emit(values)
+    }
+
+  private fun subscribeThread(stream: HostStream) =
+    synchronized(this) {
+      val id = stream.request.payload.string("threadId")
+      val world = threads[id]
+      if (world == null) {
+        stream.fail(obj("_tag" to str("OrchestrationV2ThreadNotFoundError"), "message" to str("No thread $id")))
+        return@synchronized
+      }
+      threadStreams.removeAll { !it.second.open }
+      threadStreams += world.id to stream
+      val after = (stream.request.payload["afterSequence"] as? JsonPrimitive)?.longOrNull
+      val values = ArrayList<JsonElement>()
+      if (after != null && after >= world.base && after <= world.sequence) values += world.log.filter { it.sequenceOf() > after }
+      else values += snapshot(world)
+      values += HostWire.threadSynchronized
+      stream.emit(values)
+    }
+
+  private fun command(command: JsonObject) {
+    synchronized(this) {
+      val world = threads[command.string("threadId")] ?: return
+      when (command.string("type")) {
+        "message.dispatch" -> reply(world, command.string("messageId") ?: return, command.string("text").orEmpty())
+        "run.interrupt" -> interrupt(world)
+        "runtime-request.respond" -> answered(world, command.string("requestId") ?: return)
+        "thread.visit" -> {
+          world.lastVisitedAt = command.string("visitedAt") ?: world.lastVisitedAt
+          shellChanged(world)
+        }
+      }
+    }
+  }
+
+  private fun reply(world: World, userMessage: String, prompt: String) {
+    world.reply?.cancel()
+    val turn = world.runs.size + 1
+    val at = now()
+    val run = "${world.id}-run-$turn"
+    val assistant = "${world.id}-am-$turn"
+    val item = "${world.id}-ai-$turn"
+    val ordinal = world.items.size + 2L
+    world.activeRun = run
+    record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, userMessage, null))
+    record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at))
+    record(world, "turn-item.updated", userItem("${world.id}-ui-$turn", world.id, run, userMessage, prompt, ordinal - 1, at))
+    record(world, "message.updated", message(assistant, world.id, run, "assistant", "", true, at))
+    record(world, "turn-item.updated", assistantItem(item, world.id, run, assistant, "", ordinal, at, streaming = true))
+    shellChanged(world)
+    val text = REPLY + prompt.take(60) + "."
+    world.reply =
+      scope.launch {
+        var offset = 0
+        while (offset < text.length) {
+          pace()
+          val end = minOf(text.length, offset + TOKEN_CHARS)
+          synchronized(this@FakeWorld) {
+            val sequence = ++sequence
+            world.sequence = sequence
+            val delta =
+              JsonObject(
+                linkedMapOf(
+                  "kind" to str("text-delta"), "sequence" to JsonPrimitive(sequence), "target" to str("message"), "id" to str(assistant),
+                  "mirrorItemId" to str(item), "offset" to JsonPrimitive(offset), "chunk" to str(text.substring(offset, end)), "occurredAt" to str(at),
+                )
+              )
+            world.log += delta
+            world.messages.upsert(message(assistant, world.id, run, "assistant", text.substring(0, end), true, at))
+            world.items.upsert(assistantItem(item, world.id, run, assistant, text.substring(0, end), ordinal, at, streaming = true))
+            send(world, listOf(delta))
+          }
+          offset = end
+        }
+        pace()
+        synchronized(this@FakeWorld) { finish(world, run, turn, userMessage, assistant, item, ordinal, at, text, "completed") }
+      }
+  }
+
+  /**
+   * Starts a turn on [threadId] that waits on one request per entry, in order. A null prompt is a
+   * request whose card has not arrived; a blank one is a card that cannot be answered. With
+   * [feedback] the host takes a reason along with a decline.
+   */
+  fun ask(threadId: String, requests: List<Pair<String, String?>>, feedback: Boolean = false) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val (run, at) = startWaiting(world)
+      for ((id, prompt) in requests) {
+        record(world, "runtime-request.updated", request(id, "pending", at, feedback = feedback))
+        if (prompt != null) record(world, "turn-item.updated", approvalItem("${world.id}-ri-$id", world.id, run, id, prompt, world.items.size + 1L, at))
+      }
+      shellChanged(world)
+    }
+
+  /**
+   * Starts a turn on [threadId] that waits on one question card per entry, in order, asking its
+   * prompt twice: which targets (any of api and web), then which branch (main, develop or a typed one).
+   */
+  fun askQuestions(threadId: String, requests: List<Pair<String, String>>) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val (run, at) = startWaiting(world)
+      for ((id, prompt) in requests) {
+        record(world, "runtime-request.updated", request(id, "pending", at, kind = "user_input"))
+        record(world, "turn-item.updated", questionItem("${world.id}-qi-$id", world.id, run, id, prompt, world.items.size + 1L, at))
+      }
+      shellChanged(world)
+    }
+
+  private fun startWaiting(world: World): Pair<String, String> {
+    val turn = world.runs.size + 1
+    val at = now()
+    val run = "${world.id}-run-$turn"
+    world.activeRun = run
+    record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, "${world.id}-um-$turn", null))
+    return run to at
+  }
+
+  /** The host settles [requestId] on its own, as when it is answered elsewhere. */
+  fun resolve(threadId: String, requestId: String) = synchronized(this) { answered(threads.getValue(threadId), requestId) }
+
+  private fun answered(world: World, id: String) {
+    record(world, "runtime-request.updated", request(id, "resolved", now()))
+  }
+
+  private fun interrupt(world: World) {
+    val run = world.activeRun ?: return
+    world.reply?.cancel()
+    world.reply = null
+    val turn = world.runs.size
+    val at = now()
+    record(world, "run.updated", run(run, world.id, turn.toLong(), "interrupted", at, "${world.id}-um-$turn", at))
+    world.activeRun = null
+    shellChanged(world)
+  }
+
+  private fun finish(world: World, run: String, turn: Int, userMessage: String, assistant: String, item: String, ordinal: Long, at: String, text: String, status: String) {
+    val done = now()
+    record(world, "message.updated", message(assistant, world.id, run, "assistant", text, false, at))
+    record(world, "turn-item.updated", assistantItem(item, world.id, run, assistant, text, ordinal, at, streaming = false))
+    record(world, "run.updated", run(run, world.id, turn.toLong(), status, at, userMessage, done))
+    world.activeRun = null
+    world.updatedAt = done
+    world.lastText = text
+    world.reply = null
+    shellChanged(world)
+  }
+
+  private fun record(world: World, type: String, payload: JsonObject) {
+    val sequence = ++sequence
+    world.sequence = sequence
+    when (type) {
+      "run.created", "run.updated" -> world.runs.upsert(payload)
+      "message.updated" -> world.messages.upsert(payload)
+      "turn-item.updated" -> world.items.upsert(payload)
+      "runtime-request.updated" -> world.requests.upsert(payload)
+    }
+    val event =
+      obj(
+        "kind" to str("event"),
+        "sequence" to JsonPrimitive(sequence),
+        "event" to obj("id" to str("ev-$sequence"), "threadId" to str(world.id), "occurredAt" to payload["updatedAt"].orNow(), "type" to str(type), "payload" to payload),
+      )
+    world.log += event
+    send(world, listOf(event))
+  }
+
+  private fun send(world: World, values: List<JsonElement>) {
+    threadStreams.removeAll { !it.second.open }
+    for ((id, stream) in threadStreams) if (id == world.id) stream.emit(values)
+  }
+
+  private fun shellChanged(world: World) {
+    val sequence = ++sequence
+    shellLog += sequence to world.id
+    val update = threadUpdated(world, sequence)
+    shellStreams.removeAll { !it.open }
+    for (stream in shellStreams) stream.emit(listOf(update))
+  }
+
+  private fun shellSnapshot(): JsonObject =
+    obj(
+      "schemaVersion" to JsonPrimitive(2),
+      "snapshotSequence" to JsonPrimitive(sequence),
+      "threads" to JsonArray(threads.values.map(::shellThread)),
+      "archivedThreads" to JsonArray(emptyList()),
+      "projects" to JsonArray(listOf(project("project-app", "Android app"), project("project-site", "Marketing site"))),
+    )
+
+  private fun threadUpdated(world: World, at: Long): JsonObject =
+    obj("kind" to str("thread.updated"), "sequence" to JsonPrimitive(at), "location" to str("active"), "thread" to shellThread(world))
+
+  private fun shellThread(world: World): JsonObject {
+    val running = world.activeRun != null
+    return obj(
+      "createdBy" to str("user"), "creationSource" to str("mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
+      "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
+      "runtimeMode" to str("full-access"), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to JsonNull,
+      "lineage" to obj("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to str(world.id)),
+      "forkedFrom" to JsonNull, "activeProviderThreadId" to JsonNull,
+      "latestRunId" to (world.runs.lastOrNull()?.get("id") ?: JsonNull),
+      "latestRunRequestedAt" to str(world.updatedAt), "latestRunStartedAt" to str(world.updatedAt),
+      "latestRunCompletedAt" to if (running) JsonNull else str(world.updatedAt),
+      "latestRunStopRequested" to JsonPrimitive(false), "latestRunBackgroundWake" to JsonPrimitive(false), "latestRunQuiet" to JsonPrimitive(false),
+      "activeRunId" to (world.activeRun?.let(::str) ?: JsonNull),
+      "activityRunStartedAt" to if (running) str(world.updatedAt) else JsonNull,
+      "activityRunStatus" to if (running) str("running") else JsonNull,
+      "blockedOnThreadWait" to JsonPrimitive(false),
+      "status" to str(if (running) "running" else "idle"),
+      "lastError" to JsonNull, "lastErrorClass" to JsonNull, "lastErrorCode" to JsonNull, "usageLimitResetAt" to JsonNull,
+      "pendingRuntimeRequest" to JsonNull, "pendingGuestMessageCount" to JsonPrimitive(0),
+      "latestVisibleMessage" to obj("role" to str("assistant"), "text" to str(world.lastText.take(160))),
+      "latestUserMessageAt" to str(world.updatedAt), "latestUserAuthoredMessageAt" to str(world.updatedAt),
+      "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(emptyList()), "providerInstanceHistory" to JsonArray(emptyList()),
+      "goal" to JsonNull, "itemCount" to JsonPrimitive(world.items.size), "visibleItemCount" to JsonPrimitive(world.items.size),
+      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledOverride" to JsonNull, "settledAt" to JsonNull,
+      "unsettledAt" to JsonNull, "snoozedUntil" to JsonNull, "snoozedAt" to JsonNull, "limitRecovery" to JsonNull, "pinnedAt" to JsonNull,
+      "autoSettleDisabledAt" to JsonNull, "pinOrderKey" to JsonNull, "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull),
+      "opens" to JsonNull, "titleRegeneration" to JsonNull, "lastTitleRegeneration" to JsonNull, "deletedAt" to JsonNull,
+    )
+  }
+
+  private fun snapshot(world: World): JsonObject {
+    val visible = world.items.mapIndexed { index, item ->
+      obj("position" to JsonPrimitive(index), "visibility" to str("local"), "sourceThreadId" to str(world.id), "sourceItemId" to item.getValue("id"), "item" to item)
+    }
+    val thread =
+      obj(
+        "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to str("codex"),
+        "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")), "runtimeMode" to str("full-access"), "interactionMode" to str("default"),
+        "branch" to str("main"), "worktreePath" to JsonNull, "activeProviderThreadId" to JsonNull,
+        "lineage" to obj("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to str(world.id)),
+        "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
+        "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
+      )
+    val projection =
+      obj(
+        "thread" to thread, "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
+        "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
+        "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(world.items.toList()),
+        "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
+        "visibleTurnItems" to JsonArray(visible), "updatedAt" to str(world.updatedAt),
+      )
+    return obj(
+      "kind" to str("snapshot"), "snapshotSequence" to JsonPrimitive(world.sequence), "projection" to projection,
+      "historyCursor" to JsonNull, "hasMoreHistory" to JsonPrimitive(false), "latestLocalTurnOrdinal" to JsonPrimitive(world.items.size.toLong()),
+    )
+  }
+
+  private fun now(): String = time(LIVE_OFFSET_MS + ++clock * 1_000)
+
+  companion object {
+    const val ENVIRONMENT = "fake-env"
+    const val LABEL = "Fake host"
+    const val ORIGIN = "http://fake.t3.local"
+    const val CODE = "fake-pairing-code"
+    const val PAIRING_LINK = "$ORIGIN/pair#token=$CODE"
+    const val LONG_ROWS = 3_000
+
+    /** Threads whose last reply came after the last visit. */
+    val UNREAD = setOf("thread-2", "thread-5")
+    val TITLES = listOf("Long thread: sync audit", "Fix scroll jump", "Retry failed sends", "Keep drafts", "Approval card layout", "Cold start profile")
+
+    private const val CONFIG = "server.getConfig"
+    private const val SHELL = "orchestration.subscribeShell"
+    private const val THREAD = "orchestration.subscribeThread"
+    private const val TOKEN_CHARS = 11
+    private const val TOKEN_DELAY_MS = 30L
+    private const val BASE_MS = 1_765_780_000_000L
+    private const val LIVE_OFFSET_MS = 40L * 24 * 3_600_000
+    private val BASE_TIME: String = time(0)
+    private val EMPTY = JsonArray(emptyList())
+
+    private const val REPLY =
+      "Here is what changed. The list now keeps its scroll anchor while new rows arrive, the composer holds its draft across a restart, " +
+        "and the stop button only appears once the run has started. I checked the three screens again on a narrow and a wide window. You asked: "
+
+    private val PROMPTS =
+      listOf(
+        "Why does the list jump when a reply streams in?",
+        "Add a retry button to the failed send row.",
+        "Make the composer keep its text after a restart.",
+        "Check the approval card on a narrow screen.",
+        "Profile the cold start and tell me what dominates.",
+      )
+
+    private val ANSWERS =
+      listOf(
+        "The scroll handler wrote the index before layout, so the second write landed on a stale offset. I moved the write after measure and the list stays put.",
+        "Done. The row now offers **Retry** and **Discard**, and a retry goes out under the same command id, so the host never applies it twice.",
+        "The draft is now written to the local database a moment after you stop typing, and it comes back when the thread opens again.",
+        "On a 360 dp window the choices wrap onto two lines. I kept the primary choice first and the card no longer clips its last line.",
+        "Most of the cold start is reading the stored list. Decoding is about a fifth. Nothing on the network runs before the first frame.",
+      )
+
+    private fun time(offsetMs: Long): String = Instant.ofEpochMilli(BASE_MS + offsetMs).toString()
+
+    private fun str(value: String) = JsonPrimitive(value)
+
+    private fun obj(vararg fields: Pair<String, JsonElement>) = JsonObject(linkedMapOf(*fields))
+
+    private fun JsonElement?.orNow(): JsonElement = this ?: str(BASE_TIME)
+
+    private fun JsonObject.sequenceOf(): Long = (this["sequence"] as JsonPrimitive).longOrNull ?: 0L
+
+    private fun ArrayList<JsonObject>.upsert(record: JsonObject) {
+      val at = indexOfFirst { it["id"] == record["id"] }
+      if (at >= 0) set(at, record) else add(record)
+    }
+
+    private fun project(id: String, title: String) =
+      obj(
+        "id" to str(id), "title" to str(title), "workspaceRoot" to str("/work/$id"), "defaultModelSelection" to JsonNull,
+        "scripts" to EMPTY, "createdAt" to str(BASE_TIME), "updatedAt" to str(BASE_TIME),
+      )
+
+    private fun run(id: String, thread: String, ordinal: Long, status: String, at: String, userMessage: String, completedAt: String?) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "ordinal" to JsonPrimitive(ordinal), "status" to str(status), "userMessageId" to str(userMessage),
+        "providerInstanceId" to str("codex"), "requestedAt" to str(at), "startedAt" to str(at), "completedAt" to (completedAt?.let(::str) ?: JsonNull),
+      )
+
+    private fun message(id: String, thread: String, run: String, role: String, text: String, streaming: Boolean, at: String) =
+      obj(
+        "createdBy" to str(if (role == "user") "user" else "agent"), "creationSource" to str(if (role == "user") "mobile" else "provider"),
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "role" to str(role), "text" to str(text),
+        "attachments" to EMPTY, "streaming" to JsonPrimitive(streaming), "createdAt" to str(at), "updatedAt" to str(at),
+      )
+
+    private fun request(id: String, status: String, at: String, kind: String = "command", feedback: Boolean = false) =
+      obj(
+        "id" to str(id), "nodeId" to JsonNull, "providerTurnId" to JsonNull, "nativeRequestRef" to JsonNull, "kind" to str(kind), "status" to str(status),
+        "responseCapability" to liveCapability(feedback), "createdAt" to str(at),
+        "resolvedAt" to if (status == "pending") JsonNull else str(at), "updatedAt" to str(at),
+      )
+
+    private fun approvalItem(id: String, thread: String, run: String, request: String, prompt: String, ordinal: Long, at: String) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to JsonNull, "providerTurnId" to JsonNull,
+        "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal), "status" to str("waiting"), "title" to JsonNull,
+        "startedAt" to str(at), "completedAt" to JsonNull, "updatedAt" to str(at), "type" to str("approval_request"), "requestId" to str(request),
+        "requestKind" to str("command"), "prompt" to str(prompt),
+        "options" to JsonArray(listOf(obj("decision" to str("accept"), "label" to str("Allow")), obj("decision" to str("decline"), "label" to str("Decline")))),
+      )
+
+    private fun liveCapability(feedback: Boolean) =
+      if (feedback) obj("type" to str("live"), "providerSessionId" to str("fake-session"), "supportsFeedback" to JsonPrimitive(true))
+      else obj("type" to str("live"), "providerSessionId" to str("fake-session"))
+
+    private fun questionItem(id: String, thread: String, run: String, request: String, prompt: String, ordinal: Long, at: String) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to JsonNull, "providerTurnId" to JsonNull,
+        "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal), "status" to str("waiting"), "title" to JsonNull,
+        "startedAt" to str(at), "completedAt" to JsonNull, "updatedAt" to str(at), "type" to str("user_input_request"), "requestId" to str(request),
+        "questions" to
+          JsonArray(
+            listOf(
+              obj(
+                "id" to str("targets"), "header" to str(prompt), "question" to str("Which targets?"), "multiSelect" to JsonPrimitive(true), "allowCustomAnswer" to JsonPrimitive(false),
+                "options" to JsonArray(listOf(obj("label" to str("api"), "description" to JsonNull), obj("label" to str("web"), "description" to JsonNull))),
+              ),
+              obj(
+                "id" to str("branch"), "header" to JsonNull, "question" to str("Which branch?"),
+                "options" to JsonArray(listOf(obj("label" to str("main"), "description" to JsonNull), obj("label" to str("develop"), "description" to JsonNull))),
+              ),
+            )
+          ),
+      )
+
+    private fun userItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to str("pth-$thread"),
+        "providerTurnId" to str("pturn-$run"), "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal),
+        "status" to str("completed"), "title" to JsonNull, "startedAt" to str(at), "completedAt" to str(at), "updatedAt" to str(at),
+        "createdBy" to str("user"), "creationSource" to str("mobile"), "type" to str("user_message"), "messageId" to str(message),
+        "text" to str(text), "attachments" to EMPTY, "inputIntent" to str("turn_start"),
+      )
+
+    private fun assistantItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String, streaming: Boolean) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to str("pth-$thread"),
+        "providerTurnId" to str("pturn-$run"), "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal),
+        "status" to str(if (streaming) "running" else "completed"), "title" to JsonNull, "startedAt" to str(at),
+        "completedAt" to if (streaming) JsonNull else str(at), "updatedAt" to str(at), "type" to str("assistant_message"),
+        "messageId" to str(message), "text" to str(text), "streaming" to JsonPrimitive(streaming), "phase" to str("final_answer"),
+      )
+  }
+}

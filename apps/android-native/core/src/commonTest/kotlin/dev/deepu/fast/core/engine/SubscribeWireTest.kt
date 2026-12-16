@@ -51,6 +51,22 @@ class SubscribeWireTest {
   }
 
   @Test
+  fun aSubscribeCarriesNoFlagAtItsDefault() {
+    for (stream in OptInStream.entries) {
+      val flags = OptIn.entries.filter { it.stream == stream }
+      for (mask in 0 until (1 shl flags.size)) {
+        val on = flags.filterIndexed { index, _ -> mask and (1 shl index) != 0 }
+        val forms = on.fold(OptInSet.None) { set, flag -> set + flag }
+        val text = if (stream == OptInStream.Thread) SubscribeWire.thread(ThreadId("t1"), Seq.None, forms) else SubscribeWire.shell(Seq.None, forms)
+        val sent = parsed(text)
+        val expected = on.associate { it.wireKey to t } + if (stream == OptInStream.Thread) mapOf("threadId" to JsonPrimitive("t1")) else emptyMap()
+        assertEquals(JsonObject(expected), sent, "$stream $on")
+        assertEquals(sent.toString(), text, "$stream $on")
+      }
+    }
+  }
+
+  @Test
   fun aHistoryPathEscapesTheThreadAndTheCursorAndAsksOnlyForTheFormsOfItsSubscribe() {
     assertEquals("/api/orchestration/threads/t1/history?cursor=cursor-1&view=activity", SubscribeWire.historyPath(ThreadId("t1"), "cursor-1", OptInSet.None))
     assertEquals(

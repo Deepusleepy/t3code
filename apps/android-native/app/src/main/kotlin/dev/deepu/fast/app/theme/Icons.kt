@@ -26,6 +26,7 @@ object Glyphs {
   val ArrowLeft = Glyph("M5 12h14 M5 12l6 6 M5 12l6 -6")
   val ArrowUp = Glyph("M12 5l0 14 M18 11l-6 -6 M6 11l6 -6")
   val ChevronDown = Glyph("M6 9l6 6l6 -6")
+  val ChevronLeft = Glyph("M15 6l-6 6l6 6")
   val ChevronRight = Glyph("M9 6l6 6l-6 6")
   val ChevronUp = Glyph("M6 15l6 -6l6 6")
   val Plus = Glyph("M12 5l0 14 M5 12l14 0")

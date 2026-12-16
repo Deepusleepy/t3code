@@ -38,6 +38,9 @@ data class CacheKey(val owner: Owner, val resource: CacheResource)
 sealed interface CacheChange {
   val owner: Owner
   val revision: Long
+
+  /** A row that goes: hidden from readers at once, retried with every write until it commits, and the cache is marked stale while it cannot. */
+  sealed interface Deletion : CacheChange
   val key: CacheKey
 
   /** A complete resume base: its cursor, basis and both blobs commit together. */
@@ -50,12 +53,23 @@ sealed interface CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
-  /** Authoritative deletion: the rows go, older pending writes for them are fenced, and only a new base brings the thread back. */
-  class ThreadDeleted(override val owner: Owner, val thread: ThreadId, override val revision: Long) : CacheChange {
+  /** The base can no longer be resumed from: its cursor and resume blob go and its paint stays, replaced by [paint] when one is given. */
+  class ThreadUnresumable(override val owner: Owner, val thread: ThreadId, override val revision: Long, val paint: Blob? = null) : CacheChange {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
-  class ShellPaint(override val owner: Owner, override val revision: Long, val paint: Blob) : CacheChange {
+  /** Authoritative deletion: the rows go, older pending writes for them are fenced, and only a new base brings the thread back. */
+  class ThreadDeleted(override val owner: Owner, val thread: ThreadId, override val revision: Long) : Deletion {
+    override val key = CacheKey(owner, CacheResource.Thread(thread))
+  }
+
+  /** The list as one row: with a [basis] it is a resume base, without one it is shown and never resumed from. The cursor is inside [state]. */
+  class Shell(override val owner: Owner, override val revision: Long, val basis: Blob?, val state: Blob) : CacheChange {
+    override val key = CacheKey(owner, CacheResource.Shell)
+  }
+
+  /** Access to the list was refused: its row goes. */
+  class ShellGone(override val owner: Owner, override val revision: Long) : Deletion {
     override val key = CacheKey(owner, CacheResource.Shell)
   }
 }
@@ -128,6 +142,8 @@ data class CacheBudget(val maxBytes: Long = 32L * 1024 * 1024, val maxThreads: I
 
 class ResumeBase(val basis: Blob, val seq: Long, val resume: Blob)
 
+class StoredShell(val basis: Blob?, val state: Blob)
+
 class ThreadManifest(val seq: Long?, val bytes: Long, val lastOpenMs: Long?)
 
 /**
@@ -152,10 +168,7 @@ private constructor(
   private val staleFlag: CacheStaleFlag,
 ) {
   companion object {
-    const val SCHEMA = 3
-
-    internal const val MANIFEST =
-      "SELECT seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open FROM thread_meta WHERE env = ? AND gen = ? AND thread = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
+    const val SCHEMA = 4
 
     internal const val MANIFESTS =
       "SELECT thread, seq, COALESCE(paint_bytes, 0) + COALESCE(resume_bytes, 0), last_open FROM thread_meta WHERE env = ? AND gen = ? AND (paint_bytes IS NOT NULL OR resume_bytes IS NOT NULL)"
@@ -167,13 +180,56 @@ private constructor(
         "CREATE TABLE thread_meta(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, last_open INTEGER, seq INTEGER, paint_bytes INTEGER, resume_bytes INTEGER, PRIMARY KEY(env, gen, thread), CHECK ((seq IS NULL) = (resume_bytes IS NULL))) WITHOUT ROWID",
         "CREATE TABLE thread_paint(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
         "CREATE TABLE thread_resume(env TEXT NOT NULL, gen INTEGER NOT NULL, thread TEXT NOT NULL, basis BLOB NOT NULL, resume BLOB NOT NULL, PRIMARY KEY(env, gen, thread))",
-        "CREATE TABLE shell_cache(env TEXT NOT NULL, gen INTEGER NOT NULL, bytes INTEGER NOT NULL, paint BLOB NOT NULL, PRIMARY KEY(env, gen))",
+        "CREATE TABLE shell_cache(env TEXT NOT NULL, gen INTEGER NOT NULL, bytes INTEGER NOT NULL, basis BLOB, state BLOB NOT NULL, PRIMARY KEY(env, gen))",
         "CREATE TRIGGER thread_rows_follow_meta AFTER DELETE ON thread_meta BEGIN DELETE FROM thread_paint WHERE env = old.env AND gen = old.gen AND thread = old.thread; DELETE FROM thread_resume WHERE env = old.env AND gen = old.gen AND thread = old.thread; END",
       )
 
     private const val STALE = 0
     private const val MAX_FENCES = 1024
     private const val MAX_TOMBSTONES = 4096
+
+    internal class OpenedReader(val reader: Sql, val serialReader: CoroutineDispatcher, val oldest: List<Pair<EnvironmentId, Long>>) {
+      suspend fun close() = withContext(serialReader + NonCancellable) { reader.close() }
+    }
+
+    internal suspend fun openRaw(
+      driver: SQLiteDriver,
+      path: String,
+      deleteFiles: (String) -> Unit,
+      readerDispatcher: CoroutineDispatcher,
+    ): OpenedReader {
+      val serialReader = readerDispatcher.limitedParallelism(1)
+      return withContext(serialReader) {
+        val reader = openReader(driver, path) ?: run {
+          deleteFiles(path)
+          create(driver, path)
+          openReader(driver, path) ?: error("cache.db unreadable after recreation")
+        }
+        val oldest =
+          try {
+            reader.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
+          } catch (failure: Throwable) {
+            runCatching { reader.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+          }
+        OpenedReader(reader, serialReader, oldest)
+      }
+    }
+
+    internal fun attach(
+      driver: SQLiteDriver,
+      path: String,
+      opened: OpenedReader,
+      writerDispatcher: CoroutineDispatcher,
+      scope: CoroutineScope,
+      events: CacheEventStream,
+      grants: GrantFloors,
+      staleFlag: CacheStaleFlag,
+      budget: CacheBudget = CacheBudget(),
+    ): CacheStore =
+      CacheStore(driver, path, opened.reader, opened.serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events, staleFlag).apply {
+        for ((env, gen) in opened.oldest) if (gen < grants.floor(env)) retire(env, grants.floor(env))
+      }
 
     /**
      * Opens only the reader. A file from another schema, one SQLite cannot read, or one a failed
@@ -191,20 +247,7 @@ private constructor(
       grants: GrantFloors,
       staleFlag: CacheStaleFlag,
       budget: CacheBudget = CacheBudget(),
-    ): CacheStore {
-      val serialReader = readerDispatcher.limitedParallelism(1)
-      return withContext(serialReader) {
-        val reader = openReader(driver, path) ?: run {
-          deleteFiles(path)
-          create(driver, path)
-          openReader(driver, path) ?: error("cache.db unreadable after recreation")
-        }
-        val oldest = reader.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
-        CacheStore(driver, path, reader, serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events, staleFlag).apply {
-          for ((env, gen) in oldest) if (gen < grants.floor(env)) retire(env, grants.floor(env))
-        }
-      }
-    }
+    ): CacheStore = attach(driver, path, openRaw(driver, path, deleteFiles, readerDispatcher), writerDispatcher, scope, events, grants, staleFlag, budget)
 
     private fun openReader(driver: SQLiteDriver, path: String): Sql? {
       val sql = runCatching { Sql(driver.open(path)) }.getOrNull() ?: return null
@@ -246,17 +289,16 @@ private constructor(
     class Flush(val done: CompletableDeferred<Unit>) : Command
   }
 
-  /** [deleting] counts deletions submitted and not yet seen by the writer; [deleted] holds those it saw and has not committed. */
-  private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deleted: Set<CacheKey>, val deleting: Map<CacheKey, Int>) {
+  private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deletedUncommitted: Set<CacheKey>, val deletingUnseen: Map<CacheKey, Int>) {
     fun owner(owner: Owner): Boolean = owner.gen < (retiredBelow[owner.env] ?: Long.MIN_VALUE)
 
-    fun key(key: CacheKey): Boolean = owner(key.owner) || key in deleted || key in deleting
+    fun key(key: CacheKey): Boolean = owner(key.owner) || key in deletedUncommitted || key in deletingUnseen
 
-    fun submitted(key: CacheKey): Hidden = Hidden(retiredBelow, deleted, deleting + (key to (deleting[key] ?: 0) + 1))
+    fun submitted(key: CacheKey): Hidden = Hidden(retiredBelow, deletedUncommitted, deletingUnseen + (key to (deletingUnseen[key] ?: 0) + 1))
 
     fun staged(key: CacheKey, unfinished: Boolean): Hidden {
-      val left = (deleting[key] ?: 1) - 1
-      return Hidden(retiredBelow, if (unfinished) deleted + key else deleted, if (left > 0) deleting + (key to left) else deleting - key)
+      val left = (deletingUnseen[key] ?: 1) - 1
+      return Hidden(retiredBelow, if (unfinished) deletedUncommitted + key else deletedUncommitted, if (left > 0) deletingUnseen + (key to left) else deletingUnseen - key)
     }
   }
 
@@ -269,13 +311,13 @@ private constructor(
   private var acceptedFloor = 0L
   private val retryable = HashMap<CacheKey, Long>()
   private val tombstones = LinkedHashSet<CacheKey>()
-  private val unfinishedDeletions = LinkedHashMap<CacheKey, CacheChange.ThreadDeleted>()
+  private val unfinishedDeletions = LinkedHashMap<CacheKey, CacheChange.Deletion>()
   private val unfinishedRetirements = LinkedHashMap<EnvironmentId, Long>()
   private var markedStale = false
   private var flagRaised = false
 
   fun submit(change: CacheChange) {
-    if (change is CacheChange.ThreadDeleted) updateHidden { it.submitted(change.key) }
+    if (change is CacheChange.Deletion) updateHidden { it.submitted(change.key) }
     enqueue(Command.Change(change))
   }
 
@@ -288,7 +330,7 @@ private constructor(
    * read as gone and are deleted with the next write or at the next open.
    */
   fun retire(env: EnvironmentId, belowGen: Long): Deferred<Unit> {
-    updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deleted, it.deleting) }
+    updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deletedUncommitted, it.deletingUnseen) }
     val done = CompletableDeferred<Unit>()
     enqueue(Command.Retire(env, belowGen, done))
     return done
@@ -301,11 +343,6 @@ private constructor(
     done.await()
   }
 
-  suspend fun manifest(owner: Owner, thread: ThreadId): ThreadManifest? {
-    if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) return null
-    return read { queryOne(MANIFEST, owner.env.value, owner.gen, thread.value) { ThreadManifest(it.long(0), it.getLong(1), it.long(2)) } }
-  }
-
   /** Every cached thread of [owner] in one read of the manifest table. */
   suspend fun manifests(owner: Owner): Map<ThreadId, ThreadManifest> {
     val hidden = hidden.load()
@@ -314,19 +351,47 @@ private constructor(
     return rows.filterNot { hidden.key(CacheKey(owner, CacheResource.Thread(it.first))) }.toMap()
   }
 
-  suspend fun paint(owner: Owner, thread: ThreadId): Blob? {
-    if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) return null
-    return read { queryOne("SELECT paint FROM thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { it.blob(0) } }
-  }
-
-  /** Decodes in the caller's context, off the reader. A blob [codec] cannot read is a miss, reported as [CacheEvent.Unreadable]. */
-  suspend fun <T> paint(owner: Owner, thread: ThreadId, codec: BlobCodec<T>): T? {
-    val blob = paint(owner, thread) ?: return null
-    return try {
-      codec.decode(blob)
-    } catch (unreadable: BlobFormatException) {
-      events.emit(CacheEvent.Unreadable(CacheKey(owner, CacheResource.Thread(thread)), unreadable))
-      null
+  internal fun <T> readPaintAsync(
+    owner: Owner,
+    thread: ThreadId,
+    codec: BlobCodec<T>,
+    scope: CoroutineScope,
+    onError: (Exception) -> Unit,
+    onResult: (T?) -> Unit,
+  ) {
+    scope.launch(readerDispatcher) {
+      val key = CacheKey(owner, CacheResource.Thread(thread))
+      if (hidden.load().key(key)) {
+        onResult(null)
+        return@launch
+      }
+      val blob =
+        try {
+          reader.queryOne("SELECT paint FROM thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { it.blob(0) }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onError(failure)
+          onResult(null)
+          return@launch
+        }
+      if (blob == null) {
+        onResult(null)
+        return@launch
+      }
+      val decoded =
+        try {
+          codec.decode(blob)
+        } catch (unreadable: BlobFormatException) {
+          events.emit(CacheEvent.Unreadable(key, unreadable))
+          null
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onError(failure)
+          null
+        }
+      onResult(decoded)
     }
   }
 
@@ -340,9 +405,23 @@ private constructor(
     }
   }
 
-  suspend fun shellPaint(owner: Owner): Blob? {
-    if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) return null
-    return read { queryOne("SELECT paint FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { it.blob(0) } }
+  internal fun readShellAsync(owner: Owner, scope: CoroutineScope, onResult: (StoredShell?, Exception?) -> Unit) {
+    scope.launch(readerDispatcher) {
+      if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) {
+        onResult(null, null)
+        return@launch
+      }
+      val row =
+        try {
+          reader.queryOne("SELECT basis, state FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), checkNotNull(it.blob(1))) }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onResult(null, failure)
+          return@launch
+        }
+      onResult(row, null)
+    }
   }
 
   /** Stops taking writes, commits what is queued, and closes both connections. */
@@ -434,7 +513,7 @@ private constructor(
 
   private fun stage(change: CacheChange, pending: MutableMap<CacheKey, CacheChange>) {
     val taken = accept(change, pending)
-    if (change !is CacheChange.ThreadDeleted) return
+    if (change !is CacheChange.Deletion) return
     if (taken) unfinishedDeletions[change.key] = change
     updateHidden { it.staged(change.key, taken) }
   }
@@ -443,7 +522,7 @@ private constructor(
     val key = change.key
     if (hidden.load().owner(key.owner)) return false
     val queued = pending[key]
-    if (change is CacheChange.ThreadPaint && key in tombstones && queued !is CacheChange.ThreadBase) return false
+    if ((change is CacheChange.ThreadPaint || change is CacheChange.ThreadUnresumable) && key in tombstones && queued !is CacheChange.ThreadBase) return false
     val newest = accepted[key]
     if (newest == null && change.revision <= acceptedFloor) return false
     if (newest != null && change.revision <= newest && retryable[key] != change.revision) return false
@@ -453,11 +532,25 @@ private constructor(
       tombstones += key
       if (tombstones.size > MAX_TOMBSTONES) tombstones.remove(tombstones.first())
     }
-    pending[key] =
-      if (change is CacheChange.ThreadPaint && queued is CacheChange.ThreadBase) CacheChange.ThreadBase(queued.owner, queued.thread, change.revision, queued.basis, queued.seq, change.paint, queued.resume)
-      else change
+    pending[key] = merged(queued, change)
     return true
   }
+
+  private fun merged(queued: CacheChange?, change: CacheChange): CacheChange =
+    when {
+      change is CacheChange.ThreadPaint && queued is CacheChange.ThreadBase -> CacheChange.ThreadBase(queued.owner, queued.thread, change.revision, queued.basis, queued.seq, change.paint, queued.resume)
+      change is CacheChange.ThreadPaint && queued is CacheChange.ThreadUnresumable -> CacheChange.ThreadUnresumable(change.owner, change.thread, change.revision, change.paint)
+      change is CacheChange.ThreadUnresumable && change.paint == null -> CacheChange.ThreadUnresumable(change.owner, change.thread, change.revision, paintOf(queued))
+      else -> change
+    }
+
+  private fun paintOf(queued: CacheChange?): Blob? =
+    when (queued) {
+      is CacheChange.ThreadBase -> queued.paint
+      is CacheChange.ThreadPaint -> queued.paint
+      is CacheChange.ThreadUnresumable -> queued.paint
+      else -> null
+    }
 
   private fun boundFences() {
     if (accepted.size <= MAX_FENCES) return
@@ -480,11 +573,11 @@ private constructor(
           exec("DELETE FROM shell_cache WHERE env = ? AND gen < ?", env.value, belowGen)
         }
         for ((key, deletion) in deleting) {
-          deleteThread(deletion.owner, deletion.thread)
+          apply(deletion)
           if (key !in pending) written += CacheEvent.Durable(key, deletion.revision)
         }
         for ((key, change) in pending) {
-          if (change !is CacheChange.ThreadDeleted) apply(change)
+          if (change !is CacheChange.Deletion) apply(change)
           written += CacheEvent.Durable(key, change.revision)
         }
         for ((at, atMs) in opens) {
@@ -493,7 +586,7 @@ private constructor(
             at.first.env.value, at.first.gen, at.second.value, atMs,
           )
         }
-        if (pending.values.any { it !is CacheChange.ThreadDeleted }) written += enforceBudget(pending.keys)
+        if (pending.values.any { it !is CacheChange.Deletion }) written += enforceBudget(pending.keys)
         if (markedStale) script("PRAGMA user_version=$SCHEMA")
       }
     } catch (failure: Exception) {
@@ -514,7 +607,7 @@ private constructor(
 
   private fun publishDeletions() {
     val deleted = unfinishedDeletions.keys.toSet()
-    if (hidden.load().deleted != deleted) updateHidden { Hidden(it.retiredBelow, deleted, it.deleting) }
+    if (hidden.load().deletedUncommitted != deleted) updateHidden { Hidden(it.retiredBelow, deleted, it.deletingUnseen) }
   }
 
   private suspend fun markStale(failure: Exception) {
@@ -570,9 +663,22 @@ private constructor(
         exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, change.paint)
         exec("INSERT INTO thread_meta(env, gen, thread, paint_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint_bytes = excluded.paint_bytes", env, gen, thread, change.paint.size)
       }
+      is CacheChange.ThreadUnresumable -> {
+        val thread = change.thread.value
+        exec("DELETE FROM thread_resume WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        exec("UPDATE thread_meta SET seq = NULL, resume_bytes = NULL WHERE env = ? AND gen = ? AND thread = ?", env, gen, thread)
+        change.paint?.let { paint ->
+          exec("INSERT INTO thread_paint(env, gen, thread, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint = excluded.paint", env, gen, thread, paint)
+          exec("INSERT INTO thread_meta(env, gen, thread, paint_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen, thread) DO UPDATE SET paint_bytes = excluded.paint_bytes", env, gen, thread, paint.size)
+        }
+      }
       is CacheChange.ThreadDeleted -> deleteThread(change.owner, change.thread)
-      is CacheChange.ShellPaint ->
-        exec("INSERT INTO shell_cache(env, gen, bytes, paint) VALUES (?, ?, ?, ?) ON CONFLICT(env, gen) DO UPDATE SET bytes = excluded.bytes, paint = excluded.paint", env, gen, change.paint.size, change.paint)
+      is CacheChange.Shell ->
+        exec(
+          "INSERT INTO shell_cache(env, gen, bytes, basis, state) VALUES (?, ?, ?, ?, ?) ON CONFLICT(env, gen) DO UPDATE SET bytes = excluded.bytes, basis = excluded.basis, state = excluded.state",
+          env, gen, change.state.size + (change.basis?.size ?: 0), change.basis, change.state,
+        )
+      is CacheChange.ShellGone -> exec("DELETE FROM shell_cache WHERE env = ? AND gen = ?", env, gen)
     }
   }
 

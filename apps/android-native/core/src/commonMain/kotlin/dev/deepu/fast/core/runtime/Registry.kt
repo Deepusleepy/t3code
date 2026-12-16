@@ -1,0 +1,424 @@
+package dev.deepu.fast.core.runtime
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.BearerAuthorizer
+import dev.deepu.fast.core.auth.Credential
+import dev.deepu.fast.core.auth.EnvironmentDescriptor
+import dev.deepu.fast.core.auth.EnvironmentHttp
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.auth.PairingFailed
+import dev.deepu.fast.core.auth.PairingLinks
+import dev.deepu.fast.core.auth.PairingParse
+import dev.deepu.fast.core.auth.TokenBinding
+import dev.deepu.fast.core.engine.CacheFeed
+import dev.deepu.fast.core.engine.ConnectFailure
+import dev.deepu.fast.core.engine.ConnectFailureKind
+import dev.deepu.fast.core.engine.EngineConfig
+import dev.deepu.fast.core.engine.EnvironmentEngine
+import dev.deepu.fast.core.engine.HttpFillPort
+import dev.deepu.fast.core.engine.LinkState
+import dev.deepu.fast.core.engine.StreamFault
+import dev.deepu.fast.core.engine.StreamKey
+import dev.deepu.fast.core.engine.WireConnector
+import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.persist.LegacyImportResult
+import dev.deepu.fast.core.persist.Registration
+import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.present.Revisions
+import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.present.ThreadPresenter
+import dev.deepu.fast.core.present.ThreadStatus
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
+
+/** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
+class StreamFaultError internal constructor(val environment: EnvironmentId, val stream: StreamKey, val fault: StreamFault) : Exception("${environment.value} $stream: $fault")
+
+private val StreamFault.isDefect: Boolean
+  get() = this is StreamFault.Rejected || this is StreamFault.Undecodable || this is StreamFault.Overflow || this is StreamFault.StoreFailed
+
+internal class Hosts(val generation: Long, val byEnv: Map<EnvironmentId, Host>)
+
+@OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
+internal class Registry(private val platform: CorePlatform) : T3Core {
+  private class Stores(val storage: Storage, val drafts: Drafts, val feed: CacheFeed, val job: CompletableJob)
+
+  private val job = SupervisorJob(platform.scope.coroutineContext[Job])
+  private val scope = CoroutineScope(platform.scope.coroutineContext + job + platform.dispatchers.registry)
+  private val lifecycleLock = Mutex()
+  private val started = AtomicBoolean(false)
+  private var observing = false
+  private val latch = AtomicReference(Front(inFront = true, epoch = 0))
+  private val stores = AtomicReference<Stores?>(null)
+  private val warmed = AtomicReference<Job?>(null)
+  private val http = EnvironmentHttp(platform.http)
+  internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
+  private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
+  private val startups = MutableStateFlow<Startup>(Startup.Loading)
+  private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
+  private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
+
+  override val startup: StateFlow<Startup> = startups.asStateFlow()
+  override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
+  override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
+
+  internal val engines: List<EnvironmentEngine>
+    get() = hosts.value.byEnv.values.mapNotNull { it.engine }
+
+  private fun startObserving() {
+    if (observing) return
+    observing = true
+    scope.launch { hosts.flatMapLatest(::merged).collect { (generation, rows) -> if (generation == hosts.value.generation) publish(rows) } }
+    scope.launch { hosts.flatMapLatest(::linked).collect { (generation, list) -> if (generation == hosts.value.generation) models.value = list } }
+  }
+
+  override fun start() {
+    if (started.compareAndSet(false, true)) scope.launch { lifecycleLock.withLock { boot() } }
+  }
+
+  override fun lifecycle(event: AppLifecycle) {
+    while (true) {
+      val now = latch.load()
+      val next =
+        when (event) {
+          AppLifecycle.Foreground -> if (now.inFront) now else Front(inFront = true, epoch = now.epoch + 1)
+          AppLifecycle.Background -> if (now.inFront) Front(inFront = false, epoch = now.epoch) else now
+        }
+      if (next === now || latch.compareAndSet(now, next)) break
+    }
+    for (host in hosts.value.byEnv.values) host.engine?.lifecycleChanged()
+    if (event == AppLifecycle.Background) stores.load()?.drafts?.flushAll()
+  }
+
+  override fun thread(ref: ThreadRef): ThreadHandle {
+    if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)
+    val host = hosts.value.byEnv[ref.environmentId] ?: return ended(ref, ThreadStatus.Unpaired)
+    val engine = host.engine ?: return ended(ref, ThreadStatus.Failed)
+    val bind = stores.load()?.drafts?.bind(ref) ?: return ended(ref, ThreadStatus.Unpaired)
+    val lease = engine.open(ref.threadId)
+    if (lease == null) {
+      bind.slot.unbind()
+      return ended(ref, ThreadStatus.Unpaired)
+    }
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
+  }
+
+  override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
+
+  override suspend fun forget(environment: EnvironmentId) {
+    scope.async { lifecycleLock.withLock { forgotten(environment) } }.await()
+  }
+
+  override suspend fun reset() {
+    scope.async { lifecycleLock.withLock { wiped() } }.await()
+  }
+
+  override fun acknowledge(notice: StartupNotice) {
+    startups.update { if (it is Startup.Ready && it.notice == notice) Startup.Ready(null) else it }
+    if (notice == StartupNotice.LegacyDataUnreadable) {
+      val storage = stores.load()?.storage ?: return
+      scope.launch { guarded { storage.acknowledgeLegacyUnreadable() } }
+    }
+  }
+
+  private suspend fun boot() {
+    startups.value = Startup.Loading
+    val warm = scope.launch { guarded { platform.vault.warm() } }
+    warmed.store(warm)
+    val storesJob = SupervisorJob(job)
+    val storesScope = CoroutineScope(scope.coroutineContext + storesJob)
+    val storage =
+      try {
+        Storage.open(platform.driver, platform.paths, platform.files, platform.vault, platform.dispatchers.storage, storesScope, platform.newId)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Throwable) {
+        storesJob.cancel()
+        platform.onError(failure)
+        startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
+        return
+      }
+    val imported =
+      try {
+        storage.importLegacy(platform.fileExists, platform.legacySecrets)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Throwable) {
+        platform.onError(failure)
+        LegacyImportResult.Delayed
+      }
+    val notice =
+      when (imported) {
+        LegacyImportResult.Unreadable -> StartupNotice.LegacyDataUnreadable
+        LegacyImportResult.Delayed -> StartupNotice.LegacyDataDelayed
+        else -> null
+      }
+    val readAtOpen = storage.takeOperationsReadAtOpen().takeUnless { imported is LegacyImportResult.Imported }
+    val registrations =
+      try {
+        storage.user.registrations()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Throwable) {
+        platform.onError(failure)
+        emptyList()
+      }
+    val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
+    val feed = CacheFeed(storage.cacheEvents, storesScope)
+    stores.store(Stores(storage, drafts, feed, storesJob))
+    val installed =
+      when (registrations.size) {
+        0 -> emptyList()
+        1 -> listOf(install(registrations[0], storage, feed, readAtOpen?.get(registrations[0].owner.env)))
+        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen?.get(registration.owner.env)) } }.awaitAll()
+      }
+    for (host in installed) drafts.open(host.env)
+    for (host in installed) host.engine?.firstListPaint?.await()
+    swap(installed.associateBy { it.env })
+    for (host in installed) host.engine?.lifecycleChanged()
+    startups.value = Startup.Ready(notice)
+    startObserving()
+    storesScope.launch {
+      warm.join()
+      guarded { storage.releaseAbandoned() }
+    }
+  }
+
+  private suspend fun install(registration: Registration, storage: Storage, feed: CacheFeed, readAtOpen: List<StoredOperation>? = null): Host {
+    val env = registration.owner.env
+    return try {
+      val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
+      val headers = credentials(registration, origin)
+      val engine =
+        EnvironmentEngine.open(
+          EngineConfig(
+            owner = registration.owner,
+            storage = storage,
+            cacheFeed = feed,
+            connector = WireConnector(platform.sockets, origin, headers, scope, platform.nowMs),
+            fills = HttpFillPort(platform.http, origin, headers),
+            scope = scope,
+            dispatchers = platform.dispatchers.engine,
+            nowMs = platform.nowMs,
+            elapsedMs = platform.elapsedMs,
+            front = latch::load,
+            residents = residents,
+            faults = { stream, fault -> if (fault.isDefect) platform.onError(StreamFaultError(env, stream, fault)) },
+            onError = platform.onError,
+            bounds = platform.bounds,
+            ackWindow = ackWindowOf(registration.descriptor),
+            label = registration.label,
+            operationsReadAtOpen = readAtOpen,
+          )
+        )
+      Host(env, registration.label, registration.origin, engine)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Throwable) {
+      platform.onError(failure)
+      Host(env, registration.label, registration.origin, null)
+    }
+  }
+
+  private fun credentials(registration: Registration, origin: Origin): suspend (String, String) -> List<Pair<String, String>> = { method, url ->
+    warmed.load()?.join()
+    val secret =
+      try {
+        platform.vault.read(registration.credential)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        throw ConnectFailure(ConnectFailureKind.Unreachable, failure)
+      }
+    val credential = secret?.let { runCatching { WireJson.decodeFromString(Credential.serializer(), it) }.getOrNull() }
+    if (credential == null || credential.binding != TokenBinding.Bearer || credential.isExpired(platform.nowMs()) || credential.environmentId != registration.owner.env) {
+      throw ConnectFailure(ConnectFailureKind.Unauthorized)
+    }
+    BearerAuthorizer.headers(credential, method, url)
+  }
+
+  private suspend fun paired(link: String): PairResult {
+    val held = stores.load() ?: return PairResult.Failed(PairFailure.Unknown, "Storage is not open")
+    val target =
+      when (val parsed = PairingLinks.parse(link)) {
+        is PairingParse.Ok -> parsed.target
+        is PairingParse.Invalid -> return PairResult.Failed(PairFailure.InvalidLink, parsed.reason)
+      }
+    val descriptor: EnvironmentDescriptor
+    val credential: Credential
+    try {
+      descriptor = http.discover(target.origin)
+      credential = http.exchangeBearer(target, descriptor, platform.nowMs())
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: PairingFailed) {
+      return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
+    } catch (failure: Exception) {
+      return PairResult.Failed(PairFailure.Unknown, failure.message ?: failure.toString())
+    }
+    val env = credential.environmentId
+    held.drafts.flush(env)
+    var done = false
+    try {
+      val registration =
+        held.storage.register(
+          env, descriptor.label, target.origin.value, WireJson.encodeToString(EnvironmentDescriptor.serializer(), descriptor),
+          WireJson.encodeToString(Credential.serializer(), credential), platform.nowMs(),
+        )
+      val host = install(registration, held.storage, held.feed)
+      held.drafts.open(env)
+      swap(hosts.value.byEnv + (env to host))
+      host.engine?.lifecycleChanged()
+      held.drafts.hostChanged(env)
+      done = true
+      return PairResult.Paired(env)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      platform.onError(failure)
+      return PairResult.Failed(PairFailure.Unknown, failure.message ?: failure.toString())
+    } finally {
+      if (!done) restore(env, held)
+    }
+  }
+
+  private suspend fun restore(env: EnvironmentId, held: Stores) {
+    if (hosts.value.byEnv[env]?.engine?.grantLease?.isCurrent == true) return
+    val registration = guarded { held.storage.user.registration(env) }
+    if (registration == null) {
+      swap(hosts.value.byEnv - env)
+      return
+    }
+    val host = install(registration, held.storage, held.feed)
+    held.drafts.open(env)
+    swap(hosts.value.byEnv + (env to host))
+    host.engine?.lifecycleChanged()
+    held.drafts.hostChanged(env)
+  }
+
+  private suspend fun forgotten(env: EnvironmentId) {
+    val held = stores.load() ?: return
+    for (slot in held.drafts.close(env)) slot.end()
+    hosts.value.byEnv[env]?.engine?.close()
+    swap(hosts.value.byEnv - env)
+    held.storage.forgetHost(env)
+  }
+
+  private suspend fun wiped() {
+    try {
+      val held = stores.exchange(null)
+      if (held == null) {
+        Storage.wipe(platform.paths, platform.files, platform.fileExists, platform.vault, platform.legacySecrets)
+      } else {
+        try {
+          for (slot in held.drafts.closeAll()) slot.end()
+          for (host in hosts.value.byEnv.values) host.engine?.close()
+          swap(emptyMap())
+          held.storage.fullReset(platform.fileExists, platform.legacySecrets)
+        } finally {
+          held.job.cancel()
+        }
+      }
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Throwable) {
+      platform.onError(failure)
+      startups.value = Startup.Failed(StartupFailure.ResetIncomplete)
+      return
+    }
+    boot()
+  }
+
+  private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
+
+  private fun swap(byEnv: Map<EnvironmentId, Host>) {
+    val next = Hosts(hosts.value.generation + 1, byEnv)
+    hosts.value = next
+    publish(merge(byEnv.values.mapNotNull { it.engine?.list?.value?.rows }))
+    models.value = byEnv.values.map { model(it, it.engine?.link?.value) }
+  }
+
+  private fun merged(next: Hosts): Flow<Pair<Long, List<ThreadListRow>>> {
+    val engines = next.byEnv.values.mapNotNull { it.engine }
+    if (engines.isEmpty()) return flowOf(next.generation to emptyList())
+    return combine(engines.map { it.list }) { each -> next.generation to merge(each.map { it.rows }) }
+  }
+
+  private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
+    val all = next.byEnv.values.toList()
+    val engines = all.mapNotNull { it.engine }
+    if (engines.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
+    return combine(engines.map { it.link }) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
+  }
+
+  private fun publish(rows: List<ThreadListRow>) {
+    val current = lists.value.rows
+    if (rows === current || rows == current) return
+    lists.value = ThreadListModel(Revisions.next(), rows)
+  }
+
+  private fun ended(ref: ThreadRef, status: ThreadStatus): ThreadHandle = EndedHandle(ref, ThreadPresenter.unbound(status))
+
+  private suspend fun <T> guarded(block: suspend () -> T): T? =
+    try {
+      block()
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Throwable) {
+      platform.onError(failure)
+      null
+    }
+
+  private companion object {
+    val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
+
+    fun merge(each: List<List<ThreadListRow>>): List<ThreadListRow> =
+      when (each.size) {
+        0 -> emptyList()
+        1 -> each[0]
+        else -> each.flatten().sortedWith(ORDER)
+      }
+
+    fun model(host: Host, link: LinkState?): EnvironmentModel =
+      EnvironmentModel(
+        host.env, host.label, host.origin,
+        when (link) {
+          null -> LinkStatus.Failed
+          LinkState.Connecting -> LinkStatus.Connecting
+          LinkState.Online -> LinkStatus.Online
+          is LinkState.Offline -> LinkStatus.Offline
+          LinkState.Unauthorized -> LinkStatus.NeedsPairing
+        },
+      )
+
+    fun ackWindowOf(descriptor: String): Int =
+      if ("wsAckWindow" !in descriptor) 1
+      else runCatching { WireJson.decodeFromString(EnvironmentDescriptor.serializer(), descriptor).capabilities["wsAckWindow"]?.toString()?.trim('"')?.toInt() }.getOrNull() ?: 1
+  }
+}

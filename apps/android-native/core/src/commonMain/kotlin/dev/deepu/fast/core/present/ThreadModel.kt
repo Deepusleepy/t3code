@@ -1,0 +1,193 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.WaitReason
+import dev.deepu.fast.core.persist.OperationId
+
+/**
+ * One published screen state of a thread. Two models are equal when they are the same revision.
+ * [owner] is the thread owner that published it, so a report names the owner it came from.
+ */
+class ThreadModel internal constructor(
+  val revision: Long,
+  val status: ThreadStatus,
+  val header: ThreadHeader,
+  val rows: List<FeedRow>,
+  val older: OlderHistory,
+  val stop: StopControl?,
+  val requests: List<RequestCard>,
+  val composer: ComposerModel,
+  val operations: List<OperationModel>,
+  internal val owner: Any,
+  internal val proof: VisitProof?,
+) {
+  override fun equals(other: Any?): Boolean = other is ThreadModel && other.revision == revision
+
+  override fun hashCode(): Int = revision.hashCode()
+}
+
+enum class ThreadStatus { Opening, Syncing, Current, Offline, Retrying, Paused, Recovering, Deleted, Forbidden, Failed, Unpaired }
+
+data class ThreadHeader(val title: String, val project: String?, val providerInstanceId: String?, val model: String?)
+
+enum class OlderHistory { None, Available, Loading, Failed }
+
+/** [startedAtEpochMs] is null until the host sends the run's start, and no timer shows. */
+@ConsistentCopyVisibility
+data class StopControl internal constructor(val run: RunId, val startedAtEpochMs: Long?, val operation: OperationModel?)
+
+@ConsistentCopyVisibility
+data class ComposerModel internal constructor(val offer: SendOffer)
+
+enum class SendOffer { Send, Queue, Unavailable }
+
+@ConsistentCopyVisibility
+data class OperationModel internal constructor(
+  val id: OperationId,
+  val kind: ActionKind,
+  val phase: OperationPhase,
+  val waitingOn: WaitReason?,
+  val refusal: Refusal?,
+  val hostMessage: String?,
+  val canRetry: Boolean,
+  val canDiscard: Boolean,
+  val decision: DecisionSummary?,
+  internal val attempt: Long,
+)
+
+internal val OperationModel.freesItsCard: Boolean
+  get() = phase == OperationPhase.Failed || phase == OperationPhase.Over
+
+/** What a stored stop or decision will send, as the user chose it. Read-only. The app words it. */
+sealed interface DecisionSummary {
+  data object Stop : DecisionSummary
+
+  data object Dismiss : DecisionSummary
+
+  /** [label] is the host's words for the choice, or null when the app names [choice] itself. */
+  @ConsistentCopyVisibility
+  data class Respond internal constructor(val choice: ChoiceKind, val label: String?, val feedback: String?) : DecisionSummary
+
+  @ConsistentCopyVisibility
+  data class Answer internal constructor(val answers: List<AnsweredPrompt>) : DecisionSummary
+}
+
+/** [prompt] is null when the card no longer names the question. [choices] are the labels the user picked, or the text they typed. */
+@ConsistentCopyVisibility
+data class AnsweredPrompt internal constructor(val prompt: String?, val choices: List<String>)
+
+enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, Imported }
+
+enum class OperationPhase { Sending, Waiting, Checking, NotApplied, Failed, Unconfirmed, Held, Over, Refused }
+
+enum class Refusal {
+  NotCurrent,
+  ThreadDeleted,
+  Forbidden,
+  RunEnded,
+  RunNotExecuting,
+  UnknownRequest,
+  RequestClosed,
+  RequestChanged,
+  PromptNotShown,
+  NotAnswerable,
+  Unpaired,
+  StaleDraft,
+  Storage,
+}
+
+/**
+ * A pending request of the thread. [key] names the request and exactly what its card shows: it
+ * changes whenever that changes, and two cards share it only when they show the same thing, in any
+ * presenter or process. So input typed on one version never rides on another. [operation] is the
+ * live decision on this request.
+ */
+sealed interface RequestCard {
+  val key: String
+  val request: RuntimeRequestId
+  val operation: OperationModel?
+  val answerable: Boolean
+}
+
+class ApprovalCard internal constructor(
+  override val key: String,
+  override val request: RuntimeRequestId,
+  override val operation: OperationModel?,
+  override val answerable: Boolean,
+  val type: RequestType,
+  val title: String?,
+  val prompt: String?,
+  val reason: String?,
+  val appName: String?,
+  val choices: List<ApprovalChoice>,
+  val takesFeedback: Boolean,
+  internal val shown: RequestShown,
+) : RequestCard
+
+class QuestionCard internal constructor(
+  override val key: String,
+  override val request: RuntimeRequestId,
+  override val operation: OperationModel?,
+  override val answerable: Boolean,
+  val prompts: List<QuestionPrompt>,
+  val dismissible: Boolean,
+  internal val shown: RequestShown,
+) : RequestCard
+
+/**
+ * The card a screen shows when it shows one at a time: [selected] while it is still pending, else the
+ * first answerable card, else the first. A card that cannot be answered never stands in front of one
+ * that can.
+ */
+fun List<RequestCard>.shown(selected: RuntimeRequestId?): RequestCard? =
+  (if (selected != null) firstOrNull { it.request == selected } else null) ?: firstOrNull { it.answerable } ?: firstOrNull()
+
+/** The host holds a request whose card has not arrived. Never answerable. */
+class WaitingCard internal constructor(
+  override val key: String,
+  override val request: RuntimeRequestId,
+  override val operation: OperationModel?,
+) : RequestCard {
+  override val answerable: Boolean
+    get() = false
+}
+
+/** What the host asks about. The app words a card's title from it when [ApprovalCard.title] is null. */
+enum class RequestType { Command, FileChange, FileRead, Permission, McpElicitation, UserInput, DynamicToolCall, AuthRefresh, Other }
+
+/** [label] is the host's words for the choice, or null when the app names [kind] itself. [holder] is the card's operation when it was drawn. */
+@ConsistentCopyVisibility
+data class ApprovalChoice internal constructor(
+  val kind: ChoiceKind,
+  val label: String?,
+  val warning: String?,
+  internal val request: RuntimeRequestId,
+  internal val shown: RequestShown,
+  internal val holder: OperationModel?,
+)
+
+enum class ChoiceKind { AllowOnce, AllowForSession, AllowAlways, Decline, Cancel }
+
+/** Whether the host needs an answer: it said so, said not, or said nothing. */
+enum class Requirement { Required, Optional, Unstated }
+
+data class QuestionPrompt(
+  val id: String,
+  val header: String?,
+  val prompt: String,
+  val requirement: Requirement,
+  val multiple: Boolean,
+  val minSelections: Int,
+  val allowsCustom: Boolean,
+  val initial: AnswerValue?,
+  val choices: List<QuestionChoice>,
+)
+
+/** [value] is what an answer sends: the host's value, or the trimmed label when the choice has none. */
+data class QuestionChoice(val value: String, val label: String, val description: String?)
+
+internal class VisitProof(val session: Long, val activityAt: Timestamp, val completedRun: RunId?, val completedAt: Timestamp)

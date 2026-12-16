@@ -10,18 +10,6 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * The one way anything reaches an owner. Any thread may send; exactly one thread at a time runs the
- * owner's turn, so everything the owner holds needs no lock. Handling never suspends: work that
- * waits (a timer, a read, the network) runs elsewhere and comes back as a message. Whatever handling
- * one message throws, an [Error] included, is reported and answers that message; the turn goes on.
- * Once the scope is cancelled no further message is handled, not even the rest of the turn.
- *
- * [post] leaves the turn to the pool of [scope], which is what a caller on the main thread needs.
- * [deliverOffMain] is for a worker thread that already holds the message's data, as the socket reader does
- * with a token: when the owner is idle it handles that one message where it stands, which saves the
- * wake of a parked pool thread, and leaves whatever else is waiting to the pool.
- */
 @OptIn(ExperimentalAtomicApi::class, DelicateCoroutinesApi::class)
 internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, private val onError: (Throwable) -> Unit) {
   private class Node<M>(val message: M) {
@@ -41,7 +29,6 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
     }
   }
 
-  /** False once the owner has stopped. The message then went to [undelivered]. */
   fun post(message: M): Boolean {
     when (enqueue(message)) {
       Queued.Closed -> return false
@@ -51,7 +38,6 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
     return true
   }
 
-  /** As [post], but an idle owner handles the message on the calling thread, which must not be the main thread. */
   fun deliverOffMain(message: M): Boolean {
     when (enqueue(message)) {
       Queued.Closed -> return false
@@ -63,13 +49,10 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
 
   protected abstract fun handle(message: M)
 
-  /** Runs after the messages of one turn, on the thread that handled them. */
-  protected open fun turnEnded() = Unit
+  protected open fun turnEnded(inPlace: Boolean) = Unit
 
-  /** [message] will never be handled: the owner stopped first, or handling it threw [cause]. Whoever waits on it is answered here, on any thread. */
   protected open fun undelivered(message: M, cause: Throwable?) = Unit
 
-  /** Ends the owner after the message being handled. Only a turn may call it. */
   fun stop() {
     stopping = true
   }
@@ -117,7 +100,7 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
       remaining -= handled
       if (handled > 0) {
         try {
-          turnEnded()
+          turnEnded(inPlace)
         } catch (failure: Throwable) {
           onError(failure)
         }
@@ -142,7 +125,6 @@ internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, priv
     }
   }
 
-  /** A turn is owed to whatever was queued, so it starts even when the scope is already ending and then finds the mailbox closed. */
   private fun handOff(owed: Int) {
     scope.launch(start = CoroutineStart.ATOMIC) { turn(inPlace = false, owed = owed) }
   }

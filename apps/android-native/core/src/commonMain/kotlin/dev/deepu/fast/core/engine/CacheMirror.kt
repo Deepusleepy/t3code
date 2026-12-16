@@ -9,13 +9,6 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.ThreadManifest
 
-/**
- * What the cache holds for one grant, kept in memory so an open never waits on a read to know where
- * it may resume from. It starts from one read of the manifests and then follows the store's events.
- * A write is noted before it is submitted, so the event that reports it durable can be matched to
- * the cursor it carried. A later read of the manifests never undoes an event that arrived while it
- * was being made.
- */
 internal class CacheMirror(private val owner: Owner) {
   private class Pending(val revision: Long, val seq: Seq)
 
@@ -26,15 +19,12 @@ internal class CacheMirror(private val owner: Owner) {
   var isLoaded = false
     private set
 
-  /** The stored cursor of [thread], or [Seq.None] when it has no resume base on disk. */
   fun durable(thread: ThreadId): Seq = durable[thread] ?: Seq.None
 
-  /** A read of the manifests is starting. What events say from here on is newer than what it will return. */
   fun reading() {
     movedDuringRead = HashSet()
   }
 
-  /** Replaces what is known with what the read begun at [reading] returned, except for threads an event moved since. Writes still on their way keep their notes. */
   fun load(manifests: Map<ThreadId, ThreadManifest>) {
     val newer = movedDuringRead ?: emptySet()
     movedDuringRead = null
@@ -50,7 +40,6 @@ internal class CacheMirror(private val owner: Owner) {
     waiting.addLast(Pending(change.revision, seq))
   }
 
-  /** Follows one event of this grant. Returns the threads whose newest write did not reach disk. */
   fun event(event: CacheEvent): List<ThreadId> {
     when (event) {
       is CacheEvent.Durable -> {

@@ -123,8 +123,6 @@ class RecordMapTest {
     for (i in 0 until RecordMap.RECENT_CAP) map = map.put("k$i", i + 1000)
     for (i in 0 until RecordMap.RECENT_CAP) assertEquals(i + 1000, map["k$i"])
     assertEquals(keys, map.size)
-    assertEquals(1000, map["k0"])
-    assertEquals(1000 + RecordMap.RECENT_CAP - 1, map["k${RecordMap.RECENT_CAP - 1}"])
     assertEquals(RecordMap.RECENT_CAP, map["k${RecordMap.RECENT_CAP}"])
     val seen = ArrayList<Int>(keys)
     map.forEach { seen.add(it) }
@@ -155,5 +153,24 @@ class RecordMapTest {
     assertEquals(6, withRecent.size)
     assertEquals(1, withRecent["a"])
     assertEquals(5, withRecent["e"])
+  }
+
+  @Test
+  fun putsSinceAnEarlierVersionNameEveryChangedIdUntilTheMapFolds() {
+    var map = RecordMap.empty<String>()
+    for (index in 0 until 50) map = map.put("id$index", "v$index")
+    var previous = map
+    for (round in 0 until 200) {
+      val next = previous.put("id${round % 70}", "r$round").let { if (round % 9 == 0) it.put("new$round", "n") else it }
+      val named = HashSet<String>()
+      if (next.forEachPutSince(previous) { named.add(it) }) {
+        val before = previous.toMap()
+        val after = next.toMap()
+        for (id in before.keys + after.keys) if (before[id] != after[id]) assertTrue(id in named, "round $round missed $id")
+      }
+      previous = next
+    }
+    assertTrue(previous.forEachPutSince(previous) { error("no ids for the same map") })
+    assertFalse(previous.remove("id1").forEachPutSince(previous) { })
   }
 }

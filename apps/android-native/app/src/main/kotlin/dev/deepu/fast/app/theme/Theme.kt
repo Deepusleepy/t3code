@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import dev.deepu.fast.core.model.CodeToken
+import dev.deepu.fast.core.markdown.CodeToken
 
 @Immutable
 class FastColors(
@@ -272,6 +272,8 @@ class FastSizes(
   val iconComposer: Dp,
   val providerLabelMax: Dp,
   val panelMaxHeightFraction: Float,
+  val questionPanelMaxHeightFraction: Float,
+  val panelOperationsMaxShare: Float,
 )
 
 @Immutable
@@ -618,6 +620,8 @@ private val sizes =
     iconComposer = 20.dp,
     providerLabelMax = 140.dp,
     panelMaxHeightFraction = 0.55f,
+    questionPanelMaxHeightFraction = 0.7f,
+    panelOperationsMaxShare = 1f / 4,
   )
 
 private val motion =

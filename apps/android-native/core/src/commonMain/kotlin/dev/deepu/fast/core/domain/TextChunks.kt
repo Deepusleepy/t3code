@@ -22,7 +22,29 @@ class TextChunks private constructor(val chunks: List<String>, val tail: String,
     return TextChunks(sealed, chunk, length + chunk.length)
   }
 
-  fun joined(): TextChunks = if (chunks.isEmpty()) this else of(toString())
+  /** The text in `[from, to)`, copying only that range. */
+  fun slice(from: Int, to: Int): String {
+    if (from < 0 || to > length || from > to) throw IndexOutOfBoundsException("slice $from..$to of $length")
+    if (from == to) return ""
+    var start = 0
+    var out: StringBuilder? = null
+    for (piece in chunks) {
+      val end = start + piece.length
+      if (end > from && start < to) {
+        val a = maxOf(from, start) - start
+        val b = minOf(to, end) - start
+        if (out == null && end >= to) return piece.substring(a, b)
+        (out ?: StringBuilder(to - from).also { out = it }).append(piece, a, b)
+      }
+      if (end >= to) return out!!.toString()
+      start = end
+    }
+    val a = maxOf(from, start) - start
+    val b = to - start
+    return out?.append(tail, a, b)?.toString() ?: tail.substring(a, b)
+  }
+
+  fun joined(): TextChunks =if (chunks.isEmpty()) this else of(toString())
 
   fun sameText(other: TextChunks): Boolean {
     if (this === other) return true

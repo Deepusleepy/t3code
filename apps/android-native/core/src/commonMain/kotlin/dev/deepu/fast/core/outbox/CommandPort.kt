@@ -79,6 +79,9 @@ enum class OverReason {
 
   /** A decision: the thread holds the request but not the card that says what it asks. */
   PromptNotShown,
+
+  /** A decision: the card cannot be answered from this device, by the same rule that leaves its buttons off. */
+  NotAnswerable,
 }
 
 sealed interface GateAnswer {
@@ -87,7 +90,7 @@ sealed interface GateAnswer {
   /** Nothing current says it may go. It stays as it is, is asked about again on [Outbox.recheck] or the next tap, and shows [reason] meanwhile. */
   data class Wait(val reason: WaitReason) : GateAnswer
 
-  /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It never goes, now or later. */
+  /** What the user acted on is proven over: the run ended, the request closed or changed, the thread was deleted. It does not go now. A decision that may already have reached the host is held until the host resolves the request or refuses the command. */
   data class Over(val reason: OverReason) : GateAnswer
 }
 
@@ -107,7 +110,6 @@ fun interface CommandPort {
   fun dispatch(payload: String): Deferred<DispatchOutcome>
 }
 
-/** Runs one dispatch call and reads its end the way every session must: only a proven refusal is a refusal, and a lost reply is never a failure. */
 internal inline fun dispatchOutcome(call: () -> Unit): DispatchOutcome =
   try {
     call()
@@ -122,11 +124,6 @@ internal inline fun dispatchOutcome(call: () -> Unit): DispatchOutcome =
     if (isProvenRefusal(failed)) DispatchOutcome.Refused(refusalTag(failed)) else DispatchOutcome.Ambiguous(failed.message.orEmpty())
   }
 
-/**
- * True only when the host proved it refused the command before committing anything: one of the
- * errors its message intake treats as "not accepted", sent bare or wrapped in the dispatch failure
- * whose cause carries the original error's name. Anything else may have committed.
- */
 internal fun isProvenRefusal(failed: RpcFailed): Boolean {
   if (failed.failure.causes.any { it !is FailureCause.Fail }) return false
   return refusalTag(failed) in REFUSAL_TAGS

@@ -1,0 +1,161 @@
+package dev.deepu.fast.app.nav
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.outbox.AttachmentRef
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.runtime.AppLifecycle
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.PairResult
+import dev.deepu.fast.core.runtime.Startup
+import dev.deepu.fast.core.runtime.StartupNotice
+import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadAction
+import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.flow.StateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class WarmHandlesTest {
+  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+  private val core = CountingCore()
+  private val first = ref("thread-1")
+  private val second = ref("thread-2")
+
+  @Test
+  fun aPressOpensOneHandleThatTheScreenTakesOnce() {
+    val warm = WarmHandles(core)
+    warm.press(first)
+    val taken = warm.take(first)
+    assertSame(core.opened.single(), taken)
+    assertNull(warm.take(first))
+    warm.clear()
+    assertEquals(1, core.live)
+  }
+
+  @Test
+  fun aPressOnAnotherRowClosesTheFirstHandle() {
+    val warm = WarmHandles(core)
+    warm.press(first)
+    warm.press(second)
+    assertEquals(listOf(true, false), core.opened.map { it.closed })
+    assertNull(warm.take(first))
+  }
+
+  @Test
+  fun aLateCancelOfTheFirstPressDoesNotCloseTheSecondPressOnTheSameRow() {
+    val warm = WarmHandles(core)
+    val press = warm.press(first)
+    warm.press(first)
+    warm.cancel(press)
+    assertEquals(1, core.live)
+    assertSame(core.opened.single(), warm.take(first))
+  }
+
+  @Test
+  fun aLateCancelOfAPressOnAnotherRowDoesNotCloseTheHeldPress() {
+    val warm = WarmHandles(core)
+    val press = warm.press(first)
+    warm.press(second)
+    warm.cancel(press)
+    assertEquals(1, core.live)
+    assertSame(core.opened.last(), warm.take(second))
+  }
+
+  @Test
+  fun aPressHeldAcrossAnActivityRecreationLeavesNoLease() {
+    var warm: WarmHandles? = null
+    compose.setContent {
+      val remembered = remember { WarmHandles(core) }
+      SideEffect { warm = remembered }
+    }
+    compose.runOnIdle { checkNotNull(warm).press(first) }
+    assertEquals(1, core.live)
+    compose.activityRule.scenario.recreate()
+    compose.waitForIdle()
+    assertEquals(0, core.live)
+  }
+
+  private fun ref(id: String) = ThreadRef(EnvironmentId("env"), ThreadId(id))
+
+  private class CountingHandle(override val ref: ThreadRef) : ThreadHandle {
+    var closed = false
+
+    override val model: StateFlow<ThreadModel>
+      get() = error("not read")
+
+    override val unclaimed: StateFlow<Int>
+      get() = error("not read")
+
+    override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? = null
+
+    override fun act(action: ThreadAction) = Unit
+
+    override fun retry(operation: OperationModel) = Unit
+
+    override fun discard(operation: OperationModel) = Unit
+
+    override fun edit(text: String) = Unit
+
+    override fun claim(field: String): String? = null
+
+    override fun loadOlder() = Unit
+
+    override fun folds(toggled: Set<String>) = Unit
+
+    override fun viewport(firstRow: String, lastRow: String) = Unit
+
+    override fun presented(model: ThreadModel) = Unit
+
+    override fun close() {
+      closed = true
+    }
+  }
+
+  private class CountingCore : T3Core {
+    val opened = ArrayList<CountingHandle>()
+    val live: Int
+      get() = opened.count { !it.closed }
+
+    override val startup: StateFlow<Startup>
+      get() = error("not read")
+
+    override val environments: StateFlow<List<EnvironmentModel>>
+      get() = error("not read")
+
+    override val threads: StateFlow<ThreadListModel>
+      get() = error("not read")
+
+    override fun start() = Unit
+
+    override fun lifecycle(event: AppLifecycle) = Unit
+
+    override fun thread(ref: ThreadRef): ThreadHandle = CountingHandle(ref).also { opened += it }
+
+    override suspend fun pair(link: String): PairResult = error("not called")
+
+    override suspend fun forget(environment: dev.deepu.fast.core.EnvironmentId) = Unit
+
+    override suspend fun reset() = Unit
+
+    override fun acknowledge(notice: StartupNotice) = Unit
+  }
+}

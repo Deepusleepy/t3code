@@ -17,6 +17,8 @@ import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.long
+import dev.deepu.fast.core.net.obj
+import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.Storage
@@ -24,6 +26,8 @@ import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
+import dev.deepu.fast.core.runtime.Front
+import dev.deepu.fast.core.runtime.Residents
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.decodeSnapshot
 import dev.deepu.fast.core.testing.decodeThread
@@ -32,6 +36,7 @@ import dev.deepu.fast.core.wire.ShellStreamCodec
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -50,23 +55,15 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * The host's side of one thread: a snapshot, everything that happened after it and the streams open
- * on it. A fresh request gets the snapshot and all of it, a resume gets what came after its cursor,
- * and both end in the completion marker.
- */
 internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, private val shaped: Boolean = false) {
   val happened = ArrayList<JsonObject>()
 
-  /** The cursor of every subscribe the host took, or null for a fresh one. */
   val asks = ArrayList<Long?>()
   val requests = ArrayList<JsonObject>()
   var answers = true
 
-  /** False for a host that no longer holds the events behind a cursor and answers a resume with a snapshot. */
   var replays = true
 
-  /** Sent once, ahead of the events, in answer to the next resume. */
   var poison: JsonObject? = null
   var refusal: JsonObject? = null
 
@@ -112,7 +109,6 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
     for (stream in streams) if (stream.open) send(stream, events.toList())
   }
 
-  /** Sends [values] to every open stream without recording them, as a host fault does. */
   fun inject(vararg values: JsonObject) {
     for (stream in streams) if (stream.open) send(stream, values.toList())
   }
@@ -136,14 +132,23 @@ internal class HostShell(private val snapshot: JsonObject) {
   val happened = ArrayList<JsonObject>()
   val asks = ArrayList<Long?>()
 
-  /** What a resume is answered with ahead of the replay, as a host that refreshes identities first. */
   var enrichment: JsonObject? = null
   var through: Long? = null
+
+  var resume: ((HostStream, List<JsonElement>) -> Unit)? = null
+  var refusal: JsonObject? = null
+
+  var answers = true
   private val streams = ArrayList<HostStream>()
 
   fun subscribed(stream: HostStream) {
     val after = stream.request.payload.long("afterSequence")
     asks += after
+    if (!answers) return
+    refusal?.let { error ->
+      stream.fail(error)
+      return
+    }
     streams.removeAll { !it.open }
     streams += stream
     val values = ArrayList<JsonElement>()
@@ -153,10 +158,16 @@ internal class HostShell(private val snapshot: JsonObject) {
     } else {
       enrichment?.let { values += it }
       for (event in happened) if (event.long("sequence")!! > after) values += event
+      resume?.let { answer ->
+        answer(stream, values)
+        return
+      }
     }
-    values += HostWire.shellSynchronized(through)
+    values += marker()
     stream.emit(values)
   }
+
+  fun marker(): JsonObject = HostWire.shellSynchronized(through)
 
   fun happen(vararg events: JsonObject) {
     happened += events
@@ -181,7 +192,6 @@ internal class Trace(name: String) {
   val expected = trace.getValue("expected") as JsonObject
   private val steps = (trace.getValue("steps") as JsonArray).map { it as JsonObject }
 
-  /** The stream values of the trace, without the steps that are history replies. */
   val events: List<JsonObject> = steps.mapNotNull { it["value"] as? JsonObject }
 
   fun page(cursor: String): String =
@@ -192,11 +202,31 @@ internal class Trace(name: String) {
   fun through(sequence: Long): List<JsonObject> = events.filter { it.long("sequence")!! <= sequence }
 }
 
+internal fun longThread(rows: Int, thread: ThreadId): Pair<JsonObject, List<JsonObject>> {
+  val lifecycle = Trace("lifecycle")
+  val plain = HeavyThread.plain()
+  val projection = plain.obj("projection")!!
+  val items = ArrayList((projection.getValue("turnItems") as JsonArray).map { it as JsonObject })
+  val visible = ArrayList((projection.getValue("visibleTurnItems") as JsonArray).map { it as JsonObject })
+  val template = items.last { it.string("type") == "command_execution" }
+  var ordinal = items.size
+  while (visible.size < rows) {
+    ordinal++
+    val item = JsonObject(template + ("id" to JsonPrimitive("i-row-$ordinal")) + ("ordinal" to JsonPrimitive(ordinal)))
+    items += item
+    visible += JsonObject(visible.last() + ("position" to JsonPrimitive(visible.size)) + ("sourceItemId" to JsonPrimitive("i-row-$ordinal")) + ("item" to item))
+  }
+  val grown = JsonObject(projection + ("turnItems" to JsonArray(items)) + ("visibleTurnItems" to JsonArray(visible)))
+  val snapshot = JsonObject(plain + ("projection" to grown) + ("latestLocalTurnOrdinal" to JsonPrimitive(ordinal)))
+  val sequence = snapshot.long("snapshotSequence")!!
+  val streaming = listOf(68L, 69L, 70L).mapIndexed { index, source -> json(lifecycle.event(source).toString().replace("\"t1\"", "\"${thread.value}\"")).at(sequence + 1 + index) }
+  return snapshot to streaming
+}
+
 internal fun JsonObject.at(sequence: Long): JsonObject = JsonObject(this + ("sequence" to JsonPrimitive(sequence)))
 
 internal fun json(text: String): JsonObject = WireJson.parseToJsonElement(text) as JsonObject
 
-/** A fill whose reply waits until the test lets it through. */
 internal class GatedFills(private val inner: FillPort) : FillPort {
   var gate: CompletableDeferred<Unit>? = null
   var asked = 0
@@ -215,13 +245,8 @@ internal class GatedFills(private val inner: FillPort) : FillPort {
   }
 }
 
-/**
- * One app process against a scripted host on virtual time: the real session, store, outbox and
- * engine, with nothing replaced but the socket and the clock. [restart] is a new process over the
- * same files.
- */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
-internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
+internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope), private val env: String = "e1") {
   val temp = TempStorage()
   val driver = CountingDriver()
   val threads = LinkedHashMap<String, HostThread>()
@@ -238,11 +263,17 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   var bounds = EngineBounds()
   var limits = StreamLimits()
   var liveness = Liveness()
+
+  val portSubscribes = ArrayList<Pair<String, Boolean>>()
+
+  var residents: Residents? = null
+
+  var wallAheadMs = 0L
+  private var front = Front(inFront = true, epoch = 0)
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
 
-  /** Where the next engine opened runs. */
   var scope: CoroutineScope = test.backgroundScope
   lateinit var fills: GatedFills
   private lateinit var feed: CacheFeed
@@ -250,6 +281,8 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val pool = CountedDispatcher(dispatcher)
   val decode = HeldDispatcher(dispatcher)
   val owners = HeldDispatcher(pool)
+
+  val turns = HeldDispatcher(pool)
 
   val disk = HeldDispatcher(dispatcher)
 
@@ -260,7 +293,6 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     host.onHttp { request -> pages(request) }
   }
 
-  /** A thread of the host that replays [trace] under [id]. */
   fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread {
     fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
     return HostThread(id, renamed(trace.snapshot), shaped).also { thread ->
@@ -278,34 +310,31 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   suspend fun start(): EngineRig {
     storage = temp.open(test.backgroundScope, disk, driver = driver)
-    owner = storage.user.registration(EnvironmentId("e1"))?.owner ?: storage.pair("e1").owner
+    owner = storage.user.registration(EnvironmentId(env))?.owner ?: storage.pair(env).owner
     feed = CacheFeed(storage.cacheEvents, test.backgroundScope + dispatcher)
     return open()
   }
 
-  /** Pairs the host again and starts the engine of the new grant. */
   suspend fun repair(): EngineRig {
     engine.close()
-    owner = storage.pair("e1").owner
+    owner = storage.pair(env).owner
     return open()
   }
 
-  /** Closes the engine and opens another for the same grant over the same storage. */
   suspend fun reopen(): EngineRig {
     engine.close()
     return open()
   }
 
-  /** Ends the process in good order and starts another over the same files. */
   suspend fun restart(): EngineRig {
     engine.close()
     storage.close()
     return start()
   }
 
-  /** Opens another engine for the grant without closing the current one. */
   suspend fun open(): EngineRig {
-    val now = { test.testScheduler.currentTime }
+    val elapsed = { test.testScheduler.currentTime }
+    val now = { test.testScheduler.currentTime + wallAheadMs }
     val origin = Origin("http", "host", null)
     fills = GatedFills(HttpFillPort(host, origin) { _, _ -> emptyList() })
     engine =
@@ -314,11 +343,14 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           owner = owner,
           storage = storage,
           cacheFeed = feed,
-          connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, now, liveness),
+          connector = LoggedConnector(WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, elapsed, liveness), portSubscribes),
           fills = fills,
           scope = scope,
-          dispatchers = EngineDispatchers(pool, owners, decode),
+          dispatchers = EngineDispatchers(turns, owners, decode),
           nowMs = now,
+          elapsedMs = elapsed,
+          front = { front },
+          residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,
           bounds = bounds,
@@ -328,6 +360,16 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     return this
   }
 
+  fun background() {
+    front = Front(inFront = false, epoch = front.epoch)
+    engine.lifecycleChanged()
+  }
+
+  fun foreground() {
+    front = Front(inFront = true, epoch = front.epoch + 1)
+    engine.lifecycleChanged()
+  }
+
   fun pass(ms: Long = 100) {
     test.testScheduler.advanceTimeBy(ms)
     test.runCurrent()
@@ -335,7 +377,6 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   fun testRunCurrent() = test.runCurrent()
 
-  /** Every view [lease] publishes from now on, none skipped. */
   fun watch(lease: ThreadLease): List<ThreadView> {
     val seen = ArrayList<ThreadView>()
     test.backgroundScope.launch(UnconfinedTestDispatcher(test.testScheduler)) { lease.view.collect { seen += it } }
@@ -360,18 +401,17 @@ internal class CountedDispatcher(private val inner: CoroutineDispatcher) : Corou
     }
 }
 
-/**
- * A dispatcher that can keep what is handed to it waiting, to put a late result after whatever the
- * test does meanwhile. It keeps the virtual clock of the dispatcher it wraps, so a delay on it never
- * falls back to real time.
- */
 @kotlin.OptIn(InternalCoroutinesApi::class)
 internal class HeldDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (inner as Delay) {
   private val held = ArrayList<Pair<CoroutineContext, Runnable>>()
   var holding = false
 
   override fun dispatch(context: CoroutineContext, block: Runnable) {
-    if (holding) held += context to block else inner.dispatch(context, block)
+    if (holding) held += context to block
+    else
+      inner.dispatch(context) {
+        if (holding) held += context to block else block.run()
+      }
   }
 
   fun release() {
@@ -379,9 +419,28 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
     for ((context, block) in held) inner.dispatch(context, block)
     held.clear()
   }
+
+  fun drop() {
+    holding = false
+    held.clear()
+  }
+}
+
+private class LoggedConnector(private val inner: SessionConnector, private val log: MutableList<Pair<String, Boolean>>) : SessionConnector {
+  override suspend fun connect(ackWindow: Int): SessionPort {
+    val port = inner.connect(ackWindow)
+    return object : SessionPort by port {
+      override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
+        log += tag to port.ended.isCompleted
+        return port.subscribe(tag, payload, sink)
+      }
+    }
+  }
 }
 
 internal operator fun CoroutineScope.plus(dispatcher: CoroutineDispatcher): CoroutineScope = CoroutineScope(coroutineContext + dispatcher)
+
+internal fun EnvironmentEngine.lease(thread: ThreadId): ThreadLease = assertNotNull(open(thread)).also { it.markViewed() }
 
 internal fun ThreadView.live(): ThreadState {
   assertEquals(ViewSource.Live, source)

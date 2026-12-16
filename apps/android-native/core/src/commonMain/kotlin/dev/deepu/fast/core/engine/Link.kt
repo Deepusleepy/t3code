@@ -11,20 +11,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** What a [Link] tells its engine. Both are called from the link's own coroutine and must only hand the news on. */
 internal interface LinkEvents {
   fun up(session: SessionPort)
 
-  /** Called once for every [up], after the session was closed. */
   fun down(session: SessionPort)
 }
 
-/**
- * The connect loop of one engine: one socket at a time, a wait that grows while connecting keeps
- * failing, and a way to cut that wait short. It holds nothing of the engine's and changes nothing
- * in it; it reports each session coming and going, and the engine starts, pauses and hurries it
- * from its own turn.
- */
 internal class Link(private val connector: SessionConnector, private val bounds: EngineBounds, private val nowMs: () -> Long, private val scope: CoroutineScope, private val events: LinkEvents) {
   private val published = MutableStateFlow<LinkState>(LinkState.Connecting)
   private val hurried = Channel<Unit>(Channel.CONFLATED)
@@ -32,7 +24,6 @@ internal class Link(private val connector: SessionConnector, private val bounds:
 
   val state: StateFlow<LinkState> = published.asStateFlow()
 
-  /** How many chunks per acknowledgement the host last said it supports. The next connect asks with it. */
   @Volatile var ackWindow = 1
 
   val isRunning: Boolean
@@ -42,14 +33,12 @@ internal class Link(private val connector: SessionConnector, private val bounds:
     if (!isRunning) job = scope.launch { run() }
   }
 
-  /** Closes the socket and stops connecting until [start]. */
   fun pause() {
     job?.cancel()
     job = null
     published.value = LinkState.Offline("paused in the background", null)
   }
 
-  /** Ends the wait before the next connect, now or as soon as one begins. Whoever closes a socket it no longer trusts calls this first. */
   fun hurry() {
     hurried.trySend(Unit)
   }

@@ -1,0 +1,405 @@
+package dev.deepu.fast.core.present
+
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.DeltaTarget
+import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageRole
+import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.ThreadStreamValue
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.engine.Changes
+import dev.deepu.fast.core.engine.ControlOutcome
+import dev.deepu.fast.core.engine.Freshness
+import dev.deepu.fast.core.engine.StaleReason
+import dev.deepu.fast.core.engine.ThreadView
+import dev.deepu.fast.core.engine.ViewSource
+import dev.deepu.fast.core.markdown.StreamingParser
+import dev.deepu.fast.core.markdown.MdHeading
+import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.MessageShown
+import dev.deepu.fast.core.outbox.OperationKind
+import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.derive.TypedFeed
+import dev.deepu.fast.core.present.derive.describe
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class ThreadPresenterTest {
+  private fun view(state: ThreadState?, freshness: Freshness = Freshness.Current, controls: Map<OperationId, ControlOutcome> = emptyMap()) =
+    ThreadView(1, state, ViewSource.Live, freshness, controls, 7)
+
+  private fun turns(count: Int, liveLast: Boolean = false): ThreadState {
+    val runs = StringBuilder()
+    val items = StringBuilder()
+    for (turn in 0 until count) {
+      val live = liveLast && turn == count - 1
+      val base = turn * 60
+      if (turn > 0) {
+        runs.append(',')
+        items.append(',')
+      }
+      runs.append("""{"id": "r$turn", "ordinal": ${turn + 1}, "status": "${if (live) "running" else "completed"}", "startedAt": $base${if (live) "" else ", \"completedAt\": ${base + 50}"}}""")
+      items.append("""{"id": "u$turn", "runId": "r$turn", "type": "user_message", "messageId": "mu$turn", "text": "Turn $turn", "at": $base},""")
+      items.append("""{"id": "c$turn", "runId": "r$turn", "type": "command_execution", "input": "ls $turn", "exitCode": 0, "at": ${base + 1}},""")
+      items.append("""{"id": "a$turn", "runId": "r$turn", "type": "assistant_message", "messageId": "ma$turn", "text": "# Answer $turn\n\nDone with **$turn**.", "at": ${base + 2}}""")
+    }
+    return TypedFeed.inline("""{"runs": [$runs], "items": [$items]}""")
+  }
+
+  @Test
+  fun theSameViewTwiceIsTheSameModel() {
+    val presenter = ThreadPresenter()
+    val state = turns(3)
+    val first = presenter.present(view(state), emptyList(), "Proj", emptyList())
+    assertSame(first, presenter.present(view(state), emptyList(), "Proj", emptyList()))
+    assertEquals(ThreadStatus.Current, first.status)
+    assertNotNull(first.proof)
+  }
+
+  @Test
+  fun aFoldSaysWhetherItsRowsShowAndTheToggleFlipsBoth() {
+    val presenter = ThreadPresenter()
+    val state = turns(3, liveLast = true)
+    fun folds(model: ThreadModel) = model.rows.filterIsInstance<RunFoldRow>().associate { fold -> fold.key to (fold.open to model.rows.any { it.foldKey == fold.key }) }
+    val before = folds(presenter.present(view(state), emptyList(), null, emptyList()))
+    assertEquals(mapOf("run-fold:r0" to (false to false), "run-fold:r1" to (false to false), "run-fold:r2" to (true to false)), before)
+
+    assertTrue(presenter.folds(before.keys))
+    val after = folds(presenter.present(view(state), emptyList(), null, emptyList()))
+    assertEquals(mapOf("run-fold:r0" to (true to true), "run-fold:r1" to (true to true), "run-fold:r2" to (false to false)), after)
+  }
+
+  @Test
+  fun onlyMarkdownRowsAmongTheLast16AreParsed() {
+    val presenter = ThreadPresenter()
+    val model = presenter.present(view(turns(40)), emptyList(), null, emptyList())
+    val window = model.rows.takeLast(ThreadPresenter.DEFAULT_WINDOW_ROWS)
+    val markdown = window.filterIsInstance<AssistantMessageRow>()
+    assertTrue(markdown.isNotEmpty())
+    for (row in markdown) assertIs<MdHeading>(assertNotNull(row.blocks, row.key).first())
+    assertEquals(markdown.size, presenter.parsedRows)
+    val older = model.rows.dropLast(ThreadPresenter.DEFAULT_WINDOW_ROWS).filterIsInstance<AssistantMessageRow>()
+    assertTrue(older.isNotEmpty())
+    assertTrue(older.all { it.blocks == null })
+  }
+
+  private fun sent(operation: String, messageId: String, createdAtMs: Long, status: ReceiptStatus = ReceiptStatus.Saved) =
+    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", 1, MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendTarget.Queue, createdAtMs)), status)
+
+  @Test
+  fun twoOperationsWithOneMessageIdShowOneRowAndTheLaterIsDiscardOnly() {
+    val model = ThreadPresenter().present(view(turns(2)), listOf(sent("later", "m-dup", 20), sent("first", "m-dup", 10)), null, emptyList())
+    val pending = model.rows.filterIsInstance<UserMessageRow>().filter { it.delivery is Delivery.Pending }
+    assertEquals(listOf("m-dup" to OperationId("first")), pending.map { it.key to (it.delivery as Delivery.Pending).operation.id })
+    assertEquals("hi first", pending.single().text)
+    val other = model.operations.single()
+    assertEquals(OperationId("later") to (false to true), other.id to (other.canRetry to other.canDiscard))
+  }
+
+  @Test
+  fun aPendingRowGoesOnceTheThreadShowsItsMessageWhateverItsReceiptSays() {
+    val turns = turns(2)
+    val echoed = Message(MessageId("mu1"), RunId("r1"), MessageRole.User, TextChunks.of("Turn 1"), true, emptyList(), Timestamp(60), Timestamp(60))
+    val state = turns.copy(messages = turns.messages.put("mu1", echoed))
+    val model = ThreadPresenter().present(view(state), listOf(sent("shown", "mu1", 10, ReceiptStatus.Accepted), sent("waiting", "m-new", 20)), null, emptyList())
+    assertEquals(listOf("mu1", "m-new"), model.rows.filterIsInstance<UserMessageRow>().map { it.key }.filter { it == "mu1" || it == "m-new" })
+    assertEquals(listOf(OperationId("waiting")), model.rows.mapNotNull { ((it as? UserMessageRow)?.delivery as? Delivery.Pending)?.operation?.id })
+    assertEquals("m-new", model.rows.last().key)
+  }
+
+  @Test
+  fun aForbiddenThreadShowsNothing() {
+    val model = ThreadPresenter().present(view(turns(2), Freshness.Forbidden), emptyList(), null, emptyList())
+    assertEquals(ThreadStatus.Forbidden, model.status)
+    assertTrue(model.rows.isEmpty())
+    assertTrue(model.requests.isEmpty())
+    assertNull(model.stop)
+    assertEquals(SendOffer.Unavailable, model.composer.offer)
+  }
+
+  @Test
+  fun aStaleThreadNamesWhyAndOffersNoProof() {
+    val model = ThreadPresenter().present(view(turns(2), Freshness.Stale(StaleReason.Offline)), emptyList(), null, emptyList())
+    assertEquals(ThreadStatus.Offline, model.status)
+    assertNull(model.proof)
+    assertEquals(ThreadStatus.Opening, ThreadPresenter.status(Freshness.Syncing, null))
+  }
+
+  @Test
+  fun aStopOfTheRunningRunRidesTheStopControlNotTheOperationList() {
+    val state = turns(2, liveLast = true)
+    val stop = Receipt(OperationId("s1"), ThreadId("t1"), OperationKind.Control(ControlCommand.Stop(ThreadId("t1"), RunId("r1")), null), ReceiptStatus.Uncertain)
+    val other = Receipt(OperationId("s0"), ThreadId("t1"), OperationKind.Control(ControlCommand.Stop(ThreadId("t1"), RunId("r0")), null), ReceiptStatus.NotSent)
+    val model = ThreadPresenter().present(view(state, controls = mapOf(OperationId("s0") to ControlOutcome.Superseded)), listOf(stop, other), null, emptyList())
+    val control = assertNotNull(model.stop)
+    assertEquals(RunId("r1"), control.run)
+    assertEquals(OperationPhase.Checking, control.operation?.phase)
+    assertEquals(listOf(OperationId("s0")), model.operations.map { it.id })
+    assertEquals(OperationPhase.Over, model.operations.single().phase)
+    assertEquals(SendOffer.Queue, model.composer.offer)
+  }
+
+  @Test
+  fun retainDropsLookupMapsAndRepublishesTrimmedRowsWithoutMarkingStale() {
+    val presenter = ThreadPresenter()
+    val state = turns(24)
+    val currentView = view(state)
+    val initial = presenter.present(currentView, emptyList(), null, emptyList())
+    presenter.viewport(initial.rows.first().key, initial.rows.last().key, state)
+    val expanded = presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    val before = assertIs<PresentStep.Publish>(expanded).model
+    assertTrue(before.rows.count { it is AssistantMessageRow && it.blocks != null } > 8)
+    assertTrue(presenter.lookupCount > 0)
+    val retained = assertNotNull(presenter.retain())
+    assertEquals(0, presenter.lookupCount, "retain must clear index, slot, and fold maps")
+    assertTrue(retained.rows.count { it is AssistantMessageRow && it.blocks != null } <= 8)
+    assertSame(retained, presenter.published)
+    val derivesBefore = presenter.derives
+    presenter.leased(state)
+    presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    assertEquals(derivesBefore, presenter.derives, "reopening unchanged must not force a structural derive")
+  }
+
+  @Test
+  fun aLaneParseDroppedWhileUnleasedClearsTheSlotSoTheNextLargeParseDoesNotStall() {
+    val large = "# Heading\n\n" + "Paragraph line for unleased lane drop test.\n\n".repeat(200)
+    val base = turns(20)
+    val a0 = base.items["a0"] as dev.deepu.fast.core.domain.TurnItem.AssistantMessage
+    val a19 = base.items["a19"] as dev.deepu.fast.core.domain.TurnItem.AssistantMessage
+    val state =
+      base.copy(
+        items =
+          base.items
+            .put("a0", a0.copy(text = TextChunks.of(large)))
+            .put("a19", a19.copy(text = TextChunks.of(large + "second"))),
+      )
+    val currentView = view(state)
+    val asks = ArrayList<LaneParse>()
+    val presenter = ThreadPresenter().apply { lane = { asks.add(it) } }
+    val initial = presenter.present(currentView, emptyList(), null, emptyList())
+    assertEquals(1, asks.size, "large visible row asks the decode lane")
+    val firstAsk = asks.removeFirst()
+    assertTrue(presenter.window.lanePending())
+    assertNull(presenter.parsed(firstAsk.key, firstAsk.source, StreamingParser.parse(firstAsk.source), currentView, leased = false))
+    assertTrue(!presenter.window.lanePending(), "dropping a lane result while unleased must retire the waiting slot")
+    presenter.leased(state)
+    presenter.viewport(initial.rows.first().key, initial.rows[2].key, state)
+    presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    assertEquals(1, asks.size, "next large row after re-leasing must not stall on an uncleared lane slot")
+  }
+
+  @Test
+  fun aNoteWhileRetainedSkipsLookupRebuildAndMarksNeedsDerive() {
+    val presenter = ThreadPresenter()
+    val state = turns(24, liveLast = true)
+    val currentView = view(state)
+    presenter.present(currentView, emptyList(), null, emptyList())
+    presenter.retain()
+    assertEquals(0, presenter.lookupCount)
+    val delta =
+      ThreadStreamValue.TextDelta(
+        sequence = dev.deepu.fast.core.domain.Seq(100),
+        target = DeltaTarget.Message,
+        id = "ma23",
+        mirrorItemId = dev.deepu.fast.core.ItemId("a23"),
+        offset = 0,
+        chunk = "more ",
+        occurredAt = Timestamp(2000),
+        updatedAt = Timestamp(2000),
+        mirrorUpdatedAt = Timestamp(2000),
+        done = false,
+      )
+    presenter.note(delta, state.items)
+    assertEquals(0, presenter.lookupCount, "noting a delta while retained must not rebuild foreground lookup maps")
+    val derivesBefore = presenter.derives
+    presenter.leased(state)
+    presenter.turn(currentView, Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    assertEquals(derivesBefore + 1, presenter.derives, "next lease must derive after a skipped retained delta")
+  }
+
+  @Test
+  fun streamingPatchRefitsAggregateMarkdownWindowCapAcrossOtherParsedRows() {
+    val body = "p\n\n".repeat(450)
+    val base = turns(9, liveLast = true)
+    var items = base.items
+    for (i in 0 until 8) {
+      val item = items["a$i"] as TurnItem.AssistantMessage
+      items = items.put("a$i", item.copy(text = TextChunks.of(body)))
+    }
+    val initialStream = "s\n\n".repeat(40)
+    val liveItem = items["a8"] as TurnItem.AssistantMessage
+    items = items.put("a8", liveItem.copy(text = TextChunks.of(initialStream), streaming = true))
+    var state = base.copy(items = items)
+    val presenter = ThreadPresenter(unpresentedPatches = 64)
+    val initial = presenter.present(view(state), emptyList(), null, emptyList())
+    presenter.viewport(initial.rows.first().key, initial.rows.last().key, state)
+    val applied = presenter.turn(view(state), Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    val beforeModel = (applied as? PresentStep.Publish)?.model ?: initial
+    val parsedBefore = beforeModel.rows.count { it is AssistantMessageRow && it.blocks != null }
+    assertEquals(9, parsedBefore, "all 8 static rows plus the small streaming row start parsed")
+    assertTrue(presenter.window.bytes > WindowCaps.Foreground.bytes - 60_000L, "window starts near cap: ${presenter.window.bytes}")
+    assertTrue(presenter.window.bytes <= WindowCaps.Foreground.bytes, "window starts under cap: ${presenter.window.bytes}")
+    var currentText = (state.items["a8"] as TurnItem.AssistantMessage).text
+    var latestModel = beforeModel
+    repeat(30) { step ->
+      val chunk = "w$step\n\n".repeat(25)
+      currentText = currentText.append(chunk)
+      val updated = (state.items["a8"] as TurnItem.AssistantMessage).copy(text = currentText)
+      state = state.copy(items = state.items.put("a8", updated))
+      val delta =
+        ThreadStreamValue.TextDelta(
+          sequence = dev.deepu.fast.core.domain.Seq(100L + step),
+          target = DeltaTarget.Message,
+          id = "ma8",
+          mirrorItemId = dev.deepu.fast.core.ItemId("a8"),
+          offset = currentText.length - chunk.length,
+          chunk = chunk,
+          occurredAt = Timestamp(2000L + step),
+          updatedAt = Timestamp(2000L + step),
+          mirrorUpdatedAt = Timestamp(2000L + step),
+          done = false,
+        )
+      presenter.note(delta, state.items)
+      val stepped = presenter.turn(view(state), Changes.Content, allFast = true, inPlace = true, leased = true, emptyList(), null, emptyList())
+      latestModel = assertIs<PresentStep.Publish>(stepped).model
+      assertTrue(
+        presenter.window.bytes <= WindowCaps.Foreground.bytes,
+        "step $step: aggregate window bytes ${presenter.window.bytes} exceeded cap ${WindowCaps.Foreground.bytes}",
+      )
+    }
+    val streamingRow = latestModel.rows.filterIsInstance<AssistantMessageRow>().single { it.messageId.value == "ma8" }
+    assertNotNull(streamingRow.blocks, "pinned streaming row stays parsed while individually under cap")
+    val olderParsed = latestModel.rows.filterIsInstance<AssistantMessageRow>().count { it.messageId.value != "ma8" && it.blocks != null }
+    assertTrue(olderParsed < 8, "at least one older parsed row must be evicted from the published model, still had $olderParsed")
+  }
+
+  @Test
+  fun messageRowKeysDoNotAllocatePerRead() {
+    val model = ThreadPresenter().present(view(turns(2)), emptyList(), null, emptyList())
+    val user = model.rows.filterIsInstance<UserMessageRow>().first()
+    val assistant = model.rows.filterIsInstance<AssistantMessageRow>().first()
+    assertSame(user.messageId.value, user.key, "UserMessageRow.key must reuse messageId.value without allocating")
+    assertSame(assistant.messageId.value, assistant.key, "AssistantMessageRow.key must reuse messageId.value without allocating")
+    assertSame(user.key, user.key, "UserMessageRow.key must not allocate a new String per read")
+    assertSame(assistant.key, assistant.key, "AssistantMessageRow.key must not allocate a new String per read")
+    val prefixedAssistant = AssistantMessageRow(null, MessageId("item:x"), TextChunks.of("yo"), null, false)
+    assertEquals("assistant:item:x", prefixedAssistant.key)
+    assertSame(prefixedAssistant.key, prefixedAssistant.key)
+    val publicUser = UserMessageRow("user:m1", null, MessageId("m1"), "hi", emptyList(), 1L, Delivery.Sent)
+    val publicAssistant = AssistantMessageRow("assistant:m2", null, MessageId("m2"), TextChunks.of("yo"), null, false)
+    assertSame(publicUser.key, publicUser.key, "public UserMessageRow.key must not allocate a new String per read")
+    assertSame(publicAssistant.key, publicAssistant.key, "public AssistantMessageRow.key must not allocate a new String per read")
+  }
+
+  @Test
+  fun cachedForegroundBytesTracksDeriveRetainAndLookupRebuild() {
+    val presenter = ThreadPresenter()
+    val state = turns(24)
+    val currentView = view(state)
+    val model = presenter.present(currentView, emptyList(), null, emptyList())
+    val initialBytes = presenter.foregroundCacheBytes()
+    assertTrue(initialBytes > 0L)
+    assertEquals(initialBytes, presenter.foregroundCacheBytes())
+
+    val bigger = turns(36)
+    presenter.present(view(bigger), emptyList(), null, emptyList())
+    val biggerBytes = presenter.foregroundCacheBytes()
+    assertTrue(biggerBytes > initialBytes)
+
+    presenter.retain()
+    assertEquals(0L, presenter.foregroundCacheBytes())
+
+    presenter.leased(bigger)
+    presenter.viewport(model.rows.first().key, model.rows.last().key, bigger)
+    assertTrue(presenter.foregroundCacheBytes() > 0L)
+  }
+
+  private fun hostFeed(vararg items: String): ThreadState =
+    TypedFeed.inline("""{"runs": [{"id": "r0", "ordinal": 1, "status": "running", "startedAt": 0}], "items": [${items.joinToString(",")}]}""")
+
+  private fun said(item: String, messageId: String, at: Int, fresh: Boolean = false) =
+    """{"id": "$item", "runId": "r0", "type": "user_message", "messageId": "$messageId", "text": "user $item", "freshContext": $fresh, "at": $at}"""
+
+  private fun replied(item: String, messageId: String, at: Int, streaming: Boolean = false) =
+    """{"id": "$item", "runId": "r0", "type": "assistant_message", "messageId": "$messageId", "text": "reply $item", "streaming": $streaming, "at": $at}"""
+
+  private fun assertKeysUnique(model: ThreadModel) {
+    val keys = model.rows.map { it.key }
+    val repeated = keys.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    assertTrue(repeated.isEmpty(), "repeated keys $repeated in\n${model.rows.describe()}")
+    assertTrue(keys.none { it.startsWith("block:") || it.startsWith("history:") }, "a row key entered the app's namespaces:\n${model.rows.describe()}")
+  }
+
+  @Test
+  fun rowKeysStayUniqueWhateverMessageIdsTheHostSends() {
+    val hostile =
+      arrayOf(
+        said("u0", "x", 0, fresh = true),
+        replied("a0", "x", 1),
+        said("u1", "x", 2, fresh = true),
+        replied("a1", "x", 3),
+        replied("a2", "x", 4),
+        said("u2", "reply#1", 5),
+        replied("a3", "reply", 6),
+        said("u3", "user:x", 7),
+        replied("a4", "work:c0", 8),
+        said("u4", "live-activity-row", 9),
+        replied("a5", "history", 10),
+        said("u5", "block:1:x", 11),
+        replied("a6", "dup:1:x", 12),
+        said("u6", "assistant", 13),
+        replied("a7", "block", 14),
+      )
+    val presenter = ThreadPresenter()
+    val first = presenter.present(view(hostFeed(*hostile)), listOf(sent("o1", "x", 100), sent("o2", "reply", 101)), null, emptyList())
+    assertKeysUnique(first)
+    val grown = presenter.present(view(hostFeed(*hostile, replied("a8", "x", 15), said("u7", "x", 16))), listOf(sent("o1", "x", 100)), null, emptyList())
+    assertKeysUnique(grown)
+    val again = presenter.present(view(hostFeed(*hostile, replied("a8", "x", 15), said("u7", "x", 16))), listOf(sent("o1", "x", 100)), null, emptyList())
+    assertKeysUnique(again)
+    assertEquals(grown.rows.map { it.key }, again.rows.map { it.key }, "fallback keys are stable across derives")
+  }
+
+  @Test
+  fun aReplySharingItsPromptsIdStreamsIntoTheReplyInPlace() {
+    var state = hostFeed(said("u0", "x", 0), replied("a0", "x", 1, streaming = true))
+    val presenter = ThreadPresenter(unpresentedPatches = 64)
+    val initial = presenter.present(view(state), emptyList(), null, emptyList())
+    assertKeysUnique(initial)
+    val derives = presenter.derives
+    val reply = state.items["a0"] as TurnItem.AssistantMessage
+    val text = reply.text.append(" more")
+    state = state.copy(items = state.items.put("a0", reply.copy(text = text)))
+    val delta =
+      ThreadStreamValue.TextDelta(
+        sequence = dev.deepu.fast.core.domain.Seq(100),
+        target = DeltaTarget.Message,
+        id = "x",
+        mirrorItemId = dev.deepu.fast.core.ItemId("a0"),
+        offset = reply.text.length,
+        chunk = " more",
+        occurredAt = Timestamp(2000),
+        updatedAt = Timestamp(2000),
+        mirrorUpdatedAt = Timestamp(2000),
+        done = false,
+      )
+    presenter.note(delta, state.items)
+    val model = assertIs<PresentStep.Publish>(presenter.turn(view(state), Changes.Content, allFast = true, inPlace = true, leased = true, emptyList(), null, emptyList())).model
+    assertEquals(derives, presenter.derives, "the token patched in place")
+    assertEquals("reply a0 more", model.rows.filterIsInstance<AssistantMessageRow>().single().text.toString())
+    assertEquals("user u0", model.rows.filterIsInstance<UserMessageRow>().single().text)
+    assertKeysUnique(model)
+  }
+}

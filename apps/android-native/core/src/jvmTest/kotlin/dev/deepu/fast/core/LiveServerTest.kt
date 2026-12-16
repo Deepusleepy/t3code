@@ -1,11 +1,6 @@
 package dev.deepu.fast.core
 
-import dev.deepu.fast.core.auth.InMemoryCredentialStore
-import dev.deepu.fast.core.model.AssistantMessageRow
-import dev.deepu.fast.core.model.RunControl
-import dev.deepu.fast.core.model.SyncState
-import dev.deepu.fast.core.model.ThreadScreenState
-import dev.deepu.fast.core.model.UserMessageRow
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.net.OkHttpTransport
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireListener
@@ -13,20 +8,35 @@ import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.net.bool
 import dev.deepu.fast.core.net.string
-import dev.deepu.fast.core.testing.TestFeedDeriver
-import dev.deepu.fast.core.testing.tempDatabase
+import dev.deepu.fast.core.persist.JvmDatabaseFiles
+import dev.deepu.fast.core.persist.MemoryVault
+import dev.deepu.fast.core.persist.StoragePaths
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.runtime.AppLifecycle
+import dev.deepu.fast.core.runtime.CoreDispatchers
+import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.PairResult
+import dev.deepu.fast.core.runtime.Startup
+import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadAction
+import dev.deepu.fast.core.runtime.production
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URI
 import java.nio.file.Files
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertTrue
+import kotlin.test.assertNotNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,7 +84,7 @@ class KillableSockets(private val delegate: WireSocketFactory) : WireSocketFacto
 }
 
 /**
- * Runs the client against a real seeded T3 server from the perf harness (scripts/perf/env.ts).
+ * Runs the core against a real seeded T3 server from the perf harness (scripts/perf/env.ts).
  * Enabled with `-PliveServer=<checkout with scripts/perf>` and optionally `-PliveTemplate=<seeded template dir>`.
  */
 class LiveServerTest {
@@ -148,21 +158,44 @@ class LiveServerTest {
     }
 
   private fun describe(value: Any?): String {
-    if (value !is ThreadScreenState) return value.toString().take(2_000)
+    if (value !is ThreadModel) return value.toString().take(2_000)
     val tail = value.rows.takeLast(4).joinToString(" | ") { row ->
       when (row) {
-        is AssistantMessageRow -> "assistant(${row.key}, streaming=${row.streaming}, ${row.blocks.toString().length}ch)"
+        is AssistantMessageRow -> "assistant(${row.key}, streaming=${row.streaming}, ${row.text.length}ch)"
         is UserMessageRow -> "user(${row.key}, ${row.delivery})"
         else -> "${row::class.simpleName}(${row.key})"
       }
     }
-    return "sync=${value.sync} run=${value.composer.run} rows=${value.rows.size} tail=[$tail]"
+    return "status=${value.status} stop=${value.stop?.run} rows=${value.rows.size} tail=[$tail]"
   }
 
-  private fun ThreadScreenState.lastAssistant(): AssistantMessageRow? = rows.filterIsInstance<AssistantMessageRow>().lastOrNull()
+  private fun ThreadModel.lastAssistant(): AssistantMessageRow? = rows.filterIsInstance<AssistantMessageRow>().lastOrNull()
 
-  private fun client(sockets: WireSocketFactory, transport: OkHttpTransport) =
-    DefaultFastClient({ tempDatabase() }, InMemoryCredentialStore(), transport, sockets, TestFeedDeriver(), scope, { System.nanoTime() / 1_000_000 }, System::currentTimeMillis)
+  private fun core(sockets: WireSocketFactory, transport: OkHttpTransport): T3Core {
+    val dir = Files.createTempDirectory(baseDir.toPath(), "core").toFile()
+    val core =
+      T3Core(
+        CorePlatform(
+          driver = BundledSQLiteDriver(),
+          paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, File(dir, "fast.db").path),
+          files = JvmDatabaseFiles,
+          fileExists = { File(it).exists() },
+          vault = MemoryVault(),
+          legacySecrets = null,
+          sockets = sockets,
+          http = transport,
+          scope = scope,
+          dispatchers = CoreDispatchers.production(),
+          nowMs = System::currentTimeMillis,
+          elapsedMs = { System.nanoTime() / 1_000_000L },
+          newId = { UUID.randomUUID().toString() },
+          onError = { report.appendLine("core error: $it") },
+        )
+      )
+    core.start()
+    core.lifecycle(AppLifecycle.Foreground)
+    return core
+  }
 
   @Test
   fun pairOpenStreamKillResumeSendStop() = runBlocking {
@@ -173,27 +206,26 @@ class LiveServerTest {
     val shortRef = big.copy(threadId = ThreadId(threads.string("short")!!))
     val transport = OkHttpTransport()
     val sockets = KillableSockets(transport)
-    val client = client(sockets, transport)
-    client.start()
+    val core = core(sockets, transport)
+    core.startup.await("ready") { it is Startup.Ready }
 
-    val paired = client.pair(control("POST", "/pairing").string("url")!!)
-    assertIs<PairResult.Paired>(paired)
-    val listed = client.threadList.await("thread list live") { state -> state.sync == SyncState.Live && state.rows.any { it.ref == big } }
+    assertIs<PairResult.Paired>(core.pair(control("POST", "/pairing").string("url")!!))
+    val listed = core.threads.await("thread list") { list -> list.rows.any { it.ref == big } }
     report.appendLine("list rows: ${listed.rows.size}")
 
     val openedAt = System.nanoTime()
-    val bigSession = client.openThread(big)
-    val bigState = bigSession.state.await("3000-message thread live") { it.sync == SyncState.Live && it.rows.isNotEmpty() }
-    report.appendLine("open 3000-message thread to live: ${(System.nanoTime() - openedAt) / 1_000_000} ms, ${bigState.rows.size} rows in window, history=${bigState.history}")
-    bigSession.close()
+    val bigHandle = core.thread(big)
+    val bigModel = bigHandle.model.await("3000-message thread current") { it.status == ThreadStatus.Current && it.rows.isNotEmpty() }
+    report.appendLine("open 3000-message thread to current: ${(System.nanoTime() - openedAt) / 1_000_000} ms, ${bigModel.rows.size} rows, older=${bigModel.older}")
+    bigHandle.close()
 
-    val streamSession = client.openThread(streamRef)
-    streamSession.state.await("stream thread live") { it.sync == SyncState.Live }
-    val before = streamSession.state.value.rows.filterIsInstance<AssistantMessageRow>().size
+    val stream = core.thread(streamRef)
+    stream.model.await("stream thread current") { it.status == ThreadStatus.Current }
+    val before = stream.model.value.rows.filterIsInstance<AssistantMessageRow>().size
     control("POST", "/stream?ms=25&chunk=24&bytes=20000")
-    streamSession.state.await("streaming reply") { state -> state.rows.filterIsInstance<AssistantMessageRow>().size > before && state.lastAssistant()?.streaming == true }
+    stream.model.await("streaming reply") { model -> model.rows.filterIsInstance<AssistantMessageRow>().size > before && model.lastAssistant()?.streaming == true }
     delay(2_000)
-    val killedAt = streamSession.state.value.lastAssistant()!!.blocks.toString().length
+    val killedAt = stream.model.value.lastAssistant()!!.text.length
     val opensBefore = sockets.opened.get()
     sockets.kill()
     withTimeout(30_000) { while (sockets.opened.get() == opensBefore) delay(50) }
@@ -202,34 +234,34 @@ class LiveServerTest {
       check(System.currentTimeMillis() < deadline) { "stream never settled" }
       delay(500)
     }
-    val resumed = streamSession.state.await("reply complete") { it.lastAssistant()?.streaming == false && it.composer.run == RunControl.Idle }
-    val resumedText = resumed.lastAssistant()!!.blocks
+    val resumed = stream.model.await("reply complete") { it.lastAssistant()?.streaming == false && it.stop == null }
+    val resumedText = resumed.lastAssistant()!!.text.toString()
 
-    val fresh = client(OkHttpTransport(), transport)
-    fresh.start()
+    val freshTransport = OkHttpTransport()
+    val fresh = core(freshTransport, freshTransport)
+    fresh.startup.await("fresh ready") { it is Startup.Ready }
     assertIs<PairResult.Paired>(fresh.pair(control("POST", "/pairing").string("url")!!))
-    val reference = fresh.openThread(streamRef).state.await("fresh snapshot") { it.sync == SyncState.Live && it.lastAssistant()?.streaming == false }
-    assertEquals(reference.lastAssistant()!!.blocks, resumedText)
-    report.appendLine("stream: killed at ${killedAt} chars of block text, resumed to ${resumedText.toString().length}; matches a fresh snapshot")
+    val reference = fresh.thread(streamRef).model.await("fresh snapshot") { it.status == ThreadStatus.Current && it.lastAssistant()?.streaming == false }
+    assertEquals(reference.lastAssistant()!!.text.toString(), resumedText)
+    report.appendLine("stream: killed at $killedAt chars, resumed to ${resumedText.length}; matches a fresh snapshot")
 
     control("POST", "/stream?ms=40&chunk=8&bytes=40000")
-    val running = streamSession.state.await("second run running") { it.composer.run is RunControl.Running }.composer.run as RunControl.Running
+    val running = assertNotNull(stream.model.await("second run running") { it.stop != null }.stop)
     val stopAt = System.nanoTime()
-    streamSession.stop(running.runId)
-    streamSession.state.await("stopped", 30_000) { it.composer.run == RunControl.Idle }
+    stream.act(ThreadAction.Stop(running))
+    stream.model.await("stopped", 30_000) { it.stop == null }
     report.appendLine("stop to idle: ${(System.nanoTime() - stopAt) / 1_000_000} ms")
-    streamSession.close()
+    stream.close()
 
-    val shortSession = client.openThread(shortRef)
-    shortSession.state.await("short live") { it.sync == SyncState.Live && it.composer.run == RunControl.Idle }
+    val short = core.thread(shortRef)
+    val ready = short.model.await("short current") { it.status == ThreadStatus.Current && it.stop == null }
     val text = "hello from the jvm ${System.nanoTime()}"
     val sentAt = System.nanoTime()
-    shortSession.send(text)
-    shortSession.state.await("optimistic row", 5_000) { state -> state.rows.any { it is UserMessageRow && it.text == text } }
-    val confirmed = shortSession.state.await("server row") { state -> state.rows.any { it is UserMessageRow && it.text == text && !it.key.startsWith("pending:") } }
-    assertTrue(confirmed.rows.none { it.key.startsWith("pending:") })
+    assertNotNull(short.send(text, ready.composer))
+    short.model.await("pending row", 5_000) { model -> model.rows.any { it is UserMessageRow && it.text == text } }
+    short.model.await("server row") { model -> model.rows.any { it is UserMessageRow && it.text == text && it.delivery == Delivery.Sent } }
     report.appendLine("send to server-confirmed row: ${(System.nanoTime() - sentAt) / 1_000_000} ms")
-    shortSession.state.await("reply settles", 60_000) { it.composer.run == RunControl.Idle && it.lastAssistant()?.streaming == false }
-    shortSession.close()
+    short.model.await("reply settles", 60_000) { it.stop == null && it.lastAssistant()?.streaming == false }
+    short.close()
   }
 }

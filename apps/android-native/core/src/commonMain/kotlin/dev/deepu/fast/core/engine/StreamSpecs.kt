@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.DeltaTarget
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
@@ -33,6 +34,8 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
       ThreadStreamValue.Synchronized -> ValueKind.Marker
       else -> ValueKind.Delta
     }
+
+  override fun isFastDelta(value: ThreadStreamValue): Boolean = value is ThreadStreamValue.TextDelta && !value.done && value.target != DeltaTarget.Plan
 
   override fun through(marker: ThreadStreamValue): Seq = Seq.None
 
@@ -71,13 +74,12 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
   }
 }
 
-/** The shell is never stored as a base: it resumes only from state this process already holds. */
 internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override val key = StreamKey.Shell
   override val stream = OptInStream.Shell
   override val tag = SubscribeWire.SHELL
   override val schema = ModelBlobs.FORMAT
-  override val storesBase = false
+  override val storesBase = true
 
   override fun payload(after: Seq, optIns: OptInSet): String = SubscribeWire.shell(after, optIns)
 
@@ -91,6 +93,8 @@ internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
       ShellStreamValue.SnapshotRequired -> ValueKind.FreshRequired
       else -> ValueKind.Delta
     }
+
+  override fun isFastDelta(value: ShellStreamValue): Boolean = false
 
   override fun through(marker: ShellStreamValue): Seq = (marker as ShellStreamValue.Synchronized).through
 

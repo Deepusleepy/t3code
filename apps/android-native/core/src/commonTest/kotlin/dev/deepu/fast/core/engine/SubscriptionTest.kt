@@ -50,6 +50,8 @@ class SubscriptionTest {
         else -> ValueKind.Delta
       }
 
+    override fun isFastDelta(value: Value): Boolean = false
+
     override fun through(marker: Value): Seq = Seq((marker as Value.Marker).through)
 
     override fun reduce(state: Sum?, value: Value): Reduced<Sum> =
@@ -125,6 +127,8 @@ class SubscriptionTest {
     }
 
     override fun nowMs(): Long = now
+
+    override fun elapsedMs(): Long = now
   }
 
   private val owner = Owner(EnvironmentId("e1"), 1)
@@ -213,6 +217,20 @@ class SubscriptionTest {
     assertEquals(Freshness.Current, machine.freshness)
     assertTrue(machine.takeChanges().any(Changes.Restored))
     assertEquals(500, machine.basis()?.receivedAtMs)
+  }
+
+  @Test
+  fun aColdThreadResumeKeepsAnEnrichmentThatArrivedBeforeProof() {
+    val machine = machine()
+    machine.durable(Seq(5))
+    machine.attach(1, null)
+    machine.values(host.attempt, listOf(Value.Detail, Value.Add(6, 1)))
+    machine.baseLoaded(host.loads.single().first, host.loads.single().second, StoredBase(basis(), Sum(Seq(5), 10)), null)
+    machine.serverInfo(1, info)
+    assertEquals(Sum(Seq(5), 10), machine.state, "proven, and still holding what arrived")
+    machine.values(host.attempt, listOf(Value.Detail, Value.Marker()))
+    assertEquals(Sum(Seq(6), 2011), machine.state)
+    assertEquals(Freshness.Current, machine.freshness)
   }
 
   @Test

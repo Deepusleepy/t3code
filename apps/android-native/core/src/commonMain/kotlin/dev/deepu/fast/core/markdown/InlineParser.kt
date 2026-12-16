@@ -1,8 +1,5 @@
 package dev.deepu.fast.core.markdown
 
-import dev.deepu.fast.core.model.InlineSpan
-import dev.deepu.fast.core.model.InlineStyle
-import dev.deepu.fast.core.model.MdInline
 
 object InlineParser {
   private val EMPTY = MdInline("", emptyList())

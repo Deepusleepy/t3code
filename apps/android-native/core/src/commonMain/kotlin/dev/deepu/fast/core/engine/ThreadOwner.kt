@@ -6,14 +6,33 @@ import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.ThreadStreamValue
+import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.markdown.StreamingMarkdown
+import dev.deepu.fast.core.markdown.StreamingParser
+import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.PresentStep
+import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadPresenter
+import dev.deepu.fast.core.present.VisitProof
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.ControlKey
+import dev.deepu.fast.core.outbox.ControlResult
 import dev.deepu.fast.core.outbox.MessageCommand
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.Seen
+import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
@@ -22,9 +41,9 @@ import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
 import dev.deepu.fast.core.wire.ThreadStreamCodec
 import dev.deepu.fast.core.wire.WireFault
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.concurrent.atomics.fetchAndDecrement
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,7 +52,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal sealed interface ThreadMessage {
-  data object Opened : ThreadMessage
+  class Opened(val lease: Long) : ThreadMessage
+
+  class Closed(val visit: Long) : ThreadMessage
 
   data object Refused : ThreadMessage
 
@@ -41,7 +62,9 @@ internal sealed interface ThreadMessage {
 
   class BaseLoaded(val attempt: Long, val gen: Long, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?, val bytes: Long) : ThreadMessage
 
-  class Submit(val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
+  class Submit(val operation: OperationId, val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
+
+  class ControlAnswered(val key: ControlKey, val operation: OperationId, val kind: ActionKind, val result: ControlResult?) : ThreadMessage
 
   data object LoadOlder : ThreadMessage
 
@@ -62,27 +85,79 @@ internal sealed interface ThreadMessage {
   class Receipts(val receipts: Map<OperationId, Receipt>) : ThreadMessage
 
   class Retire(val stored: CompletableDeferred<Unit>?, val unwritten: Unwritten) : ThreadMessage
+
+  data object Present : ThreadMessage
+
+  class Presented(val revision: Long, val proof: VisitProof?, val visible: StillVisible, val front: Long, val lease: Long) : ThreadMessage
+
+  class Visited(val request: VisitRequest, val left: Boolean) : ThreadMessage
+
+  class Front(val epoch: Long) : ThreadMessage
+
+  class Viewport(val first: String, val last: String) : ThreadMessage
+
+  class Folds(val toggled: Set<String>) : ThreadMessage
+
+  class Parsed(val key: String, val source: TextChunks, val doc: StreamingMarkdown?) : ThreadMessage
+
+  class Project(val title: String?) : ThreadMessage
+
+  data object Retained : ThreadMessage
+
+  class SendDropped(val operation: OperationId, val refusal: Refusal?) : ThreadMessage
 }
 
-/**
- * One resident thread. It holds the thread's stream, its paint, its fills, the checks between a tap
- * and the outbox, and its size. Per token it reduces and publishes; it never walks the thread, never
- * touches SQL and never waits: a tap is checked and handed to the outbox in one turn, and the
- * outbox answers the caller when storage has. That check only spares the caller a wait. What decides
- * whether a tap reaches the host is the outbox's gate, which reads the view this owner publishes.
- */
+@kotlin.jvm.JvmInline
+private value class VisitLeases(val bits: Long) {
+  val open: Int
+    get() = bits.toInt()
+
+  val visit: Long
+    get() = bits ushr VISIT_SHIFT
+
+  val visitOfANewRefusal: Long
+    get() = if (open > 0) visit else visit + 1
+
+  fun leased() = VisitLeases(if (open == 0) ((visit + 1) shl VISIT_SHIFT) + 1 else bits + 1)
+
+  fun released() = VisitLeases(bits - 1)
+
+  companion object {
+    const val VISIT_SHIFT = 32
+    val NONE = VisitLeases(0)
+    val RETIRED = VisitLeases(-1)
+  }
+}
+
+private class VisitRefusal(val visit: Long, val model: OperationModel)
+
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
-internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox) :
+internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox, initialProject: String? = null) :
   StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
-  private val leases = AtomicInt(0)
+  private val leases = AtomicLong(VisitLeases.NONE.bits)
+  private val viewed = AtomicBoolean(false)
   private val published = MutableStateFlow(ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION))
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
+  val modelOwner = Any()
+  private val models = MutableStateFlow(ThreadPresenter.opening(modelOwner))
+  val model: StateFlow<ThreadModel> = models.asStateFlow()
+  private var presenter: ThreadPresenter? = null
+  private var allFast = true
+  private var presentAsked = false
+  private var paintArrived = false
+  private var project: String? = initialProject
+  private var threadReceipts: List<Receipt> = emptyList()
+  private var visitRefusals: List<VisitRefusal> = emptyList()
+  private var refusals: List<OperationModel> = emptyList()
+  private var presentedBytes = 0L
+
   private val controls = ControlFollowUp(thread)
+  private val visits = Visits(thread, parts.visitMarks, { parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
   private var revision = 0L
   private var paint: ThreadState? = null
-  private var paintAsked = false
+  private val paintAsked = AtomicBoolean(false)
   private var changed = false
   private var checkControls = false
   private var fillCursor: String? = null
@@ -90,41 +165,80 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var turnChars = 0L
   private var approxBytes = 0L
   private var reportedBytes = 0L
-  private var loadedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
+  private var flushAsked = false
 
   val isLeased: Boolean
-    get() = leases.load() > 0
+    get() = VisitLeases(leases.load()).open > 0
 
-  /** Takes a lease unless the engine already let the thread go. */
+  val presenterWork: Pair<Long, Long>
+    get() = presenter?.let { it.derives to it.patches } ?: (0L to 0L)
+
+  val isViewed: Boolean
+    get() = viewed.load()
+
+  val markdownBytes: Long
+    get() = presenter?.window?.bytes ?: 0L
+
+  internal val presenterLookupCount: Int
+    get() = presenter?.lookupCount ?: 0
+
+  fun markViewed() {
+    viewed.store(true)
+  }
+
   fun tryLease(): Boolean {
     while (true) {
-      val held = leases.load()
-      if (held < 0) return false
-      if (leases.compareAndSet(held, held + 1)) return true
+      val held = VisitLeases(leases.load())
+      if (held.open < 0) return false
+      if (leases.compareAndSet(held.bits, held.leased().bits)) return true
     }
   }
 
   fun unlease() {
-    leases.fetchAndDecrement()
+    while (true) {
+      val held = VisitLeases(leases.load())
+      val next = held.released()
+      if (!leases.compareAndSet(held.bits, next.bits)) continue
+      if (next.open == 0) post(ThreadMessage.Closed(next.visit))
+      return
+    }
   }
 
-  /** Marks the thread as gone, unless a lease arrived first. */
-  fun tryRetire(): Boolean = leases.compareAndSet(0, RETIRED)
+  fun tryRetire(): Boolean {
+    while (true) {
+      val held = VisitLeases(leases.load())
+      if (held.open != 0) return false
+      if (leases.compareAndSet(held.bits, VisitLeases.RETIRED.bits)) return true
+    }
+  }
 
-  fun opened() {
-    post(ThreadMessage.Opened)
+  fun opened(lease: Long) {
+    post(ThreadMessage.Opened(lease))
+  }
+
+  fun preloadPaint() {
+    if (paintAsked.compareAndSet(false, true)) {
+      parts.storage.cache.readPaintAsync(parts.owner, thread, ModelBlobs.thread, actorScope, parts.onError) { state ->
+        deliverOffMain(ThreadMessage.PaintLoaded(state))
+      }
+    }
   }
 
   fun refused() {
     post(ThreadMessage.Refused)
   }
 
-  /** Answers once the intent was refused, or once the outbox took it and storage answered. A thread that already left memory is not known to be current, and says so. */
-  suspend fun submit(intent: ThreadIntent): IntentResult {
+  fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> {
     val reply = CompletableDeferred<IntentResult>()
-    post(ThreadMessage.Submit(intent, reply))
-    return reply.await()
+    post(ThreadMessage.Submit(operation, intent, reply))
+    return reply
+  }
+
+  fun freshOperation(): OperationId = OperationId(outbox.freshId())
+
+  fun unsent(operation: OperationId, refusal: Refusal) {
+    post(ThreadMessage.SendDropped(operation, refusal))
   }
 
   fun loadOlder() {
@@ -147,41 +261,113 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Receipts(receipts))
   }
 
-  /** Stops the stream, writes what is unwritten unless told to drop it, and ends the owner. [stored] completes once that write is on its way to the cache. */
+  fun presented(revision: Long, proof: VisitProof?, visible: StillVisible, front: Long, lease: Long) {
+    post(ThreadMessage.Presented(revision, proof, visible, front, lease))
+  }
+
+  fun visited(request: VisitRequest, left: Boolean) {
+    post(ThreadMessage.Visited(request, left))
+  }
+
+  fun cameToFront(epoch: Long) {
+    post(ThreadMessage.Front(epoch))
+  }
+
+  fun viewport(first: String, last: String) {
+    post(ThreadMessage.Viewport(first, last))
+  }
+
+  fun folds(toggled: Set<String>) {
+    post(ThreadMessage.Folds(toggled))
+  }
+
+  fun project(title: String?) {
+    post(ThreadMessage.Project(title))
+  }
+
+  fun retained() {
+    post(ThreadMessage.Retained)
+  }
+
   fun retire(stored: CompletableDeferred<Unit>?, unwritten: Unwritten) {
     post(ThreadMessage.Retire(stored, unwritten))
   }
 
   override fun receive(message: ThreadMessage) {
     when (message) {
-      ThreadMessage.Opened -> {
+      is ThreadMessage.Opened -> {
         subscription.renew()
         loadPaint()
+        visits.opened(message.lease)
+        val held = presenter ?: newPresenter()
+        held.leased(published.value.state)
+      }
+      ThreadMessage.Present -> presentAsked = false
+      is ThreadMessage.Presented -> {
+        presenter?.presented(message.revision)
+        visits.presented(message.proof, message.visible, message.front, message.lease)
+      }
+      is ThreadMessage.Visited -> visits.visited(message.request, message.left)
+      is ThreadMessage.Front -> visits.cameToFront(message.epoch)
+      is ThreadMessage.Viewport -> if (isLeased) presenter?.viewport(message.first, message.last, published.value.state)
+      is ThreadMessage.Folds -> presenter?.folds(message.toggled)
+      is ThreadMessage.Parsed -> {
+        val held = presenter
+        if (held != null) {
+          publish(held.parsed(message.key, message.source, message.doc, published.value, isLeased))
+          if (isLeased) reportPresentedBytes(held, force = false)
+        }
+      }
+      is ThreadMessage.Project ->
+        if (message.title != project) {
+          project = message.title
+          presenter?.invalidate()
+        }
+      is ThreadMessage.Closed -> if (visitRefusals.any { it.visit <= message.visit }) showRefusals(visitRefusals.filter { it.visit > message.visit })
+      ThreadMessage.Retained ->
+        if (!isLeased) {
+          val held = presenter
+          if (held != null) {
+            publish(held.retain())
+            reportPresentedBytes(held, force = true)
+          }
+          visits.reset()
+        }
+      is ThreadMessage.SendDropped -> {
+        presenter?.submitted(message.operation)
+        message.refusal?.let { refused(message.operation, ActionKind.Send, it) }
       }
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
-        loadedBytes = message.bytes
         subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
       }
-      is ThreadMessage.Submit -> submit(message.intent, message.reply)
+      is ThreadMessage.Submit -> submit(message.operation, message.intent, message.reply)
+      is ThreadMessage.ControlAnswered -> {
+        controls.answered(message.key, message.operation, message.result)
+        if (message.result !is ControlResult.Stored) presenter?.controlAnswered(message.operation)
+        if (message.result == null) refused(message.operation, message.kind, Refusal.Storage)
+      }
       ThreadMessage.LoadOlder -> loadOlder(subscription.state)
       is ThreadMessage.FillLoaded -> fillLoaded(message)
       is ThreadMessage.FillFailed -> fillFailed(message)
       is ThreadMessage.Settled -> writes.settled(message.mark)
       is ThreadMessage.Encoded -> encoded(message)
-      ThreadMessage.Flush -> writes.flush()
+      ThreadMessage.Flush -> flushAsked = true
       ThreadMessage.WriteLost -> writes.lost()
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
       is ThreadMessage.Receipts -> followReceipts(message.receipts)
-      is ThreadMessage.Retire -> {
-        dropStream()
-        if (message.unwritten == Unwritten.Drop) writes.dropped()
-        writes.last(message.stored)
-        stop()
-      }
+      is ThreadMessage.Retire -> endAfterTurn(message)
     }
+  }
+
+  override fun finish(message: ThreadMessage) {
+    if (message !is ThreadMessage.Retire) return
+    publish(ThreadPresenter.ended(models.value))
+    dropStream()
+    if (message.unwritten == Unwritten.Drop) writes.dropped()
+    writes.last(message.stored)
   }
 
   override fun undelivered(message: ThreadMessage, cause: Throwable?) {
@@ -194,6 +380,21 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   override fun received(values: List<ThreadStreamValue>, chars: Int) {
     turnChars += chars
+    val held = presenter
+    if (held != null && values.isNotEmpty()) {
+      if (!isLeased) {
+        allFast = false
+        held.invalidate()
+      } else {
+        val items = subscription.state?.items
+        for (index in values.indices) {
+          val value = values[index]
+          if (!spec.isFastDelta(value)) allFast = false
+          else if (items != null) held.note(value as ThreadStreamValue.TextDelta, items)
+          else held.invalidate()
+        }
+      }
+    }
     if (!checkControls && !controls.isEmpty) {
       for (index in values.indices) {
         if (values[index] !is ThreadStreamValue.TextDelta) {
@@ -204,7 +405,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  override fun turnEnded(changes: Changes) {
+  override fun turnEnded(changes: Changes, inPlace: Boolean) {
     if (changes.any(Changes.Terminal)) {
       paint = null
       writes.dropped()
@@ -213,15 +414,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (changes.any(Changes.Cleared)) {
       paint = null
       writes.dropped()
+      presentedBytes = 0L
       measured(0)
       parts.toEngine(EngineMessage.Forbidden(thread))
     }
     if (changes.any(Changes.Content + Changes.Restored)) paint = null
-    if (changes.any(Changes.Restored)) measured(loadedBytes * HEAP_PER_BLOB_BYTE)
-    if (changes.any(Changes.Content)) {
-      if (changes.any(Changes.Replaced)) measured(turnChars * HEAP_PER_WIRE_CHAR) else grew(turnChars * HEAP_PER_WIRE_CHAR)
-      if (awaitingEcho.isNotEmpty()) checkEchoes()
+    if (changes.any(Changes.Restored + Changes.Replaced)) {
+      subscription.state?.let { measured(HeapCost.stateBytes(it)) }
+    } else if (changes.any(Changes.Content)) {
+      grew(turnChars * HEAP_PER_WIRE_CHAR)
     }
+    if (changes.any(Changes.Content) && awaitingEcho.isNotEmpty()) checkEchoes()
+    if (changes.any(Changes.Content)) visits.stateChanged()
     if (changes.any(Changes.Content + Changes.Amended)) writes.moved() else if (changes.any(Changes.Completed + Changes.Basis)) writes.retry()
     turnChars = 0
     if (changes.any(CONTROL_CHANGES)) checkControls = true
@@ -229,12 +433,57 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       checkControls = false
       if (!controls.isEmpty && controls.resolve(subscription.state, subscription.completions, outbox::superseded)) changed = true
     }
-    if (changes.isEmpty && !changed) return
-    changed = false
-    val live = subscription.state
-    published.value = ThreadView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, controls.outcomes, subscription.currentOn)
-    if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
+    if (!changes.isEmpty || changed) {
+      changed = false
+      val live = subscription.state
+      published.value = ThreadView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, controls.outcomes, subscription.currentOn)
+      if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
+    }
+    present(changes, inPlace)
+    if (flushAsked) {
+      flushAsked = false
+      writes.flush()
+    }
   }
+
+  private fun present(changes: Changes, inPlace: Boolean) {
+    val allowInPlaceDerive = paintArrived
+    paintArrived = false
+    val held = presenter ?: return
+    val fast = allFast
+    allFast = true
+    when (val step = held.turn(published.value, changes, fast, inPlace && !allowInPlaceDerive, isLeased, threadReceipts, project, refusals)) {
+      is PresentStep.Publish -> {
+        publish(step.model)
+        reportPresentedBytes(held, force = false)
+      }
+      PresentStep.DeferToPool -> if (!presentAsked) presentAsked = post(ThreadMessage.Present)
+      PresentStep.Unchanged -> Unit
+    }
+  }
+
+  private fun reportPresentedBytes(held: ThreadPresenter, force: Boolean) {
+    val bytes = HeapCost.presentedBytes(held)
+    if (force || kotlin.math.abs(bytes - presentedBytes) >= REPORT_GROWTH_BYTES) {
+      if (bytes != presentedBytes) {
+        presentedBytes = bytes
+        measured(approxBytes)
+      }
+    }
+  }
+
+  private fun publish(model: ThreadModel?) {
+    if (model != null && model !== models.value) models.value = model
+  }
+
+  private fun newPresenter(): ThreadPresenter {
+    val created = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars)
+    created.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+    presenter = created
+    return created
+  }
+
+  override fun storedBaseRefused() = parts.toEngine(EngineMessage.BaseUnusable(thread))
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) =
     fetch({ failure ->
@@ -254,32 +503,108 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (stored == null || stored.meta.id != thread || subscription.state != null || subscription.isGone) return
     paint = stored
     changed = true
+    paintArrived = true
+    if (isLeased && presenter == null) newPresenter().leased(stored)
   }
 
   private fun loadPaint() {
-    if (paintAsked || subscription.state != null) return
-    paintAsked = true
-    fetch({ failure ->
-      parts.onError(failure)
-      ThreadMessage.PaintLoaded(null)
-    }) {
-      ThreadMessage.PaintLoaded(parts.storage.cache.paint(parts.owner, thread, ModelBlobs.thread))
-    }
+    if (subscription.state != null) return
+    preloadPaint()
   }
 
-  private fun submit(intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {
+  private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {
+    if (intent is ThreadIntent.Discard) return discard(intent.operation, reply)
     val state = subscription.state
     val freshness = subscription.freshness
     val refusal = ThreadIntents.refusal(intent, state, freshness)
     subscription.recoverIfDiverged()
     if (refusal != null) {
+      ThreadIntents.kindOf(intent)?.let { kind -> ThreadIntents.shownAs(refusal)?.let { refused(operation, kind, it) } }
       reply.complete(IntentResult.Refused(refusal))
       return
     }
     when (intent) {
-      is ThreadIntent.Send -> outbox.send(MessageCommand(thread, intent.text, intent.attachments, intent.mode), intent.draftRevision).answer(reply, IntentResult::Sent)
+      is ThreadIntent.Send -> {
+        val messageId = intent.messageId ?: outbox.freshId()
+        val command = MessageCommand(thread, intent.text, intent.attachments, intent.mode)
+        presenter?.submitting(operation, CommandWire.shown(command, messageId, parts.nowMs()))
+        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder)
+        stored.invokeOnCompletion { failure ->
+          val refusal =
+            if (failure != null) Refusal.Storage
+            else when (stored.getCompleted()) {
+              is SubmitResult.Submitted -> return@invokeOnCompletion
+              is SubmitResult.Duplicate -> null
+              SubmitResult.Stale -> Refusal.StaleDraft
+              SubmitResult.NotRegistered -> Refusal.Unpaired
+            }
+          post(ThreadMessage.SendDropped(operation, refusal))
+        }
+        stored.answer(reply, IntentResult::Sent)
+      }
       is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
-      else -> outbox.control(checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), subscription.currentOn).answer(reply, IntentResult::Issued)
+      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
+    }
+  }
+
+  private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
+    val visit = VisitLeases(leases.load()).visitOfANewRefusal
+    showRefusals((visitRefusals + VisitRefusal(visit, Operations.refused(operation, kind, refusal))).takeLast(MAX_REFUSALS))
+  }
+
+  private fun showRefusals(next: List<VisitRefusal>) {
+    visitRefusals = next
+    refusals = next.map { it.model }
+    presenter?.invalidate()
+  }
+
+  private fun discard(seen: OperationModel, reply: CompletableDeferred<IntentResult>) {
+    val operation = seen.id
+    if (refusals.any { it.id == operation }) {
+      showRefusals(visitRefusals.filter { it.model.id != operation })
+      reply.complete(IntentResult.Issued(operation))
+      return
+    }
+    val receipt = outbox.receipts.value[operation]
+    if (receipt == null || receipt.thread != thread) {
+      reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
+      return
+    }
+    outbox.discard(Seen(operation, seen.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.Refused(IntentRefusal.UnknownOperation) }
+  }
+
+  private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, seen: OperationModel?, reply: CompletableDeferred<IntentResult>) {
+    val key = ControlKey.of(command)
+    val holder = controls.holder(key)
+    val same = holder is Holder.Known && holder.kind.command == command && holder.kind.shown == shown
+    when (ControlFollowUp.tap(holder, seen, same)) {
+      Tap.Issue -> issue(operation, key, command, shown, null, reply)
+      Tap.Drop -> reply.complete(IntentResult.Issued(checkNotNull(holder).operation))
+      Tap.Retry -> outbox.retry(checkNotNull(holder).operation, thread, subscription.currentOn).answer(reply, IntentResult::Retried)
+      Tap.Replace -> issue(operation, key, command, shown, Seen(checkNotNull(seen).id, seen.attempt), reply)
+    }
+  }
+
+  private fun issue(operation: OperationId, key: ControlKey, command: ControlCommand, shown: RequestShown?, replaces: Seen?, reply: CompletableDeferred<IntentResult>) {
+    controls.submitted(key, operation)
+    presenter?.controlSubmitted(operation, command)
+    val kind = Operations.kindOf(command)
+    val stored = outbox.control(operation, command, shown, subscription.currentOn, replaces)
+    stored.invokeOnCompletion { failure ->
+      if (failure != null) {
+        post(ThreadMessage.ControlAnswered(key, operation, kind, null))
+        reply.completeExceptionally(failure)
+        return@invokeOnCompletion
+      }
+      val result = stored.getCompleted()
+      post(ThreadMessage.ControlAnswered(key, operation, kind, result))
+      reply.complete(
+        when (result) {
+          is ControlResult.Duplicate -> IntentResult.Issued(result.holder)
+          ControlResult.Gone -> IntentResult.Refused(IntentRefusal.UnknownOperation)
+          is ControlResult.Stored -> IntentResult.Issued(operation)
+        }
+      )
     }
   }
 
@@ -289,13 +614,16 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
       return
     }
+    subscription.renew()
+    parts.toEngine(EngineMessage.Hurry(this))
     val kind = receipt.kind
     val refusal = if (kind is OperationKind.Control) ThreadIntents.refusal(kind.command, kind.shown, state, freshness) else null
     if (refusal != null) {
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    outbox.retry(operation, thread, subscription.currentOn).answer(reply, IntentResult::Retried)
+    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
+    reopened.answer(reply, IntentResult::Retried)
   }
 
   private fun <T> Deferred<T>.answer(reply: CompletableDeferred<IntentResult>, result: (T) -> IntentResult) {
@@ -303,6 +631,11 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun followReceipts(receipts: Map<OperationId, Receipt>) {
+    val mine = receipts.values.filter { it.thread == thread }
+    if (mine != threadReceipts) {
+      threadReceipts = mine
+      presenter?.invalidate()
+    }
     var waiting: ArrayList<String>? = null
     for (receipt in receipts.values) {
       val kind = receipt.kind
@@ -354,7 +687,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun fillLoaded(reply: ThreadMessage.FillLoaded) {
     val state = awaitedFill(reply.gen, reply.cursor) ?: return
     when (val merged = ThreadReducer.mergeHistory(state, reply.page, reply.cursor)) {
-      is ThreadReduction.Applied -> if (subscription.amend(reply.gen, Residency.pinUnreplayable(merged.state, reply.page, reply.cursor), Changes.Amended)) measured(approxBytes + reply.chars * HEAP_PER_WIRE_CHAR)
+      is ThreadReduction.Applied -> {
+        val next = Residency.pinUnreplayable(merged.state, reply.page, reply.cursor)
+        if (subscription.amend(reply.gen, next, Changes.Amended)) measured(HeapCost.stateBytes(next))
+      }
       ThreadReduction.Unchanged -> fillEnded(reply.gen, state, LoadState.Idle)
       is ThreadReduction.Rejected -> {
         val reason = merged.reason
@@ -380,18 +716,16 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     var bytes = approxBytes
     while (bytes > targetBytes) {
       val smaller = Residency.dropFarPage(state) ?: break
-      bytes = bytes * rows(smaller) / maxOf(rows(state), 1)
+      bytes = HeapCost.stateBytes(smaller)
       state = smaller
     }
     if (state !== held && subscription.amend(subscription.baseGen, state, Changes.Amended)) measured(bytes)
     if (bytes > targetBytes && Residency.holdsHistory(state)) subscription.rewindow()
   }
 
-  private fun rows(state: ThreadState): Int = state.timeline.pages.sumOf { it.refs.size }
-
   private fun encoded(result: ThreadMessage.Encoded) {
     if (result.failure != null) report(StreamFault.StoreFailed(result.failure.toString()))
-    if (writes.encoded(result.failure)) measured(result.bytes * HEAP_PER_BLOB_BYTE)
+    if (writes.encoded(result.failure)) subscription.state?.let { measured(HeapCost.stateBytes(it)) }
   }
 
   private fun grew(bytes: Long) {
@@ -402,14 +736,13 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun measured(bytes: Long) {
     approxBytes = bytes
     reportedBytes = bytes
-    parts.toEngine(EngineMessage.ModelBytes(thread, bytes))
+    parts.toEngine(EngineMessage.ModelBytes(this, bytes + presentedBytes))
   }
 
   private companion object {
-    const val RETIRED = -1
     const val REPORT_GROWTH_BYTES = 64L * 1024
-    const val HEAP_PER_BLOB_BYTE = 4L
     const val HEAP_PER_WIRE_CHAR = 1L
+    const val MAX_REFUSALS = 8
     val CONTROL_CHANGES = Changes.Freshness + Changes.Completed + Changes.Replaced + Changes.Restored + Changes.Amended + Changes.Terminal + Changes.Cleared
   }
 }

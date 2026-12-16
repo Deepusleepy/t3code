@@ -35,14 +35,14 @@ import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.core.FastClient
-import dev.deepu.fast.core.PairResult
+import dev.deepu.fast.core.runtime.PairResult
+import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 
 @Composable
-fun PairScreen(client: FastClient, initialLink: String?, pairImmediately: Boolean, onPaired: () -> Unit, onBack: (() -> Unit)?) {
+fun PairScreen(core: T3Core, initialLink: String?, pairImmediately: Boolean, onPaired: () -> Unit, onBack: (() -> Unit)?) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -55,7 +55,7 @@ fun PairScreen(client: FastClient, initialLink: String?, pairImmediately: Boolea
     busy = true
     error = null
     scope.launch {
-      when (val result = client.pair(link.text.toString())) {
+      when (val result = core.pair(link.text.toString())) {
         is PairResult.Paired -> currentPaired()
         is PairResult.Failed -> error = result.message
       }

@@ -22,6 +22,7 @@ kotlin {
     }
     jvmTest.dependencies {
       implementation("androidx.sqlite:sqlite-bundled:2.5.2")
+      implementation(project(":fakehost"))
     }
   }
 }
@@ -35,10 +36,18 @@ tasks.withType<Test>().configureEach {
   } else {
     filter.excludeTestsMatching("*LiveServerTest")
   }
+  val syncBench = providers.gradleProperty("syncBench")
+  if (syncBench.isPresent) {
+    systemProperty("fast.benchRounds", providers.gradleProperty("benchRounds").getOrElse("1"))
+    outputs.upToDateWhen { false }
+  } else {
+    filter.excludeTestsMatching("*SyncBenchmarkTest")
+  }
   if (providers.gradleProperty("bench").isPresent) {
     outputs.upToDateWhen { false }
   } else {
     filter.excludeTestsMatching("*PerfTest")
-    filter.excludeTestsMatching("*FeedBenchmarkTest")
+    filter.excludeTestsMatching("*BaselineTest")
+    filter.excludeTestsMatching("*BenchTest")
   }
 }

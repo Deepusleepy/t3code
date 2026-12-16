@@ -142,4 +142,12 @@ class ShellReducerTest {
     val cleared = unresolved.after(refresh(heldProject.replacing("repositoryIdentity", value = JsonNull), listOf("/work/app")))
     assertNull(cleared.projects["p1"]!!.repositoryIdentity)
   }
+
+  @Test
+  fun anIdentityRefreshThatChangesNothingKeepsTheState() {
+    val same = heldProject.replacing("repositoryIdentity", value = appIdentity)
+    val enriched = listed.after(refresh(same, listOf("/work/app")))
+    assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(enriched, refresh(same, listOf("/work/app"))))
+    assertEquals(ShellReduction.Unchanged, ShellReducer.reduce(enriched, refresh(same, emptyList())))
+  }
 }

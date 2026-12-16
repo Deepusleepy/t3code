@@ -2,9 +2,31 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.InteractionMode
+import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LoadState
+import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
+import dev.deepu.fast.core.domain.PendingRequest
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.RecordMap
+import dev.deepu.fast.core.domain.RequestKind
+import dev.deepu.fast.core.domain.RunStatus
+import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.SettledCursor
+import dev.deepu.fast.core.domain.SettledOverride
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadGroup
+import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobFormatException
@@ -83,6 +105,92 @@ class ModelBlobsTest {
       for (value in shellValues(name)) (ShellReducer.reduce(state, value) as? ShellReduction.Applied)?.let { state = it.state }
       assertEquals(state, ModelBlobs.shell.decode(ModelBlobs.shell.encode(state)), name)
     }
+  }
+
+  @Test
+  fun aListWithEveryFieldSetRoundTripsExactly() {
+    val at = { n: Long -> Timestamp(1_700_000_000_000 + n) }
+    val project = Project(ProjectId("p1"), "App", "/work/app", RawJson("{\"remote\":\"r\"}"), at(1), at(2))
+    val thread =
+      ThreadSummary(
+        id = ThreadId("t1"),
+        projectId = ProjectId("p1"),
+        title = "Fix the list",
+        providerInstanceId = "codex-1",
+        model = "gpt-x",
+        runtimeMode = RuntimeMode.AutoAcceptEdits,
+        interactionMode = InteractionMode.Plan,
+        branch = "fix/list",
+        worktreePath = "/work/app-wt",
+        lineage = Lineage(ThreadId("t0"), "fork", ThreadId("t-root")),
+        latestRunId = RunId("r2"),
+        activeRunId = RunId("r3"),
+        status = RunStatus.Waiting,
+        blockedOnThreadWait = true,
+        latestRunRequestedAt = at(3),
+        latestRunStartedAt = at(4),
+        latestRunCompletedAt = at(5),
+        latestRunCompletedAtKnown = false,
+        latestRunQuiet = true,
+        activityRunStartedAt = at(6),
+        lastError = "boom",
+        lastErrorClass = "Provider",
+        pendingRequest = PendingRequest(RuntimeRequestId("q1"), RequestKind.McpElicitation, at(7)),
+        pendingGuestMessageCount = 2,
+        preview = "last words",
+        latestUserMessageAt = at(8),
+        backgroundTaskCount = 3,
+        backgroundTaskNeedsUser = true,
+        itemCount = 41,
+        createdAt = at(9),
+        updatedAt = at(10),
+        archivedAt = at(11),
+        settledAt = at(12),
+        settledOverride = SettledOverride.Settled,
+        unsettledAt = at(13),
+        snoozedUntil = at(14),
+        pinnedAt = at(15),
+        pinOrderKey = "a0",
+        activeOrderKey = "b1",
+        group = ThreadGroup("g1", "Group"),
+        lastVisitedAt = at(16),
+        deletedAt = at(17),
+      )
+    val older = OlderSettled(at(18), Seq(77), mapOf("p1" to 4, "p2" to 1), SettledCursor(at(19), ThreadId("t9")), LoadState.Failed("offline"))
+    val state =
+      ShellState(
+        projects = RecordMap.empty<Project>().put("p1", project),
+        threads = RecordMap.empty<ThreadSummary>().put("t1", thread),
+        olderSettled = older,
+        family = mapOf("t1" to LoadState.Loading),
+        cursor = Seq(91),
+      )
+    assertEquals(
+      listOf(
+        "ShellState" to 5,
+        "Project" to 6,
+        "ThreadSummary" to 42,
+        "OlderSettled" to 5,
+      ),
+      listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },
+      "a new field needs a place in the stored list and a value here",
+    )
+    val back = ModelBlobs.shell.decode(ModelBlobs.shell.encode(state))
+    assertEquals(state.copy(family = emptyMap(), olderSettled = older.copy(load = LoadState.Idle)), back)
+  }
+
+  private fun fieldCount(value: Any): Int {
+    val text = value.toString()
+    var depth = 0
+    var fields = 0
+    for (char in text) {
+      when (char) {
+        '(', '[', '{' -> depth++
+        ')', ']', '}' -> depth--
+        '=' -> if (depth == 1) fields++
+      }
+    }
+    return fields
   }
 
   @Test

@@ -95,20 +95,17 @@ data class StreamLimits(
   val maxHeld: Int = 4_096,
 )
 
-/** Fault counts of one stream. They outlive attempts and sessions and clear only after a healthy stretch. */
 internal class FaultLedger(private val limits: StreamLimits) {
   private var faults = 0
   private var healthySinceMs = UNHEALTHY
   private var projections = 0
 
-  /** The healthy stretch starts at the first completion after a fault; later completions do not restart it. */
   fun completed(nowMs: Long) {
     if (healthySinceMs == UNHEALTHY) healthySinceMs = nowMs
   }
 
   fun projectionError(): Int = ++projections
 
-  /** The wait before the next attempt, or [GIVE_UP] once faults keep coming with no healthy stretch between them. */
   fun nextDelayMs(nowMs: Long): Long {
     if (healthySinceMs != UNHEALTHY && nowMs - healthySinceMs >= limits.healthyMs) {
       faults = 0

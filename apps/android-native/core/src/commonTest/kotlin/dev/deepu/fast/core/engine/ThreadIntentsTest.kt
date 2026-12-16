@@ -86,19 +86,19 @@ class ThreadIntentsTest {
   }
 
   @Test
-  fun sayingYesNeedsThePromptTheUserSawAndSayingNoDoesNot() {
+  fun aRequestWhoseCardHasNotArrivedTakesNoDecisionAtEitherGate() {
     val unshown = through(113, without = 52)
     val shown = assertNotNull(RequestShown.of(unshown, rq1))
     assertNull(shown.card)
-    for (decision in listOf(ApprovalDecision.Accept, ApprovalDecision.AcceptForSession, ApprovalDecision.AcceptAlways)) {
-      assertEquals(IntentRefusal.PromptNotShown, ThreadIntents.refusal(ThreadIntent.Respond(rq1, shown, decision, null), unshown, Freshness.Current), "$decision")
-      assertEquals(IntentRefusal.PromptNotShown, ThreadIntents.refusal(ControlCommand.Respond(T1, rq1, decision, null), shown, unshown, Freshness.Current), "$decision")
-    }
-    assertEquals(IntentRefusal.PromptNotShown, ThreadIntents.refusal(ControlCommand.Answer(T1, rq1, emptyMap()), shown, unshown, Freshness.Current))
-    for (decision in listOf(ApprovalDecision.Decline, ApprovalDecision.Cancel)) {
-      assertNull(ThreadIntents.refusal(ThreadIntent.Respond(rq1, shown, decision, null), unshown, Freshness.Current), "$decision")
-    }
-    assertNull(ThreadIntents.refusal(ThreadIntent.Dismiss(rq1, shown), unshown, Freshness.Current))
+    val view = ThreadView(1, unshown, ViewSource.Live, Freshness.Current, emptyMap(), 7)
+    val commands = ApprovalDecision.entries.map { ControlCommand.Respond(T1, rq1, it, null) } + ControlCommand.Answer(T1, rq1, emptyMap()) + ControlCommand.Dismiss(T1, rq1)
+    val refused =
+      commands.associate { command ->
+        "$command" to listOf(ThreadIntents.refusal(command, shown, unshown, Freshness.Current), ThreadGate.answer(view, Departure.Control(command, shown), 7))
+      }
+    assertEquals(commands.associate { "$it" to listOf(IntentRefusal.PromptNotShown, GateAnswer.Over(OverReason.PromptNotShown)) }, refused)
+    val intents = ApprovalDecision.entries.map { ThreadIntent.Respond(rq1, shown, it, null) } + ThreadIntent.Dismiss(rq1, shown)
+    assertEquals(intents.associate { "$it" to IntentRefusal.PromptNotShown }, intents.associate { "$it" to ThreadIntents.refusal(it, unshown, Freshness.Current) })
   }
 
   @Test

@@ -1,7 +1,6 @@
 package dev.deepu.fast.core.auth
 
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.PairFailure
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.TransportUnreachable
@@ -30,6 +29,8 @@ data class AccessTokenResult(
   @SerialName("expires_in") val expiresInSeconds: Long,
   val scope: String? = null,
 )
+
+enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }
 
 class PairingFailed(val reason: PairFailure, message: String) : RuntimeException(message)
 

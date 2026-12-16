@@ -13,23 +13,11 @@ import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.Timeline
 import dev.deepu.fast.core.domain.TurnItem
 
-/**
- * What a resident thread may give up without losing anything a replay cannot bring back. A page is
- * dropped whole, from the far edge only, back to the cursor the server issued for it, so the window
- * never gets a hole.
- */
 internal object Residency {
-  /** Rows a cold reopen paints before the host answers. */
   const val PAINT_ROWS = 80
 
   private data class RowKey(val source: ThreadId, val item: ItemId)
 
-  /**
-   * [merged] is a thread right after [reply] was merged under [cursor]. The reducer files every row
-   * up to the reply's last new row under that cursor, including rows held earlier that the reply never
-   * carried. Asking the cursor again cannot restore those, so such a page gives up its cursor and
-   * stays for as long as the window does.
-   */
   fun pinUnreplayable(merged: ThreadState, reply: HistoryPage, cursor: String): ThreadState {
     val pages = merged.timeline.pages
     val filed = pages.firstOrNull() ?: return merged
@@ -43,15 +31,8 @@ internal object Residency {
     return merged.copy(timeline = merged.timeline.copy(pages = pinned))
   }
 
-  /** True when fetched history is held beyond the live window, so a fresh window would be smaller. */
   fun holdsHistory(state: ThreadState): Boolean = state.timeline.pages.size > 1
 
-  /**
-   * [state] without its farthest page and the rows, messages and subagents only that page showed, or
-   * null when that page cannot be asked for again: it is the live window, it was pinned, or it shows
-   * a request that still waits for the user. Attempts, plans and checkpoints stay, because a history
-   * page never brings them back and later events are judged against them.
-   */
   fun dropFarPage(state: ThreadState): ThreadState? {
     val pages = state.timeline.pages
     if (pages.size < 2) return null
@@ -92,11 +73,6 @@ internal object Residency {
     )
   }
 
-  /**
-   * The last [rows] rows of [state] with only the records they show. It is for display before the
-   * host answers and is never a base: it has no older cursor and its window says nothing about what
-   * came before.
-   */
   fun paintTail(state: ThreadState, rows: Int = PAINT_ROWS): ThreadState {
     val all = state.timeline.refs()
     if (all.size <= rows && !state.timeline.isPartial) return state

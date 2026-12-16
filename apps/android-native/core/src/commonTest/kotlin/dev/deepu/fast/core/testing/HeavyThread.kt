@@ -53,6 +53,62 @@ object HeavyThread {
         },
     )
 
+  /** The id of the reply that is still streaming in [conversation], and of the item that mirrors it. */
+  val STREAMING_MESSAGE = id("6d73", 0xfffff)
+  val STREAMING_ITEM = id("6974", 0xfffff)
+
+  /**
+   * [turns] turns of one user message and one assistant reply each, nothing that groups or folds.
+   * The last reply is open and empty: it streams [STREAMING_MESSAGE], mirrored by [STREAMING_ITEM].
+   */
+  fun conversation(turns: Int): JsonObject {
+    val items = ArrayList<JsonObject>()
+    val runs = ArrayList<JsonObject>()
+    val messages = ArrayList<JsonObject>()
+    for (turn in 1..turns) {
+      val last = turn == turns
+      val run = id("7275", turn)
+      val asked = id("6d73", turn * 2)
+      val answered = if (last) STREAMING_MESSAGE else id("6d73", turn * 2 + 1)
+      val question = prose(120, turn)
+      val answer = if (last) "" else prose(240, turn * 7)
+      messages.add(record("message.updated").with("id" to asked, "threadId" to THREAD, "runId" to run, "role" to "user", "text" to question))
+      messages.add(record("message.updated").with("id" to answered, "threadId" to THREAD, "runId" to run, "role" to "assistant", "text" to answer, "streaming" to last))
+      runs.add(record("run.created").with("id" to run, "threadId" to THREAD, "ordinal" to turn, "userMessageId" to asked, "status" to if (last) "running" else "completed"))
+      items.add(item("user_message").with("id" to id("6974", turn * 2), "threadId" to THREAD, "runId" to run, "nodeId" to id("6e6f", turn * 2), "ordinal" to turn * 2, "messageId" to asked, "text" to question))
+      val reply = item("assistant_message").with("id" to if (last) STREAMING_ITEM else id("6974", turn * 2 + 1), "threadId" to THREAD, "runId" to run, "nodeId" to id("6e6f", turn * 2 + 1), "ordinal" to turn * 2 + 1, "messageId" to answered, "text" to answer)
+      items.add(if (last) reply.with("streaming" to true, "status" to "running", "completedAt" to null) else reply)
+    }
+    val template = Golden.json("dialect/thread-plain")
+    val projection =
+      template.obj("projection")!!.with(
+        "thread" to template.obj("projection")!!.obj("thread")!!.with("id" to THREAD),
+        "runs" to JsonArray(runs),
+        "attempts" to JsonArray(emptyList()),
+        "subagents" to JsonArray(emptyList()),
+        "runtimeRequests" to JsonArray(emptyList()),
+        "messages" to JsonArray(messages),
+        "plans" to JsonArray(emptyList()),
+        "checkpoints" to JsonArray(emptyList()),
+        "turnItems" to JsonArray(items),
+        "visibleTurnItems" to
+          JsonArray(
+            items.mapIndexed { position, item ->
+              JsonObject(
+                mapOf(
+                  "position" to JsonPrimitive(position),
+                  "visibility" to JsonPrimitive("local"),
+                  "sourceThreadId" to JsonPrimitive(THREAD),
+                  "sourceItemId" to item.getValue("id"),
+                  "item" to item,
+                ),
+              )
+            },
+          ),
+      )
+    return template.with("projection" to projection, "latestLocalTurnOrdinal" to turns * 2 + 1)
+  }
+
   /** The plain dialect: every local item appears in `turnItems` and again in its row. */
   fun plain(): JsonObject {
     val items = ArrayList<JsonObject>()
@@ -148,7 +204,6 @@ object HeavyThread {
     return plain.with("projection" to interned, "turnItemsOmitLocalVisible" to true, "ids" to JsonArray(ids))
   }
 
-  /** The server's id table rule: on each record, and its nested `item`, values under `id`, `*Id` and `*Ids` become table indexes. */
   private fun internIds(container: JsonObject, ids: MutableList<JsonPrimitive>): JsonObject {
     val positions = HashMap<String, Int>()
     fun reference(value: JsonElement): JsonElement {

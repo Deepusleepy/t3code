@@ -99,7 +99,6 @@ abstract class KeyTable(private val label: String = "") {
   }
 }
 
-/** Reads each member of the object at the reader that [keys] names, skips the rest, and faults when a required one is absent. */
 internal inline fun JsonReader.readMembers(keys: KeyTable, member: (key: Int) -> Unit) {
   beginObject()
   var seen = 0L
@@ -116,20 +115,51 @@ internal inline fun JsonReader.readMembers(keys: KeyTable, member: (key: Int) ->
   keys.checkRequired(seen)
 }
 
-/** A bounded cache of recently read strings, so an id repeated across records is one object. */
-class StringPool(capacity: Int = 256) {
-  private val entries = arrayOfNulls<String>(capacity)
-  private val mask = capacity - 1
+/** A cache of recently read strings, so an id repeated across records is one object. */
+class StringPool(capacity: Int = 256, private val grow: Boolean = false) {
+  private var entries = arrayOfNulls<String>(capacity)
+  private var mask = capacity - 1
+  private var count = 0
 
   init {
     require(capacity > 0 && capacity and mask == 0) { "capacity must be a power of two" }
   }
 
   fun take(text: String, start: Int, end: Int, hash: Int): String {
-    val slot = (hash xor (hash ushr 16)) and mask
-    val held = entries[slot]
-    if (held != null && held.length == end - start && text.regionMatches(start, held, 0, held.length)) return held
-    return text.substring(start, end).also { entries[slot] = it }
+    val len = end - start
+    if (!grow) {
+      val slot = (hash xor (hash ushr 16)) and mask
+      val held = entries[slot]
+      if (held != null && held.length == len && text.regionMatches(start, held, 0, len)) return held
+      return text.substring(start, end).also { entries[slot] = it }
+    }
+    var slot = (hash xor (hash ushr 16)) and mask
+    while (true) {
+      val held = entries[slot]
+      if (held == null) {
+        val created = text.substring(start, end)
+        entries[slot] = created
+        if (++count * 4 >= entries.size * 3) rehash()
+        return created
+      }
+      if (held.length == len && text.regionMatches(start, held, 0, len)) return held
+      slot = (slot + 1) and mask
+    }
+  }
+
+  private fun rehash() {
+    val old = entries
+    val next = arrayOfNulls<String>(old.size * 2)
+    val nextMask = next.size - 1
+    for (item in old) {
+      if (item == null) continue
+      val hash = item.hashCode()
+      var slot = (hash xor (hash ushr 16)) and nextMask
+      while (next[slot] != null) slot = (slot + 1) and nextMask
+      next[slot] = item
+    }
+    entries = next
+    mask = nextMask
   }
 }
 
@@ -534,7 +564,6 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     pos = stringEnd(text, pos, limit)
   }
 
-  /** The index just past the string that opens at [open]. */
   private fun stringEnd(text: String, open: Int, limit: Int): Int {
     var from = open + 1
     while (true) {
@@ -597,7 +626,6 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 }
 
-/** Parses `YYYY-MM-DDTHH:MM:SS[.fff…](Z|±HH:MM)` from a range of a larger text without copying it. */
 internal object IsoTime {
   fun parse(text: String, start: Int, end: Int): Long {
     if (end - start < 20) return Timestamp.MALFORMED

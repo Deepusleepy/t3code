@@ -33,6 +33,8 @@ import dev.deepu.fast.core.domain.PlanStatus
 import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.QuestionOption
 import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.ShownCard
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.ResponseCapability
@@ -88,10 +90,6 @@ internal object StoredCodes {
   val visibility = codes(Visibility.Local, Visibility.Inherited, Visibility.Synthetic, Visibility.Unknown)
 }
 
-/**
- * The stored form of a thread. Load states are not stored: whatever was loading when the state was
- * written is idle when it is read, so a stored state never claims work that is no longer running.
- */
 internal object ThreadBlob {
   fun write(out: Out, state: ThreadState) {
     val own = state.meta.id.value
@@ -100,16 +98,15 @@ internal object ThreadBlob {
     out.records(state.runs) { run(out, it) }
     out.records(state.messages) { message(out, it) }
     out.records(state.requests) { request(out, it) }
-    out.records(state.items) { item(out, it) }
+    out.records(state.items) { item(out, it, state.messages) }
     out.records(state.deps.attempts) { attempt(out, it) }
     out.records(state.deps.subagents) { subagent(out, it) }
     out.records(state.deps.plans) { plan(out, it) }
     out.records(state.deps.checkpoints) { checkpoint(out, it) }
-    val inherited = state.deps.inherited.toMap()
-    out.w.count(inherited.size)
-    for ((key, value) in inherited) {
+    out.w.count(state.deps.inherited.size)
+    state.deps.inherited.forEachEntry { key, value ->
       out.id(key)
-      item(out, value)
+      item(out, value, state.messages)
     }
     val timeline = state.timeline
     out.opt(timeline.olderCursor)
@@ -135,17 +132,22 @@ internal object ThreadBlob {
     val runs = input.records({ run(input) }) { it.id.value }
     val messages = input.records({ message(input) }) { it.id.value }
     val requests = input.records({ request(input) }) { it.id.value }
-    val items = input.records({ item(input) }) { it.header.id.value }
+    val items = input.records({ item(input, messages) }) { it.header.id.value }
     val attempts = input.records({ attempt(input) }) { it.id }
     val subagents = input.records({ subagent(input) }) { it.id }
     val plans = input.records({ plan(input) }) { it.id }
     val checkpoints = input.records({ checkpoint(input) }) { it.id }
     val inheritedSize = input.r.count()
-    val inherited = LinkedHashMap<String, TurnItem>(inheritedSize * 4 / 3 + 1)
-    repeat(inheritedSize) {
-      val key = input.id()
-      inherited[key] = item(input)
-    }
+    val inherited =
+      if (inheritedSize == 0) dev.deepu.fast.core.domain.RecordMap.empty<TurnItem>()
+      else {
+        val builder = dev.deepu.fast.core.domain.RecordMap.Builder<TurnItem>(inheritedSize)
+        repeat(inheritedSize) {
+          val key = input.id()
+          builder.put(key, item(input, messages))
+        }
+        builder.build()
+      }
     val olderCursor = input.opt()
     val pages = input.list { Page(input.opt(), input.list { ref(input, own) }) }
     val gap = if (input.bool()) Gap(input.str(), ref(input, own), ref(input, own), LoadState.Idle) else null
@@ -158,7 +160,7 @@ internal object ThreadBlob {
       messages = messages,
       requests = requests,
       items = items,
-      deps = ThreadDeps(attempts, subagents, plans, checkpoints, dev.deepu.fast.core.domain.RecordMap.owning(inherited)),
+      deps = ThreadDeps(attempts, subagents, plans, checkpoints, inherited),
       timeline = Timeline(olderCursor, LoadState.Idle, pages, gap),
       watermark = watermark,
       cursor = cursor,
@@ -263,7 +265,7 @@ internal object ThreadBlob {
     out.id(message.id.value)
     out.optId(message.runId?.value)
     out.code(StoredCodes.messageRole, message.role)
-    out.text(message.text)
+    out.str(message.textString())
     out.bool(message.complete)
     out.list(message.attachments) { attachment(out, it) }
     out.time(message.createdAt)
@@ -275,12 +277,58 @@ internal object ThreadBlob {
       MessageId(input.id()),
       input.optId()?.let(::RunId),
       input.code(StoredCodes.messageRole),
-      input.text(),
+      input.str(),
       input.bool(),
       input.list { attachment(input) },
       input.time(),
       input.time(),
     )
+
+  fun shown(out: Out, shown: RequestShown) {
+    request(out, shown.request)
+    when (val card = shown.card) {
+      null -> out.int(NO_CARD)
+      is ShownCard.Approval -> {
+        out.int(APPROVAL_CARD)
+        out.code(StoredCodes.requestKind, card.kind)
+        out.opt(card.prompt)
+        out.opt(card.reason)
+        out.opt(card.appName)
+        approvalOptions(out, card.options)
+      }
+      is ShownCard.Input -> {
+        out.int(INPUT_CARD)
+        out.list(card.questions) { question(out, it) }
+        out.bool(card.messageResponseMode)
+        out.opt(card.answer?.text)
+      }
+    }
+  }
+
+  fun shown(input: In): RequestShown {
+    val request = request(input)
+    val card =
+      when (val code = input.int()) {
+        NO_CARD -> null
+        APPROVAL_CARD -> ShownCard.Approval(input.code(StoredCodes.requestKind), input.opt(), input.opt(), input.opt(), approvalOptions(input))
+        INPUT_CARD -> ShownCard.Input(input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson))
+        else -> throw BlobFormatException("unknown card $code")
+      }
+    return RequestShown(request, card)
+  }
+
+  private fun approvalOptions(out: Out, options: List<ApprovalOption>?) {
+    out.bool(options != null)
+    if (options != null) {
+      out.list(options) {
+        out.str(it.decision)
+        out.opt(it.label)
+        out.opt(it.warning)
+      }
+    }
+  }
+
+  private fun approvalOptions(input: In): List<ApprovalOption>? = if (input.bool()) input.list { ApprovalOption(input.str(), input.opt(), input.opt()) } else null
 
   private fun request(out: Out, request: RuntimeRequest) {
     out.id(request.id.value)
@@ -416,7 +464,7 @@ internal object ThreadBlob {
       deferred = if (input.bool()) DeferredWork(input.str(), input.int(), input.long(), input.bool(), LoadState.Idle) else null,
     )
 
-  private fun item(out: Out, item: TurnItem) {
+  private fun item(out: Out, item: TurnItem, messages: dev.deepu.fast.core.domain.RecordMap<Message>) {
     when (item) {
       is TurnItem.Notification -> {
         begin(out, NOTIFICATION, item)
@@ -429,7 +477,9 @@ internal object ThreadBlob {
       is TurnItem.UserMessage -> {
         begin(out, USER_MESSAGE, item)
         out.id(item.messageId.value)
-        out.str(item.text)
+        val shared = messages[item.messageId.value]?.textMatchesString(item.text) == true
+        out.bool(shared)
+        if (!shared) out.str(item.text)
         out.list(item.attachments) { attachment(out, it) }
         out.code(StoredCodes.inputIntent, item.inputIntent)
         out.id(item.createdBy)
@@ -440,7 +490,9 @@ internal object ThreadBlob {
       is TurnItem.AssistantMessage -> {
         begin(out, ASSISTANT_MESSAGE, item)
         out.id(item.messageId.value)
-        out.text(item.text)
+        val shared = messages[item.messageId.value]?.textMatchesChunks(item.text) == true
+        out.bool(shared)
+        if (!shared) out.text(item.text)
         out.bool(item.streaming)
         val phase = item.phase
         out.bool(phase != null)
@@ -505,15 +557,7 @@ internal object ThreadBlob {
         out.opt(item.prompt)
         out.opt(item.reason)
         out.opt(item.appName)
-        val options = item.options
-        out.bool(options != null)
-        if (options != null) {
-          out.list(options) {
-            out.str(it.decision)
-            out.opt(it.label)
-            out.opt(it.warning)
-          }
-        }
+        approvalOptions(out, item.options)
       }
       is TurnItem.Checkpoint -> {
         begin(out, CHECKPOINT, item)
@@ -607,16 +651,25 @@ internal object ThreadBlob {
     header(out, item.header)
   }
 
-  private fun item(input: In): TurnItem {
+  private fun item(input: In, messages: dev.deepu.fast.core.domain.RecordMap<Message>): TurnItem {
     val kind = input.int()
     val header = header(input)
     return when (kind) {
       NOTIFICATION -> TurnItem.Notification(header, input.opt(), input.str(), input.str(), input.opt(), input.bool())
-      USER_MESSAGE ->
+      USER_MESSAGE -> {
+        val messageId = MessageId(input.id())
+        val shared = input.bool()
+        val text =
+          if (shared) {
+            val msg = messages[messageId.value] ?: throw BlobFormatException("missing shared user message ${messageId.value}")
+            msg.rawString() ?: msg.textString()
+          } else {
+            input.str()
+          }
         TurnItem.UserMessage(
           header,
-          MessageId(input.id()),
-          input.str(),
+          messageId,
+          text,
           input.list { attachment(input) },
           input.code(StoredCodes.inputIntent),
           input.id(),
@@ -624,16 +677,27 @@ internal object ThreadBlob {
           input.bool(),
           input.opt(),
         )
-      ASSISTANT_MESSAGE ->
+      }
+      ASSISTANT_MESSAGE -> {
+        val messageId = MessageId(input.id())
+        val shared = input.bool()
+        val text =
+          if (shared) {
+            val msg = messages[messageId.value] ?: throw BlobFormatException("missing shared assistant message ${messageId.value}")
+            msg.text
+          } else {
+            input.text()
+          }
         TurnItem.AssistantMessage(
           header,
-          MessageId(input.id()),
-          input.text(),
+          messageId,
+          text,
           input.bool(),
           if (input.bool()) input.code(StoredCodes.assistantPhase) else null,
           input.bool(),
           input.int(),
         )
+      }
       REASONING -> TurnItem.Reasoning(header, input.text(), input.bool(), input.detail())
       PROPOSED_PLAN -> TurnItem.ProposedPlan(header, input.id(), input.text(), input.bool())
       TODO_LIST -> TurnItem.TodoList(header, input.id(), input.list { TodoStep(input.str(), input.code(StoredCodes.todoStepStatus)) })
@@ -650,7 +714,7 @@ internal object ThreadBlob {
           input.opt(),
           input.opt(),
           input.opt(),
-          if (input.bool()) input.list { ApprovalOption(input.str(), input.opt(), input.opt()) } else null,
+          approvalOptions(input),
         )
       CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
       RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str())
@@ -715,6 +779,9 @@ internal object ThreadBlob {
       input.opt(),
     )
 
+  private const val NO_CARD = 0
+  private const val APPROVAL_CARD = 1
+  private const val INPUT_CARD = 2
   private const val LIVE = 0
   private const val LIVE_WITH_FEEDBACK = 1
   private const val BY_MESSAGE = 2

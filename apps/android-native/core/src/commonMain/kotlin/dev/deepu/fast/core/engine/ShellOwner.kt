@@ -4,44 +4,75 @@ import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
+import dev.deepu.fast.core.persist.StoredShell
+import dev.deepu.fast.core.present.Revisions
+import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadListPresenter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/**
- * The thread list of one environment. It resumes only from state this process holds; what it stores
- * is paint for the next cold start, written after the first catch-up on a new snapshot, when the app
- * goes to the background and when the engine closes. It never touches a thread.
- */
 internal sealed interface ShellMessage {
-  data object LoadPaint : ShellMessage
+  class StoredLoaded(val row: StoredShell?, val failure: Exception?) : ShellMessage
 
-  class PaintLoaded(val paint: ShellState?) : ShellMessage
+  class BaseLoaded(val attempt: Long, val gen: Long) : ShellMessage
 
   data object Flush : ShellMessage
 
   data object WriteLost : ShellMessage
 
   class Close(val stored: CompletableDeferred<Unit>, val unwritten: Unwritten) : ShellMessage
+
+  class Receipts(val receipts: Collection<Receipt>) : ShellMessage
+
+  class Flip(val atMs: Long) : ShellMessage
 }
 
-internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
+internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
 
+  private val lister = ThreadListPresenter(parts.owner.env, label)
+  private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
+
+  val list: StateFlow<ThreadListModel> = lists.asStateFlow()
+  private var receipts: Collection<Receipt> = emptyList()
+  private var flip: Job? = null
+  private var flipAtMs: Long? = null
+
+  val firstListPaint: Deferred<Unit>
+    get() = firstPaint
+
+  private val firstPaint = CompletableDeferred<Unit>()
   private var revision = 0L
+  private var storedHandled = false
+  private var paintHandled = false
   private var paint: ShellState? = null
+  private var stored: StoredBase<ShellState>? = null
   private var changed = false
   private var unwritten = false
-  private var replaced = false
+  private var rowHasBasis = false
+  private var rowCursor = Seq.None
+  private var handoff: Job? = null
+  private var flushAsked = false
 
-  fun loadPaint() {
-    post(ShellMessage.LoadPaint)
+  override val holdsAttach: Boolean
+    get() = !storedHandled
+
+  fun storedLoaded(row: StoredShell?, failure: Exception?) {
+    post(ShellMessage.StoredLoaded(row, failure))
+  }
+
+  fun storedLoadedOffMain(row: StoredShell?, failure: Exception?) {
+    deliverOffMain(ShellMessage.StoredLoaded(row, failure))
   }
 
   fun flush() {
@@ -52,78 +83,169 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     post(ShellMessage.WriteLost)
   }
 
-  /** Stops the stream and ends the owner. [stored] completes once the last paint is on its way to the cache, or at once when it is dropped. */
+  fun receipts(receipts: Collection<Receipt>) {
+    post(ShellMessage.Receipts(receipts))
+  }
+
   fun close(stored: CompletableDeferred<Unit>, unwritten: Unwritten) {
     post(ShellMessage.Close(stored, unwritten))
   }
 
   override fun receive(message: ShellMessage) {
     when (message) {
-      ShellMessage.LoadPaint -> readPaint()
-      is ShellMessage.PaintLoaded -> if (message.paint != null && subscription.state == null) {
-        paint = message.paint
-        changed = true
+      is ShellMessage.StoredLoaded -> storedLoaded(message)
+      is ShellMessage.BaseLoaded -> subscription.baseLoaded(message.attempt, message.gen, stored, if (stored == null) BaseMismatch.Absent else null)
+      ShellMessage.Flush -> flushAsked = true
+      is ShellMessage.Receipts -> {
+        receipts = message.receipts
+        presentList()
       }
-      ShellMessage.Flush -> write(null)
-      ShellMessage.WriteLost -> unwritten = true
-      is ShellMessage.Close -> {
-        dropStream()
-        when (message.unwritten) {
-          Unwritten.Store -> write(message.stored)
-          Unwritten.Drop -> message.stored.complete(Unit)
+      is ShellMessage.Flip ->
+        if (message.atMs == flipAtMs) {
+          flipAtMs = null
+          presentList()
         }
-        stop()
+      ShellMessage.WriteLost -> {
+        unwritten = true
+        rowHasBasis = false
+        rowCursor = Seq.None
       }
+      is ShellMessage.Close -> endAfterTurn(message)
     }
+  }
+
+  override fun finish(message: ShellMessage) {
+    if (message !is ShellMessage.Close) return
+    dropStream()
+    when (message.unwritten) {
+      Unwritten.Store -> {
+        if (isDue()) write()
+        val pending = handoff
+        if (pending == null) message.stored.complete(Unit) else pending.invokeOnCompletion { message.stored.complete(Unit) }
+      }
+      Unwritten.Drop -> message.stored.complete(Unit)
+    }
+    firstPaint.complete(Unit)
   }
 
   override fun undelivered(message: ShellMessage, cause: Throwable?) {
-    if (message is ShellMessage.Close) message.stored.complete(Unit)
+    if (message is ShellMessage.Close) {
+      message.stored.complete(Unit)
+      firstPaint.complete(Unit)
+    }
   }
 
-  override fun turnEnded(changes: Changes) {
-    if (changes.any(Changes.Content)) {
-      paint = null
-      unwritten = true
-      if (changes.any(Changes.Replaced)) replaced = true
-    }
-    if (replaced && changes.any(Changes.Completed)) {
-      replaced = false
-      write(null)
-    }
-    if (changes.isEmpty && !changed) return
-    changed = false
-    val live = subscription.state
-    published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
-  }
-
-  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) = error("the shell has no stored base")
-
-  private fun readPaint() =
-    fetch({ failure ->
+  private fun storedLoaded(message: ShellMessage.StoredLoaded) {
+    if (storedHandled) return
+    storedHandled = true
+    paintHandled = true
+    try {
+      message.failure?.let { if (it !is BlobFormatException) parts.onError(it) }
+      val row = message.row
+      if (row != null && !subscription.isGone && subscription.state == null) restore(row)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
       if (failure !is BlobFormatException) parts.onError(failure)
-      ShellMessage.PaintLoaded(null)
-    }) {
-      ShellMessage.PaintLoaded(parts.storage.cache.shellPaint(parts.owner)?.let(ModelBlobs.shell::decode))
+      paint = null
+      stored = null
+      unwritten = true
+    } finally {
+      releaseAttach()
     }
+  }
 
-  private fun write(stored: CompletableDeferred<Unit>?) {
-    val state = subscription.state
-    if (state == null || !unwritten) {
-      stored?.complete(Unit)
-      return
+  private fun restore(row: StoredShell) {
+    val state = ModelBlobs.shell.decode(row.state)
+    val basis = row.basis?.let(ModelBlobs.basis::decode)
+    paint = state
+    changed = true
+    rowHasBasis = basis != null
+    rowCursor = state.cursor
+    if (basis == null) return
+    stored = StoredBase(basis, state)
+    if (basis.mismatch(parts.owner, parts.forms.requested(ShellSpec.stream), ShellSpec.schema, parts.nowMs()) == null) subscription.durable(state.cursor)
+  }
+
+  override fun turnEnded(changes: Changes, inPlace: Boolean) {
+    if (changes.any(Changes.Cleared)) {
+      paint = null
+      stored = null
+      unwritten = false
+      rowHasBasis = false
+      rowCursor = Seq.None
+      parts.toEngine(EngineMessage.Write(CacheChange.ShellGone(parts.owner, parts.storage.cacheRevisions.next()), Seq.None))
     }
+    val live = subscription.state
+    if (live != null) {
+      stored = null
+      paint = null
+      if (changes.any(Changes.Content)) unwritten = true
+      if (changes.any(Changes.Completed) && live.cursor > rowCursor) unwritten = true
+      if (changes.any(Changes.Completed + Changes.Basis)) writeOnCatchUp()
+    } else if (rowHasBasis && changes.any(Changes.Basis)) {
+      stored = null
+      paint?.let { store(it, null) }
+    }
+    var publishedNow = false
+    if (!changes.isEmpty || changed) {
+      changed = false
+      published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
+      presentList()
+      publishedNow = true
+    }
+    if (paintHandled) {
+      paintHandled = false
+      firstPaint.complete(Unit)
+    }
+    if (publishedNow) parts.toEngine(EngineMessage.ShellPublished)
+    if (flushAsked) {
+      flushAsked = false
+      if (isDue()) write()
+    }
+  }
+
+  private fun presentList() {
+    val rows = lister.present(published.value.state, receipts, parts.nowMs())
+    if (rows !== lists.value.rows) lists.value = ThreadListModel(Revisions.next(), rows)
+    val at = lister.nextFlipAtMs
+    if (at == flipAtMs) return
+    flip?.cancel()
+    flipAtMs = at
+    flip = at?.let { postLater(maxOf(0L, it - parts.nowMs()), ShellMessage.Flip(it)) }
+  }
+
+  private fun writeOnCatchUp() {
+    when {
+      subscription.isStorable -> if (unwritten || !rowHasBasis) write()
+      subscription.isAwaitingIdentity -> Unit
+      unwritten || rowHasBasis -> write()
+    }
+  }
+
+  private fun isDue(): Boolean = subscription.state != null && (unwritten || (subscription.isStorable && !rowHasBasis))
+
+  override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) {
+    post(ShellMessage.BaseLoaded(attempt, baseGen))
+  }
+
+  private fun write() {
+    val state = subscription.state ?: return
+    store(state, subscription.basis()?.takeIf { subscription.isStorable })
+  }
+
+  private fun store(state: ShellState, basis: CacheBasis?) {
     unwritten = false
+    rowHasBasis = basis != null
+    rowCursor = state.cursor
     val revision = parts.storage.cacheRevisions.next()
-    parts.decodeScope.launch {
+    handoff = parts.decodeScope.launch {
       try {
-        parts.toEngine(EngineMessage.Write(CacheChange.ShellPaint(parts.owner, revision, ModelBlobs.shell.encode(state)), Seq.None))
+        parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(state)), Seq.None))
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failed: Exception) {
         parts.faults.report(StreamKey.Shell, StreamFault.StoreFailed(failed.toString()))
-      } finally {
-        stored?.complete(Unit)
       }
     }
   }

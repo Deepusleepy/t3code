@@ -117,9 +117,9 @@ class UnsupportedDowngrade(val found: Int, val supported: Int) :
 
 internal class Migration(val version: Int, val statements: List<String>)
 
-internal fun Sql.migrate(migrations: List<Migration>) {
+internal fun Sql.migrate(migrations: List<Migration>, currentVersion: Int? = null) {
   val latest = migrations.last().version
-  val found = queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
+  val found = currentVersion ?: queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
   if (found > latest) throw UnsupportedDowngrade(found, latest)
   for (migration in migrations) {
     if (migration.version <= found) continue

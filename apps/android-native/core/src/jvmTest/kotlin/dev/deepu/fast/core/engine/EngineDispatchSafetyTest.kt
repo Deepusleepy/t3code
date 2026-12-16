@@ -9,6 +9,7 @@ import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
+import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
@@ -23,6 +24,7 @@ import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,7 +63,7 @@ class EngineDispatchSafetyTest {
     rig.thread(lifecycle, through = 60, id = t2)
     rig.host.faults.drop { it.connection == 0 && it.tag == "Exit" && it.text.contains("\"sequence\"") }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val steer = lease.send("faster", SendMode.Steer(r1), 1)
     rig.pass(100)
@@ -81,13 +83,13 @@ class EngineDispatchSafetyTest {
     rig.threads.getValue("t1").answers = false
     rig.restart()
     assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
-    val again = rig.engine.open(T1)
+    val again = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.threads.getValue("t1").answers = true
     rig.host.killAll()
     rig.pass(60_000)
     assertEquals(Freshness.Current, again.view.value.freshness)
-    assertEquals(IntentResult.Retried(false), again.submit(ThreadIntent.Retry(steer)))
+    assertEquals(IntentResult.Retried(Reopened.Unknown), again.submit(ThreadIntent.Retry(steer)))
     rig.pass(60_000)
     assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
     assertEquals(1, rig.dispatches().size)
@@ -100,7 +102,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.host.killAll()
     rig.pass(50)
@@ -122,7 +124,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     rig.host.killAll()
     rig.pass(50)
@@ -148,7 +150,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(2_000)
     rig.host.faults.drop { it.connection == 0 && it.tag == "Exit" }
     if (!mayHaveLeft) {
@@ -210,7 +212,7 @@ class EngineDispatchSafetyTest {
     val (rig, lease, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
     lease.release()
     rig.pass(200_000)
-    val other = rig.engine.open(t2)
+    val other = rig.engine.lease(t2)
     rig.pass(1_000)
     assertIs<IntentResult.Refused>(other.submit(ThreadIntent.Retry(steer)))
     rig.pass(60_000)
@@ -224,7 +226,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.host.killAll()
     thread.happen(lifecycle.event(73))
@@ -243,7 +245,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
@@ -262,7 +264,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
@@ -287,7 +289,7 @@ class EngineDispatchSafetyTest {
     var refusals = 1
     rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && refusals-- > 0) CommandLedger.refusal(request) else null }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
     rig.pass(1_000)
@@ -308,7 +310,7 @@ class EngineDispatchSafetyTest {
     var unanswered = 1
     rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && unanswered-- > 0) Reply.Silent else null }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
     rig.pass(2_000)
@@ -316,7 +318,7 @@ class EngineDispatchSafetyTest {
     lease.release()
     rig.pass(200_000)
     thread.happen(card("Delete the branch?", 125))
-    val again = rig.engine.open(T1)
+    val again = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals(IntentRefusal.RequestChanged, assertIs<IntentResult.Refused>(again.submit(ThreadIntent.Retry(operation))).reason)
     rig.pass(1_000)
@@ -334,7 +336,7 @@ class EngineDispatchSafetyTest {
     var unanswered = 1
     rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && unanswered-- > 0) Reply.Silent else null }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
     rig.pass(2_000)
@@ -355,7 +357,7 @@ class EngineDispatchSafetyTest {
     var unanswered = 1
     rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && unanswered-- > 0) Reply.Silent else null }
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     val operation = assertIs<IntentResult.Issued>(lease.approve()).operation
     rig.pass(2_000)
@@ -367,7 +369,7 @@ class EngineDispatchSafetyTest {
     assertEquals(70, rig.ledger.texts().size)
     assertEquals(ReceiptStatus.Uncertain, rig.status(operation))
     assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[operation])
-    assertEquals(IntentResult.Retried(true), lease.submit(ThreadIntent.Retry(operation)))
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(operation)))
     rig.pass(1_000)
     assertEquals(1, rig.ledger.committed.values.count { it.string("type") == "runtime-request.respond" })
     assertEquals(null, lease.view.value.controls[operation])
@@ -379,7 +381,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 60)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     rig.driver.failNextWrite = IOException("disk full")
     val answer = backgroundScope.async { runCatching { lease.submit(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1)) } }
@@ -395,7 +397,7 @@ class EngineDispatchSafetyTest {
     rig.bounds = EngineBounds(retainedMs = 1_000)
     rig.thread(lifecycle, through = 60)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     lease.release()
     rig.pass(5_000)
@@ -405,10 +407,7 @@ class EngineDispatchSafetyTest {
     assertTrue(throughAThreadThatLeft.isCompleted, "the caller is still waiting")
     assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(throughAThreadThatLeft.await()).reason)
     rig.engine.close()
-    val afterClose = backgroundScope.async { rig.engine.open(T1).submit(hello) }
-    rig.pass(1_000)
-    assertTrue(afterClose.isCompleted, "the caller is still waiting")
-    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(afterClose.await()).reason)
+    assertNull(rig.engine.open(T1))
     assertTrue(rig.dispatches().isEmpty())
     rig.assertQuiet()
   }
@@ -418,7 +417,7 @@ class EngineDispatchSafetyTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 70)
     rig.start()
-    val lease = rig.engine.open(T1)
+    val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     thread.happen(run("r1", "queued", 71))
     rig.pass(100)

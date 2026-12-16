@@ -22,11 +22,12 @@ import dev.deepu.fast.core.engine.CacheBasis
 import dev.deepu.fast.core.engine.OptInSet
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobCodec
+import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.BlobReader
 
 /** The cache's blob codecs. Any change to a layout here bumps [FORMAT], and every older blob then reads as a miss. */
 object ModelBlobs {
-  const val FORMAT = 1
+  const val FORMAT = 2
 
   val thread: BlobCodec<ThreadState> =
     object : BlobCodec<ThreadState> {
@@ -39,6 +40,21 @@ object ModelBlobs {
       override fun decode(blob: Blob): ThreadState {
         val input = In(BlobReader(blob, FORMAT))
         return ThreadBlob.read(input).also { input.r.end() }
+      }
+    }
+
+  /** A request as the user saw it when deciding, stored with the decision. */
+  val shown: BlobCodec<RequestShown> =
+    object : BlobCodec<RequestShown> {
+      override fun encode(value: RequestShown): Blob {
+        val out = Out(SHOWN_BYTES)
+        ThreadBlob.shown(out, value)
+        return out.w.toBlob()
+      }
+
+      override fun decode(blob: Blob): RequestShown {
+        val input = In(BlobReader(blob, FORMAT))
+        return ThreadBlob.shown(input).also { input.r.end() }
       }
     }
 
@@ -92,9 +108,9 @@ object ModelBlobs {
 
   private const val THREAD_BYTES_PER_ITEM = 112
   private const val SHELL_BYTES_PER_THREAD = 256
+  private const val SHOWN_BYTES = 512
 }
 
-/** The stored thread list. It is paint only: the shell never resumes from it. */
 internal object ShellBlob {
   fun write(out: Out, state: ShellState) {
     out.records(state.projects) { project(out, it) }

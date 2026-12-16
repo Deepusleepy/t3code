@@ -5,8 +5,11 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredOperation
 
 sealed interface OperationKind {
-  /** [draftRevision] is null for a message imported from the old app, which kept no draft revisions. */
-  data class Message(val messageId: String, val text: String, val draftRevision: Long?) : OperationKind
+  /**
+   * [draftRevision] is null for a message imported from the old app, which kept no draft revisions.
+   * [shown] is read from the stored payload, so the row shows what the command will send.
+   */
+  data class Message(val messageId: String, val text: String, val draftRevision: Long?, val shown: MessageShown) : OperationKind
 
   /**
    * A stop or a decision made on this device. It is sent only on the session it was checked on and
@@ -66,8 +69,11 @@ sealed interface ReceiptStatus {
   data class Held(val reason: HoldReason) : ReceiptStatus
 }
 
-/** [waitingOn] is why the operation was kept on this device the last time it could have left, or null when nothing held it. */
-data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus, val waitingOn: WaitReason? = null)
+/**
+ * [attempt] names the operation's latest dispatch, 0 before any. [waitingOn] is why the operation was kept on this device the last time it could have left, or null when nothing held it.
+ * [armed] is a refused message the user sent again that goes on its own once the gate lets it. Its status stays [ReceiptStatus.Rejected] until it leaves.
+ */
+data class Receipt(val id: OperationId, val thread: ThreadId, val kind: OperationKind, val status: ReceiptStatus, val waitingOn: WaitReason? = null, val attempt: Long = 0, val armed: Boolean = false)
 
 sealed interface SubmitResult {
   data class Submitted(val operation: StoredOperation) : SubmitResult

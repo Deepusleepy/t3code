@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,32 +20,31 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -54,19 +54,29 @@ import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalIs24Hour
+import dev.deepu.fast.app.ui.OperationLine
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
-import dev.deepu.fast.app.ui.customAnswerFields
-import dev.deepu.fast.core.FastClient
-import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.ThreadSession
-import dev.deepu.fast.core.model.ComposerState
-import dev.deepu.fast.core.model.PendingCard
-import dev.deepu.fast.core.model.ApprovalCard
-import dev.deepu.fast.core.model.QuestionCard
-import dev.deepu.fast.core.model.RunControl
-import dev.deepu.fast.core.model.SyncState
+import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.WaitingCardView
+import dev.deepu.fast.app.ui.Words
+import dev.deepu.fast.app.ui.countComposition
+import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.RequestCard
+import dev.deepu.fast.core.present.SendOffer
+import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.WaitingCard
+import dev.deepu.fast.core.present.shown
+import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadAction
+import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.flow.first
 
 val stringSetSaver = listSaver<MutableSetHolder, String>({ it.value.toList() }, { MutableSetHolder(it.toSet()) })
 
@@ -80,91 +90,82 @@ class MutableSetHolder(initial: Set<String>) {
 
 @Composable
 fun ThreadScreen(
-  client: FastClient,
-  ref: ThreadRef,
-  renderer: TranscriptRenderer,
+  core: T3Core,
+  warm: WarmHandles,
+  route: Route.Thread,
+  fronts: IntState,
   autoSend: String?,
   onAutoSendConsumed: () -> Unit,
   onBack: () -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
 ) {
-  val session = remember(ref) { client.openThread(ref) }
-  DisposableEffect(session) { onDispose { session.close() } }
-  val state by session.state.collectAsStateWithLifecycle()
+  val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
+  val handle = open.handle
+  val field = open.field
+  val model by handle.model.collectAsStateWithLifecycle()
   val expanded = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val foldToggled = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
-  val transcript by rememberTranscriptModel(session, foldToggled)
-  val handle = renderer.rememberHandle()
-  val text = rememberTextFieldState()
-  val title = state.header.title
+  val transcript = rememberTranscriptHandle()
+  LaunchedEffect(handle) { snapshotFlow { foldToggled.value }.collect(handle::folds) }
+  LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
+  LaunchedEffect(handle) { handle.unclaimed.collect { handle.claim(field.text.toString())?.let(field::setTextAndPlaceCursorAtEnd) } }
+  LaunchedEffect(handle, autoSend) {
+    if (autoSend == null) return@LaunchedEffect
+    val ready = handle.model.first { it.composer.offer != SendOffer.Unavailable }
+    transcript.followNextAppend()
+    handle.send(autoSend, ready.composer)
+    onAutoSendConsumed()
+  }
   val actions =
-    remember(session) {
+    remember(handle) {
       TranscriptActions(
         onToggle = expanded::toggle,
         onToggleFold = foldToggled::toggle,
-        onLoadOlder = session::loadOlder,
-        onRetry = session::retry,
-        onDiscard = session::discard,
+        onLoadOlder = handle::loadOlder,
+        onRetry = handle::retry,
+        onDiscard = handle::discard,
+        onViewport = handle::viewport,
       )
     }
-  LaunchedEffect(autoSend) {
-    if (autoSend != null) {
-      handle.followNextAppend()
-      session.send(autoSend)
-      onAutoSendConsumed()
-    }
-  }
   val theme = Fast.theme
   val context = LocalContext.current
   val is24Hour = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
-  ProvideTicker(if (state.composer.run is RunControl.Idle) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
+  ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
     CompositionLocalProvider(LocalIs24Hour provides is24Hour) {
-      Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-        AppBar(
-          title = title,
-          subtitle =
-            when (state.sync) {
-              SyncState.Connecting -> "Reconnecting…"
-              SyncState.CatchingUp -> "Syncing messages…"
-              SyncState.Failed -> "Could not sync messages"
-              else -> state.header.subtitle
-            },
-          subtitleAccent = state.sync == SyncState.CatchingUp,
-          onBack = onBack,
-        ) {
-          IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
-          IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
-          IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-          if (transcript.count == 0 && state.sync != SyncState.Cached && state.sync != SyncState.Live) {
-            EmptyState("Loading messages", "Reading this conversation from the environment.", Modifier.align(Alignment.Center))
-          } else if (transcript.count == 0) {
-            EmptyState(
-              "No conversation yet",
-              "Ask the agent to inspect the repo, run a command, or continue the active thread.",
-              Modifier.align(Alignment.Center),
-            )
+      Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+          AppBar(
+            title = model.header.title,
+            subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
+            subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
+            onBack = onBack,
+          ) {
+            IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
+            IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
+            IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
           }
-          renderer.Render(transcript, state.history, expanded.value, actions, handle, Modifier.fillMaxSize())
-          ScrollToEndButton(handle, Modifier.align(Alignment.BottomCenter))
+          Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+            if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
+            Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
+            ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+          }
+          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.composer, model.stop, handle, field, transcript)
         }
-        BottomPanels(state.pending, state.composer, session, text, handle)
+        PresentedMark(handle, model, fronts)
       }
     }
   }
 }
 
 @Composable
-private fun rememberTranscriptModel(session: ThreadSession, foldToggled: MutableSetHolder): State<TranscriptModel> {
-  val initial = remember(session) { TranscriptModel.build(session.state.value.rows, foldToggled.value) }
-  return produceState(initial, session) {
-    var current = initial
-    combine(session.state.map { it.rows }.distinctUntilChanged { old, new -> old === new }, snapshotFlow { foldToggled.value }) { rows, toggled ->
-        TranscriptModel.build(rows, toggled, current).also { current = it }
-      }
-      .flowOn(Dispatchers.Default)
-      .collect { value = it }
+private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {
+  when (status) {
+    ThreadStatus.Opening, ThreadStatus.Syncing, ThreadStatus.Retrying, ThreadStatus.Recovering ->
+      EmptyState("Loading messages", "Reading this conversation from the environment.", modifier)
+    ThreadStatus.Current, ThreadStatus.Paused, ThreadStatus.Offline ->
+      EmptyState("No conversation yet", "Ask the agent to inspect the repo, run a command, or continue the active thread.", modifier)
+    ThreadStatus.Deleted, ThreadStatus.Forbidden, ThreadStatus.Failed, ThreadStatus.Unpaired ->
+      EmptyState(Words.status(status).orEmpty(), "Go back to the thread list.", modifier)
   }
 }
 
@@ -189,59 +190,119 @@ private fun ScrollToEndButton(handle: TranscriptHandle, modifier: Modifier) {
 
 @Composable
 private fun BottomPanels(
-  pending: List<PendingCard>,
-  composer: ComposerState,
-  session: ThreadSession,
-  text: TextFieldState,
-  handle: TranscriptHandle,
+  requests: List<RequestCard>,
+  requestsAreLive: Boolean,
+  operations: List<OperationModel>,
+  composer: ComposerModel,
+  stop: StopControl?,
+  handle: ThreadHandle,
+  field: TextFieldState,
+  transcript: TranscriptHandle,
 ) {
+  countComposition("BottomPanels")
   val theme = Fast.theme
-  val question = pending.firstOrNull { it is QuestionCard } as QuestionCard?
-  val approval = pending.firstOrNull { it is ApprovalCard } as ApprovalCard?
-  val maxPanel = (LocalConfiguration.current.screenHeightDp * theme.size.panelMaxHeightFraction).dp
+  var selected by rememberSaveable { mutableStateOf<String?>(null) }
+  val card = requests.shown(selected?.let(::RuntimeRequestId))
+  SideEffect { if (card != null && card.answerable) selected = card.request.value }
+  val cardStates = rememberPendingCardStates(requests, card, requestsAreLive)
+  val maxPanel = (LocalConfiguration.current.screenHeightDp * if (card is QuestionCard) theme.size.questionPanelMaxHeightFraction else theme.size.panelMaxHeightFraction).dp
   Column(
     Modifier
       .fillMaxWidth()
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
-    if (approval != null || question != null) {
+    if (card != null || operations.isNotEmpty()) {
       Column(
         Modifier
           .heightIn(max = maxPanel)
           .padding(horizontal = theme.space.gutter)
-          .padding(top = theme.space.panelGap)
-          .then(if (question == null) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+          .padding(top = theme.space.panelGap),
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
-        if (approval != null) {
-          ApprovalCardView(
-            approval,
-            onDecision = { decision, feedback -> session.respond(approval.requestId, decision, feedback) },
-          )
+        if (operations.isNotEmpty()) {
+          Column(
+            Modifier
+              .heightIn(max = if (card != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel)
+              .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
+          ) {
+            for (operation in operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
+          }
         }
-        if (question != null) {
-          val custom = remember(question.requestId) { customAnswerFields(question) }
-          QuestionCardView(
-            question,
-            custom,
-            onSubmit = { answers -> session.answer(question.requestId, answers) },
-            onDismiss = { session.dismissQuestion(question.requestId) },
-          )
+        if (card != null) {
+          if (requests.size > 1) CardStepper(requests, card, onSelect = { selected = it.request.value })
+          key(card.key) {
+            cardStates.SaveableStateProvider(card.key) {
+              Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, handle) }
+            }
+          }
         }
       }
     }
-    if (question == null) {
+    if (card !is QuestionCard) {
       Composer(
-        text = text,
+        text = field,
         composer = composer,
+        stop = stop,
         onSend = {
-          handle.followNextAppend()
-          session.send(text.text.toString())
-          text.clearText()
+          transcript.followNextAppend()
+          handle.send(field.text.toString(), composer)?.let { field.clearText() }
         },
-        onStop = session::stop,
+        onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
       )
     }
+  }
+}
+
+@Composable
+private fun rememberPendingCardStates(requests: List<RequestCard>, shown: RequestCard?, requestsAreLive: Boolean): SaveableStateHolder {
+  val holder = rememberSaveableStateHolder()
+  val held = rememberSaveable(saver = keySetSaver) { mutableSetOf() }
+  SideEffect {
+    if (shown != null) held += shown.key
+    if (!requestsAreLive) return@SideEffect
+    val gone = held.filter { key -> requests.none { it.key == key } }
+    for (key in gone) {
+      holder.removeState(key)
+      held -= key
+    }
+  }
+  return holder
+}
+
+private val keySetSaver = listSaver<MutableSet<String>, String>({ it.toList() }, { it.toMutableSet() })
+
+@Composable
+private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelect: (RequestCard) -> Unit) {
+  val theme = Fast.theme
+  val at = requests.indexOf(shown)
+  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+    IconButton(Glyphs.ChevronLeft, "Previous request", onClick = { requests.getOrNull(at - 1)?.let(onSelect) }, tint = theme.colors.icon, enabled = at > 0)
+    Txt("${at + 1} of ${requests.size}", theme.type.label, theme.colors.foregroundMuted, maxLines = 1)
+    IconButton(Glyphs.ChevronRight, "Next request", onClick = { requests.getOrNull(at + 1)?.let(onSelect) }, tint = theme.colors.icon, enabled = at < requests.lastIndex)
+  }
+}
+
+@Composable
+private fun RequestCardView(card: RequestCard, handle: ThreadHandle) {
+  when (card) {
+    is ApprovalCard ->
+      ApprovalCardView(
+        card,
+        onRespond = { choice, feedback -> handle.act(ThreadAction.Respond(choice, feedback)) },
+        onRetry = handle::retry,
+        onDiscard = handle::discard,
+      )
+    is QuestionCard -> {
+      QuestionCardView(
+        card,
+        onSubmit = { answers -> handle.act(ThreadAction.Answer(card, answers)) },
+        onDismiss = { handle.act(ThreadAction.Dismiss(card)) },
+        onRetry = handle::retry,
+        onDiscard = handle::discard,
+      )
+    }
+    is WaitingCard -> WaitingCardView(card, onRetry = handle::retry, onDiscard = handle::discard)
   }
 }

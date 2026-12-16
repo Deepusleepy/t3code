@@ -8,10 +8,6 @@ import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.BlobReader
 import dev.deepu.fast.core.persist.BlobWriter
 
-/**
- * The stored code of each entry of an enum: its position in [order]. Entries are only ever added at
- * the end of [order], so renaming or reordering the enum never changes what an old blob decodes to.
- */
 internal class Codes<E : Enum<E>>(private val order: List<E>, entries: List<E>) {
   private val codeOf = IntArray(entries.size) { UNLISTED }
 
@@ -34,7 +30,6 @@ private const val FIRST_WRITE_OF_ID = 0
 
 internal inline fun <reified E : Enum<E>> codes(vararg order: E): Codes<E> = Codes(order.asList(), enumValues<E>().asList())
 
-/** Writes model fields. An id is written whole once and by its index afterwards, so a thread's ids cost their bytes once. */
 internal class Out(capacity: Int) {
   val w = BlobWriter(ModelBlobs.FORMAT, capacity)
   private val ids = HashMap<String, Int>()
@@ -141,11 +136,11 @@ internal class In(val r: BlobReader) {
   inline fun <V : Any> records(read: () -> V, key: (V) -> String): RecordMap<V> {
     val size = r.count()
     if (size == 0) return RecordMap.empty()
-    val out = LinkedHashMap<String, V>(size * 4 / 3 + 1)
+    val out = RecordMap.Builder<V>(size)
     repeat(size) {
       val value = read()
-      out[key(value)] = value
+      out.put(key(value), value)
     }
-    return RecordMap.owning(out)
+    return out.build()
   }
 }

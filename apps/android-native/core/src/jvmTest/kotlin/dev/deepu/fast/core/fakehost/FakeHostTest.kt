@@ -1,10 +1,12 @@
 package dev.deepu.fast.core.fakehost
 
+import dev.deepu.fast.core.engine.StreamEnd
+import dev.deepu.fast.core.engine.StreamHandle
+import dev.deepu.fast.core.engine.StreamSink
+import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.ReplyTimeout
-import dev.deepu.fast.core.net.RpcSession
-import dev.deepu.fast.core.net.StreamEvent
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.testing.Golden
 import kotlin.test.Test
@@ -12,6 +14,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -24,14 +27,45 @@ class FakeHostTest {
   private fun json(text: String) = WireJson.parseToJsonElement(text) as JsonObject
 
   private suspend fun TestScope.session(host: FakeHost, liveness: Liveness = Liveness()) =
-    RpcSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, liveness)
+    WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, liveness)
 
-  private suspend fun RpcSession.values(tag: String, payload: JsonObject, count: Int): List<JsonElement> {
+  private sealed interface Event {
+    data class Values(val values: List<JsonElement>) : Event
+
+    data class Ended(val end: StreamEnd) : Event
+  }
+
+  private class Opened(private val events: Channel<Event>, private val handle: StreamHandle) {
+    suspend fun next(): Event = events.receive().also { if (it is Event.Values) handle.ack() }
+  }
+
+  private fun WireSession.stream(tag: String, payload: JsonObject): Opened {
+    val events = Channel<Event>(Channel.UNLIMITED)
+    val handle =
+      subscribe(
+        tag,
+        payload.toString(),
+        object : StreamSink {
+          override fun chunk(text: String, start: Int, end: Int) {
+            events.trySend(Event.Values((WireJson.parseToJsonElement(text.substring(start, end)) as JsonArray).toList()))
+          }
+
+          override fun ended(end: StreamEnd) {
+            events.trySend(Event.Ended(end))
+          }
+        },
+      )
+    return Opened(events, handle)
+  }
+
+  private suspend fun WireSession.values(tag: String, payload: JsonObject, count: Int): List<JsonElement> {
     val stream = stream(tag, payload)
     val out = ArrayList<JsonElement>()
-    while (out.size < count) out += (stream.next() as StreamEvent.Values).values
+    while (out.size < count) out += (stream.next() as Event.Values).values
     return out
   }
+
+  private suspend fun WireSession.call(tag: String, payload: JsonObject) = call(tag, payload.toString())
 
   private val snapshot =
     json("""{"kind":"snapshot","snapshotSequence":4,"projection":{"thread":{"id":"t1","projectId":"p1","title":"x"},"runs":[{"id":"r1","threadId":"t1","attemptIds":["a1"]}],"turnItems":[{"id":"i1","runId":"r1","item":{"id":"i1","messageId":"m1"}}]}}""")
@@ -64,14 +98,14 @@ class FakeHostTest {
     val deliveredBeforeFrame = listOf(emptyList(), listOf(0), listOf(0, 1, 2), listOf(0, 1, 2))
     for (boundary in 0..3) {
       val host = FakeHost(backgroundScope)
-      host.faults.killAtServerFrame = boundary
+      host.faults.killAtServerFrame = CONFIG_REPLY_FRAMES + boundary
       host.onStream("orchestration.subscribeShell") { stream -> for (n in 0 until 3) stream.emit(JsonPrimitive(n)) }
       val session = session(host)
       val stream = session.stream("orchestration.subscribeShell", JsonObject(emptyMap()))
       val received = ArrayList<JsonElement>()
       while (true) {
         when (val event = stream.next()) {
-          is StreamEvent.Values -> received += event.values
+          is Event.Values -> received += event.values
           else -> break
         }
         if (received.size == 3) break
@@ -138,10 +172,11 @@ class FakeHostTest {
     open.end()
     testScheduler.advanceTimeBy(100)
     runCurrent()
-    assertEquals(listOf("Chunk"), host.sent.filter { it.connection == 0 && it.requestId == stream.requestId }.map { it.tag })
-    assertEquals(listOf<JsonElement>(JsonPrimitive(1)), (stream.next() as StreamEvent.Values).values)
-    assertEquals(listOf<JsonElement>(JsonPrimitive(2), JsonPrimitive(3)), (stream.next() as StreamEvent.Values).values)
-    assertIs<StreamEvent.Ended>(stream.next())
+    val requestId = host.requestsFor("orchestration.subscribeShell").single().id
+    assertEquals(listOf("Chunk"), host.sent.filter { it.connection == 0 && it.requestId == requestId }.map { it.tag })
+    assertEquals(listOf<JsonElement>(JsonPrimitive(1)), (stream.next() as Event.Values).values)
+    assertEquals(listOf<JsonElement>(JsonPrimitive(2), JsonPrimitive(3)), (stream.next() as Event.Values).values)
+    assertIs<Event.Ended>(stream.next())
     session.close()
   }
 
@@ -154,5 +189,9 @@ class FakeHostTest {
     val replayed = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
     assertEquals(listOf<JsonElement>(compact), replayed)
     session.close()
+  }
+
+  private companion object {
+    const val CONFIG_REPLY_FRAMES = 1
   }
 }

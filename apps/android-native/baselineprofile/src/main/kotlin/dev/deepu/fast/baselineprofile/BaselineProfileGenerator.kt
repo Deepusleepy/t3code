@@ -58,8 +58,8 @@ class BaselineProfileGenerator {
         openDeepLink(threadUri)
       } else {
         val target =
-          device.findObject(By.textContains("Refactor the sync engine"))
-            ?: device.findObject(By.textContains("Release checklist"))
+          device.findObject(By.textContains("Long thread: sync audit"))
+            ?: device.findObject(By.textContains("Fix scroll jump"))
         checkNotNull(target) { "No thread row found on HomeScreen" }.click()
       }
 

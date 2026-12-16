@@ -15,6 +15,8 @@ sealed interface Route {
 
   data class Unsupported(override val id: String, val title: String) : Route
 
+  data class HostNotPaired(override val id: String) : Route
+
   companion object {
     private const val SEP = '\u001F'
     private const val SAVED_WEB_VIEW_ROUTE = "web"
@@ -25,6 +27,7 @@ sealed interface Route {
         is Home -> listOf("home", route.id)
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value)
         is Unsupported -> listOf("unsupported", route.id, route.title)
+        is HostNotPaired -> listOf("host-not-paired", route.id)
       }.joinToString(SEP.toString())
 
     fun decode(raw: String): Route {
@@ -34,6 +37,7 @@ sealed interface Route {
         "home" -> Home(parts[1])
         "thread" -> Thread(parts[1], ThreadRef(EnvironmentId(parts[2]), ThreadId(parts[3])))
         "unsupported" -> Unsupported(parts[1], parts[2])
+        "host-not-paired" -> HostNotPaired(parts[1])
         SAVED_WEB_VIEW_ROUTE -> Unsupported(parts[1], parts[4])
         else -> error("Unknown route $raw")
       }

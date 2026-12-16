@@ -1,7 +1,5 @@
 package dev.deepu.fast.core.markdown
 
-import dev.deepu.fast.core.model.CodeSpan
-import dev.deepu.fast.core.model.CodeToken
 
 object CodeHighlighter {
   const val MAX_HIGHLIGHT_CHARS = 64 * 1024
