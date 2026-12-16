@@ -59,7 +59,7 @@ internal object StreamingParser {
     }
     val count = previous.blocks.size
     if (count > 0 && growsOpenParagraph(previous, lastLine, added)) {
-      val paragraph = MdParagraph(InlineParser.parse(paragraphContent(open)))
+      val paragraph = MdParagraph(StreamingInline.parse(paragraphContent(open)))
       return StreamingMarkdown(text, previous.blocks.set(count - 1, paragraph), previous.openStart, previous.joinStart, open, false, previous.afterText)
     }
     return if (count >= 2 && mayJoinPrevious(previous)) {

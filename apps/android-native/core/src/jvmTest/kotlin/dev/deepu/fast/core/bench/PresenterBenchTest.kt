@@ -11,6 +11,7 @@ import dev.deepu.fast.core.markdown.MarkdownParser
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.PlanRow
+import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.sync.FeedInputBuilder
 import dev.deepu.fast.core.testing.decodeSnapshot
@@ -132,7 +133,12 @@ class PresenterBenchTest {
       report("old row 3 one tool item on 3000", oldRow3)
       report("new row 3 one tool item on 3000", newRow3)
       lines += "row 3: the new side decodes the event text; the old side is handed the event already parsed"
-      assertEquals(previous.rows.size, presenter.present(view(held), emptyList(), null, emptyList()).rows.size)
+      val incremental = presenter.present(view(held), emptyList(), null, emptyList()).rows
+      assertEquals(ThreadPresenter().present(view(held), emptyList(), null, emptyList()).rows.map { it.key }, incremental.map { it.key }, "the patched rows are the rows a cold present derives")
+      val everyFold = incremental.filterIsInstance<RunFoldRow>().mapTo(HashSet()) { it.key }
+      val expanded = ThreadPresenter().apply { folds(everyFold) }.present(view(held), emptyList(), null, emptyList()).rows
+      assertEquals(previous.rows.size, expanded.size, "with every fold open the new side shows the rows the old one does")
+      lines += "row 3 rows: old ${previous.rows.size}, new ${incremental.size} with completed runs folded, ${expanded.size} with every fold open"
 
       File("build/bench").mkdirs()
       File("build/bench/presenter.txt").writeText(lines.joinToString("\n", postfix = "\n"))

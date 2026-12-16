@@ -27,6 +27,25 @@ class StreamingMarkdownTest {
   }
 
   @Test
+  fun theStreamingInlineParserReadsEveryPrefixAsTheFrozenOneDoes() {
+    val cases =
+      listOf(
+        "plain words with **bold**, _italic_, ~~gone~~ and `code` then ***both*** and **unclosed",
+        "a line that ends in two spaces  \nthen a hard break, a soft one\nand  \n  spaces around",
+        "links [label](https://example.com/a_b) and ![image](x.png) and <https://auto.link> and www.example.com/path_x",
+        "escapes \\*not em\\* and \\`not code\\` and **nested _inner_ text** and *a **b** c*",
+        "snake_case_words and 2*3*4 and __dunder__ and *** and ``double `tick` code``",
+      ) + PresentFixtures.richReply.split("\n\n")
+    val random = Random(7)
+    val alphabet = "ab  *_~`[]()!<>\\\n&:/w."
+    val fuzz = List(3_000) { CharArray(1 + random.nextInt(24)) { alphabet[random.nextInt(alphabet.length)] }.concatToString() }
+    for (case in cases + fuzz) for (end in 0..case.length) {
+      val prefix = case.substring(0, end)
+      assertEquals(InlineParser.parse(prefix), StreamingInline.parse(prefix), prefix)
+    }
+  }
+
+  @Test
   fun codeListAndTableRepliesStreamedACharacterAtATimeEqualAFullParseAtEveryPrefix() {
     for (fixture in listOf(CODE, LIST, TABLE, MIXED, TAILS)) streamEverywhere(fixture) { 1 }
   }

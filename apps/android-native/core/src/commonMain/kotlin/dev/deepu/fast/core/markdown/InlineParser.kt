@@ -50,7 +50,7 @@ object InlineParser {
 
   private sealed interface Node
 
-  private class Text(val value: CharSequence, val start: Int = 0, val end: Int = value.length) : Node
+  private class Text(val value: String) : Node
 
   private class Code(val value: String) : Node
 
@@ -71,15 +71,13 @@ object InlineParser {
 
   private fun tokenize(source: String, from: Int, to: Int): List<Node> {
     val nodes = ArrayList<Node>(16)
-    val text = StringBuilder(to - from)
+    val text = StringBuilder(32)
     var delimCount = 0
 
-    var pending = 0
-
     fun flush() {
-      if (text.length > pending) {
-        nodes.add(Text(text, pending, text.length))
-        pending = text.length
+      if (text.isNotEmpty()) {
+        nodes.add(Text(text.toString()))
+        text.setLength(0)
       }
     }
 
@@ -179,7 +177,7 @@ object InlineParser {
         }
         char == '\n' -> {
           var trimmed = text.length
-          while (trimmed > pending && text[trimmed - 1] == ' ') trimmed--
+          while (trimmed > 0 && text[trimmed - 1] == ' ') trimmed--
           text.setLength(trimmed)
           flush()
           nodes.add(Break)
@@ -278,7 +276,7 @@ object InlineParser {
   private fun render(nodes: List<Node>, out: StringBuilder, spans: MutableList<InlineSpan>) {
     for (i in nodes.indices) {
       when (val node = nodes[i]) {
-        is Text -> out.append(node.value, node.start, node.end)
+        is Text -> out.append(node.value)
         is Code -> {
           val start = out.length
           out.append(node.value)
