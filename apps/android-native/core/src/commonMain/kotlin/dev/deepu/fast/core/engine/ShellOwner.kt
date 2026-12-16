@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 internal sealed interface ShellMessage {
-  /** The list's row, read first at the engine's start: null when there is none, [failure] when it could not be read. */
   class StoredLoaded(val row: StoredShell?, val failure: Exception?) : ShellMessage
 
   class BaseLoaded(val attempt: Long, val gen: Long) : ShellMessage
@@ -37,12 +36,6 @@ internal sealed interface ShellMessage {
   class Flip(val atMs: Long) : ShellMessage
 }
 
-/**
- * The thread list of one environment. A cold start shows the stored list at once and resumes from it
- * by sequence when it is a resume base; the host's proof makes it state. The row is written behind:
- * once per catch-up that changed it, with a basis only while the list is a complete base from a
- * known host. It never touches a thread.
- */
 internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
@@ -50,13 +43,11 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private val lister = ThreadListPresenter(parts.owner.env, label)
   private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
 
-  /** This environment's rows, published in the turn that changed them. A snoozed thread wakes on its own timer. */
   val list: StateFlow<ThreadListModel> = lists.asStateFlow()
   private var receipts: Collection<Receipt> = emptyList()
   private var flip: Job? = null
   private var flipAtMs: Long? = null
 
-  /** Completes at the end of the turn that handled the stored row, after that turn's publication; also when that handler failed and when the owner closes. */
   val firstListPaint: Deferred<Unit>
     get() = firstPaint
 
@@ -84,7 +75,6 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     post(ShellMessage.Flush)
   }
 
-  /** The row may no longer hold what was last written: evicted, unreadable, or its write failed. */
   fun writeLost() {
     post(ShellMessage.WriteLost)
   }
@@ -93,7 +83,6 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     post(ShellMessage.Receipts(receipts))
   }
 
-  /** Stops the stream and ends the owner. [stored] completes once the last write is on its way to the cache, or at once when it is dropped. */
   fun close(stored: CompletableDeferred<Unit>, unwritten: Unwritten) {
     post(ShellMessage.Close(stored, unwritten))
   }

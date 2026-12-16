@@ -36,11 +36,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 
-/**
- * One app process of [T3Core] against [FakeWorld] on virtual time: the real registry, engines,
- * stores and drafts, with nothing replaced but the socket, the vault and the clock. [restart] ends
- * the process as a kill does and starts another over the same files.
- */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope)) {
   val temp = TempStorage()
@@ -81,7 +76,6 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       bounds = bounds,
     )
 
-  /** A new process: a core over the files as they are, started, run until nothing is left to do now. */
   fun start(): T3Core {
     val job = Job(test.backgroundScope.coroutineContext[Job])
     process = job
@@ -91,7 +85,6 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
     return core
   }
 
-  /** Ends the process at once, as a kill does: nothing more of it runs. */
   fun kill() {
     process?.cancel()
     host.killAll()
@@ -118,13 +111,10 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
 
   fun settle() = test.runCurrent()
 
-  /** A screen on [ref], drawn while the app is in front. */
   fun screen(ref: ThreadRef): ScreenScript = screenOn(core.thread(ref))
 
-  /** A screen drawn from [handle], as a screen that takes over a warm handle is. */
   fun screenOn(handle: ThreadHandle): ScreenScript = ScreenScript(handle, CoroutineScope(test.backgroundScope.coroutineContext + UnconfinedTestDispatcher(test.testScheduler)))
 
-  /** What user.db holds right now, read through a connection of its own. */
   fun stored(ref: ThreadRef): Pair<Draft?, List<String?>> {
     return runBlocking(Dispatchers.IO) {
       val user = UserStore.open(CountingDriver(), temp.paths.user, Dispatchers.IO)
@@ -136,7 +126,6 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
     }
   }
 
-  /** From the next commit that adds an outbox row, nothing more of this process runs until [kill]. */
   fun freezeAfterSubmit() {
     driver.afterCommit = { _, writes ->
       if (writes.any { it.startsWith("INSERT INTO outbox(") }) {
@@ -146,7 +135,6 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
     }
   }
 
-  /** Leaves [text] as the stored draft of [ref] the way a user does: typed, then the screen closed. */
   fun storeDraft(ref: ThreadRef, text: String) {
     val screen = screen(ref)
     pass()

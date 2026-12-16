@@ -10,12 +10,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * One stream's owner: a mailbox, the subscription machine, and the effects the machine asks for.
- * Everything that touches the stream's state arrives as a message and runs in the owner's turn, so
- * nothing in it is shared. [M] is what the subclass adds to the stream's own messages. After the
- * messages of a turn the subclass publishes once.
- */
 internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: StreamSpec<S, V>, protected val parts: EngineParts) : SubscriptionHost {
   private sealed interface Turn<out V, out M> {
     class Own<M>(val message: M) : Turn<Nothing, M>
@@ -80,16 +74,10 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   @Volatile private var live = false
   private var ending: M? = null
 
-  /** For an owner that lost the race to exist and never got a message. */
   fun discard() {
     job.cancel()
   }
 
-  /**
-   * Asks for the stream on [session], on the calling thread when the owner is idle, so the subscribe
-   * is on the wire before this returns. Never call it from the main thread. [durable] is the cursor
-   * of the base on disk, [Seq.None] when there is none, or null when the owner tracks it itself.
-   */
   fun attach(session: SessionPort, epoch: Long, info: ServerInfo?, durable: Seq? = null) {
     mailbox.deliverOffMain(Turn.Attach(session, epoch, info, durable))
   }
@@ -106,17 +94,10 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     mailbox.post(Turn.Info(epoch, info))
   }
 
-  /** False once the owner has stopped. The message then went to [undelivered]. */
   protected fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
 
-  /** Posts [message] after [afterMs], unless the owner stopped first or the returned job was cancelled. */
   protected fun postLater(afterMs: Long, message: M): Job = later(afterMs, Turn.Own(message))
 
-  /**
-   * Runs [work] beside the turn and posts what it returns, or what [failed] makes of what it threw.
-   * This is the only way an owner waits on a read or a fetch, so a turn never suspends and every
-   * such wait ends as a message. The work means nothing once the owner is gone and ends with it.
-   */
   protected fun fetch(failed: (Exception) -> M, work: suspend () -> M) {
     reads.launch {
       val message =
@@ -131,43 +112,28 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     }
   }
 
-  /**
-   * While true, a session is not attached but held as one value: a newer attach replaces it, the
-   * host's answer for its epoch fills it in, and its loss or a detach clears it. [releaseAttach]
-   * attaches what is held once this turns false.
-   */
   protected open val holdsAttach: Boolean
     get() = false
 
-  /** Attaches the session [holdsAttach] kept, with the newest answer its host gave, if one is kept. Call it inside a turn. */
   protected fun releaseAttach() {
     val held = heldAttach ?: return
     heldAttach = null
     attachNow(held.session, held.epoch, held.info, held.durable)
   }
 
-  /** A message of the subclass. It runs inside the turn, alone, and never waits. */
   protected abstract fun receive(message: M)
 
-  /** Called once per turn with what the subscription collected in it. [inPlace]: the turn ran on the socket reader. */
   protected abstract fun turnEnded(changes: Changes, inPlace: Boolean)
 
-  /** [message] will never be handled. Whoever waits on it is answered here, on any thread. */
   protected open fun undelivered(message: M, cause: Throwable?) = Unit
 
-  /** [values] weighing [chars] of wire text reached the machine in this turn. */
   protected open fun received(values: List<V>, chars: Int) = Unit
 
-  /**
-   * Ends the owner with [message]: no later message runs, and [finish] gets it once this turn's
-   * changes went through [turnEnded], so what the turn changed is written or sent before the end.
-   */
   protected fun endAfterTurn(message: M) {
     ending = message
     mailbox.stop()
   }
 
-  /** The last work of an owner [endAfterTurn] ended, inside its last turn. */
   protected open fun finish(message: M) = Unit
 
   private fun end(last: M) {
@@ -181,7 +147,6 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     }
   }
 
-  /** Ends the owner after the message being handled. Its timers, reads and fetches end with it. */
   protected fun stop() {
     closeLane()
     mailbox.stop()

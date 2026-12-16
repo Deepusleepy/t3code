@@ -6,7 +6,6 @@ import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
 import kotlinx.serialization.json.JsonPrimitive
 
-/** The request text of each stream and fill, in the host's own key names. */
 internal object SubscribeWire {
   const val THREAD = "orchestration.subscribeThread"
   const val SHELL = "orchestration.subscribeShell"
@@ -29,7 +28,6 @@ internal object SubscribeWire {
       append('}')
     }
 
-  /** The path and query of the page of older history before [cursor], asking for the lossless forms in [optIns]. */
   fun historyPath(thread: ThreadId, cursor: String, optIns: OptInSet): String =
     buildString(160) {
       append("/api/orchestration/threads/").append(encodeSegment(thread.value)).append("/history?cursor=").append(encodeSegment(cursor)).append("&view=activity")

@@ -9,19 +9,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * When one thread's base goes to the cache. The cache gets a whole base, with its paint, at three
- * moments only: when the thread goes quiet with no run executing, when it leaves memory and when the
- * app goes to the background. It runs inside its thread's owner and never touches SQL: a write is
- * encoded on the decode pool and handed to the engine.
- */
 internal class WriteBehind(
   private val thread: ThreadId,
   private val parts: EngineParts,
   private val subscription: Subscription<ThreadState, *>,
-  /** Asks for [settled] with the given mark once the quiet stretch has passed. */
   private val settleLater: (mark: Long) -> Unit,
-  /** A write left for the cache with [bytes] of base, or failed. Called from the decode pool. */
   private val wrote: (bytes: Long, failure: Exception?) -> Unit,
 ) {
   private var mark = 0L

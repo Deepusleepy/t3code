@@ -285,7 +285,6 @@ class LegacyImportTest {
   }
 }
 
-/** The old app's fast.db, written from its schema-1 and schema-2 DDL as captured from `store/Database.kt` before its deletion. */
 internal object OldDatabase {
   private val shared =
     listOf(

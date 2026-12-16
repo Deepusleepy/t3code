@@ -402,11 +402,6 @@ class SyncBenchmarkTest {
     results
   }
 
-  /**
-   * S11: the rich reply as 11-char text deltas into an open, current thread. In the gated run the
-   * server sends a token only after the client published the one before, so both sides are timed per
-   * token with one denominator. The free-running time is reported beside it.
-   */
   private suspend fun streamReply(
     client: BenchClient,
     server: SeededT3Server,

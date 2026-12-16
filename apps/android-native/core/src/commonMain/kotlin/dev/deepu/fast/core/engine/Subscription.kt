@@ -29,38 +29,30 @@ internal sealed interface Reduced<out S> {
 
   data object FreshRequired : Reduced<Nothing>
 
-  /** [resync] is true when the state can no longer follow the stream and must be asked for again. */
   class Rejected(val detail: String, val form: OptIn?, val resync: Boolean) : Reduced<Nothing>
 }
 
 internal fun interface ChunkDecoder<V> {
-  /** Appends the values of one chunk to [out]. Throws `WireFault` when the chunk cannot be read. */
   fun decode(text: String, start: Int, end: Int, out: MutableList<V>)
 }
 
-/** What makes a stream a thread or a shell: its wire, its reduction, and how it starts and ends. */
 internal interface StreamSpec<S : Any, V> {
   val key: StreamKey
   val stream: OptInStream
   val tag: String
 
-  /** The blob layout version a stored state must have. */
   val schema: Int
 
-  /** Whether a state of this stream may be stored and resumed from disk. */
   val storesBase: Boolean
 
   fun payload(after: Seq, optIns: OptInSet): String
 
-  /** A new decoder for one attempt. Decoders keep state, so attempts never share one. */
   fun decoder(): ChunkDecoder<V>
 
   fun classify(value: V): ValueKind
 
-  /** A value small and plain enough to be applied on the socket reader that decoded it. */
   fun isFastDelta(value: V): Boolean
 
-  /** The sequence a completion marker vouches for, or [Seq.None]. */
   fun through(marker: V): Seq
 
   fun reduce(state: S?, value: V): Reduced<S>
@@ -69,10 +61,8 @@ internal interface StreamSpec<S : Any, V> {
 
   fun withCursor(state: S, cursor: Seq): S
 
-  /** False when [state] is of another resource than this stream, as stored bytes filed under the wrong key are. */
   fun owns(state: S): Boolean
 
-  /** True once nothing more can happen to the resource, as for a deleted thread. */
   fun terminal(state: S): Boolean
 
   fun markerExpected(info: ServerInfo): Boolean
@@ -80,7 +70,6 @@ internal interface StreamSpec<S : Any, V> {
 
 internal class StoredBase<S>(val basis: CacheBasis, val state: S)
 
-/** One id source for every attempt, timer and retry of an engine, so an id never names two things. */
 @kotlin.OptIn(ExperimentalAtomicApi::class)
 internal class AttemptIds {
   private val last = AtomicLong(0)
@@ -88,30 +77,23 @@ internal class AttemptIds {
   fun next(): Long = last.incrementAndFetch()
 }
 
-/** The effects a subscription asks its owner for. None of them suspends or calls back before returning. */
 internal interface SubscriptionHost {
   fun subscribe(attempt: Long, payload: String): StreamHandle
 
-  /** Reads the stored base at [seq] and answers with `baseLoaded(attempt, baseGen, ...)`. */
   fun loadBase(attempt: Long, baseGen: Long, seq: Seq)
 
-  /** Replaces any earlier deadline. Answers with `deadline(attempt)`. */
   fun armDeadline(attempt: Long, afterMs: Long)
 
   fun disarmDeadline()
 
-  /** Answers with `retry(token)`. */
   fun retryLater(token: Long, afterMs: Long)
 
   fun report(fault: StreamFault)
 
-  /** Wall time, for what is stored or compared with what the host said. */
   fun nowMs(): Long
 
-  /** The monotonic clock, for every interval. */
   fun elapsedMs(): Long
 
-  /** The base on disk this stream resumed from failed on a live socket and must never be offered again, from memory or disk. */
   fun storedBaseRefused() = Unit
 }
 
@@ -130,33 +112,22 @@ internal value class Changes(private val bits: Int) {
     val Content = Changes(1)
     val Replaced = Changes(2)
 
-    /** The state came from the store. It is shown but needs no write. */
     val Restored = Changes(4)
     val Freshness = Changes(8)
 
     val Terminal = Changes(16)
     val Completed = Changes(32)
 
-    /** Whether the state may be stored changed, or its basis became known. */
     val Basis = Changes(64)
 
-    /** The owner changed what is held, as a merged or dropped page. It needs a write. */
     val Amended = Changes(128)
 
-    /** The owner changed only how the state is shown, as a load mark. */
     val Marked = Changes(256)
 
-    /** What was held may no longer be shown at all. */
     val Cleared = Changes(512)
   }
 }
 
-/**
- * The subscription state machine, written once for shell and thread. It decides when to ask, from
- * where, what to hold and when held replay may touch state, and it is the only writer of that
- * state. It runs inside its owner: every input names the attempt, base generation or session it was
- * produced under and is dropped when that is no longer current.
- */
 internal class Subscription<S : Any, V>(
   private val spec: StreamSpec<S, V>,
   private val host: SubscriptionHost,
@@ -187,7 +158,6 @@ internal class Subscription<S : Any, V>(
     data object Live : Phase<Nothing, Nothing>
   }
 
-  /** [cold]: it resumes from a base on disk, with nothing resident when it started. */
   private class Attempt<S, V>(val id: Long, val after: Seq, val requested: OptInSet, var phase: Phase<S, V>, val cold: Boolean) {
     lateinit var handle: StreamHandle
     var marked = false
@@ -221,30 +191,21 @@ internal class Subscription<S : Any, V>(
   var state: S? = null
     private set
 
-  /** Bumps whenever the base is replaced, restored, dropped or ended. Work started under an older one is stale. */
   var baseGen = 0L
     private set
 
-  /** How many attempts reached the end of their catch-up. A reader waiting for a refresh watches this move. */
   var completions = 0L
     private set
 
-  /** True while [state] is a complete, unfaulted base at its cursor from a known host: the only kind that is stored or resumed from. */
   val isStorable: Boolean
     get() = whole && identity is Identity.Known && stop == null
 
-  /** True while [state] is whole and unfaulted but its host has not said who it is yet: a fresh snapshot whose marker beat the host's answer. */
   val isAwaitingIdentity: Boolean
     get() = whole && identity is Identity.Awaiting && stop == null
 
-  /** True once the resource is gone for this grant, deleted or refused. Nothing stored about it may be shown. */
   val isGone: Boolean
     get() = stop === Stop.Deleted || stop === Stop.Forbidden
 
-  /**
-   * The session [state] is current on, or [NO_SESSION] while it is not known to be current. Current
-   * means the catch-up of this session ended with proof and nothing the host sent since was refused.
-   */
   val isLive: Boolean
     get() = attempt?.phase === Phase.Live
 
@@ -304,12 +265,10 @@ internal class Subscription<S : Any, V>(
     return moved
   }
 
-  /** The cursor of the base on disk, used only while nothing is resident. */
   fun durable(seq: Seq) {
     if (state == null) durable = seq
   }
 
-  /** A resource this grant was already refused. It is never asked for. */
   fun forbidden() {
     if (stop == null) forbid()
   }
@@ -361,7 +320,6 @@ internal class Subscription<S : Any, V>(
     tryComplete(current)
   }
 
-  /** Nothing of the chunk was applied, so the cursor still stands before it. */
   fun undecodable(attemptId: Long, detail: String, form: OptIn?) {
     val current = current(attemptId) ?: return
     host.report(StreamFault.Undecodable(detail, form))
@@ -436,7 +394,6 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
-  /** Asks again on the same session from the cursor, so the state is known current once the catch-up ends. Without a live stream there is nothing to ask again: the next attempt catches up anyway. */
   fun refresh() {
     val current = attempt ?: return
     if (current.phase !== Phase.Live) return
@@ -445,11 +402,6 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
-  /**
-   * A change the owner worked out beside the stream, as a merged page, a dropped one or a load mark
-   * ([Changes.Amended] or [Changes.Marked]). It applies only to the base it was worked out from, so
-   * work that outlived a replacement, a deletion or a refusal changes nothing. False when it was dropped.
-   */
   fun amend(gen: Long, next: S, kind: Changes): Boolean {
     if (stop != null || gen != baseGen || state == null) return false
     state = next
@@ -457,14 +409,12 @@ internal class Subscription<S : Any, V>(
     return true
   }
 
-  /** Asks for the state whole again when what is held missed something the host sent. True when it did. */
   fun recoverIfDiverged(): Boolean {
     if (freshness != DIVERGED) return false
     rewindow()
     return true
   }
 
-  /** Gives up the base and asks for a fresh window. What is held stays shown until the replacement is adopted. */
   fun rewindow() {
     val current = attempt
     dropBase()
@@ -474,7 +424,6 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
-  /** A new lease on a stream that gave up starts it again. */
   fun renew() {
     if (stop !is Stop.GaveUp) return
     stop = null
@@ -740,11 +689,6 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
-  /**
-   * A catch-up resting on a base from disk that the host failed on a socket still up: that base, and
-   * the state proven from it, is never offered again. It rests on that base from a cold start until
-   * a catch-up completes, whichever socket the failing attempt runs on.
-   */
   private fun dropStoredBaseOf(current: Attempt<S, V>) {
     if (current.phase !is Phase.Resuming || !(current.cold || restoredUnconfirmed)) return
     if (!whole) changes += Changes.Basis

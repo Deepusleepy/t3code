@@ -145,7 +145,6 @@ private constructor(
     override val departure = Departure.Message(row.thread, target)
     var order = row.order
 
-    /** A retry the gate answered "wait": the pump tries it again until it goes or is over. */
     var armed = false
 
     val target: RunId?
@@ -499,7 +498,6 @@ private constructor(
     }
   }
 
-  /** A refused message the user asked to go again: it takes a new command id once the gate lets it, and stays armed until then. */
   private suspend fun tryArmed(op: Message): Reopened {
     val answer = admit(op)
     op.waitingOn = (answer as? GateAnswer.Wait)?.reason
@@ -639,7 +637,6 @@ private constructor(
       is Imported -> false
     }
 
-  /** Nothing of [op] landed and nothing of it can land now, so its key may go to another decision. */
   private fun provablyNotApplied(op: Control): Boolean =
     when (val phase = op.phase) {
       ReceiptStatus.Sending -> false
@@ -728,7 +725,6 @@ private constructor(
       is OperationKind.Control, OperationKind.ImportedControl -> restoreControl(row) ?: Imported(row)
     }
 
-  /** A stop or decision made on this device comes back as it was, uncertain if it may have left. It has no checked session, so only a tap sends it. */
   private fun restoreControl(row: StoredOperation): Control? {
     if (!row.isControl || row.gen == UserStore.IMPORTED_GEN || row.unreadable != null) return null
     val command = CommandWire.readControl(row.payload, row.commandId)?.takeIf { it.thread == row.thread } ?: return null

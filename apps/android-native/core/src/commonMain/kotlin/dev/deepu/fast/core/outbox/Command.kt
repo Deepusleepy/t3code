@@ -83,7 +83,6 @@ sealed interface ControlCommand {
   data class Dismiss(override val thread: ThreadId, val request: RuntimeRequestId) : ControlCommand
 }
 
-/** What one control is about: a request, or a run for a stop. A thread holds at most one control per key. */
 internal data class ControlKey(val thread: ThreadId, val stop: Boolean, val target: String) {
   companion object {
     fun of(command: ControlCommand): ControlKey =
@@ -182,7 +181,6 @@ object CommandWire {
       is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
     }
 
-  /** The command [control] wrote into [payload] as [commandId], or null for anything it could not have written exactly so. */
   internal fun readControl(payload: String, commandId: String): ControlCommand? {
     val body = runCatching { Json.parseToJsonElement(payload) }.getOrNull() as? JsonObject ?: return null
     val command = parseControl(body) ?: return null
@@ -210,7 +208,6 @@ object CommandWire {
     }
   }
 
-  /** What the row of [command] shows while the outbox stores it as [messageId]: the same record [readMessage] reads back from its payload. */
   internal fun shown(command: MessageCommand, messageId: String, createdAtMs: Long): MessageShown {
     val target =
       when (val mode = command.mode) {
@@ -222,10 +219,8 @@ object CommandWire {
     return MessageShown(MessageId(messageId), command.text, command.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE) }, target, createdAtMs)
   }
 
-  /** The message [message] wrote into [payload], or null for anything it could not have written. */
   internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? = parsed(payload)?.let { readMessage(it, createdAtMs) }
 
-  /** As [readMessage], for a stored row: the payload must also name the row's own thread, command id and message id. */
   internal fun readMessage(payload: String, createdAtMs: Long, thread: ThreadId, commandId: String, messageId: String): MessageShown? {
     val body = parsed(payload) ?: return null
     if (body.text("threadId") != thread.value || body.text("commandId") != commandId || body.text("messageId") != messageId) return null
@@ -280,7 +275,6 @@ object CommandWire {
       else -> null
     }
 
-  /** The run a stored message was aimed at, or null for one the host may place itself. */
   internal fun targetRun(payload: String): RunId? =
     (((Json.parseToJsonElement(payload) as? JsonObject)?.get("dispatchMode") as? JsonObject)?.get("targetRunId") as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::RunId)
 

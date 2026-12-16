@@ -262,7 +262,6 @@ private constructor(
     class Flush(val done: CompletableDeferred<Unit>) : Command
   }
 
-  /** [deleting] counts deletions submitted and not yet seen by the writer; [deleted] holds those it saw and has not committed. */
   private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deleted: Set<CacheKey>, val deleting: Map<CacheKey, Int>) {
     fun owner(owner: Owner): Boolean = owner.gen < (retiredBelow[owner.env] ?: Long.MIN_VALUE)
 

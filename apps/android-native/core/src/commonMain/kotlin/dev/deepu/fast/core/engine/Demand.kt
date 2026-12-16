@@ -35,12 +35,6 @@ internal class DemandPlan(
 internal object Demand {
   fun streams(level: DemandLevel, appInFront: Boolean): Boolean = level != DemandLevel.Retained || appInFront
 
-  /**
-   * Reports what [engine] holds and evicts what the plan says, again and again until a report finds
-   * nothing more to evict, and returns that last plan. What the other engines hold counts only when
-   * the report picked nobody or [engine] itself to give a thread up: one that picked another engine
-   * has already told it, and [engine] then keeps to its own bounds.
-   */
   fun settle(engine: Owner, residents: Residents, nowMs: Long, bounds: EngineBounds, held: () -> List<Resident>, evict: (ThreadId) -> Boolean): DemandPlan {
     while (true) {
       val current = held()
@@ -62,14 +56,6 @@ internal object Demand {
     return Usage(held.size, bytes, oldest)
   }
 
-  /**
-   * Recently viewed threads leave when their time is up, then least recently used first while there
-   * are too many residents or too much model. With [others], what the process's other engines hold
-   * counts too, and only one leaves to make room: the caller reports again before anything more
-   * leaves, so the next one to go is the process's oldest wherever it lives. Threads on screen and
-   * threads a message waits on never leave: when they alone are over the budget, the largest on
-   * screen is asked to shrink.
-   */
   fun plan(residents: List<Resident>, nowMs: Long, bounds: EngineBounds, others: Verdict? = null): DemandPlan {
     val evict = ArrayList<ThreadId>()
     val retained = residents.filter { it.level == DemandLevel.Retained }.sortedBy { it.idleSinceMs }

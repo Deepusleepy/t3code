@@ -61,7 +61,6 @@ data class ServerStats(
 /** One subscribe as the server read it: the stream, the raw payload text, and the flags it carried. */
 data class SubscribeRecord(val stream: String, val payload: String, val flags: Set<String>, val snapshotForm: Set<String>?, val thread: String?, val markerOnly: Boolean)
 
-/** Server-side bytes of one frame on the socket: header plus payload, after compression. */
 private fun frameBytes(payloadSize: Int, masked: Boolean): Long =
   (2 + (if (payloadSize <= 125) 0 else if (payloadSize <= 65535) 2 else 8) + (if (masked) 4 else 0) + payloadSize).toLong()
 
@@ -448,7 +447,6 @@ class SeededT3Server(
     return form
   }
 
-  /** Sends every value later pushed to [threadId]'s live subscribers to [sink] too, until closed. */
   internal fun observe(threadId: String, textDeltas: Boolean, sink: (List<JsonElement>) -> Unit): AutoCloseable {
     val stream = ActiveThreadStream(threadId, "observer", textDeltas, sink)
     activeThreadStreams.add(stream)

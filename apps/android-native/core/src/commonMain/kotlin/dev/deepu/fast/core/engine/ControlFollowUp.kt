@@ -11,11 +11,9 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.freesItsCard
 
-/** Who holds a control key of this thread, as far as its owner knows. */
 internal sealed interface Holder {
   val operation: OperationId
 
-  /** Passed to the outbox and not in any receipts update yet. */
   class Submitted(override val operation: OperationId) : Holder
 
   class Known(val receipt: Receipt, val kind: OperationKind.Control) : Holder {
@@ -24,7 +22,6 @@ internal sealed interface Holder {
   }
 }
 
-/** What a tap on a request or a stop does, given who holds its key. */
 internal enum class Tap {
   /** A new control. */
   Issue,
@@ -55,10 +52,6 @@ internal class ControlFollowUp(private val thread: ThreadId) {
   var outcomes: Map<OperationId, ControlOutcome> = emptyMap()
     private set
 
-  /**
-   * Takes the outbox's newest receipts, with the thread [completions] catch-ups in. True when a
-   * control's outcome just became unknown, so the thread must catch up once more to learn it.
-   */
   fun receipts(receipts: Map<OperationId, Receipt>, completions: Long): Boolean {
     submitted.values.removeAll { it in receipts }
     var nextKeyed: HashMap<ControlKey, Receipt>? = null
@@ -88,11 +81,6 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     return unknown
   }
 
-  /**
-   * [state] is current after [completions] catch-ups. Each open control the thread has caught up on
-   * since is offered again while what the user acted on still stands; otherwise it is over for good
-   * and [superseded] hears of it. True when an outcome changed.
-   */
   fun resolve(state: ThreadState?, completions: Long, superseded: (OperationId) -> Unit): Boolean {
     var moved = false
     for ((operation, control) in open) {
@@ -119,12 +107,10 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     return Holder.Known(known, known.kind as OperationKind.Control)
   }
 
-  /** [operation] went to the outbox for [key]. It holds the key until a receipts update names it or the outbox answers otherwise. */
   fun submitted(key: ControlKey, operation: OperationId) {
     submitted[key] = operation
   }
 
-  /** The outbox answered the submission of [operation]: null when it failed. */
   fun answered(key: ControlKey, operation: OperationId, result: ControlResult?) {
     if (submitted[key] != operation) return
     when (result) {

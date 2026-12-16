@@ -34,10 +34,6 @@ import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.ThreadMeta
 import dev.deepu.fast.core.domain.Timestamp
 
-/**
- * Wire literals of one enum. A literal this build does not know reads as [unknown], and so does any
- * upstream literal named only in [ignoring], which keeps the drift test honest about the full set.
- */
 internal class Tokens<E>(private val unknown: E, vararg literals: Pair<String, E>) : KeyTable() {
   private val values = literals.map { (literal, value) -> value.also { key(literal) } }
 
@@ -104,7 +100,6 @@ internal object WireTokens {
   val notLoaded = Tokens(false, "not_loaded" to true).ignoring("active", "archived", "closed", "error", "idle")
 }
 
-/** The capability type literal; the [ResponseCapability] it reads as also depends on its other members. */
 internal enum class CapabilityType {
   Live,
   Message,
@@ -338,16 +333,11 @@ internal class LineageRead(private val parent: ThreadId?, private val relationsh
   fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, relationship, root ?: self ?: throw WireFault("missing lineage.rootThreadId"))
 }
 
-/**
- * Reads typed records off a [JsonReader] in one pass. [ids] is the envelope's id table when the
- * compact-id form is in use: at record level a number under an id key is an index into it.
- */
 internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
   var ownerOfLastRecord: String? = null
 
   fun missing(what: String): Nothing = throw WireFault("missing $what")
 
-  /** An entity id: a non-blank string, or under the compact-id form an index into the envelope's table. */
   fun id(): String {
     val id =
       if (reader.isNumber()) {
@@ -362,7 +352,6 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
 
   fun idOrNull(): String? = if (reader.readNull()) null else id()
 
-  /** An id, or null when the value cannot be one. For records whose shape this build does not know. */
   fun idIfUsable(): String? {
     val r = reader
     if (r.isString()) return r.readPooled(pool).ifBlank { null }
@@ -447,7 +436,6 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     )
   }
 
-  /** The model a selection names. */
   fun modelSelection(): String {
     var model = ""
     reader.readMembers(ModelSelectionKeys) { key ->
@@ -702,7 +690,6 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
   companion object {
     fun clipped(omitted: Boolean): Detail = if (omitted) Detail.ClippedIdle else Detail.Full
 
-    /** Reads the `ids` table of an envelope. Each entry is a string, or a placeholder that faults only if an id names it. */
     fun idTable(reader: JsonReader): Array<String?> {
       val entries = ArrayList<String?>(64)
       reader.beginArray()

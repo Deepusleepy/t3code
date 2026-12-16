@@ -92,26 +92,21 @@ sealed interface LinkState {
 }
 
 internal sealed interface EngineMessage {
-  /** A change on its way to the cache. [seq] is the cursor the change makes durable, or [Seq.None]. */
   class Write(val change: CacheChange, val seq: Seq) : EngineMessage
 
   class ModelBytes(val owner: ThreadOwner, val bytes: Long) : EngineMessage
 
-  /** The stored base of [thread] cannot be used: unreadable, or not that thread's. */
   class BaseUnusable(val thread: ThreadId) : EngineMessage
 
   class Forbidden(val thread: ThreadId) : EngineMessage
 
-  /** A tap asked [owner]'s thread to recover: a link waiting out its backoff connects now. */
   class Hurry(val owner: ThreadOwner) : EngineMessage
 
   class Visit(val owner: ThreadOwner, val request: VisitRequest) : EngineMessage
 
-  /** The list published a new shell state: leased threads may show a renamed project. */
   data object ShellPublished : EngineMessage
 }
 
-/** What every owner of one engine shares. */
 internal class EngineParts(
   val owner: Owner,
   val forms: FormLedger,

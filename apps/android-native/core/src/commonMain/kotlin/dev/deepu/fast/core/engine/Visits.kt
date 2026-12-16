@@ -7,12 +7,10 @@ import dev.deepu.fast.core.present.VisitProof
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
-/** Whether the screen that drew a frame still shows it: its handle is open and the app is in front. Read where a visit would leave. */
 internal fun interface StillVisible {
   fun holds(): Boolean
 }
 
-/** One visit, the same object from the owner's ask to the engine's reply, carrying everything it was asked with. */
 internal class VisitRequest(
   val lease: Long,
   val front: Long,
@@ -22,11 +20,6 @@ internal class VisitRequest(
   val visible: StillVisible,
 )
 
-/**
- * The newest visit the host acknowledged per thread, kept for the engine's life so it covers that
- * watermark on any socket. [hostAt] is the host's last visit as the thread read when the ack came:
- * while the host still reports that, its record of the ack has not arrived yet.
- */
 @OptIn(ExperimentalAtomicApi::class)
 internal class VisitMarks {
   class Mark(val through: Timestamp, val hostAt: Timestamp)
@@ -55,15 +48,6 @@ internal class VisitMarks {
   }
 }
 
-/**
- * What one thread owner knows about visits. A visit is due once per drawn current frame of a
- * session, and once more when a newer completed run is drawn. Each foreground interval and each
- * lease starts again from nothing, and only what a request carried is ever recorded as sent. A
- * report can reach the owner before the engine forwards the open or the return it belongs to, so
- * whichever arrives first starts the interval, and an older one never wipes a newer report. A
- * visit the host acknowledged also covers its watermark on later sockets through [VisitMarks],
- * until a host record shows the thread's last visit below it.
- */
 internal class Visits(
   private val thread: ThreadId,
   private val marks: VisitMarks,
@@ -88,7 +72,6 @@ internal class Visits(
 
   fun cameToFront(front: Long) = advance(lease, front)
 
-  /** The last lease ended: nothing drawn so far counts for a visit. */
   fun reset() {
     seen = null
     sent = null
@@ -103,7 +86,6 @@ internal class Visits(
     consider()
   }
 
-  /** The thread changed: a new host record of its last visit may reopen the frame on screen. */
   fun stateChanged() {
     if (lastVisitedAt() != hostSeen) consider()
   }

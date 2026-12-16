@@ -81,7 +81,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var windowTrimmed = false
   private var retained = false
 
-  /** What the lane is asked to parse. The owner sets it. */
   var lane: (LaneParse) -> Unit = {}
 
   var derives = 0L
@@ -128,7 +127,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     needsDerive = true
   }
 
-  /** Resolves a fast delta's target to its row before the reducer runs. No key string is built. */
   fun note(delta: ThreadStreamValue.TextDelta, items: RecordMap<TurnItem>) {
     ensureLookups(items)
     when (delta.target) {
@@ -187,7 +185,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
   }
 
-  /** Decides once per owner turn between text-only patch, pool deferral, window apply, and structural derive. */
   fun turn(
     view: ThreadView,
     changes: Changes,
@@ -334,7 +331,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return if (thought is FeedLabel.Said) thought else Activity.thought(item.streaming)
   }
 
-  /** A frame showing [revision] was drawn: every patch up to it is reported. */
   fun presented(revision: Long) {
     var kept = 0
     for (at in 0 until unreportedCount) if (unreported[at] > revision) unreported[kept++] = unreported[at]
@@ -377,7 +373,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return model
   }
 
-  /** The thread is retained with no lease: drop derive and lookup caches, trim markdown to the retained cap, and republish if rows changed. */
   fun retain(view: ThreadView): ThreadModel? {
     retained = true
     val hadLane = window.lanePending()
@@ -402,7 +397,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return republish(next, view)
   }
 
-  /** A lease came: restore foreground caps and derive only if stale or never presented. */
   fun leased(state: ThreadState?) {
     retained = false
     window.caps = WindowCaps.Foreground
@@ -480,7 +474,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     unslotted = false
   }
 
-  /** The structural derive. Publishes at once, whatever the credit. */
   fun present(view: ThreadView, receipts: Collection<Receipt>, project: String?, refusals: List<OperationModel>): ThreadModel {
     derives++
     needsDerive = false
@@ -536,13 +529,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return published
   }
 
-  /** A send the owner is storing now: its row shows from this turn until its receipt replaces it. */
   fun submitting(operation: OperationId, shown: MessageShown) {
     submitting[operation] = shown
     needsDerive = true
   }
 
-  /** The send stored nothing, or its receipt now stands for it. */
   fun submitted(operation: OperationId) {
     if (submitting.remove(operation) != null) needsDerive = true
   }
@@ -560,7 +551,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   private class Held(val operation: OperationModel, val shown: MessageShown)
 
-  /** One row per message id that the thread does not show yet, oldest first; later operations with the same id are discard-only items. */
   private fun pending(state: ThreadState?, receipts: Collection<Receipt>): Pending {
     var held: ArrayList<Held>? = null
     for (receipt in receipts) {
@@ -614,7 +604,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private fun sameProof(a: VisitProof?, b: VisitProof?): Boolean =
     a === b || (a != null && b != null && a.session == b.session && a.activityAt == b.activityAt && a.completedRun == b.completedRun && a.completedAt == b.completedAt)
 
-  /** Drops the members of every collapsed fold. A fold is open by default while it works or waits; a toggle flips that. */
   private fun visible(derived: List<FeedRow>): List<FeedRow> {
     foldedMessages.clear()
     foldedItems.clear()
@@ -818,7 +807,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     private val NO_PENDING = Pending(emptyList(), emptyList())
     private const val FOLDED_ROW = -2
 
-    /** Same row apart from its parse: the held row keeps the blocks the window attached. */
     fun sameButBlocks(held: FeedRow, row: FeedRow): Boolean =
       held === row ||
         when (held) {
@@ -837,12 +825,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     private val QUEUE = ComposerModel(SendOffer.Queue)
     private val UNAVAILABLE = ComposerModel(SendOffer.Unavailable)
 
-    /** The model a thread shows before its first derive. */
-    /** The last model of a thread whose engine stopped: what it showed, and nothing to act on. */
     fun ended(prior: ThreadModel): ThreadModel =
       ThreadModel(Revisions.next(), ThreadStatus.Unpaired, prior.header, prior.rows, OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), prior.owner, null)
 
-    /** The one model of a handle that never had a thread behind it. */
     fun unbound(status: ThreadStatus): ThreadModel =
       ThreadModel(Revisions.next(), status, ThreadHeader("", null, null, null), emptyList(), OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), Any(), null)
 

@@ -82,13 +82,7 @@ sealed interface IntentResult {
   data class Refused(val reason: IntentRefusal) : IntentResult
 }
 
-/** The checks between a tap and the outbox. They read live state only; stored paint never passes one. */
 internal object ThreadIntents {
-  /**
-   * Why [intent] may not go, or null. A stop or a decision needs the thread current. A message into
-   * a run needs the thread to hold that run and not show it ended; whether it is still active when
-   * the message leaves is the outbox's question, asked on the session it leaves on.
-   */
   fun refusal(intent: ThreadIntent, state: ThreadState?, freshness: Freshness): IntentRefusal? {
     terminal(state, freshness)?.let { return it }
     return when (intent) {
@@ -106,7 +100,6 @@ internal object ThreadIntents {
     }
   }
 
-  /** Why a stop or a decision may not go, or null. A decision with no record of what was shown, or on a card that cannot be answered, never may. */
   fun refusal(command: ControlCommand, shown: RequestShown?, state: ThreadState?, freshness: Freshness): IntentRefusal? {
     terminal(state, freshness)?.let { return it }
     return when (command) {
@@ -136,7 +129,6 @@ internal object ThreadIntents {
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
-  /** How a refused tap reads in the thread's operations. An unknown operation has no row to show it on. */
   fun shownAs(refusal: IntentRefusal): Refusal? =
     when (refusal) {
       IntentRefusal.NotCurrent -> Refusal.NotCurrent

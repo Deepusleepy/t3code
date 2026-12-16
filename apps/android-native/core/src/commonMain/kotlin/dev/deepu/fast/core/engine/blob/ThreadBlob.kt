@@ -90,10 +90,6 @@ internal object StoredCodes {
   val visibility = codes(Visibility.Local, Visibility.Inherited, Visibility.Synthetic, Visibility.Unknown)
 }
 
-/**
- * The stored form of a thread. Load states are not stored: whatever was loading when the state was
- * written is idle when it is read, so a stored state never claims work that is no longer running.
- */
 internal object ThreadBlob {
   fun write(out: Out, state: ThreadState) {
     val own = state.meta.id.value

@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** A handle on one thread of one engine: the lease, the thread's draft slot, and the ids it mints. */
 @OptIn(ExperimentalAtomicApi::class)
 internal class LiveHandle(override val ref: ThreadRef, private val lease: ThreadLease, private val slot: DraftSlot, private val newId: () -> String) : ThreadHandle {
   private val open = AtomicBoolean(true)
@@ -86,7 +85,6 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
   }
 }
 
-/** A handle with no thread behind it: one fixed model, and every method does nothing. */
 internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : ThreadHandle {
   override val model: StateFlow<ThreadModel> = MutableStateFlow(model).asStateFlow()
   override val unclaimed: StateFlow<Int> = MutableStateFlow(0).asStateFlow()

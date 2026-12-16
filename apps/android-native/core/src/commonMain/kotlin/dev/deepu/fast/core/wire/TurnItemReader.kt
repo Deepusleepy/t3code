@@ -29,10 +29,6 @@ import dev.deepu.fast.core.domain.TodoStepStatus
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.wire.RecordReader.Companion.clipped
 
-/**
- * The members of one turn item variant. Every variant table starts with the same header keys, so a
- * header key has one index in all of them and the variant's own keys follow.
- */
 internal abstract class ItemFields(val type: String) : KeyTable(type) {
   init {
     required("id")
@@ -458,7 +454,6 @@ private object ItemTypeKey : KeyTable("item") {
   }
 }
 
-/** One decoded item and the bodies it arrived without, which its caller restores from the records it holds. */
 internal class ItemRead(val item: TurnItem, val omission: Omission)
 
 internal class TurnItemReader(private val records: RecordReader) {
@@ -599,7 +594,6 @@ internal class TurnItemReader(private val records: RecordReader) {
       )
   }
 
-  /** A future variant keeps its place as an unsupported row when its id and ordinal are usable. */
   private fun unknown(type: String): ItemRead? {
     val r = reader
     var id: String? = null

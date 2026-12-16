@@ -42,7 +42,6 @@ internal object MarkdownLimits {
 }
 
 internal object StreamingParser {
-  /** A full parse of [text], or null when the text is over a guard and stays plain. */
   fun parse(text: TextChunks): StreamingMarkdown? {
     if (text.length > MarkdownLimits.MAX_TEXT_CHARS) return null
     val whole = text.toString()
@@ -50,10 +49,6 @@ internal object StreamingParser {
     return settle(text, ChunkedList.empty(), 0, 0, whole, -1, false)
   }
 
-  /**
-   * [previous] grown to [text], which must be [previous]'s text with [added] appended. Null when
-   * the grown text is over a guard and stays plain.
-   */
   fun append(previous: StreamingMarkdown, text: TextChunks, added: String = text.slice(previous.source.length, text.length)): StreamingMarkdown? {
     val before = previous.source.length
     require(text.length == before + added.length) { "text grew from $before to ${text.length} by ${added.length}" }
@@ -311,7 +306,6 @@ internal object StreamingParser {
   }
 }
 
-/** The heap a parsed row is estimated to hold. Checked against the measured heap by the retention gate. */
 internal object MarkdownCost {
   fun of(doc: StreamingMarkdown): Long = doc.cost
 

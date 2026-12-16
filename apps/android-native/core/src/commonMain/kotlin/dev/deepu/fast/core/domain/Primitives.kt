@@ -57,7 +57,6 @@ sealed interface Detail {
 /** JSON the model carries without interpreting; presentation reads it when it draws the row. */
 @JvmInline value class RawJson(val text: String)
 
-/** [epochMs] as the UTC ISO-8601 instant with milliseconds the host writes, such as `2026-12-15T08:00:00.000Z`. */
 internal fun isoInstant(epochMs: Long): String {
   val msOfDay = ((epochMs % 86_400_000L) + 86_400_000L) % 86_400_000L
   val days = (epochMs - msOfDay) / 86_400_000L

@@ -23,7 +23,6 @@ class EngineVisitTest {
   private val written = HashMap<EngineRig, ArrayList<String>>()
   private val visitFrame = Regex("""\"type\":\"thread\.visit\",\"commandId\":\"[^\"]*\",\"threadId\":\"[^\"]*\",\"visitedAt\":\"([^\"]+)\"""")
 
-  /** Every visit the client wrote to a socket, whether or not the host lived to read it. */
   private fun EngineRig.visits(): List<String> = written.getValue(this)
 
   private fun TestScope.visitingRig(): EngineRig =

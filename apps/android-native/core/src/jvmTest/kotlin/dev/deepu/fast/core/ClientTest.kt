@@ -94,7 +94,6 @@ class ClientTest {
       reportError = reportError,
     )
 
-  /** The server end of one socket: answers commands, hands subscriptions to the test. */
   private inner class Server(val connection: FakeConnection) {
     val shellRequests = Channel<JsonObject>(Channel.UNLIMITED)
     val threadRequests = Channel<JsonObject>(Channel.UNLIMITED)

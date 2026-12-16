@@ -15,9 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
-/** Where one attempt's decoded work goes. Calls arrive in wire order, from one thread at a time. */
 internal interface LaneOutput<V> {
-  /** [chars] is what the values weighed on the wire. The receiver hands it back with [DecodeLane.applied]. */
   fun decoded(values: List<V>, chars: Int)
 
   fun undecodable(detail: String, form: OptIn?)
@@ -27,13 +25,6 @@ internal interface LaneOutput<V> {
   fun ended(end: StreamEnd)
 }
 
-/**
- * Decodes one attempt's chunks in order, away from its owner. A large chunk is decoded on the decode
- * pool so the router never waits behind it; a small one is decoded where it arrives whenever nothing
- * is queued ahead of it, which saves a live token one thread hop. The host gets credit for the next
- * chunk only while the decoded work the owner has not applied yet fits the soft budget, and an attempt
- * that still outgrows the hard budget is reported and stopped, never trimmed.
- */
 @kotlin.OptIn(ExperimentalAtomicApi::class)
 internal class DecodeLane<V>(
   private val decoder: ChunkDecoder<V>,
@@ -65,7 +56,6 @@ internal class DecodeLane<V>(
   @Volatile private var handle: StreamHandle? = null
   @Volatile private var stopped = false
 
-  /** The handle arrives after the subscribe returns, which may be after the first chunk. */
   fun bind(handle: StreamHandle) {
     this.handle = handle
     release()
@@ -101,13 +91,11 @@ internal class DecodeLane<V>(
     }
   }
 
-  /** The owner applied [chars] of decoded work. Credit withheld for it goes out now. */
   fun applied(chars: Int) {
     pending.addAndFetch(-chars.toLong())
     release()
   }
 
-  /** Stops decoding and delivering. The attempt's handle is cancelled by whoever replaces the attempt. */
   fun close() {
     stopped = true
     val prior = lane.exchange(Lane.Closed)

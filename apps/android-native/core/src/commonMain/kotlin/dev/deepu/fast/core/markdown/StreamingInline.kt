@@ -4,10 +4,6 @@ import dev.deepu.fast.core.model.InlineSpan
 import dev.deepu.fast.core.model.InlineStyle
 import dev.deepu.fast.core.model.MdInline
 
-/**
- * The new engine's inline parser: [InlineParser] with text nodes kept as ranges of one buffer.
- * [InlineParser] stays as the old runtime compiles it until that runtime is deleted (scripts/old-runtime-unchanged.sh).
- */
 internal object StreamingInline {
   private val EMPTY = MdInline("", emptyList())
 

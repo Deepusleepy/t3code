@@ -7,23 +7,18 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
 
-/** What one engine holds in memory. [oldestRetainedSinceMs] is an instant on the process's elapsed clock, or null when nothing it holds may be evicted. */
 internal class Usage(val count: Int, val bytes: Long, val oldestRetainedSinceMs: Long?)
 
-/** What every other engine holds, and the engine that should give up its oldest retained thread, if the process is over its bounds. */
 internal class Verdict(val othersCount: Int, val othersBytes: Long, val shed: Owner?)
 
-/** The process-wide resident cap, shared by every engine. */
 @OptIn(ExperimentalAtomicApi::class)
 internal class Residents(private val bounds: EngineBounds, private val reconcile: (Owner) -> Unit) {
   private val usage = AtomicReference<Map<Owner, Usage>>(emptyMap())
   private val overflowed = AtomicLong(0)
 
-  /** Times the process was over its bounds with nothing retained anywhere to evict. */
   val overflows: Long
     get() = overflowed.load()
 
-  /** Bytes every engine last reported, summed. */
   val bytes: Long
     get() = usage.load().values.sumOf { it.bytes }
 

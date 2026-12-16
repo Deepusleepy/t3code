@@ -62,7 +62,6 @@ class EngineConfig internal constructor(
   val nowMs: () -> Long,
   /** A monotonic clock shared by every engine of the process, for every interval. */
   val elapsedMs: () -> Long,
-  /** The process's latch: read in the turn that handles [EnvironmentEngine.lifecycleChanged], and once at start. */
   internal val front: () -> Front,
   internal val residents: Residents,
   val faults: FaultSink,
@@ -101,14 +100,8 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
 
   fun loadOlder() = owner.loadOlder()
 
-  /** A frame showing this thread was drawn. From then on the thread stays in memory for a while after its last lease ends. */
   internal fun markViewed() = owner.markViewed()
 
-  /**
-   * A frame showing [model] was drawn. Call it once per model, and once more for the model on screen
-   * after each return to the front. A model another owner published, an older one, or a repeat in
-   * the same foreground interval is not a report and changes nothing.
-   */
   internal fun presented(model: ThreadModel) {
     if (!open.load() || model.owner !== owner.modelOwner) return
     val now = front()
@@ -289,7 +282,6 @@ private constructor(
   val owner: Owner
     get() = config.owner
 
-  /** The grant this engine holds. A draft saved through it lands only while it is the environment's. */
   internal val grantLease: GrantLease
     get() = grant
 
@@ -337,33 +329,19 @@ private constructor(
     }
   }
 
-  /**
-   * The app came to the front or left it; the engine reads which from [EngineConfig.front] in its own
-   * turn. In front, a socket kept through the background is probed before it is trusted, and a wait
-   * before the next connect ends. Behind, unwritten state is stored, recently viewed threads stop
-   * streaming, and the socket stays for a grace period.
-   */
   internal fun lifecycleChanged() {
     mailbox.post(Call.Lifecycle)
   }
 
-  /** The thread owners this engine has open now. */
   internal val owners: Collection<ThreadOwner>
     get() = threads.load()?.values.orEmpty()
 
-  /** Another engine's report found this one holding the process's oldest recently viewed thread. */
   internal fun shed() {
     mailbox.post(Call.Shed)
   }
 
-  /**
-   * Saves only a revision newer than the one stored or sent, and only while this engine runs and its
-   * grant is the environment's, so a save that arrives late, from this engine or one that ended,
-   * changes nothing.
-   */
   internal suspend fun saveDraft(thread: ThreadId, revision: Long, text: String): Boolean = config.storage.user.saveDraft(grant, thread, revision, text)
 
-  /** Releases a message held from an older grant or from the old app. A decision the old app queued is never released. */
   internal suspend fun confirm(operation: OperationId): Boolean {
     val thread = outbox.receipts.value[operation]?.thread ?: return false
     val reopened = outbox.confirm(operation, thread).await()

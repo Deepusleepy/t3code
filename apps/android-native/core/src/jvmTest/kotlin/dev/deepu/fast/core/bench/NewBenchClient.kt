@@ -43,12 +43,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
-/**
- * The new runtime as the app drives it: one [T3Core] over OkHttp and SQLite files, every screen a
- * [ScreenScript] collected on one thread that stands in for the main thread. A screen reports
- * `presented` only between [open] and [release] and only while the app is in front; a touched-down
- * handle reports nothing, so no benchmark visit or retention comes from a screen the user never saw.
- */
 internal class NewBenchClient(
   sqlite: SQLiteDriver,
   dir: File,

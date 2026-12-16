@@ -99,7 +99,6 @@ abstract class KeyTable(private val label: String = "") {
   }
 }
 
-/** Reads each member of the object at the reader that [keys] names, skips the rest, and faults when a required one is absent. */
 internal inline fun JsonReader.readMembers(keys: KeyTable, member: (key: Int) -> Unit) {
   beginObject()
   var seen = 0L
@@ -565,7 +564,6 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     pos = stringEnd(text, pos, limit)
   }
 
-  /** The index just past the string that opens at [open]. */
   private fun stringEnd(text: String, open: Int, limit: Int): Int {
     var from = open + 1
     while (true) {
@@ -628,7 +626,6 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 }
 
-/** Parses `YYYY-MM-DDTHH:MM:SS[.fff…](Z|±HH:MM)` from a range of a larger text without copying it. */
 internal object IsoTime {
   fun parse(text: String, start: Int, end: Int): Long {
     if (end - start < 20) return Timestamp.MALFORMED

@@ -53,7 +53,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** One paired host as the registry holds it. [engine] is null when its storage hold, outbox or engine could not open. */
 internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
@@ -62,15 +61,8 @@ class StreamFaultError internal constructor(val environment: EnvironmentId, val 
 private val StreamFault.isDefect: Boolean
   get() = this is StreamFault.Rejected || this is StreamFault.Undecodable || this is StreamFault.Overflow || this is StreamFault.StoreFailed
 
-/** Every host, in one immutable value. Each swap stores a new value with the next generation. */
 internal class Hosts(val generation: Long, val byEnv: Map<EnvironmentId, Host>)
 
-/**
- * The process's [T3Core]. It holds its hosts in exactly one place, [hosts], and publishes the
- * merged list and the environments from one single-threaded dispatcher, only for the generation
- * that is current. Start, pairing, forgetting and reset are serialized by one mutex and run in the
- * registry's own job, so a caller that leaves cannot stop one halfway.
- */
 @OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class Registry(private val platform: CorePlatform) : T3Core {
   private class Stores(val storage: Storage, val drafts: Drafts, val feed: CacheFeed, val job: CompletableJob)

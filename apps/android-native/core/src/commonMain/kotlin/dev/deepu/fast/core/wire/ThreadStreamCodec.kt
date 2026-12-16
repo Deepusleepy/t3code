@@ -129,7 +129,6 @@ internal object HistoryPageKeys : KeyTable("history") {
   }
 }
 
-/** How the codec reduces each known domain event. Any other type is a [ThreadStreamValue.UnknownEvent]. */
 internal enum class EventRule {
   ThreadOccurred,
   Deleted,
@@ -228,7 +227,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
   private val pool = StringPool(1024)
   private val plain = Records(RecordReader(reader, pool, null))
 
-  /** The readers of one envelope: the shared plain pair, or a pair bound to the envelope's id table. */
   private class Records(val records: RecordReader) {
     val items = TurnItemReader(records)
   }
@@ -325,7 +323,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     return ThreadStreamValue.Snapshot(state ?: throw WireFault("stream value without projection"), gapCursor)
   }
 
-  /** An item that arrived without bodies, and the map that holds it until the records that carry them are read. */
   private class PendingRestore(val id: String, val read: ItemRead)
 
   private fun projection(envelope: Records, sequence: Seq, olderCursor: String?, watermark: Long, omitsLocalVisible: Boolean): ThreadState {
@@ -415,10 +412,6 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     while (reader.nextElement()) element()
   }
 
-  /**
-   * Reads one timeline row into [local] when it is this thread's own local item, otherwise into
-   * [inherited]. A row whose future item has no usable header is dropped.
-   */
   private fun row(
     envelope: Records,
     local: RecordMap.Builder<TurnItem>,

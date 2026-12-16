@@ -74,7 +74,6 @@ internal class ThreadSpec(private val thread: ThreadId) : StreamSpec<ThreadState
   }
 }
 
-/** The shell is never stored as a base: it resumes only from state this process already holds. */
 internal object ShellSpec : StreamSpec<ShellState, ShellStreamValue> {
   override val key = StreamKey.Shell
   override val stream = OptInStream.Shell

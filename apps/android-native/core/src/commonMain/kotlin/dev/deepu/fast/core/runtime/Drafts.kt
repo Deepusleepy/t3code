@@ -28,14 +28,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** What a send needs once its slot releases it to the thread. */
 internal class ParkedSubmit(val lease: ThreadLease, val messageId: String, val mode: SendMode, val attachments: List<AttachmentRef>)
 
-/**
- * The drafts of every open host: one slot per thread, in one directory per host. A slot outlives
- * owners and engines, so a re-pair or an eviction never cancels a load or a save in flight. Forget
- * and reset close a host's directory first, so after that instant no slot of the host can be made.
- */
 @OptIn(ExperimentalAtomicApi::class)
 internal class Drafts(
   private val user: UserStore,
@@ -124,11 +118,6 @@ internal class Drafts(
   internal fun report(failure: Throwable) = onError(failure)
 }
 
-/**
- * The draft of one thread. Its state is one value changed by compare-and-set, so the main thread's
- * edits and claims never wait. One lane per slot runs its store calls, a load, a save or a submit,
- * one at a time, in that order of need.
- */
 @OptIn(ExperimentalAtomicApi::class)
 internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   class Reservation(val operation: OperationId, val revision: Long, val text: String, val parked: ParkedSubmit?, val remainderLocal: Long = 0)
@@ -244,7 +233,6 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     }
   }
 
-  /** Reserves [text] for [operation]. False when the slot has ended. */
   fun reserve(operation: OperationId, text: String, parked: ParkedSubmit): Boolean {
     while (true) {
       val current = state.load()
@@ -270,7 +258,6 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     idle.first { it }
   }
 
-  /** Ends the slot for good: it writes nothing more and turns late answers into nothing. */
   suspend fun end() {
     update { it.copy(ended = true) }
     timer.exchange(null)?.cancelAndJoin()

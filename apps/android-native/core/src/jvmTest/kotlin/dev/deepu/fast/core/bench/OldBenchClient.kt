@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 
-/** The old runtime as the suite on the branch drove it: `DefaultFastClient` over `Database` and OkHttp. */
 internal class OldBenchClient(
   private val sqlite: SQLiteDriver,
   private val dbPath: String,

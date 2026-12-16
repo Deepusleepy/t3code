@@ -34,7 +34,6 @@ data class Draft(val revision: Long, val text: String?, val sent: SentRevision?)
 
 data class SentRevision(val revision: Long, val operation: OperationId)
 
-/** Per environment, the generation below which no cached row belongs to a live grant: its registration's, or for a forgotten host one no grant has had yet. */
 internal class UserStartup(
   val cacheStale: Boolean,
   val floors: GrantFloors,
@@ -98,7 +97,6 @@ class NewSubmission(
   val remainder: DraftRemainder? = null,
 )
 
-/** A stop or decision, stored before it is first dispatched. [shown] is the request as the user saw it, encoded, or null for a stop. */
 internal class NewControl(val id: OperationId, val thread: ThreadId, val commandId: String, val payload: String, val shown: Blob?, val createdAtMs: Long, val firstAttemptAtMs: Long?)
 
 /** A write through a grant the environment no longer has, because it was paired again or forgotten, or a user's write through a released grant. Nothing was written. */
@@ -189,7 +187,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.registeredHosts(): List<Registration> = registeredRows ?: allRegistrations().also { registeredRows = it }
 
-  /** A write that can cause a send or changes a draft: it lands only while [grant] is held and still the environment's registration. */
   private suspend fun <T> through(grant: GrantLease, write: Sql.() -> T): T =
     onStore {
       transaction {
@@ -198,7 +195,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  /** A write that only records what became of an operation already sent: it needs the grant's registration, not the hold, and finishes even if its caller is cancelled. */
   private suspend fun <T> recording(grant: GrantLease, write: Sql.() -> T): T =
     withContext(NonCancellable) {
       onStore {
@@ -247,7 +243,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
-  /** Returns a generation newer than any grant [env] has had. */
   internal suspend fun forget(env: EnvironmentId): Long =
     changingRegistrations {
       transaction {
@@ -260,7 +255,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  /** Raised by the cache writer when a deletion could not be committed or marked in the cache file itself. */
   internal val cacheStale: CacheStaleFlag =
     object : CacheStaleFlag {
       override suspend fun raise() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO NOTHING", CACHE_STALE) }
@@ -345,10 +339,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
   }
 
-  /**
-   * Stores a stop or decision with its first attempt, when [NewControl.firstAttemptAtMs] is set, in
-   * one transaction, and in that transaction deletes [replacing], the control it takes over from.
-   */
   internal suspend fun storeControl(grant: GrantLease, control: NewControl, replacing: OperationId?) =
     through(grant) {
       if (replacing != null) exec("DELETE FROM outbox WHERE op = ?", replacing.value)
@@ -367,11 +357,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       for ((id, count) in attempts) exec("UPDATE outbox SET attempts = ?, first_sent_at = COALESCE(first_sent_at, ?) WHERE op = ?", count, firstSentAtMs, id.value)
     }
 
-  /**
-   * Gives back attempts proven never to have left this device. The first-send mark goes only when no
-   * send of the command id may have left at all, and an operation that was told it may have landed
-   * becomes withheld in the same commit.
-   */
   internal suspend fun refundAttempts(grant: GrantLease, refunds: List<AttemptRefund>) =
     recording(grant) {
       for (refund in refunds) {
@@ -411,7 +396,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun legacyMarker(): LegacyMarker? = onStore { importMarker() }
 
-  /** Failed tries of the import that did not end it. */
   internal suspend fun legacyTries(): Int = onStore { queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_TRIES) { it.getLong(0).toInt() } ?: 0 }
 
   internal suspend fun countLegacyTry() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value = value + 1", LEGACY_TRIES) }
@@ -427,11 +411,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   internal suspend fun acknowledgeLegacyUnreadable() =
     onStore { exec("UPDATE meta SET value = ? WHERE key = ? AND value = ?", LegacyMarker.UnreadableSeen.code, LEGACY_IMPORT, LegacyMarker.Unreadable.code) }
 
-  /**
-   * Makes the import visible in one step: each host with the secret ref staged for it (a host the
-   * user paired again meanwhile keeps its newer registration), the commands held at [IMPORTED_GEN],
-   * the done marker, and the stage rows of the refs it used cleared. False when an import already ended.
-   */
   internal suspend fun commitLegacyImport(hosts: List<Pair<LegacyHost, CredentialRef>>, commands: List<LegacyCommand>): Boolean =
     changingRegistrations {
       transaction {
@@ -541,7 +520,6 @@ private fun statusColumn(status: ReceiptStatus.Progress): String =
     else -> PENDING
   }
 
-/** How the one import of the old app's data ended. Unreadable shows a notice on every start until it is seen. */
 internal enum class LegacyMarker(val code: Long) {
   Done(1),
   Unreadable(2),

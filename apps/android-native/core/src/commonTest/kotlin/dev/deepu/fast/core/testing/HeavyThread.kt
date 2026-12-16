@@ -204,7 +204,6 @@ object HeavyThread {
     return plain.with("projection" to interned, "turnItemsOmitLocalVisible" to true, "ids" to JsonArray(ids))
   }
 
-  /** The server's id table rule: on each record, and its nested `item`, values under `id`, `*Id` and `*Ids` become table indexes. */
   private fun internIds(container: JsonObject, ids: MutableList<JsonPrimitive>): JsonObject {
     val positions = HashMap<String, Int>()
     fun reference(value: JsonElement): JsonElement {

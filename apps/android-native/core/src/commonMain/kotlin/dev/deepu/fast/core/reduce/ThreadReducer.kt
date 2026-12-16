@@ -401,7 +401,6 @@ object ThreadReducer {
 
     private fun rowItem(ref: ItemRef): TurnItem? = if (isOwn(ref)) items[ref.item.value] else inherited[ref.item.value]
 
-    /** A row of this thread's own local item, the only rows an item update moves. */
     private fun isOwn(ref: ItemRef): Boolean = ref.isLocal && ref.source == meta.id
 
     private fun recheckVisibility() {
@@ -596,7 +595,6 @@ object ThreadReducer {
         else -> null
       }
 
-    /** New page rows go just before the next row both lists share; rows held before the page's first shared row stay first. */
     private fun interleave(current: List<ItemRef>, rows: List<ItemRef>, pageKeys: Set<ItemRefKey>, heldAt: Map<ItemRefKey, Int>): List<ItemRef> {
       val merged = ArrayList<ItemRef>(current.size + rows.size)
       val pending = ArrayList<ItemRef>()
@@ -624,7 +622,6 @@ object ThreadReducer {
       return merged
     }
 
-    /** The reply's page ends at its last new row; rows after it stay in the pages that held them. */
     private fun repaged(merged: List<ItemRef>, heldAt: Map<ItemRefKey, Int>, cursor: String): List<Page> {
       val lastNew = merged.indexOfLast { ItemRefKey(it.source, it.item) !in heldAt }
       if (lastNew == -1) return timeline.pages
@@ -647,7 +644,6 @@ object ThreadReducer {
 
   private data class ItemRefKey(val source: ThreadId, val item: ItemId)
 
-  /** Cards a snapshot keeps outside its window, which the history page that covers them shows. */
   private val TurnItem.isRetainedCard: Boolean
     get() = this is TurnItem.RunInterruptRequest || this is TurnItem.ApprovalRequest || this is TurnItem.UserInputRequest
 

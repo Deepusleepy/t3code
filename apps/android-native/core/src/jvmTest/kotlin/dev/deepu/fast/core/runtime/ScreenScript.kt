@@ -8,11 +8,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * The UI contract of a thread screen with no Compose: the field, `edit` when it changes, `claim` on
- * every new `unclaimed` value, `send` with the composer the button was drawn from, `presented` for
- * each model while on screen and in front, and a last `edit` before `close`.
- */
 internal class ScreenScript(val handle: ThreadHandle, private val scope: CoroutineScope, private val recording: Boolean = true, private val onModel: (ThreadModel) -> Unit = {}) {
   var field = ""
     private set
@@ -47,7 +42,6 @@ internal class ScreenScript(val handle: ThreadHandle, private val scope: Corouti
     handle.edit(text)
   }
 
-  /** Changes the field without its edit reaching core yet, as a collector a frame behind does. */
   fun typeUndelivered(text: String) {
     field = text
   }

@@ -150,11 +150,6 @@ class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: Str
     private const val SQLITE_CORRUPT = 11
     private const val SQLITE_NOTADB = 26
 
-    /**
-     * True when the old database can never be read: it is not a database, it is corrupt, or it
-     * lacks a table or column this import reads. Anything else, such as a locked or busy file or an
-     * I/O error, may pass by the next start.
-     */
     fun isPermanent(failure: Throwable): Boolean {
       if (failure !is SQLiteException) return false
       val message = failure.message.orEmpty()

@@ -55,23 +55,15 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * The host's side of one thread: a snapshot, everything that happened after it and the streams open
- * on it. A fresh request gets the snapshot and all of it, a resume gets what came after its cursor,
- * and both end in the completion marker.
- */
 internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, private val shaped: Boolean = false) {
   val happened = ArrayList<JsonObject>()
 
-  /** The cursor of every subscribe the host took, or null for a fresh one. */
   val asks = ArrayList<Long?>()
   val requests = ArrayList<JsonObject>()
   var answers = true
 
-  /** False for a host that no longer holds the events behind a cursor and answers a resume with a snapshot. */
   var replays = true
 
-  /** Sent once, ahead of the events, in answer to the next resume. */
   var poison: JsonObject? = null
   var refusal: JsonObject? = null
 
@@ -117,7 +109,6 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
     for (stream in streams) if (stream.open) send(stream, events.toList())
   }
 
-  /** Sends [values] to every open stream without recording them, as a host fault does. */
   fun inject(vararg values: JsonObject) {
     for (stream in streams) if (stream.open) send(stream, values.toList())
   }
@@ -141,15 +132,12 @@ internal class HostShell(private val snapshot: JsonObject) {
   val happened = ArrayList<JsonObject>()
   val asks = ArrayList<Long?>()
 
-  /** What a resume is answered with ahead of the replay, as a host that refreshes identities first. */
   var enrichment: JsonObject? = null
   var through: Long? = null
 
-  /** Answers a resume in place of the usual reply, given what it would carry before its marker. */
   var resume: ((HostStream, List<JsonElement>) -> Unit)? = null
   var refusal: JsonObject? = null
 
-  /** False for a host that takes a subscribe and never answers it. */
   var answers = true
   private val streams = ArrayList<HostStream>()
 
@@ -204,7 +192,6 @@ internal class Trace(name: String) {
   val expected = trace.getValue("expected") as JsonObject
   private val steps = (trace.getValue("steps") as JsonArray).map { it as JsonObject }
 
-  /** The stream values of the trace, without the steps that are history replies. */
   val events: List<JsonObject> = steps.mapNotNull { it["value"] as? JsonObject }
 
   fun page(cursor: String): String =
@@ -215,7 +202,6 @@ internal class Trace(name: String) {
   fun through(sequence: Long): List<JsonObject> = events.filter { it.long("sequence")!! <= sequence }
 }
 
-/** A thread of [rows] visible rows whose message m2 (mirrored by item i2) is streaming after the three events it returns. */
 internal fun longThread(rows: Int, thread: ThreadId): Pair<JsonObject, List<JsonObject>> {
   val lifecycle = Trace("lifecycle")
   val plain = HeavyThread.plain()
@@ -241,7 +227,6 @@ internal fun JsonObject.at(sequence: Long): JsonObject = JsonObject(this + ("seq
 
 internal fun json(text: String): JsonObject = WireJson.parseToJsonElement(text) as JsonObject
 
-/** A fill whose reply waits until the test lets it through. */
 internal class GatedFills(private val inner: FillPort) : FillPort {
   var gate: CompletableDeferred<Unit>? = null
   var asked = 0
@@ -260,11 +245,6 @@ internal class GatedFills(private val inner: FillPort) : FillPort {
   }
 }
 
-/**
- * One app process against a scripted host on virtual time: the real session, store, outbox and
- * engine, with nothing replaced but the socket and the clock. [restart] is a new process over the
- * same files.
- */
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeHost(test.backgroundScope), private val env: String = "e1") {
   val temp = TempStorage()
@@ -284,20 +264,16 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   var limits = StreamLimits()
   var liveness = Liveness()
 
-  /** Every subscribe the engine put on a session port, with whether that port's socket had already ended. */
   val portSubscribes = ArrayList<Pair<String, Boolean>>()
 
-  /** The process-wide cap the next engine opened reports to. Null: one of its own. */
   var residents: Residents? = null
 
-  /** How far wall time runs ahead of the elapsed clock. */
   var wallAheadMs = 0L
   private var front = Front(inFront = true, epoch = 0)
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
 
-  /** Where the next engine opened runs. */
   var scope: CoroutineScope = test.backgroundScope
   lateinit var fills: GatedFills
   private lateinit var feed: CacheFeed
@@ -306,7 +282,6 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val decode = HeldDispatcher(dispatcher)
   val owners = HeldDispatcher(pool)
 
-  /** The engine's own turns. */
   val turns = HeldDispatcher(pool)
 
   val disk = HeldDispatcher(dispatcher)
@@ -318,7 +293,6 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     host.onHttp { request -> pages(request) }
   }
 
-  /** A thread of the host that replays [trace] under [id]. */
   fun thread(trace: Trace, through: Long = Long.MAX_VALUE, id: ThreadId = ThreadId("t1"), shaped: Boolean = false): HostThread {
     fun renamed(value: JsonObject): JsonObject = if (id.value == "t1") value else json(value.toString().replace("\"t1\"", "\"${id.value}\""))
     return HostThread(id, renamed(trace.snapshot), shaped).also { thread ->
@@ -341,27 +315,23 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     return open()
   }
 
-  /** Pairs the host again and starts the engine of the new grant. */
   suspend fun repair(): EngineRig {
     engine.close()
     owner = storage.pair(env).owner
     return open()
   }
 
-  /** Closes the engine and opens another for the same grant over the same storage. */
   suspend fun reopen(): EngineRig {
     engine.close()
     return open()
   }
 
-  /** Ends the process in good order and starts another over the same files. */
   suspend fun restart(): EngineRig {
     engine.close()
     storage.close()
     return start()
   }
 
-  /** Opens another engine for the grant without closing the current one. */
   suspend fun open(): EngineRig {
     val elapsed = { test.testScheduler.currentTime }
     val now = { test.testScheduler.currentTime + wallAheadMs }
@@ -407,7 +377,6 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   fun testRunCurrent() = test.runCurrent()
 
-  /** Every view [lease] publishes from now on, none skipped. */
   fun watch(lease: ThreadLease): List<ThreadView> {
     val seen = ArrayList<ThreadView>()
     test.backgroundScope.launch(UnconfinedTestDispatcher(test.testScheduler)) { lease.view.collect { seen += it } }
@@ -432,11 +401,6 @@ internal class CountedDispatcher(private val inner: CoroutineDispatcher) : Corou
     }
 }
 
-/**
- * A dispatcher that can keep what is handed to it waiting, to put a late result after whatever the
- * test does meanwhile. It keeps the virtual clock of the dispatcher it wraps, so a delay on it never
- * falls back to real time.
- */
 @kotlin.OptIn(InternalCoroutinesApi::class)
 internal class HeldDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (inner as Delay) {
   private val held = ArrayList<Pair<CoroutineContext, Runnable>>()
@@ -452,7 +416,6 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
     held.clear()
   }
 
-  /** Forgets what it holds, as a process that was killed never runs it. */
   fun drop() {
     holding = false
     held.clear()
@@ -473,7 +436,6 @@ private class LoggedConnector(private val inner: SessionConnector, private val l
 
 internal operator fun CoroutineScope.plus(dispatcher: CoroutineDispatcher): CoroutineScope = CoroutineScope(coroutineContext + dispatcher)
 
-/** A lease on [thread] whose screen has drawn it, so it stays in memory for a while after release. */
 internal fun EnvironmentEngine.lease(thread: ThreadId): ThreadLease = assertNotNull(open(thread)).also { it.markViewed() }
 
 internal fun ThreadView.live(): ThreadState {

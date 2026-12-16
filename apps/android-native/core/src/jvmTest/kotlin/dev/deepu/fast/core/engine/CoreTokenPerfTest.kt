@@ -69,7 +69,6 @@ class CoreTokenPerfTest {
       reader.shutdownNow()
     }
 
-    /** Hands [frame] to the router on the socket reader, as a real socket does. */
     fun deliver(frame: String) {
       reader.execute { listener!!.onMessage(frame) }
     }
@@ -190,7 +189,6 @@ class CoreTokenPerfTest {
 
   private class Timed(val samples: LongArray, val bytesPerToken: Long, val derivesBeforeFinal: Long, val derivesAtFinal: Long, val writes: Long)
 
-  /** Streams [reply] in [TOKEN_CHARS]-char tokens and times each one from the router to the published model that shows it. */
   private fun Run.stream(reply: String, pauseNs: Long): Timed {
     val tokens = reply.chunked(TOKEN_CHARS)
     host.listener!!.onMessage(frame(tokens[0]))

@@ -12,14 +12,8 @@ internal class WindowCaps(val rows: Int, val bytes: Long) {
   }
 }
 
-/** A row the window wants parsed off the owner's turn: too long to parse inline, or past the turn's parse budget. */
 internal class LaneParse(val key: String, val source: TextChunks)
 
-/**
- * The rows whose markdown is held parsed: the wanted rows that fit the caps, nearest the viewport
- * first. Every other row renders its text plain. The streaming row's parse is a field beside the
- * map, so a token touches no map.
- */
 internal class MarkdownWindow {
   private sealed interface Entry {
     val source: TextChunks
@@ -53,14 +47,12 @@ internal class MarkdownWindow {
 
   var caps: WindowCaps = WindowCaps.Foreground
 
-  /** The row that streamed last, and its parse while it is wanted. */
   var streamingKey: String? = null
     private set
   private var streamingSource: TextChunks? = null
   private var streaming: StreamingMarkdown? = null
   private var streamingCost = 0L
 
-  /** Chars appended to the streaming row since [streamingSource], counted from the deltas that reached it. */
   private var appended = 0
   private var lineage = false
 
@@ -77,7 +69,6 @@ internal class MarkdownWindow {
       return sum
     }
 
-  /** Records the first and last visible rows. Keys that are not rows change nothing. */
   fun viewport(first: String, last: String, index: Map<String, Int>): Boolean {
     val at = index[first] ?: return false
     if (index[last] == null) return false
@@ -89,26 +80,18 @@ internal class MarkdownWindow {
     return true
   }
 
-  /** A delta of [chars] reached [key]. */
   fun grew(key: String, chars: Int) {
     if (key == streamingKey) appended += chars
     if (key == laneAsked?.key) laneAppended += chars
   }
 
-  /** The structural derive rebuilt the rows: lineage of the streaming row and of the lane's parse is no longer provable. */
   fun rebuilt() {
     lineage = false
     laneLineage = false
   }
 
-  /** Whether [key] was among the rows that fit when the window was last applied. */
   fun isWanted(key: String): Boolean = key in wanted
 
-  /**
-   * Whether the streaming row can be patched on the socket reader: a provable append to an open
-   * block no longer than [limit] that cannot close a fence longer than [fenceLimit], a row that waits
-   * for its lane parse, or a row too short to hold such a fence.
-   */
   fun patchesInline(key: String, text: TextChunks, limit: Int, fenceLimit: Int): Boolean {
     if (follows(key, text)) {
       val doc = streaming ?: return true
@@ -120,7 +103,6 @@ internal class MarkdownWindow {
     return text.length <= fenceLimit
   }
 
-  /** The blocks a patched row gets: an append when its lineage holds, nothing while its parse is on the lane, else a full parse. */
   fun patched(key: String, text: TextChunks, wanted: Boolean): List<MdBlock>? {
     if (!wanted) {
       if (key == streamingKey) dropStreaming()
@@ -147,12 +129,6 @@ internal class MarkdownWindow {
     return streaming?.blocks
   }
 
-  /**
-   * Attaches parses to the wanted rows that fit and drops them from the rest. Rows up to
-   * [INLINE_ROW_CHARS] are parsed here until [INLINE_TURN_CHARS] were parsed in this turn; the rest
-   * go to the lane, one at a time, through [lane]. A parse that turns out bigger than its estimate
-   * stays plain and is remembered at its real size, so it is not parsed again for the same text.
-   */
   fun apply(rows: ChunkedList<FeedRow>, index: Map<String, Int>, lane: (LaneParse) -> Unit): ChunkedList<FeedRow> {
     val fit = fitting(rows, index)
     wanted = fit
@@ -215,11 +191,6 @@ internal class MarkdownWindow {
     return out
   }
 
-  /**
-   * A lane parse came back. Applied only while it answers the outstanding request, the row still
-   * shows that text or text that provably grew from it, and the row still fits at the parse's real
-   * size. A result that does not fit is remembered at that size and not asked for again.
-   */
   fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
     val asked = laneAsked
     if (asked == null || asked.key != key || asked.source !== source) return rows
@@ -249,7 +220,6 @@ internal class MarkdownWindow {
     return attach(rows, at, row, current.blocks)
   }
 
-  /** Keeps the already-parsed entries nearest the last viewport that fit the retained cap. Never parses or queues lane work. */
   fun retain(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
     caps = WindowCaps.Retained
     laneAsked = null
@@ -275,7 +245,6 @@ internal class MarkdownWindow {
     return out
   }
 
-  /** Retires an in-flight lane parse whose result arrived while unleased. */
   fun retireParse(key: String, source: TextChunks) {
     if (laneAsked?.key == key && laneAsked?.source === source) {
       laneAsked = null

@@ -6,7 +6,6 @@ import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.ThreadPresenter
 
-/** Direct heap estimate of resident thread state and presentation structures. */
 internal object HeapCost {
   fun stateBytes(state: ThreadState): Long {
     var total = THREAD_BASE_BYTES

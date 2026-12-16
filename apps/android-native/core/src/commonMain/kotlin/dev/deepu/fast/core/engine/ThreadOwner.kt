@@ -106,13 +106,6 @@ internal sealed interface ThreadMessage {
   class SendDropped(val operation: OperationId, val refusal: Refusal?) : ThreadMessage
 }
 
-/**
- * One resident thread. It holds the thread's stream, its paint, its fills, the checks between a tap
- * and the outbox, and its size. Per token it reduces and publishes; it never walks the thread, never
- * touches SQL and never waits: a tap is checked and handed to the outbox in one turn, and the
- * outbox answers the caller when storage has. That check only spares the caller a wait. What decides
- * whether a tap reaches the host is the outbox's gate, which reads the view this owner publishes.
- */
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox) :
   StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
@@ -121,7 +114,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private val published = MutableStateFlow(ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION))
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
-  /** The identity every model of this owner carries, so a report names the owner it came from. */
   val modelOwner = Any()
   private val models = MutableStateFlow(ThreadPresenter.opening(modelOwner))
   val model: StateFlow<ThreadModel> = models.asStateFlow()
@@ -152,14 +144,12 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   val isLeased: Boolean
     get() = leases.load() > 0
 
-  /** Structural derives and token patches this owner's presenter ran. */
   val presenterWork: Pair<Long, Long>
     get() = presenter?.let { it.derives to it.patches } ?: (0L to 0L)
 
   val isViewed: Boolean
     get() = viewed.load()
 
-  /** The estimated bytes of markdown the presenter holds parsed. Read it only while nothing runs on this owner. */
   val markdownBytes: Long
     get() = presenter?.window?.bytes ?: 0L
 
@@ -167,7 +157,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     viewed.store(true)
   }
 
-  /** Takes a lease unless the engine already let the thread go. */
   fun tryLease(): Boolean {
     while (true) {
       val held = leases.load()
@@ -180,7 +169,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     leases.fetchAndDecrement()
   }
 
-  /** Marks the thread as gone, unless a lease arrived first. */
   fun tryRetire(): Boolean = leases.compareAndSet(0, RETIRED)
 
   fun opened(lease: Long) {
@@ -191,11 +179,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Refused)
   }
 
-  /**
-   * Answers once the intent was refused, or once the outbox took it and storage answered. A thread
-   * that already left memory is not known to be current, and says so. [operation] is the id a new
-   * operation gets; a tap that acts on an existing one answers with that one's id.
-   */
   fun submit(operation: OperationId, intent: ThreadIntent): Deferred<IntentResult> {
     val reply = CompletableDeferred<IntentResult>()
     post(ThreadMessage.Submit(operation, intent, reply))
@@ -224,7 +207,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Receipts(receipts))
   }
 
-  /** A frame showing [revision] was drawn under [lease], in foreground interval [front], on a screen that shows it while [visible] holds. */
   fun presented(revision: Long, proof: VisitProof?, visible: StillVisible, front: Long, lease: Long) {
     post(ThreadMessage.Presented(revision, proof, visible, front, lease))
   }
@@ -233,7 +215,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Visited(request, left))
   }
 
-  /** The app came back to the front for interval [epoch]: nothing drawn before it counts for a visit. */
   fun cameToFront(epoch: Long) {
     post(ThreadMessage.Front(epoch))
   }
@@ -250,12 +231,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     post(ThreadMessage.Project(title))
   }
 
-  /** The last lease ended and the thread stays in memory for a while. */
   fun retained() {
     post(ThreadMessage.Retained)
   }
 
-  /** Stops the stream, writes what is unwritten unless told to drop it, and ends the owner. [stored] completes once that write is on its way to the cache. */
   fun retire(stored: CompletableDeferred<Unit>?, unwritten: Unwritten) {
     post(ThreadMessage.Retire(stored, unwritten))
   }
@@ -406,10 +385,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  /**
-   * Structural changes always derive, whatever the credit. Text without credit waits in the dirty
-   * rows. A costly patch moves to the pool and stays a patch. The socket reader never derives.
-   */
   private fun present(changes: Changes, inPlace: Boolean) {
     val held = presenter ?: return
     val fast = allFast
