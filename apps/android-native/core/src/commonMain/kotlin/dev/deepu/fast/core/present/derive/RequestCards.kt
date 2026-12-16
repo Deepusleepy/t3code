@@ -3,6 +3,7 @@ package dev.deepu.fast.core.present.derive
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.Question
+import dev.deepu.fast.core.domain.QuestionOption
 import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.ResponseCapability
@@ -15,13 +16,16 @@ import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.ShownCard
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ApprovalChoice
+import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.QuestionChoice
 import dev.deepu.fast.core.present.QuestionPrompt
 import dev.deepu.fast.core.present.RequestCard
+import dev.deepu.fast.core.present.RequestType
+import dev.deepu.fast.core.present.Requirement
 import dev.deepu.fast.core.present.WaitingCard
+import dev.deepu.fast.core.present.freesItsCard
 
 internal class RequestCards {
   private class Version(val shown: RequestShown, val n: Int, val key: String)
@@ -50,7 +54,7 @@ internal class RequestCards {
         }
       next[request.id.value] = version
       val operation = operations(request.id)
-      val open = operation == null || operation.phase == OperationPhase.Failed || operation.phase == OperationPhase.Over
+      val open = operation == null || operation.freesItsCard
       cards.add(card(record, version.key, operation, current && open && answerable(record)))
     }
     versions = next
@@ -75,11 +79,12 @@ internal class RequestCards {
           request = request.id,
           operation = operation,
           answerable = answerable,
-          title = record.item?.header?.title ?: card.appName ?: kindLabel(card.kind),
+          type = typeOf(card.kind),
+          title = record.item?.header?.title ?: card.appName,
           prompt = card.prompt,
           reason = card.reason,
           appName = card.appName,
-          choices = choices(card, shown),
+          choices = choices(card, shown, operation),
           takesFeedback = answerable && (request.capability as? ResponseCapability.Live)?.supportsFeedback == true,
           shown = shown,
         )
@@ -106,71 +111,86 @@ internal class RequestCards {
       return when (val card = shown.card) {
         null -> false
         is ShownCard.Input -> request.capability is ResponseCapability.Live || messageMode(request, card)
-        is ShownCard.Approval -> request.capability is ResponseCapability.Live && hasContext(card) && choices(card, shown).isNotEmpty()
+        is ShownCard.Approval -> request.capability is ResponseCapability.Live && hasContext(card) && choices(card, shown, null).isNotEmpty()
       }
     }
 
-    fun defaultLabel(decision: ApprovalDecision): String =
+    fun kindOf(decision: ApprovalDecision): ChoiceKind =
       when (decision) {
-        ApprovalDecision.Accept -> "Allow once"
-        ApprovalDecision.AcceptForSession -> "Allow session"
-        ApprovalDecision.AcceptAlways -> "Always allow"
-        ApprovalDecision.Decline -> "Decline"
-        ApprovalDecision.Cancel -> "Cancel"
+        ApprovalDecision.Accept -> ChoiceKind.AllowOnce
+        ApprovalDecision.AcceptForSession -> ChoiceKind.AllowForSession
+        ApprovalDecision.AcceptAlways -> ChoiceKind.AllowAlways
+        ApprovalDecision.Decline -> ChoiceKind.Decline
+        ApprovalDecision.Cancel -> ChoiceKind.Cancel
       }
 
-    fun choiceLabel(card: ShownCard.Approval, decision: ApprovalDecision): String? {
-      val options = card.options ?: return if (decision in DEFAULT_DECISIONS) defaultLabel(decision) else null
-      return options.firstOrNull { it.decision == decision.wire }?.let(::label)
-    }
+    fun decisionOf(kind: ChoiceKind): ApprovalDecision =
+      when (kind) {
+        ChoiceKind.AllowOnce -> ApprovalDecision.Accept
+        ChoiceKind.AllowForSession -> ApprovalDecision.AcceptForSession
+        ChoiceKind.AllowAlways -> ApprovalDecision.AcceptAlways
+        ChoiceKind.Decline -> ApprovalDecision.Decline
+        ChoiceKind.Cancel -> ApprovalDecision.Cancel
+      }
+
+    fun hostLabel(card: ShownCard.Approval, decision: ApprovalDecision): String? =
+      card.options?.firstOrNull { it.decision == decision.wire }?.let(::label)
+
+    fun optionLabel(question: Question, value: String): String? = question.options.firstOrNull { valueOf(it) == value }?.label
 
     private fun messageMode(request: RuntimeRequest, card: ShownCard.Input): Boolean =
       card.messageResponseMode || request.capability == ResponseCapability.Message
 
     private fun hasContext(card: ShownCard.Approval): Boolean = !card.prompt.isNullOrBlank() || !card.reason.isNullOrBlank()
 
-    private fun choices(card: ShownCard.Approval, shown: RequestShown): List<ApprovalChoice> {
+    private fun choices(card: ShownCard.Approval, shown: RequestShown, holder: OperationModel?): List<ApprovalChoice> {
       val request = shown.request
       val options = card.options
       if (options == null) {
         if (request.capability !is ResponseCapability.Live || !hasContext(card)) return emptyList()
-        return DEFAULT_DECISIONS.map { ApprovalChoice(defaultLabel(it), null, it, request.id, shown) }
+        return DEFAULT_DECISIONS.map { ApprovalChoice(kindOf(it), null, null, request.id, shown, holder) }
       }
       val out = ArrayList<ApprovalChoice>(options.size)
       for (option in options) {
         val decision = ApprovalDecision.entries.firstOrNull { it.wire == option.decision } ?: continue
-        out.add(ApprovalChoice(label(option), option.warning?.trim()?.ifEmpty { null }, decision, request.id, shown))
+        out.add(ApprovalChoice(kindOf(decision), label(option), option.warning?.trim()?.ifEmpty { null }, request.id, shown, holder))
       }
       return out
     }
 
-    private fun label(option: ApprovalOption): String = option.label?.trim()?.ifEmpty { null } ?: option.decision
+    private fun label(option: ApprovalOption): String? = option.label?.trim()?.ifEmpty { null }
+
+    private fun valueOf(option: QuestionOption): String = option.value ?: option.label.trim()
 
     private fun prompt(question: Question): QuestionPrompt =
       QuestionPrompt(
         id = question.id,
         header = question.header,
         prompt = question.question,
-        optional = question.required == false,
-        required = question.required == true,
+        requirement =
+          when (question.required) {
+            true -> Requirement.Required
+            false -> Requirement.Optional
+            null -> Requirement.Unstated
+          },
         multiple = question.multiSelect,
         minSelections = question.minSelections,
         allowsCustom = question.allowCustomAnswer,
         initial = question.initialAnswer?.let(AnswerValue::Single),
-        choices = question.options.map { QuestionChoice(it.value ?: it.label.trim(), it.label, it.description) },
+        choices = question.options.map { QuestionChoice(valueOf(it), it.label, it.description) },
       )
 
-    private fun kindLabel(kind: RequestKind): String =
+    private fun typeOf(kind: RequestKind): RequestType =
       when (kind) {
-        RequestKind.Command -> "command"
-        RequestKind.FileChange -> "file-change"
-        RequestKind.FileRead -> "file-read"
-        RequestKind.Permission -> "permission"
-        RequestKind.McpElicitation -> "mcp-elicitation"
-        RequestKind.UserInput -> "user_input"
-        RequestKind.DynamicToolCall -> "dynamic_tool_call"
-        RequestKind.AuthRefresh -> "auth_refresh"
-        RequestKind.Unknown -> "request"
+        RequestKind.Command -> RequestType.Command
+        RequestKind.FileChange -> RequestType.FileChange
+        RequestKind.FileRead -> RequestType.FileRead
+        RequestKind.Permission -> RequestType.Permission
+        RequestKind.McpElicitation -> RequestType.McpElicitation
+        RequestKind.UserInput -> RequestType.UserInput
+        RequestKind.DynamicToolCall -> RequestType.DynamicToolCall
+        RequestKind.AuthRefresh -> RequestType.AuthRefresh
+        RequestKind.Unknown -> RequestType.Other
       }
   }
 }

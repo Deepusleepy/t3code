@@ -34,17 +34,20 @@ class UserMessageRow(
   val attachments: List<AttachmentChip>,
   val sentAtEpochMs: Long,
   val delivery: Delivery,
-  val pending: PendingMessage?,
 ) : FeedRow
 
-/** How the host holds a message it shows. A message still on this device carries [UserMessageRow.pending] instead. */
-enum class Delivery { Sent, Failed }
+/** How a message stands: shown by the host as sent or failed, or still on this device. */
+sealed interface Delivery {
+  data object Sent : Delivery
+
+  data object Failed : Delivery
+
+  /** What the stored command will do, and to which reply. */
+  @ConsistentCopyVisibility
+  data class Pending internal constructor(val operation: OperationModel, val target: SendTarget, val targetLabel: String?) : Delivery
+}
 
 data class AttachmentChip(val id: String, val name: String, val mimeType: String, val isImage: Boolean)
-
-/** What a stored message will do, and to which reply. */
-@ConsistentCopyVisibility
-data class PendingMessage internal constructor(val operation: OperationModel, val target: SendTarget, val targetLabel: String?)
 
 sealed interface SendTarget {
   data object Auto : SendTarget

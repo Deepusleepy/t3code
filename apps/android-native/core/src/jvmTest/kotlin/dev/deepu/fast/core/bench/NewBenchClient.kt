@@ -123,7 +123,7 @@ internal class NewBenchClient(
 
   override suspend fun awaitList(titlePrefix: String) {
     withTimeout(TIMEOUT_MS) {
-      while (!listIsLive() || core.threads.value.rows.none { it.title.startsWith(titlePrefix) }) delay(1)
+      while (!listIsLive() || core.threads.value.rows.none { it.title?.startsWith(titlePrefix) == true }) delay(1)
     }
   }
 

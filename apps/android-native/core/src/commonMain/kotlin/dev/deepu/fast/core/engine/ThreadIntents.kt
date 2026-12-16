@@ -10,6 +10,7 @@ import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.persist.DraftRemainder
 import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.derive.RequestCards
 import dev.deepu.fast.core.outbox.AttachmentRef
@@ -31,21 +32,21 @@ sealed interface ThreadIntent {
     val messageId: String? = null,
   ) : ThreadIntent
 
-  /** [run] is the run the stop button was drawn for. A stop is never moved to another run. */
-  data class Stop(val run: RunId) : ThreadIntent
+  /** [run] is the run the stop button was drawn for. A stop is never moved to another run. [seen] is the stop's operation as the button showed it. */
+  data class Stop(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
 
-  /** [shown] is the request as the card showed it, from [RequestShown.of]. */
-  data class Respond(val request: RuntimeRequestId, val shown: RequestShown, val decision: ApprovalDecision, val feedback: String?) : ThreadIntent
+  /** [shown] is the request as the card showed it, from [RequestShown.of]. [seen] is the card's operation as it showed it. */
+  data class Respond(val request: RuntimeRequestId, val shown: RequestShown, val decision: ApprovalDecision, val feedback: String?, val seen: OperationModel? = null) : ThreadIntent
 
-  data class Answer(val request: RuntimeRequestId, val shown: RequestShown, val answers: Map<String, AnswerValue>) : ThreadIntent
+  data class Answer(val request: RuntimeRequestId, val shown: RequestShown, val answers: Map<String, AnswerValue>, val seen: OperationModel? = null) : ThreadIntent
 
-  data class Dismiss(val request: RuntimeRequestId, val shown: RequestShown) : ThreadIntent
+  data class Dismiss(val request: RuntimeRequestId, val shown: RequestShown, val seen: OperationModel? = null) : ThreadIntent
 
   /** One more tap on an operation of this thread that did not go through. It is checked again like the first. */
   data class Retry(val operation: OperationId) : ThreadIntent
 
-  /** Drops a refusal, or an operation the outbox can prove did not apply. The outbox has the last word. */
-  data class Discard(val operation: OperationId) : ThreadIntent
+  /** Drops a refusal, or an operation the outbox can prove did not apply, as [operation] showed it. The outbox has the last word. */
+  data class Discard(val operation: OperationModel) : ThreadIntent
 }
 
 enum class IntentRefusal {
@@ -157,6 +158,15 @@ internal object ThreadIntents {
       is ThreadIntent.Answer -> intent.shown
       is ThreadIntent.Dismiss -> intent.shown
       is ThreadIntent.Send, is ThreadIntent.Stop, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
+    }
+
+  fun seen(intent: ThreadIntent): OperationModel? =
+    when (intent) {
+      is ThreadIntent.Stop -> intent.seen
+      is ThreadIntent.Respond -> intent.seen
+      is ThreadIntent.Answer -> intent.seen
+      is ThreadIntent.Dismiss -> intent.seen
+      is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
   private fun terminal(state: ThreadState?, freshness: Freshness): IntentRefusal? =

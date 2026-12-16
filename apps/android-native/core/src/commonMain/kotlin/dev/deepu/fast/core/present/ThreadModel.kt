@@ -4,7 +4,6 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.outbox.AnswerValue
-import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
@@ -57,11 +56,29 @@ data class OperationModel internal constructor(
   val canRetry: Boolean,
   val canDiscard: Boolean,
   val decision: DecisionSummary?,
+  internal val attempt: Long,
 )
 
-/** What a stored stop or decision will send, in the words the user chose it by. Read-only. */
+internal val OperationModel.freesItsCard: Boolean
+  get() = phase == OperationPhase.Failed || phase == OperationPhase.Over
+
+/** What a stored stop or decision will send, as the user chose it. Read-only. The app words it. */
+sealed interface DecisionSummary {
+  data object Stop : DecisionSummary
+
+  data object Dismiss : DecisionSummary
+
+  /** [label] is the host's words for the choice, or null when the app names [choice] itself. */
+  @ConsistentCopyVisibility
+  data class Respond internal constructor(val choice: ChoiceKind, val label: String?, val feedback: String?) : DecisionSummary
+
+  @ConsistentCopyVisibility
+  data class Answer internal constructor(val answers: List<AnsweredPrompt>) : DecisionSummary
+}
+
+/** [prompt] is null when the card no longer names the question. [choices] are the labels the user picked, or the text they typed. */
 @ConsistentCopyVisibility
-data class DecisionSummary internal constructor(val lines: List<String>)
+data class AnsweredPrompt internal constructor(val prompt: String?, val choices: List<String>)
 
 enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, Imported }
 
@@ -99,7 +116,8 @@ class ApprovalCard internal constructor(
   override val request: RuntimeRequestId,
   override val operation: OperationModel?,
   override val answerable: Boolean,
-  val title: String,
+  val type: RequestType,
+  val title: String?,
   val prompt: String?,
   val reason: String?,
   val appName: String?,
@@ -128,22 +146,30 @@ class WaitingCard internal constructor(
     get() = false
 }
 
+/** What the host asks about. The app words a card's title from it when [ApprovalCard.title] is null. */
+enum class RequestType { Command, FileChange, FileRead, Permission, McpElicitation, UserInput, DynamicToolCall, AuthRefresh, Other }
+
+/** [label] is the host's words for the choice, or null when the app names [kind] itself. [holder] is the card's operation when it was drawn. */
 @ConsistentCopyVisibility
 data class ApprovalChoice internal constructor(
-  val label: String,
+  val kind: ChoiceKind,
+  val label: String?,
   val warning: String?,
-  internal val decision: ApprovalDecision,
   internal val request: RuntimeRequestId,
   internal val shown: RequestShown,
+  internal val holder: OperationModel?,
 )
 
-/** [required] is the host's explicit flag; [optional] is true only when the host said the answer is not required. */
+enum class ChoiceKind { AllowOnce, AllowForSession, AllowAlways, Decline, Cancel }
+
+/** Whether the host needs an answer: it said so, said not, or said nothing. */
+enum class Requirement { Required, Optional, Unstated }
+
 data class QuestionPrompt(
   val id: String,
   val header: String?,
   val prompt: String,
-  val optional: Boolean,
-  val required: Boolean,
+  val requirement: Requirement,
   val multiple: Boolean,
   val minSelections: Int,
   val allowsCustom: Boolean,

@@ -34,6 +34,8 @@ import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.persist.withConnection
+import dev.deepu.fast.core.engine.ControlOutcome
+import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.Operations
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1281,5 +1283,76 @@ class OutboxTest {
       rig.outbox.close()
       rig.storage.close()
     }
+  }
+
+  @Test
+  fun aRefusedMessageWhoseRetryIsArmedShowsWaitingWithNoRetryUntilItLeaves() = runTest {
+    for (grant in listOf("same grant", "confirmed under a new grant")) {
+      var current = true
+      val host = FakeHost(backgroundScope)
+      val ledger = CommandLedger(host, refuseText("steer", times = 1))
+      val gate = DispatchGate { departure, _ -> if (departure is Departure.Message && departure.run != null && !current) GateAnswer.Wait(WaitReason.ThreadNotCurrent) else GateAnswer.Go }
+      val first = rig(gate = gate)
+      var linked = link(host, first)
+      val steer = first.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
+      settle()
+      assertTrue(first.outbox.status(steer) is ReceiptStatus.Rejected, grant)
+      current = false
+      val rig =
+        if (grant == "same grant") {
+          assertEquals(Reopened.Waiting, first.outbox.retry(steer, t1, SESSION).await(), grant)
+          first
+        } else {
+          linked.cancel()
+          first.outbox.close()
+          first.storage.pair("e1")
+          val after = rig(first.storage, gate = gate)
+          linked = link(host, after)
+          settle()
+          assertEquals(Reopened.Waiting, after.outbox.confirm(steer, t1).await(), grant)
+          after
+        }
+      settle()
+      val armed = assertNotNull(Operations.describe(rig.outbox.receipts.value.getValue(steer), null), grant)
+      assertEquals(Triple(OperationPhase.Waiting, false, true), Triple(armed.phase, armed.canRetry, armed.canDiscard), grant)
+      current = true
+      rig.outbox.recheck()
+      settle()
+      assertEquals(ReceiptStatus.Accepted, rig.outbox.status(steer), grant)
+      assertEquals(listOf<String?>("steer"), ledger.texts(), grant)
+      linked.cancel()
+      rig.outbox.close()
+      rig.storage.close()
+    }
+  }
+
+  @Test
+  fun aDecisionStoredUnderAnOlderGrantIsHeldAndOnlyATapSendsItsOwnCommandUnderTheNewGrant() = runTest {
+    val before = rig()
+    before.outbox.connect(replying { DispatchOutcome.NoReply }, SESSION)
+    settle()
+    val allow = (before.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
+    settle()
+    assertEquals(ReceiptStatus.Uncertain, before.outbox.status(allow))
+    val commandId = before.storage.user.operations(env).single { it.id == allow }.commandId
+    before.outbox.close()
+    before.storage.pair("e1")
+    val after = rig(before.storage)
+    val sent = ArrayList<String?>()
+    after.outbox.connect(replying { payload -> sent += json(payload).string("commandId"); DispatchOutcome.Accepted }, SESSION)
+    settle()
+    val receipt = after.outbox.receipts.value.getValue(allow)
+    assertEquals(ReceiptStatus.Held(HoldReason.OlderGrant), receipt.status)
+    val shown = assertNotNull(Operations.describe(receipt, ControlOutcome.RetryOffered))
+    assertEquals(Triple(OperationPhase.Held, true, false), Triple(shown.phase, shown.canRetry, shown.canDiscard))
+    assertEquals(ControlResult.Duplicate(allow), after.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null), shownQ1, SESSION, replaces = after.outbox.seen(allow)).await())
+    assertFalse(after.outbox.discard(after.outbox.seen(allow)).await())
+    testScheduler.advanceTimeBy(10_000)
+    runCurrent()
+    assertEquals(emptyList(), sent, "a held decision is never sent on its own")
+    assertEquals(Reopened.Going, after.outbox.retry(allow, t1, SESSION).await())
+    settle()
+    assertEquals(ReceiptStatus.Accepted, after.outbox.status(allow))
+    assertEquals(listOf<String?>(commandId), sent)
   }
 }

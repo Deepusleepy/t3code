@@ -7,8 +7,10 @@ import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.derive.RequestCards
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,10 +40,10 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
     val operation = OperationId(newId())
     val intent =
       when (action) {
-        is ThreadAction.Stop -> ThreadIntent.Stop(action.control.run)
-        is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, action.choice.decision, action.feedback)
-        is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers)
-        is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown)
+        is ThreadAction.Stop -> ThreadIntent.Stop(action.control.run, action.control.operation)
+        is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, RequestCards.decisionOf(action.choice.kind), action.feedback, action.choice.holder)
+        is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers, action.card.operation)
+        is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown, action.card.operation)
       }
     lease.submit(operation, intent)
     return operation
@@ -51,8 +53,8 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
     if (open.load()) lease.submit(operation, ThreadIntent.Retry(operation))
   }
 
-  override fun discard(operation: OperationId) {
-    if (open.load()) lease.submit(operation, ThreadIntent.Discard(operation))
+  override fun discard(operation: OperationModel) {
+    if (open.load()) lease.submit(operation.id, ThreadIntent.Discard(operation))
   }
 
   override fun edit(text: String) {
@@ -95,7 +97,7 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
 
   override fun retry(operation: OperationId) = Unit
 
-  override fun discard(operation: OperationId) = Unit
+  override fun discard(operation: OperationModel) = Unit
 
   override fun edit(text: String) = Unit
 

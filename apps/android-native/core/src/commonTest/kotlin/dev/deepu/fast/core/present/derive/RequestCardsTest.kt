@@ -13,18 +13,24 @@ import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.AnsweredPrompt
 import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.ChoiceKind
+import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.Operations
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.RequestCard
+import dev.deepu.fast.core.present.RequestType
+import dev.deepu.fast.core.present.Requirement
 import dev.deepu.fast.core.present.WaitingCard
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -68,13 +74,13 @@ class RequestCardsTest {
     val cards = cards(retained)
     val approval = assertIs<ApprovalCard>(cards.of("rq1"))
     assertEquals("Delete build cache?", approval.prompt)
-    assertEquals(listOf(Triple("Delete", "Removes 2 GB", ApprovalDecision.Accept), Triple("Keep", null, ApprovalDecision.Decline)), approval.choices.map { Triple(it.label, it.warning, it.decision) })
+    assertEquals(listOf(Triple("Delete", "Removes 2 GB", ChoiceKind.AllowOnce), Triple("Keep", null, ChoiceKind.Decline)), approval.choices.map { Triple(it.label, it.warning, it.kind) })
 
     val question = assertIs<QuestionCard>(cards.of("rq2"))
     val prompt = question.prompts.single()
     assertEquals("Branch name?", prompt.prompt)
     assertEquals(AnswerValue.Single("feature/x"), prompt.initial)
-    assertTrue(prompt.optional)
+    assertEquals(Requirement.Optional, prompt.requirement)
   }
 
   @Test
@@ -83,10 +89,11 @@ class RequestCardsTest {
     assertEquals(listOf("rq1", "rq2", "rq3", "rq5"), cards.map { it.request.value })
 
     val command = assertIs<ApprovalCard>(cards[0])
-    assertEquals("command", command.title)
+    assertNull(command.title)
+    assertEquals(RequestType.Command, command.type)
     assertEquals("Run tests?", command.prompt)
     assertEquals("Touches the network", command.reason)
-    assertEquals(listOf(ApprovalDecision.Accept to "Allow", ApprovalDecision.Decline to "Decline"), command.choices.map { it.decision to it.label })
+    assertEquals(listOf(ChoiceKind.AllowOnce to "Allow", ChoiceKind.Decline to "Decline"), command.choices.map { it.kind to it.label })
     assertTrue(command.takesFeedback)
 
     val question = assertIs<QuestionCard>(cards[1])
@@ -98,7 +105,7 @@ class RequestCardsTest {
     assertEquals(listOf("Unit", "UI"), question.prompts[1].choices.map { it.value })
 
     val edit = assertIs<ApprovalCard>(cards[2])
-    assertEquals(listOf("Allow once", "Allow session", "Decline"), edit.choices.map { it.label })
+    assertEquals(listOf(ChoiceKind.AllowOnce to null, ChoiceKind.AllowForSession to null, ChoiceKind.Decline to null), edit.choices.map { it.kind to it.label })
     assertFalse(edit.takesFeedback)
 
     assertIs<WaitingCard>(cards[3])
@@ -135,6 +142,21 @@ class RequestCardsTest {
     val settled = TypedFeed.load("settled-turn.json")
     assertTrue(cards(settled).isEmpty())
     assertNull(RequestShown.find(settled, RuntimeRequestId("rq1")))
+  }
+
+  @Test
+  fun aDecisionSummaryNamesWhatTheUserChoseByItsLabels() {
+    val state = TypedFeed.load("requests.json")
+    val question = assertNotNull(RequestShown.find(state, RuntimeRequestId("rq2"))).shown
+    val answers = mapOf("q1" to AnswerValue.Single("android"), "q2" to AnswerValue.Multi(listOf("Unit", "smoke only")))
+    val answer = OperationKind.Control(ControlCommand.Answer(ThreadId("t1"), RuntimeRequestId("rq2"), answers), question)
+    assertEquals(
+      DecisionSummary.Answer(listOf(AnsweredPrompt("Which OS?", listOf("Android")), AnsweredPrompt("Which checks?", listOf("Unit", "smoke only")))),
+      Operations.describe(Receipt(OperationId("op"), ThreadId("t1"), answer, ReceiptStatus.Sending), null)!!.decision,
+    )
+    val approval = assertNotNull(RequestShown.find(state, RuntimeRequestId("rq1"))).shown
+    val respond = OperationKind.Control(ControlCommand.Respond(ThreadId("t1"), RuntimeRequestId("rq1"), ApprovalDecision.Accept, null), approval)
+    assertEquals(DecisionSummary.Respond(ChoiceKind.AllowOnce, "Allow", null), Operations.describe(Receipt(OperationId("op"), ThreadId("t1"), respond, ReceiptStatus.Sending), null)!!.decision)
   }
 
   private fun operation(status: ReceiptStatus, outcome: ControlOutcome? = null): OperationModel {
