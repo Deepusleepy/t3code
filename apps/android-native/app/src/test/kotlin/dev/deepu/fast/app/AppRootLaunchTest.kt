@@ -2,17 +2,27 @@ package dev.deepu.fast.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -44,25 +54,86 @@ class AppRootLaunchTest {
 
   @Test
   fun aThreadAskedForBeforeItsHostIsPairedOpensWithItsTextOnceTheHostIs() {
-    val dir = File(compose.activity.filesDir, "launch").apply { deleteRecursively() }
-    val core = T3Core(corePlatform(dir, File(dir, "fast.db"), InMemoryVault(), null, host, host, scope))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    val core = readyCore()
     val launches = MutableStateFlow(LaunchRequest(1, fakeThreadId = THREAD, autoSend = "hello"))
     compose.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
 
-    runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
+    pair(core)
     compose.waitUntil(WAIT_MS) { dispatched().isNotEmpty() }
     assertEquals(listOf(THREAD to "hello"), dispatched())
   }
+
+  @Test
+  fun aThreadAskedForBeforeItsHostIsPairedStillOpensAfterTheScreenIsRecreated() {
+    val core = readyCore()
+    val launches = MutableStateFlow(LaunchRequest(1, fakeThreadId = THREAD, autoSend = "hello"))
+    val restore = StateRestorationTester(compose)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), launches) } }
+    compose.waitForIdle()
+
+    launches.value = LaunchRequest(1)
+    restore.emulateSavedInstanceStateRestore()
+    pair(core)
+    compose.waitUntil(WAIT_MS) { dispatched().isNotEmpty() }
+    assertEquals(listOf(THREAD to "hello"), dispatched())
+  }
+
+  @Test
+  fun aLinkToAThreadOnAHostThatIsNotPairedSaysSoAndKeepsSayingItAfterRecreation() {
+    val core = readyCore()
+    pair(core)
+    val elsewhere = ThreadRef(EnvironmentId("env-elsewhere"), ThreadId("thread-elsewhere"))
+    val restore = StateRestorationTester(compose)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, thread = elsewhere))) } }
+    compose.waitUntil(WAIT_MS) { shows(HOST_NOT_PAIRED) }
+
+    restore.emulateSavedInstanceStateRestore()
+    compose.waitForIdle()
+    assertEquals(true, shows(HOST_NOT_PAIRED))
+  }
+
+  @Test
+  fun aFirstPairingThatFinishesWhileTheScreenIsRecreatedLandsOnHomeWithOneHost() {
+    val exchange = CompletableDeferred<Unit>()
+    val held = HttpTransport { request ->
+      if (request.url.endsWith("/oauth/token")) exchange.await()
+      host.execute(request)
+    }
+    val core = readyCore(held)
+    val restore = StateRestorationTester(compose)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.onNode(hasSetTextAction()).performTextInput(world.pairingLink)
+    compose.onNode(hasText("Pair")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Pairing…") }
+
+    restore.emulateSavedInstanceStateRestore()
+    exchange.complete(Unit)
+    compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+    compose.waitUntil(WAIT_MS) { !shows("Add environment") }
+    assertEquals(true, shows("Fast"))
+    assertEquals(1, core.environments.value.size)
+  }
+
+  private fun readyCore(http: HttpTransport = host): T3Core {
+    val dir = File(compose.activity.filesDir, "launch").apply { deleteRecursively() }
+    val core = T3Core(corePlatform(dir, File(dir, "fast.db"), InMemoryVault(), null, host, http, scope))
+    core.start()
+    core.lifecycle(AppLifecycle.Foreground)
+    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    return core
+  }
+
+  private fun pair(core: T3Core) = runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
+
+  private fun shows(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
 
   private fun dispatched(): List<Pair<String?, String?>> =
     synchronized(world) { world.ledger.committed.values.filter { it.string("type") == "message.dispatch" }.map { it.string("threadId") to it.string("text") } }
 
   private companion object {
     const val THREAD = "thread-3"
+    const val HOST_NOT_PAIRED = "Host not paired"
     const val WAIT_MS = 15_000L
   }
 }

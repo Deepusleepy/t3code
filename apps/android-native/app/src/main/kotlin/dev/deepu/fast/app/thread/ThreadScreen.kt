@@ -31,8 +31,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -200,8 +202,9 @@ private fun BottomPanels(
   val theme = Fast.theme
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val card = requests.shown(selected?.let(::RuntimeRequestId))
-  SideEffect { if (card != null) selected = card.request.value }
-  val maxPanel = (LocalConfiguration.current.screenHeightDp * theme.size.panelMaxHeightFraction).dp
+  SideEffect { if (card != null && card.answerable) selected = card.request.value }
+  val cardStates = rememberPendingCardStates(requests, card)
+  val maxPanel = (LocalConfiguration.current.screenHeightDp * if (card is QuestionCard) theme.size.questionPanelMaxHeightFraction else theme.size.panelMaxHeightFraction).dp
   Column(
     Modifier
       .fillMaxWidth()
@@ -213,14 +216,26 @@ private fun BottomPanels(
         Modifier
           .heightIn(max = maxPanel)
           .padding(horizontal = theme.space.gutter)
-          .padding(top = theme.space.panelGap)
-          .then(if (card !is QuestionCard) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+          .padding(top = theme.space.panelGap),
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
-        for (operation in operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
+        if (operations.isNotEmpty()) {
+          Column(
+            Modifier
+              .heightIn(max = if (card != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel)
+              .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
+          ) {
+            for (operation in operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
+          }
+        }
         if (card != null) {
           if (requests.size > 1) CardStepper(requests, card, onSelect = { selected = it.request.value })
-          key(card.key) { RequestCardView(card, handle) }
+          key(card.key) {
+            cardStates.SaveableStateProvider(card.key) {
+              Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, handle) }
+            }
+          }
         }
       }
     }
@@ -238,6 +253,23 @@ private fun BottomPanels(
     }
   }
 }
+
+@Composable
+private fun rememberPendingCardStates(requests: List<RequestCard>, shown: RequestCard?): SaveableStateHolder {
+  val holder = rememberSaveableStateHolder()
+  val held = rememberSaveable(saver = keySetSaver) { mutableSetOf() }
+  SideEffect {
+    if (shown != null) held += shown.key
+    val gone = held.filter { key -> requests.none { it.key == key } }
+    for (key in gone) {
+      holder.removeState(key)
+      held -= key
+    }
+  }
+  return holder
+}
+
+private val keySetSaver = listSaver<MutableSet<String>, String>({ it.toList() }, { it.toMutableSet() })
 
 @Composable
 private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelect: (RequestCard) -> Unit) {
