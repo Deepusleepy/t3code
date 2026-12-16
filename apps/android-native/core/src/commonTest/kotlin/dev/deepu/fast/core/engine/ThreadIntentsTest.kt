@@ -11,6 +11,7 @@ import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.WaitReason
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.decodeSnapshot
@@ -54,14 +55,14 @@ class ThreadIntentsTest {
     val pending = through(113)
     val shown = assertNotNull(RequestShown.of(pending, rq1))
     assertNull(ThreadIntents.refusal(respond(shown), pending, Freshness.Current))
-    assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(respond(shown), pending, Freshness.Syncing))
-    assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(respond(shown), pending, Freshness.Stale(StaleReason.Offline)))
-    assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(respond(shown), null, Freshness.Current))
-    assertEquals(IntentRefusal.UnknownRequest, ThreadIntents.refusal(respond(shown, RuntimeRequestId("rq9")), pending, Freshness.Current))
+    assertEquals(Refusal.NotCurrent, ThreadIntents.refusal(respond(shown), pending, Freshness.Syncing))
+    assertEquals(Refusal.NotCurrent, ThreadIntents.refusal(respond(shown), pending, Freshness.Stale(StaleReason.Offline)))
+    assertEquals(Refusal.NotCurrent, ThreadIntents.refusal(respond(shown), null, Freshness.Current))
+    assertEquals(Refusal.UnknownRequest, ThreadIntents.refusal(respond(shown, RuntimeRequestId("rq9")), pending, Freshness.Current))
     assertNull(RequestShown.of(pending, RuntimeRequestId("rq9")))
     val resolved = pending.then(event(113).replacing("event", "payload", "status", value = "resolved").at(125))
-    assertEquals(IntentRefusal.RequestClosed, ThreadIntents.refusal(respond(shown), resolved, Freshness.Current))
-    assertEquals(IntentRefusal.RequestClosed, ThreadIntents.refusal(ThreadIntent.Dismiss(rq1, shown), resolved, Freshness.Current))
+    assertEquals(Refusal.RequestClosed, ThreadIntents.refusal(respond(shown), resolved, Freshness.Current))
+    assertEquals(Refusal.RequestClosed, ThreadIntents.refusal(ThreadIntent.Dismiss(rq1, shown), resolved, Freshness.Current))
   }
 
   @Test
@@ -73,15 +74,15 @@ class ThreadIntentsTest {
     assertNull(ThreadIntents.refusal(respond(shown), ticked, Freshness.Current))
     val reworded = pending.then(event(52).replacing("event", "payload", "prompt", value = "Delete the branch?").at(125))
     assertNotEquals(shown, RequestShown.of(reworded, rq1))
-    assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(respond(shown), reworded, Freshness.Current))
-    assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), shown, reworded, Freshness.Current))
+    assertEquals(Refusal.RequestChanged, ThreadIntents.refusal(respond(shown), reworded, Freshness.Current))
+    assertEquals(Refusal.RequestChanged, ThreadIntents.refusal(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), shown, reworded, Freshness.Current))
   }
 
   @Test
   fun aDecisionWithNoRecordOfWhatWasShownNeverGoes() {
     val pending = through(113)
     for (command in listOf(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), ControlCommand.Answer(T1, rq1, emptyMap()), ControlCommand.Dismiss(T1, rq1))) {
-      assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(command, null, pending, Freshness.Current), "$command")
+      assertEquals(Refusal.RequestChanged, ThreadIntents.refusal(command, null, pending, Freshness.Current), "$command")
     }
   }
 
@@ -96,9 +97,9 @@ class ThreadIntentsTest {
       commands.associate { command ->
         "$command" to listOf(ThreadIntents.refusal(command, shown, unshown, Freshness.Current), ThreadGate.answer(view, Departure.Control(command, shown), 7))
       }
-    assertEquals(commands.associate { "$it" to listOf(IntentRefusal.PromptNotShown, GateAnswer.Over(OverReason.PromptNotShown)) }, refused)
+    assertEquals(commands.associate { "$it" to listOf(Refusal.PromptNotShown, GateAnswer.Over(OverReason.PromptNotShown)) }, refused)
     val intents = ApprovalDecision.entries.map { ThreadIntent.Respond(rq1, shown, it, null) } + ThreadIntent.Dismiss(rq1, shown)
-    assertEquals(intents.associate { "$it" to IntentRefusal.PromptNotShown }, intents.associate { "$it" to ThreadIntents.refusal(it, unshown, Freshness.Current) })
+    assertEquals(intents.associate { "$it" to Refusal.PromptNotShown }, intents.associate { "$it" to ThreadIntents.refusal(it, unshown, Freshness.Current) })
   }
 
   @Test
@@ -152,20 +153,20 @@ class ThreadIntentsTest {
     val other = pending.then(event(52).replacing("event", "payload", "prompt", value = "Delete BB?").at(125))
     val shown = assertNotNull(RequestShown.of(one, rq1))
     assertNotEquals(shown, RequestShown.of(other, rq1))
-    assertEquals(IntentRefusal.RequestChanged, ThreadIntents.refusal(respond(shown), other, Freshness.Current))
+    assertEquals(Refusal.RequestChanged, ThreadIntents.refusal(respond(shown), other, Freshness.Current))
   }
 
   @Test
   fun aStopGoesOnlyToTheRunItWasDrawnForWhileThatRunIsExecuting() {
     val running = through(72)
     assertNull(ThreadIntents.refusal(ThreadIntent.Stop(r1), running, Freshness.Current))
-    assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(ThreadIntent.Stop(r1), running, Freshness.Syncing))
-    assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(ThreadIntent.Stop(RunId("r2")), running, Freshness.Current))
+    assertEquals(Refusal.NotCurrent, ThreadIntents.refusal(ThreadIntent.Stop(r1), running, Freshness.Syncing))
+    assertEquals(Refusal.RunEnded, ThreadIntents.refusal(ThreadIntent.Stop(RunId("r2")), running, Freshness.Current))
     val ended = through(73)
-    assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(ThreadIntent.Stop(r1), ended, Freshness.Current))
-    assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(ControlCommand.Stop(T1, r1), null, ended, Freshness.Current))
+    assertEquals(Refusal.RunEnded, ThreadIntents.refusal(ThreadIntent.Stop(r1), ended, Freshness.Current))
+    assertEquals(Refusal.RunEnded, ThreadIntents.refusal(ControlCommand.Stop(T1, r1), null, ended, Freshness.Current))
     val queued = through(70).then(event(68).replacing("event", "payload", "status", value = "queued").at(71))
-    assertEquals(IntentRefusal.RunNotExecuting, ThreadIntents.refusal(ThreadIntent.Stop(r1), queued, Freshness.Current))
+    assertEquals(Refusal.RunNotExecuting, ThreadIntents.refusal(ThreadIntent.Stop(r1), queued, Freshness.Current))
     assertNull(ThreadIntents.refusal(ThreadIntent.Send("hello", emptyList(), SendMode.Steer(r1), 1), queued, Freshness.Current))
   }
 
@@ -178,9 +179,9 @@ class ThreadIntentsTest {
       assertNull(ThreadIntents.refusal(send(SendMode.Auto), ended, freshness))
       assertNull(ThreadIntents.refusal(send(SendMode.Queue), null, freshness))
       assertNull(ThreadIntents.refusal(send(SendMode.Steer(r1)), running, freshness))
-      assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(send(SendMode.Steer(r1)), ended, freshness))
-      assertEquals(IntentRefusal.RunEnded, ThreadIntents.refusal(send(SendMode.Restart(r1)), ended, freshness))
-      assertEquals(IntentRefusal.NotCurrent, ThreadIntents.refusal(send(SendMode.Steer(r1)), null, freshness))
+      assertEquals(Refusal.RunEnded, ThreadIntents.refusal(send(SendMode.Steer(r1)), ended, freshness))
+      assertEquals(Refusal.RunEnded, ThreadIntents.refusal(send(SendMode.Restart(r1)), ended, freshness))
+      assertEquals(Refusal.NotCurrent, ThreadIntents.refusal(send(SendMode.Steer(r1)), null, freshness))
     }
   }
 
@@ -191,9 +192,9 @@ class ThreadIntentsTest {
     val shown = assertNotNull(RequestShown.of(through(113), rq1))
     val intents = listOf(ThreadIntent.Send("hello", emptyList(), SendMode.Auto, 1), ThreadIntent.Stop(r1), respond(shown), ThreadIntent.Retry(dev.deepu.fast.core.persist.OperationId("op")))
     for (intent in intents) {
-      assertEquals(IntentRefusal.ThreadDeleted, ThreadIntents.refusal(intent, deleted, Freshness.Current), "$intent")
-      assertEquals(IntentRefusal.ThreadDeleted, ThreadIntents.refusal(intent, live, Freshness.Deleted), "$intent")
-      assertEquals(IntentRefusal.Forbidden, ThreadIntents.refusal(intent, live, Freshness.Forbidden), "$intent")
+      assertEquals(Refusal.ThreadDeleted, ThreadIntents.refusal(intent, deleted, Freshness.Current), "$intent")
+      assertEquals(Refusal.ThreadDeleted, ThreadIntents.refusal(intent, live, Freshness.Deleted), "$intent")
+      assertEquals(Refusal.Forbidden, ThreadIntents.refusal(intent, live, Freshness.Forbidden), "$intent")
     }
   }
 

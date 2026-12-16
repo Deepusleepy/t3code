@@ -54,6 +54,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
 
@@ -417,8 +420,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         },
       )
 
-    fun ackWindowOf(descriptor: String): Int =
-      if ("wsAckWindow" !in descriptor) 1
-      else runCatching { WireJson.decodeFromString(EnvironmentDescriptor.serializer(), descriptor).capabilities["wsAckWindow"]?.toString()?.trim('"')?.toInt() }.getOrNull() ?: 1
+    fun ackWindowOf(descriptor: String): Int {
+      val advertised =
+        try {
+          WireJson.decodeFromString(EnvironmentDescriptor.serializer(), descriptor).capabilities["wsAckWindow"] as? JsonPrimitive
+        } catch (unreadable: SerializationException) {
+          null
+        }
+      return advertised?.intOrNull ?: 1
+    }
   }
 }

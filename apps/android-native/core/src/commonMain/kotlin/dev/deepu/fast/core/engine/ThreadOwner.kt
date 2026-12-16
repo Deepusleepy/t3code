@@ -297,7 +297,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     when (message) {
       is ThreadMessage.Opened -> {
         subscription.renew()
-        loadPaint()
+        if (subscription.state == null) preloadPaint()
         visits.opened(message.lease)
         val held = presenter ?: newPresenter()
         held.leased(published.value.state)
@@ -372,7 +372,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   override fun undelivered(message: ThreadMessage, cause: Throwable?) {
     when (message) {
-      is ThreadMessage.Submit -> if (cause == null) message.reply.complete(IntentResult.Refused(IntentRefusal.NotCurrent)) else message.reply.completeExceptionally(cause)
+      is ThreadMessage.Submit -> if (cause == null) message.reply.complete(IntentResult.Refused(Refusal.NotCurrent)) else message.reply.completeExceptionally(cause)
       is ThreadMessage.Retire -> message.stored?.complete(Unit)
       else -> Unit
     }
@@ -429,9 +429,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (changes.any(Changes.Content + Changes.Amended)) writes.moved() else if (changes.any(Changes.Completed + Changes.Basis)) writes.retry()
     turnChars = 0
     if (changes.any(CONTROL_CHANGES)) checkControls = true
-    if (checkControls && subscription.freshness == Freshness.Current) {
+    val freshness = subscription.freshness
+    if (checkControls && (freshness == Freshness.Current || freshness == Freshness.Deleted)) {
       checkControls = false
-      if (!controls.isEmpty && controls.resolve(subscription.state, subscription.completions, outbox::superseded)) changed = true
+      if (!controls.isEmpty && controls.resolve(subscription.state, freshness, subscription.completions, outbox::superseded)) changed = true
     }
     if (!changes.isEmpty || changed) {
       changed = false
@@ -447,12 +448,12 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun present(changes: Changes, inPlace: Boolean) {
-    val allowInPlaceDerive = paintArrived
+    val paintJustShown = paintArrived
     paintArrived = false
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    when (val step = held.turn(published.value, changes, fast, inPlace && !allowInPlaceDerive, isLeased, threadReceipts, project, refusals)) {
+    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, project, refusals)) {
       is PresentStep.Publish -> {
         publish(step.model)
         reportPresentedBytes(held, force = false)
@@ -507,11 +508,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (isLeased && presenter == null) newPresenter().leased(stored)
   }
 
-  private fun loadPaint() {
-    if (subscription.state != null) return
-    preloadPaint()
-  }
-
   private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {
     if (intent is ThreadIntent.Discard) return discard(intent.operation, reply)
     val state = subscription.state
@@ -519,7 +515,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val refusal = ThreadIntents.refusal(intent, state, freshness)
     subscription.recoverIfDiverged()
     if (refusal != null) {
-      ThreadIntents.kindOf(intent)?.let { kind -> ThreadIntents.shownAs(refusal)?.let { refused(operation, kind, it) } }
+      ThreadIntents.kindOf(intent)?.let { kind -> refused(operation, kind, refusal) }
       reply.complete(IntentResult.Refused(refusal))
       return
     }
@@ -567,10 +563,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
     val receipt = outbox.receipts.value[operation]
     if (receipt == null || receipt.thread != thread) {
-      reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
+      reply.complete(IntentResult.UnknownOperation)
       return
     }
-    outbox.discard(Seen(operation, seen.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.Refused(IntentRefusal.UnknownOperation) }
+    outbox.discard(Seen(operation, seen.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.UnknownOperation }
   }
 
   private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, seen: OperationModel?, reply: CompletableDeferred<IntentResult>) {
@@ -601,7 +597,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(
         when (result) {
           is ControlResult.Duplicate -> IntentResult.Issued(result.holder)
-          ControlResult.Gone -> IntentResult.Refused(IntentRefusal.UnknownOperation)
+          ControlResult.Gone -> IntentResult.UnknownOperation
           is ControlResult.Stored -> IntentResult.Issued(operation)
         }
       )
@@ -611,7 +607,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun retry(operation: OperationId, state: ThreadState?, freshness: Freshness, reply: CompletableDeferred<IntentResult>) {
     val receipt = outbox.receipts.value[operation]
     if (receipt == null || receipt.thread != thread) {
-      reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
+      reply.complete(IntentResult.UnknownOperation)
       return
     }
     subscription.renew()

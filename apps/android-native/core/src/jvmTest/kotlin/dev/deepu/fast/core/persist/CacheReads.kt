@@ -25,6 +25,6 @@ internal suspend fun <T> CacheStore.paint(owner: Owner, thread: ThreadId, codec:
 internal suspend fun CacheStore.shell(owner: Owner): StoredShell? =
   coroutineScope {
     val read = CompletableDeferred<StoredShell?>()
-    readShellAsync(owner, this) { row, failure -> if (failure != null) read.completeExceptionally(failure) else read.complete(row) }
+    readShellAsync(owner, this) { result -> result.fold(read::complete, read::completeExceptionally) }
     read.await()
   }

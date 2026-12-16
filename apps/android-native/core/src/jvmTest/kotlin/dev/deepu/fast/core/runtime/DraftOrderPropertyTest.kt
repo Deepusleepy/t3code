@@ -456,8 +456,12 @@ class DraftOrderPropertyTest {
       }
 
       private fun changed() {
-        edits++
+        unwritten()
         refused = false
+      }
+
+      private fun unwritten() {
+        edits++
         changedSinceWrite = true
         changedSinceStore = true
         changedSinceRelease = true
@@ -570,9 +574,8 @@ class DraftOrderPropertyTest {
             }
           }
           failed != null -> {
-            val nothingChangedSinceItQueued = edits == call.edits
-            changed()
-            refused = nothingChangedSinceItQueued
+            refused = edits == call.edits
+            unwritten()
           }
           wrote -> saved(call, changedBefore)
         }

@@ -53,6 +53,39 @@ class DraftsTest {
   }
 
   @Test
+  fun aClaimWhileARefusedRetryIsOnDiskBuysNoSecondRetry() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val screen = rig.screen(ref)
+    rig.pass()
+    val draftWrite = "INSERT INTO drafts(env, thread, revision, text) "
+    var refused = 0
+    val refuseDraftWrites: (String) -> Throwable? = { sql -> if (sql.startsWith(draftWrite)) IllegalStateException("disk full").also { refused++ } else null }
+    val attempts = { refused + rig.driver.stepped.count { (file, sql) -> file.startsWith("user") && sql.startsWith(draftWrite) } }
+    fun periods(count: Int) =
+      repeat(count) {
+        if (rig.driver.failStatement == null) rig.driver.failStatement = refuseDraftWrites
+        rig.pass(rig.bounds.draftSaveMs)
+      }
+    screen.type("Don't lose me")
+    periods(2)
+    assertEquals(1, attempts())
+    screen.claiming = false
+    rig.driver.failStatement = { sql -> if (sql.startsWith("INSERT INTO outbox(")) IllegalStateException("outbox full") else null }
+    assertTrue(screen.send())
+    rig.settle()
+    assertEquals(listOf(Refusal.Storage), screen.model.operations.filter { it.phase == OperationPhase.Refused }.map { it.refusal })
+    rig.disk.holding = true
+    periods(2)
+    screen.claimNow()
+    assertEquals("Don't lose me", screen.field)
+    periods(2)
+    rig.disk.release()
+    periods(40)
+    assertEquals(2, attempts(), "a returned send buys one retry, and a claim that changed nothing buys none")
+  }
+
+  @Test
   fun aSendSubmittedWhileASaveFellDueLeavesTheNextKeystrokeToTheTimer() = runTest {
     val rig = paired()
     val ref = rig.ref(2)

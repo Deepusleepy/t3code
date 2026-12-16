@@ -8,14 +8,15 @@ import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.long
-import dev.deepu.fast.core.outbox.RequestShown
-import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.Reopened
+import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.manifest
 import dev.deepu.fast.core.persist.withConnection
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
 import kotlin.test.Test
@@ -377,7 +378,7 @@ class EngineProofTest {
     rig.pass(100)
     assertEquals(Freshness.Stale(StaleReason.Diverged), lease.view.value.freshness)
     val asked = thread.asks.size
-    assertEquals(IntentRefusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(seen)).reason)
+    assertEquals(Refusal.NotCurrent, assertIs<IntentResult.Refused>(lease.submit(seen)).reason)
     rig.pass(2_000)
     assertEquals(listOf<Long?>(null), thread.asks.drop(asked), "the tap asked for the thread whole, once")
     assertEquals(Freshness.Current, lease.view.value.freshness)
@@ -402,7 +403,7 @@ class EngineProofTest {
     rig.pass(500)
     assertEquals(Freshness.Stale(StaleReason.Diverged), lease.view.value.freshness)
     val asked = thread.asks.size
-    assertEquals(IntentResult.Refused(IntentRefusal.NotCurrent), lease.submit(ThreadIntent.Retry(refused)))
+    assertEquals(IntentResult.Refused(Refusal.NotCurrent), lease.submit(ThreadIntent.Retry(refused)))
     rig.pass(60_000)
     assertEquals(listOf<Long?>(null), thread.asks.drop(asked), "the tap asked for the thread whole, once")
     assertEquals(Freshness.Current, lease.view.value.freshness)

@@ -647,9 +647,7 @@ private constructor(
   }
 
   private fun readShell() {
-    config.storage.cache.readShellAsync(config.owner, parts.scope) { row, failure ->
-      shellOwner.storedLoadedOffMain(row, failure)
-    }
+    config.storage.cache.readShellAsync(config.owner, parts.scope, shellOwner::storedLoadedOffMain)
   }
 
   private fun readMirror() {

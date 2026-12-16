@@ -304,7 +304,7 @@ class ThreadPresenterTest {
   }
 
   @Test
-  fun cachedForegroundBytesTracksDeriveRetainAndLookupRebuild() {
+  fun foregroundBytesTrackDeriveRetainAndLookupRebuild() {
     val presenter = ThreadPresenter()
     val state = turns(24)
     val currentView = view(state)
@@ -370,6 +370,42 @@ class ThreadPresenterTest {
     val again = presenter.present(view(hostFeed(*hostile, replied("a8", "x", 15), said("u7", "x", 16))), listOf(sent("o1", "x", 100)), null, emptyList())
     assertKeysUnique(again)
     assertEquals(grown.rows.map { it.key }, again.rows.map { it.key }, "fallback keys are stable across derives")
+  }
+
+  @Test
+  fun aTokenForAFoldedReplyNeverLandsOnAVisibleReplyWithTheSameId() {
+    var state =
+      TypedFeed.inline(
+        """{"runs": [{"id": "r0", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 50}, {"id": "r1", "ordinal": 2, "status": "running", "startedAt": 60}], "items": [""" +
+          """{"id": "u0", "runId": "r0", "type": "user_message", "messageId": "mu0", "text": "Turn 0", "at": 0},""" +
+          """{"id": "a0", "runId": "r0", "type": "assistant_message", "messageId": "x", "text": "folded words", "at": 1},""" +
+          """{"id": "c0", "runId": "r0", "type": "command_execution", "input": "ls", "exitCode": 0, "at": 2},""" +
+          """{"id": "f0", "runId": "r0", "type": "assistant_message", "messageId": "mf0", "text": "final words", "at": 3},""" +
+          """{"id": "u1", "runId": "r1", "type": "user_message", "messageId": "mu1", "text": "Turn 1", "at": 60},""" +
+          """{"id": "a1", "runId": "r1", "type": "assistant_message", "messageId": "x", "text": "visible words", "streaming": true, "at": 61}]}"""
+      )
+    val presenter = ThreadPresenter(unpresentedPatches = 64)
+    fun replies(model: ThreadModel) = model.rows.filterIsInstance<AssistantMessageRow>().map { it.text.toString() }
+    assertEquals(listOf("final words", "visible words"), replies(presenter.present(view(state), emptyList(), null, emptyList())), "a0 sits in r0's closed fold")
+    val folded = state.items["a0"] as TurnItem.AssistantMessage
+    state = state.copy(items = state.items.put("a0", folded.copy(text = folded.text.append(" more"))))
+    val delta =
+      ThreadStreamValue.TextDelta(
+        sequence = dev.deepu.fast.core.domain.Seq(100),
+        target = DeltaTarget.TurnItem,
+        id = "a0",
+        mirrorItemId = null,
+        offset = folded.text.length,
+        chunk = " more",
+        occurredAt = Timestamp(2000),
+        updatedAt = Timestamp(2000),
+        mirrorUpdatedAt = Timestamp(2000),
+        done = false,
+      )
+    presenter.note(delta, state.items)
+    val step = presenter.turn(view(state), Changes.Content, allFast = true, inPlace = true, leased = true, emptyList(), null, emptyList())
+    val model = (step as? PresentStep.Publish)?.model ?: presenter.present(view(state), emptyList(), null, emptyList())
+    assertEquals(listOf("final words", "visible words"), replies(model))
   }
 
   @Test
