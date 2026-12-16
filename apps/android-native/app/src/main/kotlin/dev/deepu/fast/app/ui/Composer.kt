@@ -50,7 +50,7 @@ fun Composer(
   claims: IntState,
   composer: ComposerModel,
   stop: StopControl?,
-  onSend: () -> Unit,
+  onSend: (shown: CharSequence) -> Unit,
   onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -109,8 +109,9 @@ fun Composer(
             }
           },
         )
-        val slot = sendSlot(composer, stop, text.text.isNotBlank())
-        key(stop?.run, slot, claims.intValue) { SendButton(slot, onSend) { if (stop != null) onStop(stop) } }
+        val shown = text.text
+        val slot = sendSlot(composer, stop, shown.isNotBlank())
+        key(stop?.run, slot, claims.intValue) { SendButton(slot, { onSend(shown) }) { if (stop != null) onStop(stop) } }
       }
     }
   }

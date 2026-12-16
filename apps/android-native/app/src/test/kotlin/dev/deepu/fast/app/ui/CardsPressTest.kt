@@ -135,7 +135,10 @@ class CardsPressTest {
 
     override val unclaimed: StateFlow<Int> = wakes
 
-    override fun claim(field: String): String? = late?.let { "$it\n\n$field" }?.also { late = null }
+    var handedOut: String? = null
+      private set
+
+    override fun claim(field: String): String? = late?.let { "$it\n\n$field" }?.also { late = null; handedOut = it }
 
     fun arrive(text: String) {
       late = text
@@ -189,6 +192,29 @@ class CardsPressTest {
     compose.waitForIdle()
     compose.onNode(hasSetTextAction()).assert(hasText("older\n\nmine"))
     release()
+    compose.onNode(hasSetTextAction()).assert(hasText("older\n\nmine"))
+
+    compose.onNode(hasContentDescription("Send")).performClick()
+    compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
+    assertEquals(listOf<String?>("older\n\nmine"), texts())
+  }
+
+  @Test
+  fun aSendLiftedBeforeAnyFrameShowedOlderTextSendsNothing() {
+    core.lateDrafts = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("mine")
+    press(hasContentDescription("Send"))
+    val composed = counts["Composer"]
+    val late = screen as LateDraft
+    compose.mainClock.autoAdvance = false
+    compose.runOnUiThread { late.arrive("older") }
+    compose.mainClock.advanceTimeBy(1, ignoreFrameDuration = true)
+    assertEquals("older\n\nmine", late.handedOut, "the claim put older text in the field")
+    assertEquals(composed, counts["Composer"], "no frame has shown it yet")
+    compose.onRoot().performTouchInput { up() }
+    compose.mainClock.autoAdvance = true
+    compose.waitForIdle()
     compose.onNode(hasSetTextAction()).assert(hasText("older\n\nmine"))
 
     compose.onNode(hasContentDescription("Send")).performClick()

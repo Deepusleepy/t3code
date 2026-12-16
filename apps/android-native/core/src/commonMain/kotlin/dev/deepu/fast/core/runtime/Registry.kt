@@ -23,6 +23,8 @@ import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.net.long
+import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.persist.LegacyImportResult
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
@@ -55,8 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.JsonObject
 
 internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
 
@@ -152,6 +153,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private suspend fun boot() {
     startups.value = Startup.Loading
+    if (Storage.resetUnfinished(platform.paths, platform.fileExists)) {
+      try {
+        wipeUnopened()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Throwable) {
+        platform.onError(failure)
+        startups.value = Startup.Failed(StartupFailure.ResetIncomplete)
+        return
+      }
+    }
     val warm = scope.launch { guarded { platform.vault.warm() } }
     warmed.store(warm)
     val storesJob = SupervisorJob(job)
@@ -167,20 +179,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
         return
       }
-    if (storage.resetUnfinished) {
-      try {
-        storage.fullReset(platform.fileExists, platform.legacySecrets)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Throwable) {
-        platform.onError(failure)
-        startups.value = Startup.Failed(StartupFailure.ResetIncomplete)
-        return
-      } finally {
-        storesJob.cancel()
-      }
-      return boot()
-    }
     val imported =
       try {
         storage.importLegacy(platform.fileExists, platform.legacySecrets)
@@ -249,7 +247,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             faults = { stream, fault -> if (fault.isDefect) platform.onError(StreamFaultError(env, stream, fault)) },
             onError = platform.onError,
             bounds = platform.bounds,
-            ackWindow = ackWindowOf(registration.descriptor),
+            ackWindow = lazy { ackWindowOf(registration.descriptor) },
             label = registration.label,
             operationsReadAtOpen = readAtOpen,
           )
@@ -351,13 +349,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     try {
       val held = stores.exchange(null)
       if (held == null) {
-        Storage.wipe(platform.paths, platform.files, platform.fileExists, platform.vault, platform.legacySecrets)
+        wipeUnopened()
       } else {
         try {
           for (slot in held.drafts.closeAll()) slot.end()
           for (host in hosts.value.byEnv.values) host.engine?.close()
           swap(emptyMap())
-          held.storage.fullReset(platform.fileExists, platform.legacySecrets)
+          held.storage.fullReset(platform.fileExists, platform.legacySecrets, platform.onError)
         } finally {
           held.job.cancel()
         }
@@ -371,6 +369,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
     boot()
   }
+
+  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, platform.vault, platform.legacySecrets, platform.onError)
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
@@ -435,13 +435,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       )
 
     fun ackWindowOf(descriptor: String): Int {
-      val advertised =
+      val root =
         try {
-          WireJson.decodeFromString(EnvironmentDescriptor.serializer(), descriptor).capabilities["wsAckWindow"] as? JsonPrimitive
+          WireJson.parseToJsonElement(descriptor) as? JsonObject
         } catch (unreadable: SerializationException) {
           null
         }
-      return advertised?.intOrNull ?: 1
+      return root?.obj("capabilities")?.long("wsAckWindow")?.toInt() ?: 1
     }
   }
 }

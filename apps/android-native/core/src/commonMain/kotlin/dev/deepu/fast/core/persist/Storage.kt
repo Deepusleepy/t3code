@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.persist
 
 import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.auth.Credential
@@ -47,7 +48,10 @@ interface LegacySecrets {
   val files: List<String>
 }
 
-class StoragePaths(val user: String, val cache: String, val legacy: String)
+class StoragePaths(val user: String, val cache: String, val legacy: String) {
+  /** Exists from the moment a reset starts until it has proven everything else gone. It sits outside both databases, so no failure to open or erase them can hide it. */
+  val resetStarted = "$user.reset-started"
+}
 
 /** Removes a database file together with its WAL, shared-memory and rollback journal files. */
 fun interface DatabaseFiles {
@@ -110,7 +114,6 @@ private constructor(
   abandoned: List<CredentialRef>,
   legacyAtOpen: LegacyMarker?,
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
-  val resetUnfinished: Boolean,
 ) {
   companion object {
     /**
@@ -168,7 +171,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy, startup.operations, startup.resetUnfinished)
+      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy, startup.operations)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -179,15 +182,23 @@ private constructor(
       }
     }
 
+    /** A reset started and never proved everything gone. Checked before anything is opened, so the next start finishes it with [wipe]. */
+    fun resetUnfinished(paths: StoragePaths, exists: (String) -> Boolean): Boolean = exists(paths.resetStarted)
+
     /**
      * Removes everything this app and the old one stored, without opening either database: for a
      * start that could not open its stores, or a reset that stopped part way. Throws when anything
      * is left; running it again continues.
      */
-    suspend fun wipe(paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?) =
-      eraseOldAppFirstAndUserDataLast(paths, files, exists, vault, legacySecrets)
+    suspend fun wipe(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) =
+      erase(driver, paths, files, exists, vault, legacySecrets, onError)
 
-    private suspend fun eraseOldAppFirstAndUserDataLast(paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?) {
+    private suspend fun erase(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) {
+      try {
+        markResetStarted(driver, paths.resetStarted)
+      } catch (failure: Exception) {
+        onError(failure)
+      }
       files.delete(paths.legacy)
       requireGone(databaseFiles(paths.legacy), exists)
       legacySecrets?.discard()
@@ -195,9 +206,14 @@ private constructor(
       vault.clear()
       requireGone(vault.files, exists)
       files.delete(paths.cache)
+      requireGone(databaseFiles(paths.cache), exists)
       files.delete(paths.user)
-      requireGone(databaseFiles(paths.cache) + databaseFiles(paths.user), exists)
+      requireGone(databaseFiles(paths.user), exists)
+      files.delete(paths.resetStarted)
+      requireGone(databaseFiles(paths.resetStarted), exists)
     }
+
+    private fun markResetStarted(driver: SQLiteDriver, path: String) = driver.open(path).use { it.execSQL("PRAGMA user_version = 1") }
 
     private val DATABASE_SUFFIXES = listOf("", "-wal", "-shm", "-journal")
 
@@ -303,24 +319,20 @@ private constructor(
     }
 
   /**
-   * Notes in user data that a reset started, closes the storage, then removes what [wipe] removes,
-   * in the same order: the old app's data is proven gone before user data is touched, so a process
-   * killed part way never starts empty with the old data still there to import, and user data goes
-   * last, so a start that finds the note finishes the reset ([resetUnfinished]). Throws when
-   * anything is left; [wipe] continues.
+   * Closes the storage, then removes what [wipe] removes, the same way: the reset is marked started
+   * first ([resetUnfinished]); the old app's data is proven gone before user data is touched, so a
+   * process killed part way never starts empty with the old data still there to import; and the
+   * mark goes only once everything else is proven gone. A mark that cannot be written is reported
+   * to [onError] and never stops the erase. Throws when anything is left; [wipe] continues.
    */
-  suspend fun fullReset(exists: (String) -> Boolean, legacySecrets: LegacySecrets?) =
+  suspend fun fullReset(exists: (String) -> Boolean, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) =
     lifecycle.withLock {
       try {
-        user.resetStarted()
+        cache.close()
       } finally {
-        try {
-          cache.close()
-        } finally {
-          user.close()
-        }
+        user.close()
       }
-      eraseOldAppFirstAndUserDataLast(paths, files, exists, vault, legacySecrets)
+      erase(driver, paths, files, exists, vault, legacySecrets, onError)
     }
 
   suspend fun close() =

@@ -246,9 +246,11 @@ private fun BottomPanels(
         claims = claims,
         composer = composer,
         stop = stop,
-        onSend = {
-          transcript.followNextAppend()
-          handle.send(field.text.toString(), composer)?.let { field.clearText() }
+        onSend = { shown ->
+          if (field.text.contentEquals(shown)) {
+            transcript.followNextAppend()
+            handle.send(shown.toString(), composer)?.let { field.clearText() }
+          }
         },
         onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
       )

@@ -297,7 +297,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     when (message) {
       is ThreadMessage.Opened -> {
         subscription.renew()
-        if (subscription.state == null) preloadPaint()
+        if (subscription.state == null && subscription.freshness != Freshness.Forbidden) preloadPaint()
         visits.opened(message.lease)
         val held = presenter ?: newPresenter()
         held.leased(published.value.state)

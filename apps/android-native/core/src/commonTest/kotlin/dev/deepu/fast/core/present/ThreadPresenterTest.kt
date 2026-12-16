@@ -303,29 +303,6 @@ class ThreadPresenterTest {
     assertSame(publicAssistant.key, publicAssistant.key, "public AssistantMessageRow.key must not allocate a new String per read")
   }
 
-  @Test
-  fun foregroundBytesTrackDeriveRetainAndLookupRebuild() {
-    val presenter = ThreadPresenter()
-    val state = turns(24)
-    val currentView = view(state)
-    val model = presenter.present(currentView, emptyList(), null, emptyList())
-    val initialBytes = presenter.foregroundCacheBytes()
-    assertTrue(initialBytes > 0L)
-    assertEquals(initialBytes, presenter.foregroundCacheBytes())
-
-    val bigger = turns(36)
-    presenter.present(view(bigger), emptyList(), null, emptyList())
-    val biggerBytes = presenter.foregroundCacheBytes()
-    assertTrue(biggerBytes > initialBytes)
-
-    presenter.retain()
-    assertEquals(0L, presenter.foregroundCacheBytes())
-
-    presenter.leased(bigger)
-    presenter.viewport(model.rows.first().key, model.rows.last().key, bigger)
-    assertTrue(presenter.foregroundCacheBytes() > 0L)
-  }
-
   private fun hostFeed(vararg items: String): ThreadState =
     TypedFeed.inline("""{"runs": [{"id": "r0", "ordinal": 1, "status": "running", "startedAt": 0}], "items": [${items.joinToString(",")}]}""")
 
@@ -340,6 +317,22 @@ class ThreadPresenterTest {
     val repeated = keys.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     assertTrue(repeated.isEmpty(), "repeated keys $repeated in\n${model.rows.describe()}")
     assertTrue(keys.none { it.startsWith("block:") || it.startsWith("history:") }, "a row key entered the app's namespaces:\n${model.rows.describe()}")
+  }
+
+  @Test
+  fun aReplyRenamedForADuplicateIdIsNotRedrawnByTheNextDerive() {
+    val state = hostFeed(said("u0", "m0", 0), replied("a0", "x", 1), replied("a1", "x", 2), said("u1", "m1", 3))
+    val presenter = ThreadPresenter()
+    val first = presenter.present(view(state), emptyList(), null, emptyList())
+    assertTrue(first.rows.any { it.key == "assistant:x" }, "the second reply took a fallback key:\n${first.rows.describe()}")
+    presenter.invalidate()
+    val again = presenter.present(view(state), emptyList(), null, emptyList())
+    assertSame(first.rows, again.rows, "nothing changed, so no row is redrawn:\n${again.rows.describe()}")
+
+    val earlier = state.items["a0"] as TurnItem.AssistantMessage
+    val grown = presenter.present(view(state.copy(items = state.items.put("a0", earlier.copy(text = earlier.text.append(" more"))))), emptyList(), null, emptyList())
+    val renamed = first.rows.indexOfFirst { it.key == "assistant:x" }
+    assertSame(first.rows[renamed], grown.rows[renamed], "a change above the renamed reply leaves it as it was:\n${grown.rows.describe()}")
   }
 
   @Test
@@ -373,7 +366,12 @@ class ThreadPresenterTest {
   }
 
   @Test
-  fun aTokenForAFoldedReplyNeverLandsOnAVisibleReplyWithTheSameId() {
+  fun aTokenForAFoldedReplyNeverLandsOnAVisibleReplyWithTheSameId() = assertAFoldedReplysTokenMissesTheVisibleReply(reopened = false)
+
+  @Test
+  fun aTokenForAFoldedReplyAfterAnUnchangedReopenNeverLandsOnAVisibleReplyWithTheSameId() = assertAFoldedReplysTokenMissesTheVisibleReply(reopened = true)
+
+  private fun assertAFoldedReplysTokenMissesTheVisibleReply(reopened: Boolean) {
     var state =
       TypedFeed.inline(
         """{"runs": [{"id": "r0", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 50}, {"id": "r1", "ordinal": 2, "status": "running", "startedAt": 60}], "items": [""" +
@@ -387,6 +385,10 @@ class ThreadPresenterTest {
     val presenter = ThreadPresenter(unpresentedPatches = 64)
     fun replies(model: ThreadModel) = model.rows.filterIsInstance<AssistantMessageRow>().map { it.text.toString() }
     assertEquals(listOf("final words", "visible words"), replies(presenter.present(view(state), emptyList(), null, emptyList())), "a0 sits in r0's closed fold")
+    if (reopened) {
+      presenter.retain()
+      presenter.leased(state)
+    }
     val folded = state.items["a0"] as TurnItem.AssistantMessage
     state = state.copy(items = state.items.put("a0", folded.copy(text = folded.text.append(" more"))))
     val delta =
