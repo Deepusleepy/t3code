@@ -383,6 +383,81 @@ class EngineResumeTest {
   }
 
   @Test
+  fun aResumeFromDiskThatFailsOnTheNextSocketBeforeItsMarkerIsNeverOfferedAgain() = runTest {
+    for (failure in listOf("premature end", "deadline")) {
+      val rig = storedList()
+      rig.shell.happened += threadUpdated
+      var resumes = 0
+      rig.shell.resume = { stream, values ->
+        resumes++
+        stream.emit(values)
+        if (resumes == 2) {
+          rig.shell.answers = false
+          if (failure == "premature end") stream.end()
+        }
+      }
+      rig.restart()
+      rig.pass(1_000)
+      assertEquals(ViewSource.Live, rig.engine.shell.value.source, "$failure: proven from the stored list")
+      val after = ArrayList<ShellView>()
+      val watching = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.shell.collect { after += it } }
+      rig.host.killAll()
+      rig.pass(60_000)
+      assertEquals(listOf<Long?>(null, 40, 40, null), rig.shell.asks.take(4), failure)
+      assertTrue(rig.shell.asks.drop(3).all { it == null }, "$failure: ${rig.shell.asks}")
+      assertTrue(after.all { it.state != null }, "$failure: what is shown stays shown")
+      watching.cancel()
+      rig.shell.answers = true
+      rig.shell.resume = null
+      val asked = rig.shell.asks.size
+      rig.restart()
+      rig.pass(2_000)
+      assertNull(rig.shell.asks[asked], "$failure: the next start does not offer the failed base from disk")
+      assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+      rig.assertQuiet()
+      rig.engine.close()
+    }
+  }
+
+  @Test
+  fun aThreadResumeRefusedBeforeProofIsNotOfferedAgainOnTheNextSocketOrAfterARestart() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    val unavailable = json("""{"_tag":"ThreadUnavailable"}""")
+    var refused = false
+    thread.answerSubscribe = { stream ->
+      if (!refused) {
+        refused = true
+        stream.fail(unavailable)
+      }
+      true
+    }
+    rig.configAnswer(5_000, connection = 1)
+    rig.restart()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    assertEquals(listOf<Long?>(null, 74, null), thread.asks)
+    assertEquals(ViewSource.Paint, lease.view.value.source, "nothing was proven")
+    assertNotNull(lease.view.value.state, "what is shown stays shown")
+    rig.host.killAll()
+    rig.pass(10_000)
+    assertTrue(thread.asks.size > 3, "${thread.asks}")
+    assertTrue(thread.asks.drop(2).all { it == null }, "the next socket does not offer the refused base: ${thread.asks}")
+    val asked = thread.asks.size
+    rig.restart()
+    val again = rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertNull(thread.asks[asked], "the next start does not offer the refused base from disk")
+    assertEquals(ViewSource.Paint, again.view.value.source, "the paint stays")
+    assertNotNull(again.view.value.state)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aColdListResumeKeepsTheIdentityRefreshThatArrivedBeforeTheHostWasKnown() = runTest {
     val rig = storedList()
     rig.shell.enrichment = identitySet
@@ -517,6 +592,22 @@ class EngineResumeTest {
     assertTrue(closed.isCompleted)
     assertEquals(1, rig.listWrites())
     assertNotNull(rig.rowBasis())
+  }
+
+  @Test
+  fun aCloseQueuedBehindAListChangeInTheSameTurnStoresTheChange() = runTest {
+    val rig = storedList()
+    val writes = rig.listWrites()
+    rig.owners.holding = true
+    rig.shell.happen(threadUpdated)
+    rig.pass(50)
+    val closed = backgroundScope.launch { rig.engine.close() }
+    rig.testRunCurrent()
+    rig.owners.release()
+    rig.pass(1_000)
+    assertTrue(closed.isCompleted)
+    assertEquals(writes + 1, rig.listWrites(), "the change handled in the close's turn is stored")
+    assertEquals(rig.shell.expected(), rig.rowState())
   }
 
   @Test

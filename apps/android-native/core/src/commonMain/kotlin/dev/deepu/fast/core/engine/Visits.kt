@@ -22,7 +22,9 @@ internal class VisitRequest(
 /**
  * What one thread owner knows about visits. A visit is due once per drawn current frame of a
  * session, and once more when a newer completed run is drawn. Each foreground interval and each
- * lease starts again from nothing, and only what a request carried is ever recorded as sent.
+ * lease starts again from nothing, and only what a request carried is ever recorded as sent. A
+ * report can reach the owner before the engine forwards the open or the return it belongs to, so
+ * whichever arrives first starts the interval, and an older one never wipes a newer report.
  */
 internal class Visits(
   private val front: () -> Long,
@@ -35,16 +37,17 @@ internal class Visits(
   private class Sent(val session: Long, val completedRun: RunId?)
 
   private var lease = 0L
+  private var interval = Long.MIN_VALUE
   private var seen: Drawn? = null
   private var sent: Sent? = null
   private var asking: VisitRequest? = null
   private var askedWith: Drawn? = null
 
-  fun opened() {
-    lease++
-    reset()
-  }
+  fun opened(lease: Long) = advance(lease, interval)
 
+  fun cameToFront(front: Long) = advance(lease, front)
+
+  /** The last lease ended: nothing drawn so far counts for a visit. */
   fun reset() {
     seen = null
     sent = null
@@ -52,8 +55,9 @@ internal class Visits(
     askedWith = null
   }
 
-  fun presented(proof: VisitProof?, visible: StillVisible, front: Long) {
-    if (proof == null) return
+  fun presented(proof: VisitProof?, visible: StillVisible, front: Long, lease: Long) {
+    advance(lease, front)
+    if (proof == null || front < interval) return
     seen = Drawn(proof, visible, front)
     consider()
   }
@@ -64,6 +68,16 @@ internal class Visits(
     if (left) sent = Sent(request.session, request.completedRun) else if (seen === askedWith) seen = null
     askedWith = null
     consider()
+  }
+
+  private fun advance(lease: Long, front: Long) {
+    if (lease <= this.lease && front <= interval) return
+    this.lease = maxOf(this.lease, lease)
+    interval = maxOf(interval, front)
+    sent = null
+    asking = null
+    askedWith = null
+    if (seen?.let { it.front < interval } == true) seen = null
   }
 
   private fun consider() {

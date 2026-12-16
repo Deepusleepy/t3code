@@ -26,7 +26,9 @@ import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.Front
 import dev.deepu.fast.core.runtime.Residents
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -76,7 +78,7 @@ class EngineConfig internal constructor(
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
 @OptIn(ExperimentalAtomicApi::class)
-class ThreadLease internal constructor(private val owner: ThreadOwner, private val front: () -> Front, private val released: (ThreadOwner) -> Unit) {
+class ThreadLease internal constructor(private val owner: ThreadOwner, private val id: Long, private val front: () -> Front, private val released: (ThreadOwner) -> Unit) {
   private val open = AtomicBoolean(true)
   private val visible = StillVisible { open.load() && front().inFront }
   private var lastReported = NOT_REPORTED
@@ -115,7 +117,7 @@ class ThreadLease internal constructor(private val owner: ThreadOwner, private v
     lastReported = model.revision
     reportedFront = now.epoch
     owner.markViewed()
-    owner.presented(model.revision, model.proof, visible, now.epoch)
+    owner.presented(model.revision, model.proof, visible, now.epoch, id)
   }
 
   internal val presenterWork: Pair<Long, Long>
@@ -196,7 +198,7 @@ private constructor(
   }
 
   private sealed interface Call {
-    class Leased(val owner: ThreadOwner) : Call
+    class Leased(val owner: ThreadOwner, val lease: Long) : Call
 
     class Released(val owner: ThreadOwner) : Call
 
@@ -268,6 +270,8 @@ private constructor(
       },
     )
   private val residents = LinkedHashMap<ThreadId, Entry>()
+  private val leaseIds = AtomicLong(0)
+  private val shutdown = AtomicReference<CompletableDeferred<Unit>?>(null)
   private val mirror = CacheMirror(config.owner)
   private val forbidden = HashSet<ThreadId>()
   private var awaited: Set<ThreadId> = emptySet()
@@ -326,8 +330,9 @@ private constructor(
         }
       }
       if (owner.tryLease()) {
-        mailbox.post(Call.Leased(owner))
-        return ThreadLease(owner, config.front) { released -> released.unlease(); mailbox.post(Call.Released(released)) }
+        val lease = leaseIds.incrementAndFetch()
+        mailbox.post(Call.Leased(owner, lease))
+        return ThreadLease(owner, lease, config.front) { released -> released.unlease(); mailbox.post(Call.Released(released)) }
       }
       threads.compareAndSet(current, current - thread)
     }
@@ -374,15 +379,22 @@ private constructor(
 
   /**
    * Stores what is unwritten, closes the socket and stops every owner. Closing twice is the same as
-   * closing once, and a close whose caller is cancelled still finishes.
+   * closing once: a later close, or a revocation, waits for the first one's writes. A close whose
+   * caller is cancelled still finishes.
    */
   suspend fun close() = stop(Unwritten.Store)
 
   private suspend fun stop(unwritten: Unwritten) =
     withContext(NonCancellable) {
-      val done = CompletableDeferred<Unit>()
-      job.invokeOnCompletion { done.complete(Unit) }
-      mailbox.post(Call.Close(done, unwritten))
+      val first = CompletableDeferred<Unit>()
+      val done =
+        if (shutdown.compareAndSet(null, first)) {
+          job.invokeOnCompletion { first.complete(Unit) }
+          mailbox.post(Call.Close(first, unwritten))
+          first
+        } else {
+          checkNotNull(shutdown.load())
+        }
       done.await()
       outbox.close()
       job.cancelAndJoin()
@@ -414,7 +426,7 @@ private constructor(
 
   private fun handle(call: Call) {
     when (call) {
-      is Call.Leased -> if (isCurrent(call.owner)) leased(call.owner)
+      is Call.Leased -> if (isCurrent(call.owner)) leased(call.owner, call.lease)
       is Call.Released -> if (isCurrent(call.owner)) {
         val entry = residents[call.owner.thread]
         if (entry != null && entry.owner === call.owner && !call.owner.isLeased) {
@@ -466,11 +478,11 @@ private constructor(
 
   private fun isCurrent(owner: ThreadOwner): Boolean = threads.load()?.get(owner.thread) === owner
 
-  private fun leased(owner: ThreadOwner) {
+  private fun leased(owner: ThreadOwner, lease: Long) {
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
-    owner.opened()
+    owner.opened(lease)
     residents[owner.thread]?.let { entry ->
       entry.project = projectOf(owner.thread)
       owner.project(entry.project)
@@ -584,7 +596,10 @@ private constructor(
         entry.bytes = message.bytes
         reconcile(trim = grew)
       }
-      is EngineMessage.BaseUnusable -> mirror.forget(message.thread)
+      is EngineMessage.BaseUnusable -> {
+        mirror.forget(message.thread)
+        write(CacheChange.ThreadUnresumable(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)
+      }
       is EngineMessage.Hurry -> if (isCurrent(message.owner) && session == null && wire.isRunning) wire.hurry()
       is EngineMessage.Visit -> visit(message.owner, message.request)
       EngineMessage.ShellPublished ->
@@ -721,7 +736,7 @@ private constructor(
   private fun cameToFront(interval: Long) {
     if (interval != frontEpoch) {
       frontEpoch = interval
-      for (entry in residents.values) if (entry.owner.isLeased) entry.owner.cameToFront()
+      for (entry in residents.values) if (entry.owner.isLeased) entry.owner.cameToFront(interval)
     }
     if (inFront || closing) return
     inFront = true

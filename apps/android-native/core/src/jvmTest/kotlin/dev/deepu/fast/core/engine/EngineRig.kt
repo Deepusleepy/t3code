@@ -148,11 +148,15 @@ internal class HostShell(private val snapshot: JsonObject) {
   /** Answers a resume in place of the usual reply, given what it would carry before its marker. */
   var resume: ((HostStream, List<JsonElement>) -> Unit)? = null
   var refusal: JsonObject? = null
+
+  /** False for a host that takes a subscribe and never answers it. */
+  var answers = true
   private val streams = ArrayList<HostStream>()
 
   fun subscribed(stream: HostStream) {
     val after = stream.request.payload.long("afterSequence")
     asks += after
+    if (!answers) return
     refusal?.let { error ->
       stream.fail(error)
       return

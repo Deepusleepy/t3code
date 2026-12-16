@@ -110,6 +110,9 @@ internal interface SubscriptionHost {
 
   /** The monotonic clock, for every interval. */
   fun elapsedMs(): Long
+
+  /** The base on disk this stream resumed from failed on a live socket and must never be offered again, from memory or disk. */
+  fun storedBaseRefused() = Unit
 }
 
 @JvmInline
@@ -273,6 +276,7 @@ internal class Subscription<S : Any, V>(
   private var info: ServerInfo? = null
   private var wanted = false
   private var durable = Seq.None
+  private var restoredUnconfirmed = false
   private var attempt: Attempt<S, V>? = null
   private var stop: Stop? = null
   private var retryToken = NO_RETRY
@@ -563,6 +567,7 @@ internal class Subscription<S : Any, V>(
         baseGen++
         representation = current.requested
         receivedAtMs = host.nowMs()
+        restoredUnconfirmed = false
         identity = info?.let { Identity.Known(it.build, it.migration) } ?: Identity.Awaiting(epoch)
         decodeFaultAt = null
         current.faulted = false
@@ -626,6 +631,7 @@ internal class Subscription<S : Any, V>(
     host.disarmDeadline()
     state = null
     whole = false
+    restoredUnconfirmed = false
     identity = Identity.Unknown
     durable = Seq.None
     baseGen++
@@ -652,6 +658,7 @@ internal class Subscription<S : Any, V>(
       state = stored.state
       baseGen++
       whole = true
+      restoredUnconfirmed = true
       representation = stored.basis.representation
       receivedAtMs = stored.basis.receivedAtMs
       identity = Identity.Known(stored.basis.serverBuild, stored.basis.migration)
@@ -687,6 +694,7 @@ internal class Subscription<S : Any, V>(
     }
     current.phase = Phase.Live
     if (!current.faulted) whole = true
+    restoredUnconfirmed = false
     completions++
     changes += Changes.Completed
     host.disarmDeadline()
@@ -732,11 +740,16 @@ internal class Subscription<S : Any, V>(
     start()
   }
 
-  /** A catch-up from a base on disk that the host failed on a socket still up: that base, and the state proven from it, is never offered again. */
+  /**
+   * A catch-up resting on a base from disk that the host failed on a socket still up: that base, and
+   * the state proven from it, is never offered again. It rests on that base from a cold start until
+   * a catch-up completes, whichever socket the failing attempt runs on.
+   */
   private fun dropStoredBaseOf(current: Attempt<S, V>) {
-    if (!current.cold || current.phase !is Phase.Resuming) return
+    if (current.phase !is Phase.Resuming || !(current.cold || restoredUnconfirmed)) return
     if (!whole) changes += Changes.Basis
     dropBase()
+    host.storedBaseRefused()
   }
 
   private fun resync(current: Attempt<S, V>) {
@@ -746,6 +759,7 @@ internal class Subscription<S : Any, V>(
 
   private fun dropBase() {
     durable = Seq.None
+    restoredUnconfirmed = false
     baseGen++
     if (whole) {
       whole = false

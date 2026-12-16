@@ -170,6 +170,65 @@ class EngineStoreTest {
   }
 
   @Test
+  fun aCloseQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.owners.holding = true
+    thread.happen(lifecycle.event(75))
+    rig.pass(50)
+    val closed = backgroundScope.launch { rig.engine.close() }
+    rig.testRunCurrent()
+    rig.owners.release()
+    rig.pass(1_000)
+    assertTrue(closed.isCompleted)
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, "the change handled in the close's turn is stored")
+  }
+
+  @Test
+  fun aFlushQueuedBehindAChangeInTheSameTurnStoresThatChange() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    rig.owners.holding = true
+    thread.happen(lifecycle.event(75))
+    rig.pass(50)
+    rig.background()
+    rig.testRunCurrent()
+    rig.owners.release()
+    rig.testRunCurrent()
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq, "going behind stores the change handled in the flush's turn, without waiting for quiet")
+  }
+
+  @Test
+  fun aSecondCloseWaitsForTheWritesOfTheFirst() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    thread.happen(lifecycle.event(75))
+    rig.pass(100)
+    rig.decode.holding = true
+    val first = backgroundScope.launch { rig.engine.close() }
+    rig.pass(100)
+    val second = backgroundScope.launch { rig.engine.close() }
+    rig.pass(100)
+    assertFalse(second.isCompleted, "the second close waits for the first one's base")
+    rig.decode.release()
+    rig.pass(100)
+    assertTrue(first.isCompleted)
+    assertTrue(second.isCompleted)
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+  }
+
+  @Test
   fun aFarPageDroppedUnderMemoryPressureComesBackWholeWhenItIsAskedForAgain() = runTest {
     val rig = EngineRig(this)
     rig.bounds = EngineBounds(maxModelBytes = 1, minThreadBytes = 0)

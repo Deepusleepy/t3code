@@ -94,6 +94,56 @@ class EngineVisitTest {
   }
 
   @Test
+  fun aFrameDrawnAfterAReturnBeforeTheEngineSawTheReturnSendsItsVisit() = runTest {
+    val rig = visitingRig()
+    rig.thread(lifecycle, through = 72)
+    rig.host.faults.delay(5_000) { frame -> rig.visitIds().indexOf(frame.requestId) == 0 }
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    lease.draw()
+    rig.pass(100)
+    assertEquals(listOf(first), rig.visits())
+    rig.turns.holding = true
+    rig.background()
+    rig.foreground()
+    lease.draw()
+    rig.testRunCurrent()
+    rig.turns.release()
+    rig.pass(1_000)
+    assertEquals(listOf(first, first), rig.visits(), "the return's frame asks even though the engine forwarded the return after it")
+    rig.pass(5_000)
+    lease.draw()
+    rig.pass(1_000)
+    assertEquals(listOf(first, first), rig.visits())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aFrameOfANewLeaseDrawnBeforeTheEngineSawTheLeaseSendsItsVisit() = runTest {
+    val rig = visitingRig()
+    rig.thread(lifecycle, through = 72)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    lease.draw()
+    rig.pass(1_000)
+    assertEquals(listOf(first), rig.visits())
+    rig.turns.holding = true
+    lease.release()
+    val reopened = rig.engine.lease(T1)
+    reopened.draw()
+    rig.testRunCurrent()
+    rig.turns.release()
+    rig.pass(1_000)
+    assertEquals(listOf(first, first), rig.visits(), "the new lease's first frame is not suppressed by the old lease's visit nor wiped by the late open")
+    reopened.draw()
+    rig.pass(1_000)
+    assertEquals(listOf(first, first), rig.visits())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aLateReplyFromAnIntervalThatEndedChangesNothing() = runTest {
     val rig = visitingRig()
     val thread = rig.thread(lifecycle, through = 72)
