@@ -100,6 +100,15 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
       .combine(core.environments) { lonePair, environments -> lonePair && environments.isNotEmpty() }
       .collect { paired -> if (paired) replaceAll { id -> Route.Home(id) } }
   }
+  val openLinked: (ThreadRef, String?) -> Unit = { thread, autoSend ->
+    pendingSend = PendingSend.of(thread, autoSend)
+    val top = stack.top
+    if (!(top is Route.Thread && top.ref == thread)) {
+      warm.press(thread)
+      replaceAll { id -> Route.Home(id) }
+      stack.push { id -> Route.Thread(id, thread) }
+    }
+  }
   LaunchedEffect(Unit) {
     launches.collect { request ->
       if (request.seq <= handled) return@collect
@@ -109,7 +118,9 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
         if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
         else stack.push { id -> Route.Pair(id, pairingUrl) }
       } else {
-        AwaitedThread.of(request)?.let { awaited = it }
+        val asked = AwaitedThread.of(request) ?: return@collect
+        val thread = asked.destination(core.environments.value)
+        if (thread != null) openLinked(thread, asked.autoSend) else awaited = asked
       }
     }
   }
@@ -123,12 +134,7 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
       stack.push { id -> Route.HostNotPaired(id) }
       return@LaunchedEffect
     }
-    pendingSend = PendingSend.of(thread, request.autoSend)
-    val top = stack.top
-    if (!(top is Route.Thread && top.ref == thread)) {
-      replaceAll { id -> Route.Home(id) }
-      stack.push { id -> Route.Thread(id, thread) }
-    }
+    openLinked(thread, request.autoSend)
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val pop: () -> Unit = {

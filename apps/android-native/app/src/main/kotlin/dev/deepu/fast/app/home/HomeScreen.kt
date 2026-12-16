@@ -133,7 +133,13 @@ fun HomeScreen(
   val currentOpen by rememberUpdatedState(onOpen)
   val press: (ThreadRef) -> Press = remember(warm) { { ref -> warm.press(ref) } }
   val cancel: (Press) -> Unit = remember(warm) { { press -> warm.cancel(press) } }
-  val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
+  val openThread: (ThreadRef) -> Unit =
+    remember(warm) {
+      { ref ->
+        warm.press(ref)
+        currentOpen(ref)
+      }
+    }
   ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
     Box(Modifier.fillMaxSize()) {
       Column(Modifier.fillMaxSize().background(theme.colors.header)) {

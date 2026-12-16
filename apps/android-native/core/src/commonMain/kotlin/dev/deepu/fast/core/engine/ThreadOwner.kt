@@ -505,7 +505,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     paint = stored
     changed = true
     paintArrived = true
-    if (isLeased && presenter == null) newPresenter().leased(stored)
   }
 
   private fun submit(operation: OperationId, intent: ThreadIntent, reply: CompletableDeferred<IntentResult>) {

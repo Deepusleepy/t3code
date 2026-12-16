@@ -311,14 +311,17 @@ private constructor(
 
   /**
    * Makes [thread] resident and, when a session is up, puts its subscribe on the wire after one
-   * hand-off to the engine's pool, before any storage work. Only the first open of a process can
-   * wait on storage, for the one read of the grant's stored cursors that starts with the engine.
-   * It may be called from the main thread. Null once the engine is closing.
+   * hand-off to the engine's pool, before any storage work. A thread this call brings into memory
+   * starts reading its cached paint from the caller, without waiting for that hand-off. Only the
+   * first open of a process can wait on storage, for the one read of the grant's stored cursors
+   * that starts with the engine. It may be called from the main thread. Null once the engine is
+   * closing.
    */
   fun open(thread: ThreadId): ThreadLease? {
     while (true) {
       val current = threads.load() ?: return null
       var owner = current[thread]
+      val created = owner == null
       if (owner == null) {
         owner = ThreadOwner(thread, parts, outbox, projectOf(thread))
         if (!threads.compareAndSet(current, current + (thread to owner))) {
@@ -329,6 +332,7 @@ private constructor(
       if (owner.tryLease()) {
         val lease = leaseIds.incrementAndFetch()
         mailbox.post(Call.Leased(owner, lease))
+        if (created && thread !in forbidden.load()) owner.preloadPaint()
         return ThreadLease(owner, lease, config.front) { released -> released.unlease(); mailbox.post(Call.Released(released)) }
       }
       threads.compareAndSet(current, current - thread)

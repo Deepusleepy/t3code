@@ -8,7 +8,7 @@ import dev.deepu.fast.core.runtime.ThreadHandle
 /** One press on a Home row, told apart from every other press by identity. */
 class Press internal constructor()
 
-/** The handle a press on a Home row opens before the tap lands. Main thread only. */
+/** The handle a press, a tap or a link opens before the thread screen first composes, so that screen starts with what the handle already holds. Main thread only. */
 class WarmHandles(private val core: T3Core) : RememberObserver {
   private class Held(val press: Press, val handle: ThreadHandle)
 
