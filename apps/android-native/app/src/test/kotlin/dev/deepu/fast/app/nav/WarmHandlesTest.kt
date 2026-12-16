@@ -10,6 +10,7 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.AppLifecycle
@@ -110,7 +111,7 @@ class WarmHandlesTest {
 
     override fun retry(operation: OperationId) = Unit
 
-    override fun discard(operation: OperationId) = Unit
+    override fun discard(operation: OperationModel) = Unit
 
     override fun edit(text: String) = Unit
 

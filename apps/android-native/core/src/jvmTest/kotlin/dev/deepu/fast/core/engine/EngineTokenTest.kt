@@ -1,23 +1,39 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Detail
+import dev.deepu.fast.core.domain.ItemHeader
+import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.model.MdCode
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.ReasoningRow
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.WorkGroupRow
+import dev.deepu.fast.core.present.WorkKind
+import dev.deepu.fast.core.present.derive.ActivityFactory
+import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.HeavyThread
+import java.lang.management.ManagementFactory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -225,12 +241,229 @@ class EngineTokenTest {
     s.rig.assertQuiet()
   }
 
+  @Test
+  fun streamingReasoningDeltasTakeTheTextOnlyPatchPathUnderCreditAndNeverDeriveBeforeDone() = runTest {
+    val rig = EngineRig(this)
+    val (snapshot, reasoningId, sequenceStart) = reasoningThread(withTool = false, folded = false)
+    val host = HostThread(thread, snapshot)
+    rig.threads[thread.value] = host
+    rig.start()
+    val lease = rig.engine.lease(thread)
+    val models = ArrayList<ThreadModel>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { lease.model.collect { models += it } }
+    rig.pass(2_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    lease.presented(lease.model.value)
+    rig.pass(100)
+    val derivesBefore = lease.presenterWork.first
+    val publishedBefore = models.size
+    var seq = sequenceStart
+    var text = "**Inspecting**\n\n"
+    repeat(6) { index ->
+      val chunk = "step $index "
+      host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+      text += chunk
+      rig.pass(100)
+    }
+    assertEquals(publishedBefore + 2, models.size, "credit 2: reasoning tokens past credit wait for a drawn frame")
+    assertEquals(derivesBefore, lease.presenterWork.first, "reasoning text deltas must patch without structural derives")
+    lease.presented(lease.model.value)
+    rig.pass(100)
+    assertEquals(publishedBefore + 3, models.size, "the drawn frame publishes the waiting reasoning text once")
+    assertEquals(derivesBefore, lease.presenterWork.first)
+    val row = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
+    assertEquals(text, row.text.toString())
+    assertEquals("Inspecting", row.summary)
+    assertEquals(text, row.preview)
+    while (text.length < 700) {
+      val chunk = "more reasoning words to cross the six hundred char preview cap. "
+      host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+      text += chunk
+      rig.pass(100)
+      lease.presented(lease.model.value)
+      rig.pass(100)
+    }
+    val rowAt700 = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
+    assertTrue(rowAt700.preview.length <= ReasoningRow.PREVIEW_CHARS)
+    val chunk = "trailing words after preview cap."
+    host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+    text += chunk
+    rig.pass(100)
+    val rowAfter = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
+    assertSame(rowAt700.preview, rowAfter.preview, "past 600 chars the reasoning patch reuses the same preview string")
+    assertEquals(derivesBefore, lease.presenterWork.first, "still zero structural derives before done")
+    host.happen(itemDelta(++seq, reasoningId, text.length, "", done = true))
+    rig.pass(100)
+    assertEquals(derivesBefore + 1, lease.presenterWork.first, "final reasoning delta derives once")
+    val doneRow = lease.model.value.rows.filterIsInstance<ReasoningRow>().single { it.itemId.value == reasoningId }
+    assertFalse(doneRow.streaming)
+    assertEquals(text, doneRow.text.toString())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun streamingReasoningInsideAWorkGroupAndFoldedRunRespectsPatchCreditAndUpdatesGroupedText() = runTest {
+    val rig = EngineRig(this)
+    val (snapshot, reasoningId, sequenceStart) = reasoningThread(withTool = true, folded = false)
+    val host = HostThread(thread, snapshot)
+    rig.threads[thread.value] = host
+    rig.start()
+    val lease = rig.engine.lease(thread)
+    val models = ArrayList<ThreadModel>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { lease.model.collect { models += it } }
+    rig.pass(2_000)
+    lease.presented(lease.model.value)
+    rig.pass(100)
+    val derivesBefore = lease.presenterWork.first
+    val publishedBefore = models.size
+    var seq = sequenceStart
+    var text = "Checking "
+    repeat(6) { index ->
+      val chunk = "file$index "
+      host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
+      text += chunk
+      rig.pass(100)
+    }
+    assertEquals(publishedBefore + 2, models.size, "credit 2 applies to work-group reasoning entries")
+    assertEquals(derivesBefore, lease.presenterWork.first, "work-group reasoning deltas must not derive")
+    lease.presented(lease.model.value)
+    rig.pass(100)
+    val group = lease.model.value.rows.filterIsInstance<WorkGroupRow>().single { row -> row.entries.any { it.itemId.value == reasoningId } }
+    val entry = group.entries.single { it.itemId.value == reasoningId }
+    assertEquals(WorkKind.Reasoning, entry.kind)
+    assertEquals(text.trim(), entry.label)
+    assertEquals(text, entry.detail)
+    assertEquals(derivesBefore, lease.presenterWork.first)
+
+    val rigFolded = EngineRig(this)
+    val (foldedSnap, foldedId, foldedSeq) = reasoningThread(withTool = false, folded = true)
+    val foldedHost = HostThread(thread, foldedSnap)
+    rigFolded.threads[thread.value] = foldedHost
+    rigFolded.start()
+    val foldedLease = rigFolded.engine.lease(thread)
+    val foldedModels = ArrayList<ThreadModel>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { foldedLease.model.collect { foldedModels += it } }
+    rigFolded.pass(2_000)
+    foldedLease.presented(foldedLease.model.value)
+    rigFolded.pass(100)
+    assertTrue(foldedLease.model.value.rows.none { it is ReasoningRow && it.itemId.value == foldedId }, "folded reasoning row starts hidden inside its collapsed run fold")
+    val foldedDerives = foldedLease.presenterWork.first
+    val foldedPublished = foldedModels.size
+    foldedHost.happen(itemDelta(foldedSeq + 1, foldedId, "**Inspecting**\n\n".length, "hidden ", done = false))
+    rigFolded.pass(100)
+    assertEquals(foldedDerives, foldedLease.presenterWork.first, "a folded reasoning delta must not derive")
+    assertEquals(foldedPublished, foldedModels.size, "a folded reasoning delta publishes nothing")
+    rig.assertQuiet()
+    rigFolded.assertQuiet()
+  }
+
+  @Test
+  fun activityFactoryDoesNotEagerlyJoinLongMultiChunkReasoningOrPlanText() {
+    val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+    mx.isThreadAllocatedMemoryEnabled = true
+    var chunks = TextChunks.of("**Plan**\n\n")
+    val piece = "reasoning token word ".repeat(20)
+    repeat(200) { chunks = chunks.append(piece) }
+    assertTrue(chunks.length > 80_000 && chunks.chunks.isNotEmpty())
+    val header = ItemHeader(ItemId("i-long"), null, null, null, null, 1, ItemStatus.Running, null, Timestamp(1), Timestamp(1), Timestamp.None, false, null)
+    val reasoning = TurnItem.Reasoning(header, chunks, streaming = true, Detail.Full)
+    val plan = TurnItem.ProposedPlan(header, "p1", chunks, streaming = true)
+    ActivityFactory.create("k", ItemId("i-long"), reasoning)
+    ActivityFactory.create("k", ItemId("i-long"), plan)
+    val id = Thread.currentThread().id
+    val beforeReasoning = mx.getThreadAllocatedBytes(id)
+    val a1 = ActivityFactory.create("k", ItemId("i-long"), reasoning)
+    val reasoningBytes = mx.getThreadAllocatedBytes(id) - beforeReasoning
+    val beforePlan = mx.getThreadAllocatedBytes(id)
+    val a2 = ActivityFactory.create("k", ItemId("i-long"), plan)
+    val planBytes = mx.getThreadAllocatedBytes(id) - beforePlan
+    assertTrue(reasoningBytes < 16_384, "ActivityFactory.create(Reasoning) eagerly joined ${chunks.length} chars ($reasoningBytes B allocated) for ${a1.summary}")
+    assertTrue(planBytes < 16_384, "ActivityFactory.create(ProposedPlan) eagerly joined ${chunks.length} chars ($planBytes B allocated) for ${a2.summary}")
+  }
+
+  private fun reasoningThread(withTool: Boolean, folded: Boolean): Triple<JsonObject, String, Long> {
+    val base = HeavyThread.conversation(3)
+    val projection = base.getValue("projection") as JsonObject
+    val runs = (projection.getValue("runs") as JsonArray).map { it as JsonObject }
+    val targetRunId = (if (folded) runs[1]["id"] else runs.last()["id"]) as JsonPrimitive
+    val items = ArrayList((projection.getValue("turnItems") as JsonArray).map { it as JsonObject }.let { if (folded) it else it.dropLast(1) })
+    val visible = ArrayList((projection.getValue("visibleTurnItems") as JsonArray).map { it as JsonObject }.let { if (folded) it else it.dropLast(1) })
+    val baseOrd = items.size
+    if (withTool) {
+      val cmd =
+        Golden.values("events/B-command_execution").single()["event"]?.let { (it as JsonObject)["payload"] as JsonObject }!!
+          .let {
+            JsonObject(
+              it +
+                ("id" to JsonPrimitive("i-cmd-live")) +
+                ("threadId" to JsonPrimitive(thread.value)) +
+                ("runId" to targetRunId) +
+                ("ordinal" to JsonPrimitive(baseOrd + 1)) +
+                ("status" to JsonPrimitive("completed")) +
+                ("input" to JsonPrimitive("ls -la"))
+            )
+          }
+      items += cmd
+      visible += JsonObject(visible.last() + ("position" to JsonPrimitive(visible.size)) + ("sourceItemId" to JsonPrimitive("i-cmd-live")) + ("item" to cmd))
+    }
+    val reasoningId = "i-reason-live"
+    val initialText = if (withTool) "Checking " else "**Inspecting**\n\n"
+    val reasoning =
+      JsonObject(
+        mapOf(
+          "id" to JsonPrimitive(reasoningId),
+          "threadId" to JsonPrimitive(thread.value),
+          "runId" to targetRunId,
+          "nodeId" to JsonNull,
+          "providerThreadId" to JsonNull,
+          "providerTurnId" to JsonNull,
+          "nativeItemRef" to JsonNull,
+          "parentItemId" to JsonNull,
+          "ordinal" to JsonPrimitive(if (folded) 3 else items.size + 1),
+          "status" to JsonPrimitive("running"),
+          "title" to JsonNull,
+          "startedAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
+          "updatedAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
+          "completedAt" to JsonNull,
+          "type" to JsonPrimitive("reasoning"),
+          "text" to JsonPrimitive(initialText),
+          "streaming" to JsonPrimitive(true),
+        )
+      )
+    if (folded) {
+      val insertAt = visible.indexOfFirst { ((it["item"] as JsonObject)["runId"] as? JsonPrimitive)?.content == targetRunId.content } + 1
+      items.add(insertAt, reasoning)
+      visible.add(insertAt, JsonObject(visible[insertAt] + ("position" to JsonPrimitive(insertAt)) + ("sourceItemId" to JsonPrimitive(reasoningId)) + ("item" to reasoning)))
+    } else {
+      items += reasoning
+      visible += JsonObject(visible.last() + ("position" to JsonPrimitive(visible.size)) + ("sourceItemId" to JsonPrimitive(reasoningId)) + ("item" to reasoning))
+    }
+    val grown = JsonObject(projection + ("turnItems" to JsonArray(items)) + ("visibleTurnItems" to JsonArray(visible)))
+    val snapshot = JsonObject(base + ("projection" to grown) + ("latestLocalTurnOrdinal" to JsonPrimitive(items.size + 1)))
+    val sequence = (snapshot["snapshotSequence"] as JsonPrimitive).content.toLong()
+    return Triple(snapshot, reasoningId, sequence)
+  }
+
   private fun changedRows(before: List<FeedRow>, after: List<FeedRow>): Int {
     assertEquals(before.size, after.size)
     return before.indices.count { before[it] !== after[it] }
   }
 
   private companion object {
+    fun itemDelta(sequence: Long, itemId: String, offset: Int, chunk: String, done: Boolean): JsonObject =
+      JsonObject(
+        mapOf(
+          "kind" to JsonPrimitive("text-delta"),
+          "sequence" to JsonPrimitive(sequence),
+          "target" to JsonPrimitive("turn-item"),
+          "id" to JsonPrimitive(itemId),
+          "offset" to JsonPrimitive(offset),
+          "chunk" to JsonPrimitive(chunk),
+          "done" to JsonPrimitive(done),
+          "occurredAt" to JsonPrimitive("2026-12-15T08:00:00.000Z"),
+        )
+      )
+
     fun delta(sequence: Long, offset: Int, chunk: String, done: Boolean): JsonObject =
       JsonObject(
         mapOf(

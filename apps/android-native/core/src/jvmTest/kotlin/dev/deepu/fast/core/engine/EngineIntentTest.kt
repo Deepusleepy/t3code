@@ -12,6 +12,8 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.SendTarget
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.outbox.AttachmentRef
@@ -447,7 +449,12 @@ class EngineIntentTest {
   private fun EngineRig.responds() = dispatches().map { it.payload }.filter { it.string("type") == "runtime-request.respond" }
 
   private fun ThreadLease.respond(operation: OperationId, decision: ApprovalDecision) =
-    submit(operation, ThreadIntent.Respond(rq1, assertNotNull(RequestShown.of(view.value.live(), rq1)), decision, null))
+    submit(operation, ThreadIntent.Respond(rq1, assertNotNull(RequestShown.of(view.value.live(), rq1)), decision, null, model.value.requests.singleOrNull { it.request == rq1 }?.operation))
+
+  private fun ThreadLease.operation(id: OperationId): OperationModel =
+    model.value.let { shown -> shown.requests.mapNotNull { it.operation } + listOfNotNull(shown.stop?.operation) + shown.operations }.single { it.id == id }
+
+  private suspend fun ThreadLease.discard(id: OperationId): IntentResult = submit(ThreadIntent.Discard(operation(id)))
 
   private suspend fun ThreadLease.tap(decision: ApprovalDecision): IntentResult = respond(OperationId(freshTap()), decision).await()
 
@@ -470,6 +477,9 @@ class EngineIntentTest {
     rig.owners.release()
     rig.pass(100)
     assertFalse(first.isCompleted, "the first decision is still being stored")
+    val storing = lease.model.value.requests.single { it.request == rq1 }
+    assertEquals(OperationId("first") to OperationPhase.Sending, storing.operation?.let { it.id to it.phase }, "the card shows the decision it is storing")
+    assertFalse(storing.answerable)
     val second = lease.respond(OperationId("second"), ApprovalDecision.Decline)
     val third = lease.respond(OperationId("third"), ApprovalDecision.Accept)
     rig.pass(100)
@@ -482,6 +492,50 @@ class EngineIntentTest {
     assertEquals(IntentResult.Issued(OperationId("first")), second.await())
     assertEquals(IntentResult.Issued(OperationId("first")), third.await())
     assertEquals(1, rig.responds().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDecisionTheHostTookIsNotShownOnceItsRequestResolves() = runTest {
+    val (rig, thread, lease) = unansweredApproval()
+    val allow = rig.decide(lease)
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(allow)))
+    rig.pass(1_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[allow]?.status)
+    thread.happen(lifecycle.event(113).replacing("event", "payload", "status", value = "resolved").at(125))
+    rig.pass(100)
+    val model = lease.model.value
+    assertTrue(model.requests.none { it.request == rq1 })
+    assertEquals(emptyList(), model.operations.map { it.id to it.phase }, "a decision the host took is never left showing as sending")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDiscardOrAChoiceMadeOnAnOlderModelIsRefusedOnceTheDecisionWentOutAgain() = runTest {
+    val (rig, _, lease) = unansweredApproval()
+    var refusals = 2
+    rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && refusals-- > 0) CommandLedger.refusal(request) else null }
+    val allow = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Accept)).operation
+    rig.pass(1_000)
+    val seen = lease.operation(allow)
+    assertEquals(OperationPhase.Failed to true, seen.phase to seen.canDiscard)
+    assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(allow)))
+    rig.pass(1_000)
+    assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[allow]?.status)
+    assertEquals(2, rig.responds().size)
+
+    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), lease.submit(ThreadIntent.Discard(seen)), "the screen showed the attempt before the retry")
+    val shown = assertNotNull(RequestShown.of(lease.view.value.live(), rq1))
+    assertEquals(IntentResult.Issued(allow), lease.submit(ThreadIntent.Respond(rq1, shown, ApprovalDecision.Decline, null, seen)))
+    rig.pass(1_000)
+    assertEquals(2, rig.responds().size)
+    assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[allow]?.status)
+
+    val decline = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Decline)).operation
+    assertNotEquals(allow, decline)
+    rig.pass(1_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[decline]?.status)
+    assertEquals(listOf<String?>("decline"), rig.ledger.committed.values.map { it.string("decision") })
     rig.assertQuiet()
   }
 
@@ -533,7 +587,7 @@ class EngineIntentTest {
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(ReceiptStatus.Uncertain, rig.engine.receipts.value[allow]?.status, "a write the socket refused proves nothing about the attempt before it")
     assertEquals(ControlOutcome.RetryOffered, lease.view.value.controls[allow])
-    assertFalse(rig.engine.discard(allow))
+    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), lease.discard(allow))
     assertEquals(IntentResult.Issued(allow), lease.tap(ApprovalDecision.Decline))
     rig.pass(1_000)
     assertEquals(1, rig.responds().size)
@@ -560,10 +614,10 @@ class EngineIntentTest {
     val allow = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Accept)).operation
     rig.pass(1_000)
     assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[allow]?.status)
-    val discarded = async(start = CoroutineStart.UNDISPATCHED) { rig.engine.discard(allow) }
+    val discarded = async(start = CoroutineStart.UNDISPATCHED) { lease.discard(allow) }
     val stale = lease.respond(OperationId(freshTap()), ApprovalDecision.Decline)
     rig.pass(1_000)
-    assertTrue(discarded.await())
+    assertEquals(IntentResult.Issued(allow), discarded.await())
     assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), stale.await(), "the choice it was to replace is gone")
     assertEquals(1, rig.responds().size)
     val decline = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Decline)).operation
@@ -597,20 +651,20 @@ class EngineIntentTest {
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
-    fun pendingRows() = lease.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.pending != null }
+    fun pendingRows() = lease.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.delivery is Delivery.Pending }
     rig.disk.holding = true
     val first = async { lease.submit(ThreadIntent.Send("queued", emptyList(), SendMode.Queue, 1)) }
     val again = async { lease.submit(ThreadIntent.Send("queued", emptyList(), SendMode.Queue, 1)) }
     rig.pass(10)
     assertFalse(first.isCompleted)
     assertEquals(listOf("queued", "queued"), pendingRows().map { it.text }, "each tap shows its row before storage answers")
-    assertEquals(SendTarget.Queue, pendingRows().first().pending?.target)
+    assertEquals(SendTarget.Queue, (pendingRows().first().delivery as? Delivery.Pending)?.target)
     rig.disk.release()
     rig.pass(100)
     val stored = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(first.await()).result).operation.id
     assertEquals(SubmitResult.Duplicate(stored), assertIs<IntentResult.Sent>(again.await()).result)
     rig.pass(100)
-    assertEquals(listOf(stored), pendingRows().map { it.pending?.operation?.id })
+    assertEquals(listOf(stored), pendingRows().map { (it.delivery as? Delivery.Pending)?.operation?.id })
     rig.assertQuiet()
   }
 
@@ -643,7 +697,7 @@ class EngineIntentTest {
     val messageId = assertNotNull(stored.string("messageId"))
     val rows = reopened.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.key == "user:$messageId" }
     val row = rows.single()
-    val pending = assertNotNull(row.pending)
+    val pending = assertIs<Delivery.Pending>(row.delivery)
     assertEquals("steer_active", mode.string("type"))
     assertEquals(SendTarget.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.target)
     assertEquals(SendTarget.Steer(r1), pending.target)

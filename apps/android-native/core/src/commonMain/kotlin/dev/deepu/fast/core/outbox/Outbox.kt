@@ -152,7 +152,7 @@ private constructor(
       get() = departure.run
   }
 
-  private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?, var checkedOn: Long, phase: ReceiptStatus.Progress, attempts: Int, mayHaveLeft: Boolean) :
+  private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?, var checkedOn: Long, phase: ReceiptStatus.Progress, attempts: Int, mayHaveLeft: Boolean, var gen: Long) :
     Sendable(id, command.thread, commandId, payload, phase, attempts, mayHaveLeft) {
     override val kind = OperationKind.Control(command, shown)
     override val departure = Departure.Control(command, shown)
@@ -247,7 +247,7 @@ private constructor(
         return@ask ControlResult.Duplicate(holder.id)
       }
       val commandId = newId()
-      val op = Control(operation, command, commandId, CommandWire.control(command, commandId), shown, session, ReceiptStatus.NotSent, attempts = 0, mayHaveLeft = false)
+      val op = Control(operation, command, commandId, CommandWire.control(command, commandId), shown, session, ReceiptStatus.NotSent, attempts = 0, mayHaveLeft = false, gen = owner.gen)
       val first = admit(op)
       val goesNow = first == GateAnswer.Go
       val now = nowMs()
@@ -524,6 +524,10 @@ private constructor(
       ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.NotSent, is ReceiptStatus.Rejected -> Unit
       else -> return Reopened.Unknown
     }
+    if (isHeld(op)) {
+      if (!store.confirmControl(grant, op.id)) return Reopened.Unknown
+      op.gen = owner.gen
+    }
     op.checkedOn = session
     val answer = admit(op)
     op.waitingOn = (answer as? GateAnswer.Wait)?.reason
@@ -715,7 +719,7 @@ private constructor(
     when (op) {
       is Message -> op.gen < owner.gen && op.phase != ReceiptStatus.Accepted && op.phase != ReceiptStatus.Echoed
       is Imported -> true
-      is Control -> false
+      is Control -> op.gen < owner.gen && !op.superseded && op.phase != ReceiptStatus.Accepted
     }
 
   private fun restore(row: StoredOperation): Op =
@@ -739,14 +743,14 @@ private constructor(
         ReceiptStatus.Saved -> ReceiptStatus.NotSent
         else -> status
       }
-    return Control(row.id, command, row.commandId, row.payload, shown, NO_SESSION, phase, row.attempts, mayHaveLeft)
+    return Control(row.id, command, row.commandId, row.payload, shown, NO_SESSION, phase, row.attempts, mayHaveLeft, row.gen)
   }
 
   private fun publish() {
     val next = LinkedHashMap<OperationId, Receipt>(ops.size)
     for (op in ops.values) {
       val isHeld = isHeld(op) && !isOver(op.phase)
-      next[op.id] = Receipt(op.id, op.thread, op.kind, if (isHeld) ReceiptStatus.Held(holdReason(op)) else op.phase, if (isHeld) null else op.waitingOn, op.dispatch)
+      next[op.id] = Receipt(op.id, op.thread, op.kind, if (isHeld) ReceiptStatus.Held(holdReason(op)) else op.phase, if (isHeld) null else op.waitingOn, op.dispatch, armed = !isHeld && op is Message && op.armed)
     }
     if (next != _receipts.value) _receipts.value = next
     var waiting: HashSet<ThreadId>? = null
@@ -755,7 +759,7 @@ private constructor(
     if (awaited != _awaited.value) _awaited.value = awaited
   }
 
-  private fun holdReason(op: Op): HoldReason = if (op is Message && op.gen != UserStore.IMPORTED_GEN) HoldReason.OlderGrant else HoldReason.Imported
+  private fun holdReason(op: Op): HoldReason = if (op is Imported || (op is Message && op.gen == UserStore.IMPORTED_GEN)) HoldReason.Imported else HoldReason.OlderGrant
 
   private fun post(task: suspend () -> Unit) {
     inbox.trySend(Task(task, null))

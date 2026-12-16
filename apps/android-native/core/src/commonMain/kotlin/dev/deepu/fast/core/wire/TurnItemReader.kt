@@ -581,12 +581,12 @@ internal class TurnItemReader(private val records: RecordReader) {
       }
     }
 
-    fun build(): ItemHeader =
+    fun build(keepProviderTurnId: Boolean = false): ItemHeader =
       ItemHeader(
         id = ItemId(id),
         runId = runId?.let(::RunId),
         nodeId = nodeId,
-        providerTurnId = providerTurnId,
+        providerTurnId = if (keepProviderTurnId) providerTurnId else null,
         parentItemId = parentItemId?.let(::ItemId),
         ordinal = ordinal,
         status = status,
@@ -978,7 +978,7 @@ internal class TurnItemReader(private val records: RecordReader) {
     }
     val item =
       TurnItem.Subagent(
-        header.build(), subagentId, origin, providerInstanceId, childThreadId?.let(::ThreadId), prompt, clipped(promptOmitted), progress,
+        header.build(keepProviderTurnId = true), subagentId, origin, providerInstanceId, childThreadId?.let(::ThreadId), prompt, clipped(promptOmitted), progress,
         result, clipped(resultOmitted),
       )
     return ItemRead(item, Omission.of(item))

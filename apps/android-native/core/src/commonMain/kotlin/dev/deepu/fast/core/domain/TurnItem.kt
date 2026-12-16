@@ -27,21 +27,231 @@ enum class ItemStatus {
  */
 data class DeferredWork(val cursor: String, val itemCount: Int, val lastOrdinal: Long, val deferredTurn: Boolean, val load: LoadState)
 
-data class ItemHeader(
-  val id: ItemId,
-  val runId: RunId?,
-  val nodeId: String?,
-  val providerTurnId: String?,
-  val parentItemId: ItemId?,
-  val ordinal: Long,
-  val status: ItemStatus,
-  val title: String?,
-  val startedAt: Timestamp,
-  val updatedAt: Timestamp,
-  val completedAt: Timestamp,
-  val declined: Boolean,
-  val deferred: DeferredWork?,
-)
+class ItemHeader private constructor(
+  private val flags: Int,
+  private val startedAtMs: Long,
+  private val updatedDelta: Int,
+  private val rawId: String,
+  private val rawRunId: String?,
+  private val extras: Extras?,
+) {
+  private class Extras(
+    val nodeId: String?,
+    val providerTurnId: String?,
+    val parentItemId: String?,
+    val title: String?,
+    val deferred: DeferredWork?,
+    val ordinal: Long,
+    val updatedAtMs: Long,
+    val completedAtMs: Long,
+  )
+
+  constructor(
+    id: ItemId,
+    runId: RunId?,
+    nodeId: String?,
+    providerTurnId: String?,
+    parentItemId: ItemId?,
+    ordinal: Long,
+    status: ItemStatus,
+    title: String?,
+    startedAt: Timestamp,
+    updatedAt: Timestamp,
+    completedAt: Timestamp,
+    declined: Boolean,
+    deferred: DeferredWork?,
+  ) : this(
+    flags = packFlags(status, declined, ordinal, startedAt, updatedAt, completedAt),
+    startedAtMs = startedAt.epochMs,
+    updatedDelta = packUpdatedDelta(startedAt, updatedAt),
+    rawId = id.value,
+    rawRunId = runId?.value,
+    extras =
+      if (
+        nodeId != null ||
+          providerTurnId != null ||
+          parentItemId != null ||
+          title != null ||
+          deferred != null ||
+          ordinal !in 0L..MAX_INLINE_ORDINAL ||
+          updatedMode(startedAt, updatedAt) == MODE_EXTRAS ||
+          completedMode(startedAt, updatedAt, completedAt) == MODE_EXTRAS
+      ) {
+        Extras(nodeId, providerTurnId, parentItemId?.value, title, deferred, ordinal, updatedAt.epochMs, completedAt.epochMs)
+      } else {
+        null
+      },
+  )
+
+  val id: ItemId
+    get() = ItemId(rawId)
+
+  val runId: RunId?
+    get() = rawRunId?.let(::RunId)
+
+  val nodeId: String?
+    get() = extras?.nodeId
+
+  val providerTurnId: String?
+    get() = extras?.providerTurnId
+
+  val parentItemId: ItemId?
+    get() = extras?.parentItemId?.let(::ItemId)
+
+  val ordinal: Long
+    get() {
+      val packed = (flags ushr ORDINAL_SHIFT) and ORDINAL_MASK
+      return if (packed == ORDINAL_EXTRAS) extras!!.ordinal else packed.toLong()
+    }
+
+  val status: ItemStatus
+    get() = STATUSES[flags and STATUS_MASK]
+
+  val title: String?
+    get() = extras?.title
+
+  val startedAt: Timestamp
+    get() = Timestamp(startedAtMs)
+
+  val updatedAt: Timestamp
+    get() =
+      when ((flags ushr UPDATED_SHIFT) and MODE_MASK) {
+        MODE_SAME_STARTED -> Timestamp(startedAtMs)
+        MODE_DELTA -> Timestamp(startedAtMs + updatedDelta.toLong())
+        MODE_ABSENT_OR_MALFORMED -> Timestamp(if (updatedDelta == 0) Timestamp.ABSENT else Timestamp.MALFORMED)
+        else -> Timestamp(extras!!.updatedAtMs)
+      }
+
+  val completedAt: Timestamp
+    get() =
+      when ((flags ushr COMPLETED_SHIFT) and MODE_MASK) {
+        MODE_SAME_STARTED -> Timestamp(startedAtMs)
+        MODE_SAME_UPDATED -> updatedAt
+        MODE_ABSENT -> Timestamp.None
+        else -> Timestamp(extras!!.completedAtMs)
+      }
+
+  val declined: Boolean
+    get() = (flags and DECLINED_BIT) != 0
+
+  val deferred: DeferredWork?
+    get() = extras?.deferred
+
+  fun copy(
+    id: ItemId = this.id,
+    runId: RunId? = this.runId,
+    nodeId: String? = this.nodeId,
+    providerTurnId: String? = this.providerTurnId,
+    parentItemId: ItemId? = this.parentItemId,
+    ordinal: Long = this.ordinal,
+    status: ItemStatus = this.status,
+    title: String? = this.title,
+    startedAt: Timestamp = this.startedAt,
+    updatedAt: Timestamp = this.updatedAt,
+    completedAt: Timestamp = this.completedAt,
+    declined: Boolean = this.declined,
+    deferred: DeferredWork? = this.deferred,
+  ): ItemHeader = ItemHeader(id, runId, nodeId, providerTurnId, parentItemId, ordinal, status, title, startedAt, updatedAt, completedAt, declined, deferred)
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is ItemHeader) return false
+    return rawId == other.rawId &&
+      rawRunId == other.rawRunId &&
+      ordinal == other.ordinal &&
+      status == other.status &&
+      startedAtMs == other.startedAtMs &&
+      updatedAt == other.updatedAt &&
+      completedAt == other.completedAt &&
+      declined == other.declined &&
+      nodeId == other.nodeId &&
+      providerTurnId == other.providerTurnId &&
+      parentItemId == other.parentItemId &&
+      title == other.title &&
+      deferred == other.deferred
+  }
+
+  override fun hashCode(): Int {
+    var result = rawId.hashCode()
+    result = 31 * result + (rawRunId?.hashCode() ?: 0)
+    result = 31 * result + (nodeId?.hashCode() ?: 0)
+    result = 31 * result + (providerTurnId?.hashCode() ?: 0)
+    result = 31 * result + (parentItemId?.hashCode() ?: 0)
+    result = 31 * result + ordinal.hashCode()
+    result = 31 * result + status.hashCode()
+    result = 31 * result + (title?.hashCode() ?: 0)
+    result = 31 * result + startedAtMs.hashCode()
+    result = 31 * result + updatedAt.hashCode()
+    result = 31 * result + completedAt.hashCode()
+    result = 31 * result + declined.hashCode()
+    result = 31 * result + (deferred?.hashCode() ?: 0)
+    return result
+  }
+
+  override fun toString(): String =
+    "ItemHeader(id=$id, runId=$runId, nodeId=$nodeId, providerTurnId=$providerTurnId, parentItemId=$parentItemId, ordinal=$ordinal, status=$status, title=$title, startedAt=$startedAt, updatedAt=$updatedAt, completedAt=$completedAt, declined=$declined, deferred=$deferred)"
+
+  private companion object {
+    val STATUSES = ItemStatus.entries
+    const val STATUS_MASK = 0xF
+    const val DECLINED_BIT = 1 shl 4
+    const val UPDATED_SHIFT = 5
+    const val COMPLETED_SHIFT = 7
+    const val MODE_MASK = 0x3
+    const val ORDINAL_SHIFT = 9
+    const val ORDINAL_MASK = 0x3FFFFF
+    const val ORDINAL_EXTRAS = ORDINAL_MASK
+    const val MAX_INLINE_ORDINAL = (ORDINAL_EXTRAS - 1).toLong()
+
+    const val MODE_SAME_STARTED = 0
+    const val MODE_DELTA = 1
+    const val MODE_SAME_UPDATED = 1
+    const val MODE_ABSENT_OR_MALFORMED = 2
+    const val MODE_ABSENT = 2
+    const val MODE_EXTRAS = 3
+
+    fun updatedMode(startedAt: Timestamp, updatedAt: Timestamp): Int {
+      if (updatedAt == startedAt) return MODE_SAME_STARTED
+      if (!updatedAt.isPresent) return MODE_ABSENT_OR_MALFORMED
+      if (startedAt.isPresent) {
+        val diff = updatedAt.epochMs - startedAt.epochMs
+        if (diff in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() && startedAt.epochMs + diff == updatedAt.epochMs) return MODE_DELTA
+      }
+      return MODE_EXTRAS
+    }
+
+    fun packUpdatedDelta(startedAt: Timestamp, updatedAt: Timestamp): Int =
+      when (updatedMode(startedAt, updatedAt)) {
+        MODE_DELTA -> (updatedAt.epochMs - startedAt.epochMs).toInt()
+        MODE_ABSENT_OR_MALFORMED -> if (updatedAt.epochMs == Timestamp.ABSENT) 0 else 1
+        else -> 0
+      }
+
+    fun completedMode(startedAt: Timestamp, updatedAt: Timestamp, completedAt: Timestamp): Int =
+      when {
+        completedAt == startedAt -> MODE_SAME_STARTED
+        completedAt == updatedAt -> MODE_SAME_UPDATED
+        completedAt == Timestamp.None -> MODE_ABSENT
+        else -> MODE_EXTRAS
+      }
+
+    fun packFlags(
+      status: ItemStatus,
+      declined: Boolean,
+      ordinal: Long,
+      startedAt: Timestamp,
+      updatedAt: Timestamp,
+      completedAt: Timestamp,
+    ): Int {
+      val ord = if (ordinal in 0L..MAX_INLINE_ORDINAL) ordinal.toInt() else ORDINAL_EXTRAS
+      return (status.ordinal and STATUS_MASK) or
+        (if (declined) DECLINED_BIT else 0) or
+        (updatedMode(startedAt, updatedAt) shl UPDATED_SHIFT) or
+        (completedMode(startedAt, updatedAt, completedAt) shl COMPLETED_SHIFT) or
+        (ord shl ORDINAL_SHIFT)
+    }
+  }
+}
 
 data class Question(
   val id: String,
@@ -106,33 +316,234 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class UserMessage(
+  class UserMessage private constructor(
+    private val packed: Int,
     override val header: ItemHeader,
-    val messageId: MessageId,
+    private val rawMessageId: String,
     val text: String,
-    val attachments: List<Attachment>,
-    val inputIntent: InputIntent,
-    val createdBy: String,
-    val creationSource: String,
-    val freshContext: Boolean,
-    val modelSwitchTo: String?,
+    private val extras: Extras?,
   ) : TurnItem {
+    private class Extras(val attachments: List<Attachment>, val createdBy: String, val creationSource: String, val modelSwitchTo: String?)
+
+    constructor(
+      header: ItemHeader,
+      messageId: MessageId,
+      text: String,
+      attachments: List<Attachment>,
+      inputIntent: InputIntent,
+      createdBy: String,
+      creationSource: String,
+      freshContext: Boolean,
+      modelSwitchTo: String?,
+    ) : this(
+      packed = packFlags(inputIntent, freshContext, createdBy, creationSource),
+      header = header,
+      rawMessageId = messageId.value,
+      text = text,
+      extras =
+        if (
+          attachments.isNotEmpty() ||
+            modelSwitchTo != null ||
+            createdByCode(createdBy) == CODE_OTHER ||
+            creationSourceCode(creationSource) == CODE_OTHER
+        ) {
+          Extras(attachments, createdBy, creationSource, modelSwitchTo)
+        } else {
+          null
+        },
+    )
+
+    val messageId: MessageId
+      get() = MessageId(rawMessageId)
+
+    val attachments: List<Attachment>
+      get() = extras?.attachments ?: emptyList()
+
+    val inputIntent: InputIntent
+      get() = INTENTS[packed and INTENT_MASK]
+
+    val createdBy: String
+      get() =
+        when ((packed ushr CREATED_BY_SHIFT) and CODE_MASK) {
+          1 -> "user"
+          2 -> "agent"
+          3 -> ""
+          else -> extras!!.createdBy
+        }
+
+    val creationSource: String
+      get() =
+        when ((packed ushr SOURCE_SHIFT) and SOURCE_MASK) {
+          1 -> "mobile"
+          2 -> "desktop"
+          3 -> "web"
+          4 -> "provider"
+          5 -> "app"
+          6 -> ""
+          else -> extras!!.creationSource
+        }
+
+    val freshContext: Boolean
+      get() = (packed and FRESH_BIT) != 0
+
+    val modelSwitchTo: String?
+      get() = extras?.modelSwitchTo
+
     val isQueuedTurn: Boolean
       get() = inputIntent == InputIntent.QueuedTurn
 
-    override fun withHeader(header: ItemHeader) = copy(header = header)
+    fun copy(
+      header: ItemHeader = this.header,
+      messageId: MessageId = this.messageId,
+      text: String = this.text,
+      attachments: List<Attachment> = this.attachments,
+      inputIntent: InputIntent = this.inputIntent,
+      createdBy: String = this.createdBy,
+      creationSource: String = this.creationSource,
+      freshContext: Boolean = this.freshContext,
+      modelSwitchTo: String? = this.modelSwitchTo,
+    ): UserMessage = UserMessage(header, messageId, text, attachments, inputIntent, createdBy, creationSource, freshContext, modelSwitchTo)
+
+    override fun withHeader(header: ItemHeader) = UserMessage(packed, header, rawMessageId, text, extras)
+
+    override fun equals(other: Any?): Boolean =
+      this === other ||
+        (other is UserMessage &&
+          header == other.header &&
+          rawMessageId == other.rawMessageId &&
+          text == other.text &&
+          inputIntent == other.inputIntent &&
+          freshContext == other.freshContext &&
+          createdBy == other.createdBy &&
+          creationSource == other.creationSource &&
+          modelSwitchTo == other.modelSwitchTo &&
+          attachments == other.attachments)
+
+    override fun hashCode(): Int {
+      var result = header.hashCode()
+      result = 31 * result + rawMessageId.hashCode()
+      result = 31 * result + text.hashCode()
+      result = 31 * result + attachments.hashCode()
+      result = 31 * result + inputIntent.hashCode()
+      result = 31 * result + createdBy.hashCode()
+      result = 31 * result + creationSource.hashCode()
+      result = 31 * result + freshContext.hashCode()
+      result = 31 * result + (modelSwitchTo?.hashCode() ?: 0)
+      return result
+    }
+
+    override fun toString(): String =
+      "UserMessage(header=$header, messageId=$messageId, text=$text, attachments=$attachments, inputIntent=$inputIntent, createdBy=$createdBy, creationSource=$creationSource, freshContext=$freshContext, modelSwitchTo=$modelSwitchTo)"
+
+    private companion object {
+      val INTENTS = InputIntent.entries
+      const val INTENT_MASK = 0x7
+      const val FRESH_BIT = 1 shl 3
+      const val CREATED_BY_SHIFT = 4
+      const val CODE_MASK = 0x3
+      const val SOURCE_SHIFT = 6
+      const val SOURCE_MASK = 0x7
+      const val CODE_OTHER = 0
+
+      fun createdByCode(value: String): Int =
+        when (value) {
+          "user" -> 1
+          "agent" -> 2
+          "" -> 3
+          else -> CODE_OTHER
+        }
+
+      fun creationSourceCode(value: String): Int =
+        when (value) {
+          "mobile" -> 1
+          "desktop" -> 2
+          "web" -> 3
+          "provider" -> 4
+          "app" -> 5
+          "" -> 6
+          else -> CODE_OTHER
+        }
+
+      fun packFlags(intent: InputIntent, freshContext: Boolean, createdBy: String, creationSource: String): Int =
+        (intent.ordinal and INTENT_MASK) or
+          (if (freshContext) FRESH_BIT else 0) or
+          (createdByCode(createdBy) shl CREATED_BY_SHIFT) or
+          (creationSourceCode(creationSource) shl SOURCE_SHIFT)
+    }
   }
 
-  data class AssistantMessage(
+  class AssistantMessage private constructor(
     override val header: ItemHeader,
-    val messageId: MessageId,
+    private val rawMessageId: String,
     val text: TextChunks,
-    val streaming: Boolean,
-    val phase: AssistantPhase?,
-    val asyncDelivery: Boolean,
-    val attachmentCount: Int,
+    private val packed: Int,
   ) : TurnItem {
-    override fun withHeader(header: ItemHeader) = copy(header = header)
+    constructor(
+      header: ItemHeader,
+      messageId: MessageId,
+      text: TextChunks,
+      streaming: Boolean,
+      phase: AssistantPhase?,
+      asyncDelivery: Boolean,
+      attachmentCount: Int,
+    ) : this(
+      header = header,
+      rawMessageId = messageId.value,
+      text = text,
+      packed =
+        (if (streaming) 1 else 0) or
+          (if (asyncDelivery) 2 else 0) or
+          ((if (phase == null) 0 else phase.ordinal + 1) shl 2) or
+          (attachmentCount shl 5),
+    )
+
+    val messageId: MessageId
+      get() = MessageId(rawMessageId)
+
+    val streaming: Boolean
+      get() = (packed and 1) != 0
+
+    val phase: AssistantPhase?
+      get() {
+        val code = (packed ushr 2) and 0x7
+        return if (code == 0) null else PHASES[code - 1]
+      }
+
+    val asyncDelivery: Boolean
+      get() = (packed and 2) != 0
+
+    val attachmentCount: Int
+      get() = packed ushr 5
+
+    fun copy(
+      header: ItemHeader = this.header,
+      messageId: MessageId = this.messageId,
+      text: TextChunks = this.text,
+      streaming: Boolean = this.streaming,
+      phase: AssistantPhase? = this.phase,
+      asyncDelivery: Boolean = this.asyncDelivery,
+      attachmentCount: Int = this.attachmentCount,
+    ): AssistantMessage = AssistantMessage(header, messageId, text, streaming, phase, asyncDelivery, attachmentCount)
+
+    override fun withHeader(header: ItemHeader) = AssistantMessage(header, rawMessageId, text, packed)
+
+    override fun equals(other: Any?): Boolean =
+      this === other || (other is AssistantMessage && header == other.header && rawMessageId == other.rawMessageId && packed == other.packed && text == other.text)
+
+    override fun hashCode(): Int {
+      var result = header.hashCode()
+      result = 31 * result + rawMessageId.hashCode()
+      result = 31 * result + text.hashCode()
+      result = 31 * result + packed
+      return result
+    }
+
+    override fun toString(): String =
+      "AssistantMessage(header=$header, messageId=$messageId, text=$text, streaming=$streaming, phase=$phase, asyncDelivery=$asyncDelivery, attachmentCount=$attachmentCount)"
+
+    private companion object {
+      val PHASES = AssistantPhase.entries
+    }
   }
 
   data class Reasoning(override val header: ItemHeader, val text: TextChunks, val streaming: Boolean, val detail: Detail) : TurnItem {

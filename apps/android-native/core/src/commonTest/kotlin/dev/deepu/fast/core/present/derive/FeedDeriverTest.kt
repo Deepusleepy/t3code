@@ -11,7 +11,6 @@ import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.DividerKind
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
-import dev.deepu.fast.core.present.FeedLabels
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
@@ -61,7 +60,7 @@ class FeedDeriverTest {
     val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
     assertEquals(FoldKind.Worked, fold.kind)
     assertNull(fold.foldKey)
-    assertEquals("Worked for 2m 5s", FeedLabels.runFold(fold, 0))
+    assertEquals(125_000L, fold.endedAtEpochMs!! - fold.startedAtEpochMs!!)
     val hidden = rows.filter { it.foldKey == fold.key }
     assertEquals(fold.hiddenRowCount, hidden.size)
     assertTrue(hidden.any { it.key == "assistant:m2" }, "interim narration folds away\n${rows.describe()}")
@@ -81,7 +80,8 @@ class FeedDeriverTest {
     val rows = derive("live-turn.json")
     val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
     assertEquals(FoldKind.Working, fold.kind)
-    assertEquals("Working for 1m 30s", FeedLabels.runFold(fold, FeedFixtures.BASE_MS + 90_000))
+    assertEquals(FeedFixtures.BASE_MS, fold.startedAtEpochMs)
+    assertNull(fold.endedAtEpochMs)
     val group = rows.filterIsInstance<WorkGroupRow>().single()
     assertTrue(group.live)
     assertEquals("Running vp", group.summary)
@@ -116,7 +116,7 @@ class FeedDeriverTest {
     val rows = derive("stopped-then-new.json")
     val stopped = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
     assertEquals(FoldKind.Stopped, stopped.kind)
-    assertEquals("You stopped after 30s", FeedLabels.runFold(stopped, 0))
+    assertEquals(30_000L, stopped.endedAtEpochMs!! - stopped.startedAtEpochMs!!)
     assertEquals(work("i2"), rows.single { it.foldKey == stopped.key && it is WorkGroupRow }.key)
     val worked = assertIs<RunFoldRow>(rows.keyed("run-fold:r2"))
     assertEquals(FoldKind.Worked, worked.kind)
@@ -143,7 +143,7 @@ class FeedDeriverTest {
     assertEquals(listOf(FoldKind.Worked, FoldKind.Continued), folds.map { it.kind }, rows.describe())
     val continued = folds[1]
     assertTrue(continued.key.startsWith("run-fold:r1:steer:"))
-    assertEquals("Continued for 1m 30s", FeedLabels.runFold(continued, 0))
+    assertEquals(90_000L, continued.endedAtEpochMs!! - continued.startedAtEpochMs!!)
     assertEquals(listOf(work("i2")), rows.filter { it.foldKey == folds[0].key }.map { it.key })
     assertEquals(listOf(work("i4")), rows.filter { it.foldKey == continued.key }.map { it.key })
     assertEquals(listOf("user:m1", folds[0].key, "user:m2", continued.key, "assistant:m3"), rows.visibleRows().map { it.key })

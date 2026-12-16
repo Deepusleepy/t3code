@@ -4,15 +4,6 @@ import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.model.MdBlock
-import dev.deepu.fast.core.model.MdCode
-import dev.deepu.fast.core.model.MdHeading
-import dev.deepu.fast.core.model.MdImage
-import dev.deepu.fast.core.model.MdInline
-import dev.deepu.fast.core.model.MdList
-import dev.deepu.fast.core.model.MdParagraph
-import dev.deepu.fast.core.model.MdQuote
-import dev.deepu.fast.core.model.MdRule
-import dev.deepu.fast.core.model.MdTable
 
 internal class WindowCaps(val rows: Int, val bytes: Long) {
   companion object {
@@ -32,19 +23,22 @@ internal class LaneParse(val key: String, val source: TextChunks)
 internal class MarkdownWindow {
   private sealed interface Entry {
     val source: TextChunks
-    val bytes: Long
+    val cost: Long
 
     class Parsed(val doc: StreamingMarkdown) : Entry {
       override val source: TextChunks
         get() = doc.source
 
-      override val bytes: Long = MarkdownCost.of(doc)
+      override val cost: Long
+        get() = doc.cost
     }
 
-    class Plain(override val source: TextChunks) : Entry {
-      override val bytes: Long
+    class Rejected(override val source: TextChunks) : Entry {
+      override val cost: Long
         get() = 0
     }
+
+    class Measured(override val source: TextChunks, override val cost: Long) : Entry
   }
 
   private val entries = LinkedHashMap<String, Entry>()
@@ -53,6 +47,8 @@ internal class MarkdownWindow {
   private var lastFirst = -1
   private var direction = 0
   private var laneAsked: LaneParse? = null
+  private var laneAppended = 0
+  private var laneLineage = false
   private var wanted: Set<String> = emptySet()
 
   var caps: WindowCaps = WindowCaps.Foreground
@@ -60,19 +56,24 @@ internal class MarkdownWindow {
   /** The row that streamed last, and its parse while it is wanted. */
   var streamingKey: String? = null
     private set
+  private var streamingSource: TextChunks? = null
   private var streaming: StreamingMarkdown? = null
+  private var streamingCost = 0L
 
-  /** Chars appended to the streaming row since [streaming] was built, counted from the deltas that reached it. */
+  /** Chars appended to the streaming row since [streamingSource], counted from the deltas that reached it. */
   private var appended = 0
   private var lineage = false
+
+  private var slicedText: TextChunks? = null
+  private var sliced = ""
 
   val parsedRows: Int
     get() = entries.values.count { it is Entry.Parsed } + if (streaming != null) 1 else 0
 
   val bytes: Long
     get() {
-      var sum = streaming?.let(MarkdownCost::of) ?: 0L
-      for (entry in entries.values) sum += entry.bytes
+      var sum = if (streaming != null) streamingCost else 0L
+      for (entry in entries.values) if (entry is Entry.Parsed) sum += entry.cost
       return sum
     }
 
@@ -91,56 +92,171 @@ internal class MarkdownWindow {
   /** A delta of [chars] reached [key]. */
   fun grew(key: String, chars: Int) {
     if (key == streamingKey) appended += chars
+    if (key == laneAsked?.key) laneAppended += chars
   }
 
-  /** The structural derive rebuilt the rows: lineage of the streaming row is no longer provable. */
+  /** The structural derive rebuilt the rows: lineage of the streaming row and of the lane's parse is no longer provable. */
   fun rebuilt() {
     lineage = false
+    laneLineage = false
   }
 
   /** Whether [key] was among the rows that fit when the window was last applied. */
   fun isWanted(key: String): Boolean = key in wanted
 
-  /** Whether the streaming row can be patched on the socket reader: a provable append to an open block no longer than [limit], or a short row. */
+  /**
+   * Whether the streaming row can be patched on the socket reader: a provable append to an open
+   * block no longer than [limit] that cannot close a fence longer than [fenceLimit], a row that waits
+   * for its lane parse, or a row too short to hold such a fence.
+   */
   fun patchesInline(key: String, text: TextChunks, limit: Int, fenceLimit: Int): Boolean {
-    if (text.length <= limit) return true
-    val doc = streaming ?: return false
-    if (key != streamingKey || !lineage || doc.source.length + appended != text.length) return false
-    if (doc.openFence && doc.open.length > fenceLimit) {
-      val added = text.slice(doc.source.length, text.length)
-      if (added.contains("```") || added.contains("~~~")) return false
+    if (follows(key, text)) {
+      val doc = streaming ?: return true
+      val open = doc.openLength + appended
+      if (open > limit) return false
+      return open <= fenceLimit || !StreamingParser.mayCloseFence(doc, added(text, doc.source.length))
     }
-    return doc.open.length + appended <= limit
+    if (waitsForLane(key)) return true
+    return text.length <= fenceLimit
   }
 
-  /** The blocks a patched row gets: an append when its lineage holds, else a full parse. */
+  /** The blocks a patched row gets: an append when its lineage holds, nothing while its parse is on the lane, else a full parse. */
   fun patched(key: String, text: TextChunks, wanted: Boolean): List<MdBlock>? {
     if (!wanted) {
       if (key == streamingKey) dropStreaming()
       entries.remove(key)
       return null
     }
+    val follows = follows(key, text)
+    if (!follows && waitsForLane(key)) return null
     val previous = streaming
-    val doc =
-      if (previous != null && key == streamingKey && lineage && previous.source.length + appended == text.length) StreamingParser.append(previous, text)
-      else StreamingParser.parse(text)
-    if (key != streamingKey) {
-      streamingKey?.let { old -> streaming?.let { entries[old] = Entry.Parsed(it) } }
-      entries.remove(key)
+    if (follows && previous == null) {
+      stream(key, text, null, streamingCost, 0, true)
+      return null
     }
-    streamingKey = key
-    streaming = doc
-    appended = 0
-    lineage = doc != null
-    return doc?.blocks
+    val doc =
+      if (previous != null && follows) {
+        StreamingParser.append(previous, text, added(text, previous.source.length))
+      } else {
+        if (key == laneAsked?.key) laneLineage = false
+        StreamingParser.parse(text)
+      }
+    slicedText = null
+    sliced = ""
+    stream(key, text, doc?.takeIf { it.cost <= caps.bytes }, doc?.cost ?: 0L, 0, true)
+    return streaming?.blocks
   }
 
   /**
    * Attaches parses to the wanted rows that fit and drops them from the rest. Rows up to
    * [INLINE_ROW_CHARS] are parsed here until [INLINE_TURN_CHARS] were parsed in this turn; the rest
-   * go to the lane, one at a time, through [lane].
+   * go to the lane, one at a time, through [lane]. A parse that turns out bigger than its estimate
+   * stays plain and is remembered at its real size, so it is not parsed again for the same text.
    */
   fun apply(rows: ChunkedList<FeedRow>, index: Map<String, Int>, lane: (LaneParse) -> Unit): ChunkedList<FeedRow> {
+    val fit = fitting(rows, index)
+    wanted = fit
+    var out = evict(rows, index, fit)
+    var used = 0L
+    var parsedChars = 0
+    var next: LaneParse? = null
+    for (key in fit) {
+      val at = index[key] ?: continue
+      val row = out[at]
+      val text = textOf(row) ?: continue
+      if (key == streamingKey && streamingSource === text) {
+        if (streaming != null) used += streamingCost
+        out = attach(out, at, row, streaming?.blocks)
+        continue
+      }
+      val entry = entries[key]
+      if (entry != null && entry.source === text) {
+        when (entry) {
+          is Entry.Rejected -> {
+            out = attach(out, at, row, null)
+            continue
+          }
+          is Entry.Parsed -> {
+            if (used + entry.cost <= caps.bytes) {
+              entries.remove(key)
+              entries[key] = entry
+              used += entry.cost
+              out = attach(out, at, row, entry.doc.blocks)
+            } else {
+              entries[key] = Entry.Measured(text, entry.cost)
+              out = attach(out, at, row, null)
+            }
+            continue
+          }
+          is Entry.Measured -> Unit
+        }
+      }
+      if (text.length <= INLINE_ROW_CHARS && parsedChars < INLINE_TURN_CHARS) {
+        parsedChars += text.length
+        val doc = StreamingParser.parse(text)
+        val shown = doc?.takeIf { used + it.cost <= caps.bytes }
+        if (shown != null) used += shown.cost
+        if (key == streamingKey) {
+          stream(key, text, shown, doc?.cost ?: 0L, 0, true)
+        } else {
+          entries[key] = remembered(text, doc, shown)
+        }
+        out = attach(out, at, row, shown?.blocks)
+      } else if (next == null && laneAsked == null) {
+        next = LaneParse(key, text)
+      }
+    }
+    if (next != null) {
+      laneAsked = next
+      laneAppended = 0
+      laneLineage = true
+      lane(next)
+    }
+    return out
+  }
+
+  /**
+   * A lane parse came back. Applied only while it answers the outstanding request, the row still
+   * shows that text or text that provably grew from it, and the row still fits at the parse's real
+   * size. A result that does not fit is remembered at that size and not asked for again.
+   */
+  fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
+    val asked = laneAsked
+    if (asked == null || asked.key != key || asked.source !== source) return rows
+    laneAsked = null
+    val descends = laneLineage
+    val since = laneAppended
+    laneLineage = false
+    laneAppended = 0
+    val at = index[key] ?: return rows
+    val row = rows[at]
+    val text = textOf(row) ?: return rows
+    val current =
+      when {
+        text === source -> doc
+        doc != null && descends && text.length > source.length && text.length <= source.length + since -> StreamingParser.append(doc, text)
+        else -> return rows
+      }
+    val pending = if (descends) source.length + since - text.length else 0
+    if (key == streamingKey || (descends && since > 0)) {
+      val cost = current?.cost ?: 0L
+      stream(key, text, current?.takeIf { cost <= caps.bytes }, cost, pending, descends)
+      return if (key in fitting(rows, index)) attach(rows, at, row, streaming?.blocks) else rows
+    }
+    entries[key] = remembered(text, current, null)
+    if (current == null || key !in fitting(rows, index)) return rows
+    entries[key] = Entry.Parsed(current)
+    return attach(rows, at, row, current.blocks)
+  }
+
+  /** Keeps the already-parsed entries nearest the last viewport that fit the retained cap. Never parses or queues lane work. */
+  fun retain(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
+    caps = WindowCaps.Retained
+    laneAsked = null
+    laneLineage = false
+    laneAppended = 0
+    sliced = ""
+    slicedText = null
     val fit = fitting(rows, index)
     wanted = fit
     var out = rows
@@ -156,90 +272,88 @@ internal class MarkdownWindow {
       dropStreaming()
       out = strip(out, index, streamingRow)
     }
-    var parsedChars = 0
-    var next: LaneParse? = null
-    for (key in fit) {
-      val at = index[key] ?: continue
-      val row = out[at]
-      val text = textOf(row) ?: continue
-      val held = streaming
-      if (key == streamingKey && held != null && held.source === text) {
-        out = attach(out, at, row, held.blocks)
-        continue
-      }
-      val entry = entries[key]
-      if (entry != null && entry.source === text) {
-        entries.remove(key)
-        entries[key] = entry
-        out = attach(out, at, row, (entry as? Entry.Parsed)?.doc?.blocks)
-        continue
-      }
-      if (text.length <= INLINE_ROW_CHARS && parsedChars < INLINE_TURN_CHARS) {
-        parsedChars += text.length
-        val doc = StreamingParser.parse(text)
-        if (key == streamingKey) {
-          streaming = doc
-          appended = 0
-          lineage = doc != null
-        } else {
-          entries[key] = if (doc == null) Entry.Plain(text) else Entry.Parsed(doc)
-        }
-        out = attach(out, at, row, doc?.blocks)
-      } else if (next == null && laneAsked == null) {
-        next = LaneParse(key, text)
-      }
-    }
-    if (next != null) {
-      laneAsked = next
-      lane(next)
-    }
     return out
   }
 
-  /** A lane parse came back. Applied only while the row still shows that text, is still wanted, and still fits. */
-  fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
-    if (laneAsked?.key == key && laneAsked?.source === source) laneAsked = null
-    val at = index[key] ?: return rows
-    val row = rows[at]
-    val text = textOf(row) ?: return rows
-    val current =
-      when {
-        text === source -> doc
-        doc != null && key == streamingKey && lineage && source.length + appended == text.length -> StreamingParser.append(doc, text)
-        else -> return rows
-      }
-    val fit = fitting(rows, index)
-    if (key !in fit) return rows
-    if (current != null && bytesWithout(key) + MarkdownCost.of(current) > caps.bytes) return rows
-    if (key == streamingKey) {
-      streaming = current
-      appended = 0
-      lineage = current != null
-    } else {
-      entries[key] = if (current == null) Entry.Plain(text) else Entry.Parsed(current)
+  /** Retires an in-flight lane parse whose result arrived while unleased. */
+  fun retireParse(key: String, source: TextChunks) {
+    if (laneAsked?.key == key && laneAsked?.source === source) {
+      laneAsked = null
+      laneLineage = false
+      laneAppended = 0
     }
-    return attach(rows, at, row, current?.blocks)
-  }
-
-  /** Keeps the entries nearest the last viewport that fit the retained cap. */
-  fun retain(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
-    caps = WindowCaps.Retained
-    return apply(rows, index) {}
   }
 
   fun lanePending(): Boolean = laneAsked != null
 
+  private fun follows(key: String, text: TextChunks): Boolean {
+    val source = streamingSource ?: return false
+    return key == streamingKey && lineage && source.length + appended == text.length
+  }
+
+  private fun waitsForLane(key: String): Boolean = laneLineage && key == laneAsked?.key
+
+  private fun added(text: TextChunks, from: Int): String {
+    if (slicedText !== text || sliced.length != text.length - from) {
+      sliced = text.slice(from, text.length)
+      slicedText = text
+    }
+    return sliced
+  }
+
+  private fun stream(key: String, source: TextChunks, doc: StreamingMarkdown?, cost: Long, pending: Int, provable: Boolean) {
+    if (key != streamingKey) {
+      settleStreaming()
+      entries.remove(key)
+    }
+    streamingKey = key
+    streamingSource = source
+    streaming = doc
+    streamingCost = cost
+    appended = pending
+    lineage = provable
+  }
+
+  private fun settleStreaming() {
+    val old = streamingKey ?: return
+    streaming?.let { entries[old] = Entry.Parsed(it) }
+  }
+
+  private fun remembered(text: TextChunks, doc: StreamingMarkdown?, shown: StreamingMarkdown?): Entry =
+    when {
+      doc == null -> Entry.Rejected(text)
+      shown != null -> Entry.Parsed(shown)
+      else -> Entry.Measured(text, doc.cost)
+    }
+
   private fun dropStreaming() {
     streamingKey = null
+    streamingSource = null
     streaming = null
+    streamingCost = 0
     appended = 0
     lineage = false
   }
 
-  private fun bytesWithout(key: String): Long {
-    var sum = if (key != streamingKey) streaming?.let(MarkdownCost::of) ?: 0L else 0L
-    for ((held, entry) in entries) if (held != key) sum += entry.bytes
-    return sum
+  private fun evict(rows: ChunkedList<FeedRow>, index: Map<String, Int>, fit: Set<String>): ChunkedList<FeedRow> {
+    var out = rows
+    val iterator = entries.entries.iterator()
+    while (iterator.hasNext()) {
+      val (key, entry) = iterator.next()
+      if (key in fit) continue
+      if (entry is Entry.Parsed) {
+        iterator.remove()
+        out = strip(out, index, key)
+      } else if (index[key]?.let { textOf(out[it]) } !== entry.source) {
+        iterator.remove()
+      }
+    }
+    val streamingRow = streamingKey
+    if (streamingRow != null && streamingRow !in fit) {
+      dropStreaming()
+      out = strip(out, index, streamingRow)
+    }
+    return out
   }
 
   private fun strip(rows: ChunkedList<FeedRow>, index: Map<String, Int>, key: String): ChunkedList<FeedRow> {
@@ -298,10 +412,9 @@ internal class MarkdownWindow {
   }
 
   private fun estimate(key: String, text: TextChunks): Long {
-    val held = streaming
-    if (key == streamingKey && held != null) return MarkdownCost.of(held)
+    if (key == streamingKey && streamingSource != null) return streamingCost
     val entry = entries[key]
-    if (entry != null && entry.source === text) return entry.bytes
+    if (entry != null && entry.source === text) return entry.cost
     return text.length * 4L
   }
 
@@ -328,32 +441,9 @@ internal class MarkdownWindow {
 
     fun withBlocks(row: FeedRow, blocks: List<MdBlock>?): FeedRow =
       when (row) {
-        is AssistantMessageRow -> if (row.blocks === blocks) row else AssistantMessageRow(row.key, row.foldKey, row.messageId, row.text, blocks, row.streaming)
+        is AssistantMessageRow -> row.withBlocks(blocks)
         is PlanRow -> if (row.blocks === blocks) row else PlanRow(row.key, row.foldKey, row.itemId, row.text, blocks, row.streaming)
         else -> row
       }
   }
-}
-
-/** The heap a parsed row is estimated to hold. Checked against the measured heap by the retention gate. */
-internal object MarkdownCost {
-  fun of(doc: StreamingMarkdown): Long {
-    var sum = doc.source.length * 2L
-    for (index in 0 until doc.blocks.size) sum += block(doc.blocks[index])
-    return sum
-  }
-
-  private fun block(block: MdBlock): Long =
-    when (block) {
-      is MdParagraph -> inline(block.text)
-      is MdHeading -> inline(block.text)
-      is MdCode -> block.code.length * 2L + 40L * block.highlights.size
-      is MdList -> block.items.sumOf { item -> 96L + item.blocks.sumOf(::block) }
-      is MdQuote -> block.blocks.sumOf(::block)
-      is MdTable -> 64L * (block.header.size + block.rows.sumOf { it.size }) + block.header.sumOf { it.spans.size * 48L } + block.rows.sumOf { row -> row.sumOf { it.spans.size * 48L } }
-      MdRule -> 16L
-      is MdImage -> 64L + block.url.length * 2L
-    }
-
-  private fun inline(text: MdInline): Long = 96L + 48L * text.spans.size
 }

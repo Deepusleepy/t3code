@@ -539,7 +539,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         MessageKeys.updatedAt -> updatedAt = r.readTimestamp()
       }
     }
-    return Message(MessageId(id), runId?.let(::RunId), role, TextChunks.of(text), !streaming, attachments, createdAt, updatedAt)
+    return Message(MessageId(id), runId?.let(::RunId), role, text, !streaming, attachments, createdAt, updatedAt)
   }
 
   fun attachments(): List<Attachment> {

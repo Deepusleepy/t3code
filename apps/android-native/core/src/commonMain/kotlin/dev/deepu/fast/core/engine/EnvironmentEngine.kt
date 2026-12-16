@@ -11,7 +11,6 @@ import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.Reopened
-import dev.deepu.fast.core.outbox.Seen
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.CacheEvent
@@ -369,12 +368,6 @@ private constructor(
     val thread = outbox.receipts.value[operation]?.thread ?: return false
     val reopened = outbox.confirm(operation, thread).await()
     return reopened == Reopened.Going || reopened == Reopened.Waiting
-  }
-
-  /** Drops [operation] as its latest receipt shows it, unless it went out again since or may have applied. */
-  internal suspend fun discard(operation: OperationId): Boolean {
-    val attempt = outbox.receipts.value[operation]?.attempt ?: return false
-    return outbox.discard(Seen(operation, attempt)).await()
   }
 
   /**

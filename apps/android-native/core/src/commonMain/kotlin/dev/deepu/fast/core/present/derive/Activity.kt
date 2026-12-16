@@ -22,7 +22,7 @@ internal class Activity(
   val itemId: ItemId,
   val item: TurnItem,
   val summary: String,
-  val detail: String?,
+  private val rawDetail: String?,
   val kind: WorkKind,
   val toolLike: Boolean,
   val prominent: Boolean,
@@ -35,6 +35,32 @@ internal class Activity(
   val questionAnswer: QuestionAnswerView?,
   private val input: JsonTree?,
 ) {
+  private var cachedDetail: String? = null
+  private var detailComputed = false
+  val detail: String?
+    get() {
+      if (item !is TurnItem.Reasoning) return rawDetail
+      if (!detailComputed) {
+        cachedDetail = if (item.text.isEmpty) null else item.text.toString()
+        detailComputed = true
+      }
+      return cachedDetail
+    }
+
+  private var cachedThoughtHead: String? = null
+  private var thoughtHeadComputed = false
+  val thoughtHead: String?
+    get() {
+      val reasoning = item as? TurnItem.Reasoning ?: return rawDetail
+      if (!thoughtHeadComputed) {
+        cachedThoughtHead =
+          if (reasoning.text.isEmpty) null
+          else if (reasoning.text.length <= LIVE_THOUGHT_CHARS) reasoning.text.toString()
+          else reasoning.text.slice(0, LIVE_THOUGHT_CHARS)
+        thoughtHeadComputed = true
+      }
+      return cachedThoughtHead
+    }
   val runId: RunId?
     get() = item.header.runId
 
@@ -71,7 +97,7 @@ internal class Activity(
           itemId,
           item,
           summary,
-          detail,
+          rawDetail,
           kind,
           toolLike,
           prominent,
@@ -132,7 +158,7 @@ internal class Activity(
   fun liveSummary(presentTense: Boolean): String {
     val status = liveStatus(presentTense)
     if (isReasoning) {
-      val text = detail?.trim().orEmpty()
+      val text = thoughtHead?.trim().orEmpty()
       return FeedLabels.compact(text.ifEmpty { if (status == Lifecycle.InProgress) "Thinking" else "Thought" })
     }
     val command = command?.trim()
@@ -150,7 +176,7 @@ internal class Activity(
   }
 
   fun singleCallLabel(): String {
-    if (isReasoning) return FeedLabels.compact(detail.orEmpty()).ifEmpty { "Thought" }
+    if (isReasoning) return FeedLabels.compact(thoughtHead.orEmpty()).ifEmpty { "Thought" }
     val command = command?.trim()
     return if (!command.isNullOrEmpty()) FeedLabels.truncate(command, FeedLabels.LABEL_MAX_LENGTH) else summary
   }
@@ -162,6 +188,7 @@ internal class Activity(
     }
 
   companion object {
+    const val LIVE_THOUGHT_CHARS = 4_000
     private val GENERIC_COMMAND_TITLES = setOf("Ran command", "Run command", "Command")
 
     fun genericCommandLabel(status: Lifecycle): String =
@@ -263,7 +290,7 @@ internal object ActivityFactory {
       itemId = itemId,
       item = item,
       summary = summary(item, dynamicClass, files, input),
-      detail = preview(item),
+      rawDetail = preview(item),
       kind = kind(item, dynamicClass),
       toolLike = toolLike,
       prominent = prominent,
@@ -444,7 +471,7 @@ internal object ActivityFactory {
 
   private fun preview(item: TurnItem): String? =
     when (item) {
-      is TurnItem.Reasoning -> if (item.text.isEmpty) null else item.text.toString()
+      is TurnItem.Reasoning -> null
       is TurnItem.CommandExecution -> item.input.ifEmpty { null }
       is TurnItem.FileChange -> item.fileName
       is TurnItem.FileSearch -> item.pattern
@@ -467,10 +494,10 @@ internal object ActivityFactory {
       is TurnItem.Subagent -> item.result ?: item.progress ?: item.prompt
       is TurnItem.DynamicTool -> null
       is TurnItem.Notification -> null
-      is TurnItem.ProposedPlan -> if (item.markdown.isEmpty) null else item.markdown.toString()
+      is TurnItem.ProposedPlan -> null
       is TurnItem.TodoList -> "${item.steps.count { it.status == TodoStepStatus.Completed }}/${item.steps.size} completed"
       is TurnItem.UserMessage -> item.text.ifEmpty { null }
-      is TurnItem.AssistantMessage -> if (item.text.isEmpty) null else item.text.toString()
+      is TurnItem.AssistantMessage -> null
       is TurnItem.Unknown -> null
     }
 

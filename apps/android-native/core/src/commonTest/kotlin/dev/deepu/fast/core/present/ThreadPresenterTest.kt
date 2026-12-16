@@ -13,6 +13,7 @@ import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.StaleReason
 import dev.deepu.fast.core.engine.ThreadView
 import dev.deepu.fast.core.engine.ViewSource
+import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.model.MdHeading
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.MessageShown
@@ -20,6 +21,7 @@ import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.derive.TypedFeed
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -81,8 +83,8 @@ class ThreadPresenterTest {
   @Test
   fun twoOperationsWithOneMessageIdShowOneRowAndTheLaterIsDiscardOnly() {
     val model = ThreadPresenter().present(view(turns(2)), listOf(sent("later", "m-dup", 20), sent("first", "m-dup", 10)), null, emptyList())
-    val pending = model.rows.filterIsInstance<UserMessageRow>().filter { it.pending != null }
-    assertEquals(listOf("user:m-dup" to OperationId("first")), pending.map { it.key to it.pending!!.operation.id })
+    val pending = model.rows.filterIsInstance<UserMessageRow>().filter { it.delivery is Delivery.Pending }
+    assertEquals(listOf("user:m-dup" to OperationId("first")), pending.map { it.key to (it.delivery as Delivery.Pending).operation.id })
     assertEquals("hi first", pending.single().text)
     val other = model.operations.single()
     assertEquals(OperationId("later") to (false to true), other.id to (other.canRetry to other.canDiscard))
@@ -95,7 +97,7 @@ class ThreadPresenterTest {
     val state = turns.copy(messages = turns.messages.put("mu1", echoed))
     val model = ThreadPresenter().present(view(state), listOf(sent("shown", "mu1", 10, ReceiptStatus.Accepted), sent("waiting", "m-new", 20)), null, emptyList())
     assertEquals(listOf("user:mu1", "user:m-new"), model.rows.filterIsInstance<UserMessageRow>().map { it.key }.filter { it == "user:mu1" || it == "user:m-new" })
-    assertEquals(listOf(OperationId("waiting")), model.rows.mapNotNull { (it as? UserMessageRow)?.pending?.operation?.id })
+    assertEquals(listOf(OperationId("waiting")), model.rows.mapNotNull { ((it as? UserMessageRow)?.delivery as? Delivery.Pending)?.operation?.id })
     assertEquals("user:m-new", model.rows.last().key)
   }
 
@@ -129,5 +131,54 @@ class ThreadPresenterTest {
     assertEquals(listOf(OperationId("s0")), model.operations.map { it.id })
     assertEquals(OperationPhase.Over, model.operations.single().phase)
     assertEquals(SendOffer.Queue, model.composer.offer)
+  }
+
+  @Test
+  fun retainDropsLookupMapsAndRepublishesTrimmedRowsWithoutMarkingStale() {
+    val presenter = ThreadPresenter()
+    val state = turns(24)
+    val currentView = view(state)
+    val initial = presenter.present(currentView, emptyList(), null, emptyList())
+    presenter.viewport(initial.rows.first().key, initial.rows.last().key, state)
+    val expanded = presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    val before = assertIs<PresentStep.Publish>(expanded).model
+    assertTrue(before.rows.count { it is AssistantMessageRow && it.blocks != null } > 8)
+    assertTrue(presenter.lookupCount > 0)
+    val retained = assertNotNull(presenter.retain(currentView))
+    assertEquals(0, presenter.lookupCount, "retain must clear index, slot, and fold maps")
+    assertTrue(retained.rows.count { it is AssistantMessageRow && it.blocks != null } <= 8)
+    assertSame(retained, presenter.published)
+    val derivesBefore = presenter.derives
+    presenter.leased(state)
+    presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    assertEquals(derivesBefore, presenter.derives, "reopening unchanged must not force a structural derive")
+  }
+
+  @Test
+  fun aLaneParseDroppedWhileUnleasedClearsTheSlotSoTheNextLargeParseDoesNotStall() {
+    val large = "# Heading\n\n" + "Paragraph line for unleased lane drop test.\n\n".repeat(200)
+    val base = turns(20)
+    val a0 = base.items["a0"] as dev.deepu.fast.core.domain.TurnItem.AssistantMessage
+    val a19 = base.items["a19"] as dev.deepu.fast.core.domain.TurnItem.AssistantMessage
+    val state =
+      base.copy(
+        items =
+          base.items
+            .put("a0", a0.copy(text = TextChunks.of(large)))
+            .put("a19", a19.copy(text = TextChunks.of(large + "second"))),
+      )
+    val currentView = view(state)
+    val asks = ArrayList<LaneParse>()
+    val presenter = ThreadPresenter().apply { lane = { asks.add(it) } }
+    val initial = presenter.present(currentView, emptyList(), null, emptyList())
+    assertEquals(1, asks.size, "large visible row asks the decode lane")
+    val firstAsk = asks.removeFirst()
+    assertTrue(presenter.window.lanePending())
+    assertNull(presenter.parsed(firstAsk.key, firstAsk.source, StreamingParser.parse(firstAsk.source), currentView, leased = false))
+    assertTrue(!presenter.window.lanePending(), "dropping a lane result while unleased must retire the waiting slot")
+    presenter.leased(state)
+    presenter.viewport(initial.rows.first().key, initial.rows[2].key, state)
+    presenter.turn(currentView, dev.deepu.fast.core.engine.Changes.None, allFast = true, inPlace = false, leased = true, emptyList(), null, emptyList())
+    assertEquals(1, asks.size, "next large row after re-leasing must not stall on an uncleared lane slot")
   }
 }

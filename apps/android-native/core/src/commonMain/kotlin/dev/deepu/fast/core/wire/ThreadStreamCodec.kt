@@ -286,7 +286,8 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     return ThreadStreamValue.Synchronized
   }
 
-  private fun envelope(ids: Array<String?>?): Records = if (ids != null) Records(RecordReader(reader, pool, ids)) else plain
+  private fun envelope(ids: Array<String?>?, snapshotPool: StringPool? = null): Records =
+    if (ids != null || snapshotPool != null) Records(RecordReader(reader, snapshotPool ?: pool, ids)) else plain
 
   private fun snapshot(): ThreadStreamValue.Snapshot {
     val r = reader
@@ -311,7 +312,7 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     }
     if (!sequence.isKnown) throw WireFault("stream value without snapshotSequence")
     if (hasMoreHistory && historyCursor == null) throw WireFault("snapshot has more history but no cursor")
-    val records = envelope(ids)
+    val records = envelope(ids, StringPool(1024, grow = true))
     var state: ThreadState? = null
     r.beginObject()
     while (true) {
@@ -333,15 +334,15 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     val items = envelope.items
     lateinit var meta: ThreadMeta
     var activityAt = Timestamp.None
-    val runs = LinkedHashMap<String, Run>()
-    val attempts = LinkedHashMap<String, Attempt>()
-    val subagents = LinkedHashMap<String, Subagent>()
-    val requests = LinkedHashMap<String, RuntimeRequest>()
-    val messages = LinkedHashMap<String, Message>()
-    val plans = LinkedHashMap<String, Plan>()
-    val checkpoints = LinkedHashMap<String, Checkpoint>()
-    val local = LinkedHashMap<String, TurnItem>()
-    val inherited = LinkedHashMap<String, TurnItem>()
+    val runs = RecordMap.Builder<Run>()
+    val attempts = RecordMap.Builder<Attempt>()
+    val subagents = RecordMap.Builder<Subagent>()
+    val requests = RecordMap.Builder<RuntimeRequest>()
+    val messages = RecordMap.Builder<Message>()
+    val plans = RecordMap.Builder<Plan>()
+    val checkpoints = RecordMap.Builder<Checkpoint>()
+    val local = RecordMap.Builder<TurnItem>()
+    val inherited = RecordMap.Builder<TurnItem>()
     val unlisted = ArrayList<TurnItem>()
     val refs = ArrayList<ItemRef>()
     val restores = ArrayList<PendingRestore>()
@@ -349,45 +350,65 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       when (key) {
         ProjectionKeys.thread -> meta = records.threadMeta()
         ProjectionKeys.updatedAt -> activityAt = r.readTimestamp()
-        ProjectionKeys.runs -> each { records.run().let { runs[it.id.value] = it } }
-        ProjectionKeys.attempts -> each { records.attempt().let { attempts[it.id] = it } }
-        ProjectionKeys.subagents -> each { records.subagent().let { subagents[it.id] = it } }
-        ProjectionKeys.runtimeRequests -> each { records.request().let { requests[it.id.value] = it } }
-        ProjectionKeys.messages -> each { records.message().let { messages[it.id.value] = it } }
-        ProjectionKeys.plans -> each { records.plan().let { plans[it.id] = it } }
-        ProjectionKeys.checkpoints -> each { records.checkpoint().let { checkpoints[it.id] = it } }
+        ProjectionKeys.runs -> each { records.run().let { runs.put(it.id.value, it) } }
+        ProjectionKeys.attempts -> each { records.attempt().let { attempts.put(it.id, it) } }
+        ProjectionKeys.subagents -> each { records.subagent().let { subagents.put(it.id, it) } }
+        ProjectionKeys.runtimeRequests -> each { records.request().let { requests.put(it.id.value, it) } }
+        ProjectionKeys.messages -> each { records.message().let { messages.put(it.id.value, it) } }
+        ProjectionKeys.plans -> each { records.plan().let { plans.put(it.id, it) } }
+        ProjectionKeys.checkpoints -> each { records.checkpoint().let { checkpoints.put(it.id, it) } }
         ProjectionKeys.turnItems ->
           each {
             val read = items.read() ?: return@each
             val id = read.item.header.id.value
+            val item = if (read.omission.isNone) shareMessageText(read.item, messages) else read.item
             if (!read.omission.isNone) restores.add(PendingRestore(id, read))
-            if (omitsLocalVisible) unlisted.add(read.item) else local[id] = read.item
+            if (omitsLocalVisible) unlisted.add(item) else local.put(id, item)
           }
-        ProjectionKeys.visibleTurnItems -> each { row(envelope, local, inherited, refs, restores, omitsLocalVisible) }
+        ProjectionKeys.visibleTurnItems -> each { row(envelope, local, inherited, messages, refs, restores, omitsLocalVisible) }
       }
     }
-    for (item in unlisted) local[item.header.id.value] = item
+    for (item in unlisted) local.put(item.header.id.value, shareMessageText(item, messages))
     for (restore in restores) {
       val item = restore.read.item
       val restored =
         DedupedBodies.restore(item, restore.read.omission, { messages[it]?.text }, { checkpoints[it] }, { subagents[it] })
           ?: throw WireFault("item ${restore.id} omits a text its message does not carry", OptIn.DedupedBodies)
-      if (local[restore.id] === item) local[restore.id] = restored
-      if (inherited[restore.id] === item) inherited[restore.id] = restored
+      val shared = shareMessageText(restored, messages)
+      local.replaceValue(restore.id, item, shared)
+      inherited.replaceValue(restore.id, item, shared)
+    }
+    if (messages.size > 0) {
+      local.forEachMutable { _, item -> shareMessageText(item, messages) }
+      inherited.forEachMutable { _, item -> shareMessageText(item, messages) }
     }
     return ThreadState(
       meta = meta,
       activityAt = activityAt,
-      runs = RecordMap.owning(runs),
-      messages = RecordMap.owning(messages),
-      requests = RecordMap.owning(requests),
-      items = RecordMap.owning(local),
-      deps = ThreadDeps(RecordMap.owning(attempts), RecordMap.owning(subagents), RecordMap.owning(plans), RecordMap.owning(checkpoints), RecordMap.owning(inherited)),
+      runs = runs.build(),
+      messages = messages.build(),
+      requests = requests.build(),
+      items = local.build(),
+      deps = ThreadDeps(attempts.build(), subagents.build(), plans.build(), checkpoints.build(), inherited.build()),
       timeline = Timeline(olderCursor, LoadState.Idle, if (refs.isEmpty()) emptyList() else listOf(Page(null, refs)), null),
       watermark = watermark,
       cursor = sequence,
     )
   }
+
+  private fun shareMessageText(item: TurnItem, messages: RecordMap.Builder<Message>): TurnItem =
+    when (item) {
+      is TurnItem.UserMessage -> {
+        val msg = messages[item.messageId.value]
+        val raw = msg?.rawString()
+        if (raw != null && raw !== item.text && raw == item.text) item.copy(text = raw) else item
+      }
+      is TurnItem.AssistantMessage -> {
+        val msg = messages[item.messageId.value]
+        if (msg != null && msg.holdsTextChunks && msg.text !== item.text && msg.textMatchesChunks(item.text)) item.copy(text = msg.text) else item
+      }
+      else -> item
+    }
 
   private inline fun each(element: () -> Unit) {
     reader.beginArray()
@@ -400,8 +421,9 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
    */
   private fun row(
     envelope: Records,
-    local: MutableMap<String, TurnItem>,
-    inherited: MutableMap<String, TurnItem>,
+    local: RecordMap.Builder<TurnItem>,
+    inherited: RecordMap.Builder<TurnItem>,
+    messages: RecordMap.Builder<Message>,
     refs: MutableList<ItemRef>,
     restores: MutableList<PendingRestore>,
     adoptOwnRows: Boolean,
@@ -433,12 +455,12 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
       item = kept
     } else {
       val fresh = read ?: return
-      item = fresh.item
+      item = if (fresh.omission.isNone) shareMessageText(fresh.item, messages) else fresh.item
       if (visibility == Visibility.Local && own) {
-        local[itemId] = item
+        local.put(itemId, item)
       } else {
-        inherited[itemId] = item
-        if (adoptOwnRows && (own || visibility == Visibility.Local) && itemId !in local) local[itemId] = item
+        inherited.put(itemId, item)
+        if (adoptOwnRows && (own || visibility == Visibility.Local) && itemId !in local) local.put(itemId, item)
       }
       if (!fresh.omission.isNone) restores.add(PendingRestore(itemId, fresh))
     }
@@ -702,20 +724,20 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         if (r.isArray()) ids = RecordReader.idTable(r)
         true
       }
-      val envelope = envelope(ids)
+      val envelope = envelope(ids, StringPool(256, grow = true))
       val records = envelope.records
-      val messages = LinkedHashMap<String, Message>()
+      val messages = RecordMap.Builder<Message>()
       val subagents = LinkedHashMap<String, Subagent>()
-      val local = LinkedHashMap<String, TurnItem>()
-      val inherited = LinkedHashMap<String, TurnItem>()
+      val local = RecordMap.Builder<TurnItem>()
+      val inherited = RecordMap.Builder<TurnItem>()
       val refs = ArrayList<ItemRef>()
       val restores = ArrayList<PendingRestore>()
       var nextCursor: String? = null
       var hasMore = false
       r.readMembers(HistoryPageKeys) { key ->
         when (key) {
-          HistoryPageKeys.items -> each { row(envelope, local, inherited, refs, restores, adoptOwnRows = false) }
-          HistoryPageKeys.messages -> each { records.message().let { messages[it.id.value] = it } }
+          HistoryPageKeys.items -> each { row(envelope, local, inherited, messages, refs, restores, adoptOwnRows = false) }
+          HistoryPageKeys.messages -> each { records.message().let { messages.put(it.id.value, it) } }
           HistoryPageKeys.subagents -> each { records.subagent().let { subagents[it.id] = it } }
           HistoryPageKeys.nextCursor -> nextCursor = r.readStringOrNull()
           HistoryPageKeys.hasMoreHistory -> hasMore = r.readBoolean()
@@ -727,11 +749,16 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
         val restored =
           DedupedBodies.restore(item, restore.read.omission, { messages[it]?.text }, { null }, { subagents[it] })
             ?: throw WireFault("item ${restore.id} omits a text the page does not carry", OptIn.DedupedBodies)
-        if (local[restore.id] === item) local[restore.id] = restored
-        if (inherited[restore.id] === item) inherited[restore.id] = restored
+        val shared = shareMessageText(restored, messages)
+        local.replaceValue(restore.id, item, shared)
+        inherited.replaceValue(restore.id, item, shared)
+      }
+      if (messages.size > 0) {
+        local.forEachMutable { _, item -> shareMessageText(item, messages) }
+        inherited.forEachMutable { _, item -> shareMessageText(item, messages) }
       }
       r.expectEnd()
-      return HistoryPage(refs, local, inherited, messages.values.toList(), subagents.values.toList(), if (hasMore) nextCursor else null)
+      return HistoryPage(refs, local.build().toMap(), inherited.build().toMap(), messages.build().toMap().values.toList(), subagents.values.toList(), if (hasMore) nextCursor else null)
     } finally {
       r.release()
     }

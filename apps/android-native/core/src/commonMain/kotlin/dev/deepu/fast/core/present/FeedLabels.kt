@@ -2,38 +2,8 @@ package dev.deepu.fast.core.present
 
 import kotlin.math.roundToLong
 
-object FeedLabels {
+internal object FeedLabels {
   const val LABEL_MAX_LENGTH = 200
-
-  fun runFold(row: RunFoldRow, nowEpochMs: Long): String {
-    val start = row.startedAtEpochMs
-    val end = if (row.kind == FoldKind.Working) nowEpochMs else row.endedAtEpochMs
-    val duration = if (start != null && end != null) formatDuration(end - start) else null
-    return when (row.kind) {
-      FoldKind.Working -> if (duration != null) "Working for $duration" else "Working"
-      FoldKind.Worked -> if (duration != null) "Worked for $duration" else "Worked"
-      FoldKind.Stopped -> if (duration != null) "You stopped after $duration" else "You stopped this response"
-      FoldKind.Continued -> if (duration != null) "Continued for $duration" else "Continued"
-      FoldKind.Pending -> "Pending"
-    }
-  }
-
-  fun formatDuration(durationMs: Long): String {
-    if (durationMs < 0) return "0ms"
-    if (durationMs < 1_000) return "${maxOf(1L, durationMs)}ms"
-    if (durationMs < 10_000) {
-      val tenths = (durationMs / 100.0).roundToLong()
-      return if (tenths % 10 == 0L) "${tenths / 10}s" else "${tenths / 10}.${tenths % 10}s"
-    }
-    val totalSeconds = (durationMs / 1_000.0).roundToLong()
-    if (totalSeconds < 60) return "${totalSeconds}s"
-    val hours = totalSeconds / 3_600
-    val minutes = (totalSeconds % 3_600) / 60
-    val seconds = totalSeconds % 60
-    if (hours == 0L) return "${minutes}m ${seconds}s"
-    if (minutes > 0) return "${hours}h ${minutes}m ${seconds}s"
-    return if (seconds > 0) "${hours}h ${seconds}s" else "${hours}h"
-  }
 
   fun compact(value: String): String = truncate(collapseWhitespace(value), LABEL_MAX_LENGTH)
 

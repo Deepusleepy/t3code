@@ -15,7 +15,8 @@ import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.PresentStep
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
@@ -127,7 +128,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var presenter: ThreadPresenter? = null
   private var allFast = true
   private var presentAsked = false
-  private var windowMoved = false
   private var project: String? = null
   private var threadReceipts: List<Receipt> = emptyList()
   private var refusals: List<OperationModel> = emptyList()
@@ -146,7 +146,6 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var turnChars = 0L
   private var approxBytes = 0L
   private var reportedBytes = 0L
-  private var loadedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
   private var flushAsked = false
 
@@ -268,8 +267,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         loadPaint()
         visits.opened(message.lease)
         val held = presenter ?: newPresenter()
-        held.leased()
-        if (held.stale || held.published == null) held.needsDerive = true
+        held.leased(published.value.state)
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
@@ -278,20 +276,27 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
       is ThreadMessage.Front -> visits.cameToFront(message.epoch)
-      is ThreadMessage.Viewport -> if (presenter?.viewport(message.first, message.last) == true) windowMoved = true
+      is ThreadMessage.Viewport -> presenter?.viewport(message.first, message.last, published.value.state)
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)
       is ThreadMessage.Parsed -> {
         val held = presenter
-        if (held != null && isLeased) publish(held.parsed(message.key, message.source, message.doc, published.value))
+        if (held != null) {
+          publish(held.parsed(message.key, message.source, message.doc, published.value, isLeased))
+          if (isLeased) reportPresentedBytes(held, force = false)
+        }
       }
       is ThreadMessage.Project ->
         if (message.title != project) {
           project = message.title
-          presenter?.needsDerive = true
+          presenter?.invalidate()
         }
       ThreadMessage.Retained ->
         if (!isLeased) {
-          presenter?.retain()
+          val held = presenter
+          if (held != null) {
+            publish(held.retain(published.value))
+            reportPresentedBytes(held, force = true)
+          }
           visits.reset()
         }
       is ThreadMessage.SendDropped -> {
@@ -302,11 +307,13 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
-        loadedBytes = message.bytes
         subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
       }
       is ThreadMessage.Submit -> submit(message.operation, message.intent, message.reply)
-      is ThreadMessage.ControlAnswered -> controls.answered(message.key, message.operation, message.result)
+      is ThreadMessage.ControlAnswered -> {
+        controls.answered(message.key, message.operation, message.result)
+        if (message.result !is ControlResult.Stored) presenter?.controlAnswered(message.operation)
+      }
       ThreadMessage.LoadOlder -> loadOlder(subscription.state)
       is ThreadMessage.FillLoaded -> fillLoaded(message)
       is ThreadMessage.FillFailed -> fillFailed(message)
@@ -345,7 +352,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         val value = values[index]
         if (!spec.isFastDelta(value)) allFast = false
         else if (items != null) held.note(value as ThreadStreamValue.TextDelta, items)
-        else held.needsDerive = true
+        else held.invalidate()
       }
     }
     if (!checkControls && !controls.isEmpty) {
@@ -367,15 +374,17 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (changes.any(Changes.Cleared)) {
       paint = null
       writes.dropped()
+      presentedBytes = 0L
       measured(0)
       parts.toEngine(EngineMessage.Forbidden(thread))
     }
     if (changes.any(Changes.Content + Changes.Restored)) paint = null
-    if (changes.any(Changes.Restored)) measured(loadedBytes * HEAP_PER_BLOB_BYTE)
-    if (changes.any(Changes.Content)) {
-      if (changes.any(Changes.Replaced)) measured(turnChars * HEAP_PER_WIRE_CHAR) else grew(turnChars * HEAP_PER_WIRE_CHAR)
-      if (awaitingEcho.isNotEmpty()) checkEchoes()
+    if (changes.any(Changes.Restored + Changes.Replaced)) {
+      subscription.state?.let { measured(HeapCost.stateBytes(it)) }
+    } else if (changes.any(Changes.Content)) {
+      grew(turnChars * HEAP_PER_WIRE_CHAR)
     }
+    if (changes.any(Changes.Content) && awaitingEcho.isNotEmpty()) checkEchoes()
     if (changes.any(Changes.Content + Changes.Amended)) writes.moved() else if (changes.any(Changes.Completed + Changes.Basis)) writes.retry()
     turnChars = 0
     if (changes.any(CONTROL_CHANGES)) checkControls = true
@@ -404,47 +413,24 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    val view = published.value
-    if (!isLeased) {
-      val freshness = view.freshness
-      if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) publish(derive(held, view))
-      else if (!changes.isEmpty || held.hasDirty || held.needsDerive) held.stale = true
-      return
-    }
-    val state = view.state
-    val contentPatch = held.isContentPatch(changes, fast, state)
-    if (inPlace) {
-      if (contentPatch && held.patchesInline(state!!)) {
-        if (held.hasCredit) publish(held.patch(view, leased = true))
-        return
+    when (val step = held.turn(published.value, changes, fast, inPlace, isLeased, threadReceipts, project, refusals)) {
+      is PresentStep.Publish -> {
+        publish(step.model)
+        reportPresentedBytes(held, force = false)
       }
-      if (!contentPatch) held.needsDerive = true
-      if (!presentAsked) presentAsked = post(ThreadMessage.Present)
-      return
+      PresentStep.DeferToPool -> if (!presentAsked) presentAsked = post(ThreadMessage.Present)
+      PresentStep.Unchanged -> Unit
     }
-    if (held.needsDerive || !contentPatch) {
-      publish(derive(held, view))
-      return
-    }
-    var model: ThreadModel? = null
-    if (windowMoved) {
-      windowMoved = false
-      model = held.applyWindow(view)
-    }
-    if (held.hasDirty && held.hasCredit) model = held.patch(view, leased = true) ?: model
-    if (held.needsDerive) model = derive(held, view)
-    publish(model)
   }
 
-  private fun derive(held: ThreadPresenter, view: ThreadView): ThreadModel {
-    windowMoved = false
-    val model = held.present(view, threadReceipts, project, refusals)
-    val bytes = held.window.bytes + model.rows.size * ROW_BYTES
-    if (kotlin.math.abs(bytes - presentedBytes) >= REPORT_GROWTH_BYTES) {
-      presentedBytes = bytes
-      measured(approxBytes)
+  private fun reportPresentedBytes(held: ThreadPresenter, force: Boolean) {
+    val bytes = HeapCost.presentedBytes(held)
+    if (force || kotlin.math.abs(bytes - presentedBytes) >= REPORT_GROWTH_BYTES) {
+      if (bytes != presentedBytes) {
+        presentedBytes = bytes
+        measured(approxBytes)
+      }
     }
-    return model
   }
 
   private fun publish(model: ThreadModel?) {
@@ -522,19 +508,20 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         stored.answer(reply, IntentResult::Sent)
       }
       is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
-      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), reply)
+      else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
     }
   }
 
   private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
-    refusals = refusals + OperationModel(operation, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null)
-    presenter?.needsDerive = true
+    refusals = refusals + Operations.refused(operation, kind, refusal)
+    presenter?.invalidate()
   }
 
-  private fun discard(operation: OperationId, reply: CompletableDeferred<IntentResult>) {
+  private fun discard(seen: OperationModel, reply: CompletableDeferred<IntentResult>) {
+    val operation = seen.id
     if (refusals.any { it.id == operation }) {
       refusals = refusals.filter { it.id != operation }
-      presenter?.needsDerive = true
+      presenter?.invalidate()
       reply.complete(IntentResult.Issued(operation))
       return
     }
@@ -543,22 +530,24 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
       return
     }
-    outbox.discard(Seen(operation, receipt.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.Refused(IntentRefusal.UnknownOperation) }
+    outbox.discard(Seen(operation, seen.attempt)).answer(reply) { dropped -> if (dropped) IntentResult.Issued(operation) else IntentResult.Refused(IntentRefusal.UnknownOperation) }
   }
 
-  private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, reply: CompletableDeferred<IntentResult>) {
+  private fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, seen: OperationModel?, reply: CompletableDeferred<IntentResult>) {
     val key = ControlKey.of(command)
     val holder = controls.holder(key)
-    when (ControlFollowUp.tap(holder, command, shown)) {
+    val same = holder is Holder.Known && holder.kind.command == command && holder.kind.shown == shown
+    when (ControlFollowUp.tap(holder, seen, same)) {
       Tap.Issue -> issue(operation, key, command, shown, null, reply)
       Tap.Drop -> reply.complete(IntentResult.Issued(checkNotNull(holder).operation))
       Tap.Retry -> outbox.retry(checkNotNull(holder).operation, thread, subscription.currentOn).answer(reply, IntentResult::Retried)
-      Tap.Replace -> issue(operation, key, command, shown, Seen(checkNotNull(holder).operation, (holder as Holder.Known).receipt.attempt), reply)
+      Tap.Replace -> issue(operation, key, command, shown, Seen(checkNotNull(seen).id, seen.attempt), reply)
     }
   }
 
   private fun issue(operation: OperationId, key: ControlKey, command: ControlCommand, shown: RequestShown?, replaces: Seen?, reply: CompletableDeferred<IntentResult>) {
     controls.submitted(key, operation)
+    presenter?.controlSubmitted(operation, command)
     val stored = outbox.control(operation, command, shown, subscription.currentOn, replaces)
     stored.invokeOnCompletion { failure ->
       if (failure != null) {
@@ -592,7 +581,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    val reopened = if (receipt.status is ReceiptStatus.Held) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
+    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
     reopened.answer(reply, IntentResult::Retried)
   }
 
@@ -604,7 +593,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     val mine = receipts.values.filter { it.thread == thread }
     if (mine != threadReceipts) {
       threadReceipts = mine
-      presenter?.needsDerive = true
+      presenter?.invalidate()
     }
     var waiting: ArrayList<String>? = null
     for (receipt in receipts.values) {
@@ -657,7 +646,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private fun fillLoaded(reply: ThreadMessage.FillLoaded) {
     val state = awaitedFill(reply.gen, reply.cursor) ?: return
     when (val merged = ThreadReducer.mergeHistory(state, reply.page, reply.cursor)) {
-      is ThreadReduction.Applied -> if (subscription.amend(reply.gen, Residency.pinUnreplayable(merged.state, reply.page, reply.cursor), Changes.Amended)) measured(approxBytes + reply.chars * HEAP_PER_WIRE_CHAR)
+      is ThreadReduction.Applied -> {
+        val next = Residency.pinUnreplayable(merged.state, reply.page, reply.cursor)
+        if (subscription.amend(reply.gen, next, Changes.Amended)) measured(HeapCost.stateBytes(next))
+      }
       ThreadReduction.Unchanged -> fillEnded(reply.gen, state, LoadState.Idle)
       is ThreadReduction.Rejected -> {
         val reason = merged.reason
@@ -683,18 +675,16 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     var bytes = approxBytes
     while (bytes > targetBytes) {
       val smaller = Residency.dropFarPage(state) ?: break
-      bytes = bytes * rows(smaller) / maxOf(rows(state), 1)
+      bytes = HeapCost.stateBytes(smaller)
       state = smaller
     }
     if (state !== held && subscription.amend(subscription.baseGen, state, Changes.Amended)) measured(bytes)
     if (bytes > targetBytes && Residency.holdsHistory(state)) subscription.rewindow()
   }
 
-  private fun rows(state: ThreadState): Int = state.timeline.pages.sumOf { it.refs.size }
-
   private fun encoded(result: ThreadMessage.Encoded) {
     if (result.failure != null) report(StreamFault.StoreFailed(result.failure.toString()))
-    if (writes.encoded(result.failure)) measured(result.bytes * HEAP_PER_BLOB_BYTE)
+    if (writes.encoded(result.failure)) subscription.state?.let { measured(HeapCost.stateBytes(it)) }
   }
 
   private fun grew(bytes: Long) {
@@ -711,9 +701,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private companion object {
     const val RETIRED = -1
     const val REPORT_GROWTH_BYTES = 64L * 1024
-    const val HEAP_PER_BLOB_BYTE = 4L
     const val HEAP_PER_WIRE_CHAR = 1L
-    const val ROW_BYTES = 64L
     val CONTROL_CHANGES = Changes.Freshness + Changes.Completed + Changes.Replaced + Changes.Restored + Changes.Amended + Changes.Terminal + Changes.Cleared
   }
 }

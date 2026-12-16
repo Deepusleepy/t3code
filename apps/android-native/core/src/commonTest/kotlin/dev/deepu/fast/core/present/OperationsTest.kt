@@ -29,8 +29,8 @@ class OperationsTest {
 
   private data class Row(val phase: OperationPhase, val retry: Boolean, val discard: Boolean)
 
-  private fun row(kind: OperationKind, status: ReceiptStatus, waitingOn: WaitReason? = null, outcome: ControlOutcome? = null, armed: Boolean = false): Row {
-    val model = Operations.describe(Receipt(id, thread, kind, status, waitingOn), outcome, armed)!!
+  private fun row(kind: OperationKind, status: ReceiptStatus, waitingOn: WaitReason? = null, outcome: ControlOutcome? = null): Row {
+    val model = Operations.describe(Receipt(id, thread, kind, status, waitingOn), outcome)!!
     return Row(model.phase, model.canRetry, model.canDiscard)
   }
 
@@ -54,11 +54,9 @@ class OperationsTest {
   }
 
   @Test
-  fun aWaitingMessageOffersRetryUnlessARetryIsAlreadyArmed() {
+  fun aWaitingMessageOffersRetry() {
     assertEquals(Row(OperationPhase.Waiting, retry = true, discard = true), row(message, ReceiptStatus.Saved, WaitReason.NoSession))
     assertEquals(Row(OperationPhase.Waiting, retry = true, discard = true), row(message, ReceiptStatus.Uncertain))
-    assertEquals(Row(OperationPhase.Waiting, retry = false, discard = true), row(message, ReceiptStatus.Saved, WaitReason.NoSession, armed = true))
-    assertEquals(Row(OperationPhase.Waiting, retry = false, discard = true), row(message, ReceiptStatus.Uncertain, armed = true))
     assertEquals(WaitReason.NoSession, Operations.describe(Receipt(id, thread, message, ReceiptStatus.Saved, WaitReason.NoSession), null)!!.waitingOn)
   }
 
@@ -120,9 +118,9 @@ class OperationsTest {
   @Test
   fun aDecisionSummarySaysWhatTheUserChose() {
     val respond = OperationKind.Control(ControlCommand.Respond(thread, RuntimeRequestId("rq1"), ApprovalDecision.AcceptForSession, "  be careful "), null)
-    assertEquals(listOf("Allow session", "be careful"), Operations.describe(Receipt(id, thread, respond, ReceiptStatus.Sending), null)!!.decision!!.lines)
+    assertEquals(DecisionSummary.Respond(ChoiceKind.AllowForSession, null, "be careful"), Operations.describe(Receipt(id, thread, respond, ReceiptStatus.Sending), null)!!.decision)
     val answer = OperationKind.Control(ControlCommand.Answer(thread, RuntimeRequestId("rq2"), mapOf("q1" to AnswerValue.Multi(listOf("Unit", "UI")))), null)
-    assertEquals(listOf("Unit, UI"), Operations.describe(Receipt(id, thread, answer, ReceiptStatus.Sending), null)!!.decision!!.lines)
-    assertEquals(listOf("Stop"), Operations.describe(Receipt(id, thread, stop, ReceiptStatus.Sending), null)!!.decision!!.lines)
+    assertEquals(DecisionSummary.Answer(listOf(AnsweredPrompt(null, listOf("Unit", "UI")))), Operations.describe(Receipt(id, thread, answer, ReceiptStatus.Sending), null)!!.decision)
+    assertEquals(DecisionSummary.Stop, Operations.describe(Receipt(id, thread, stop, ReceiptStatus.Sending), null)!!.decision)
   }
 }

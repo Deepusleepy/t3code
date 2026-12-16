@@ -28,11 +28,12 @@ enum class RowStatus {
   Idle,
 }
 
+/** [title] is null for a thread the list knows only by its unsent messages. */
 data class ThreadListRow(
   val ref: ThreadRef,
   val section: ThreadListSection,
   val sortKey: String,
-  val title: String,
+  val title: String?,
   val projectId: ProjectId,
   val projectTitle: String,
   val environmentLabel: String?,
