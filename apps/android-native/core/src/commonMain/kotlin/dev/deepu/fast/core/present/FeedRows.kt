@@ -70,6 +70,9 @@ class AssistantMessageRow private constructor(
   internal val customKey: String?
     get() = (keyOrFold as? Custom)?.key
 
+  internal val hasDefaultKey: Boolean
+    get() = customKey == null
+
   internal fun withBlocks(blocks: List<MdBlock>?): AssistantMessageRow =
     if (this.blocks === blocks) this else AssistantMessageRow(keyOrFold, messageId, text, blocks, streaming)
 
@@ -148,6 +151,9 @@ class UserMessageRow private constructor(
   internal val customKey: String?
     get() = (extra as? Extra)?.customKey
 
+  internal val hasDefaultKey: Boolean
+    get() = customKey == null
+
   internal fun withFold(foldKey: String?): UserMessageRow =
     if (this.foldKey == foldKey) this else UserMessageRow(sentAtEpochMs, messageId, text, pack(customKey, foldKey, attachments, delivery))
 
@@ -169,8 +175,8 @@ private fun defaultCustomKey(prefix: String, id: String): String? = if (id.index
 
 internal fun FeedRow.fallbackKey(attempt: Int): String =
   when {
-    attempt == 1 && this is UserMessageRow && key === messageId.value -> UserMessageRow.PREFIX + key
-    attempt == 1 && this is AssistantMessageRow && key === messageId.value -> AssistantMessageRow.PREFIX + key
+    attempt == 1 && this is UserMessageRow && hasDefaultKey -> UserMessageRow.PREFIX + key
+    attempt == 1 && this is AssistantMessageRow && hasDefaultKey -> AssistantMessageRow.PREFIX + key
     else -> "dup:$attempt:$key"
   }
 

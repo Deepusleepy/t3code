@@ -33,6 +33,49 @@ class DraftsTest {
   }
 
   @Test
+  fun aSendThatFailsAfterARefusedSaveIsSavedWhileTheEditorStaysOpen() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val screen = rig.screen(ref)
+    rig.pass()
+    screen.type("Don't lose me")
+    rig.driver.failStatement = { sql -> if (sql.startsWith("INSERT INTO drafts(env, thread, revision, text) ")) IllegalStateException("disk full") else null }
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    assertEquals(listOf("disk full"), rig.errors.map { it.message })
+    rig.driver.failStatement = { sql -> if (sql.startsWith("INSERT INTO outbox(")) IllegalStateException("disk full again") else null }
+    assertTrue(screen.send())
+    rig.settle()
+    assertEquals("Don't lose me", screen.field)
+    assertEquals(listOf(Refusal.Storage), screen.model.operations.filter { it.phase == OperationPhase.Refused }.map { it.refusal })
+    rig.pass(rig.bounds.draftSaveMs * 12)
+    assertEquals("Don't lose me", rig.stored(ref).first?.text, "saved with the editor still open")
+    rig.assertStoredAfterKill(ref, "Don't lose me", emptyList())
+  }
+
+  @Test
+  fun aSendSubmittedWhileASaveFellDueLeavesTheNextKeystrokeToTheTimer() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val screen = rig.screen(ref)
+    rig.pass()
+    screen.type("One")
+    rig.owners.holding = true
+    assertTrue(screen.send())
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    rig.owners.release()
+    rig.settle()
+    assertEquals(listOf("One"), rig.stored(ref).second)
+    val before = rig.driver.stepped.size
+    screen.type("Two")
+    rig.settle()
+    val draftWrites = { rig.driver.stepped.drop(before).filter { (file, sql) -> file.startsWith("user") && sql.startsWith("INSERT INTO drafts(") } }
+    assertEquals(emptyList(), draftWrites(), "a keystroke waits for the save period")
+    rig.pass(rig.bounds.draftSaveMs * 2)
+    assertEquals(1, draftWrites().size)
+    assertEquals("Two", rig.stored(ref).first?.text)
+  }
+
+  @Test
   fun aSendRefusedAfterTheLastHandleClosedIsInTheStoredDraft() = runTest {
     val rig = paired()
     val ref = rig.ref(2)
