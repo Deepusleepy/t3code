@@ -3,6 +3,7 @@ package dev.deepu.fast.core.runtime
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.net.HttpTransport
@@ -62,8 +63,6 @@ sealed interface PairResult {
 
   data class Failed(val reason: PairFailure, val message: String) : PairResult
 }
-
-enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }
 
 /** One set for the whole process, shared by every engine. */
 class CoreDispatchers(val engine: EngineDispatchers, val storage: StorageDispatchers, val registry: CoroutineDispatcher) {

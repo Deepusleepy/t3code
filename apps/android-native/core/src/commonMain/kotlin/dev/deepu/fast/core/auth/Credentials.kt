@@ -38,35 +38,3 @@ object BearerAuthorizer : RequestAuthorizer {
       is TokenBinding.Dpop -> throw UnsupportedOperationException("DPoP signing is not available yet")
     }
 }
-
-/** Credentials live apart from chat data. The app backs this with encrypted storage. */
-interface CredentialStore {
-  suspend fun load(environmentId: EnvironmentId): Credential?
-
-  suspend fun save(credential: Credential)
-
-  suspend fun remove(environmentId: EnvironmentId)
-}
-
-class InMemoryCredentialStore : CredentialStore {
-  private val values = HashMap<EnvironmentId, Credential>()
-
-  override suspend fun load(environmentId: EnvironmentId): Credential? = synchronizedAccess { values[environmentId] }
-
-  override suspend fun save(credential: Credential) = synchronizedAccess { values[credential.environmentId] = credential }
-
-  override suspend fun remove(environmentId: EnvironmentId) {
-    synchronizedAccess { values.remove(environmentId) }
-  }
-
-  private val lock = kotlinx.coroutines.sync.Mutex()
-
-  private suspend fun <T> synchronizedAccess(block: () -> T): T {
-    lock.lock()
-    try {
-      return block()
-    } finally {
-      lock.unlock()
-    }
-  }
-}

@@ -14,7 +14,7 @@ import dev.deepu.fast.core.engine.StaleReason
 import dev.deepu.fast.core.engine.ThreadView
 import dev.deepu.fast.core.engine.ViewSource
 import dev.deepu.fast.core.markdown.StreamingParser
-import dev.deepu.fast.core.model.MdHeading
+import dev.deepu.fast.core.markdown.MdHeading
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind

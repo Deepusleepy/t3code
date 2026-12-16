@@ -2,16 +2,11 @@ package dev.deepu.fast.core.wire
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadStreamValue
-import dev.deepu.fast.core.feed.TurnItemDecoder
-import dev.deepu.fast.core.net.RpcFrames
-import dev.deepu.fast.core.net.ServerFrame
-import dev.deepu.fast.core.sync.ThreadProjection
 import dev.deepu.fast.core.testing.HeavyThread
 import kotlin.concurrent.Volatile
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonObject
-import dev.deepu.fast.core.sync.ThreadReducer as ShippedThreadReducer
 
 class CodecPerfTest {
   private val thread = ThreadId(HeavyThread.THREAD)
@@ -22,9 +17,6 @@ class CodecPerfTest {
   private val retain: (ThreadStreamValue) -> Unit = { blackhole = it }
 
   private fun frameOf(snapshot: JsonObject): String = """{"_tag":"Chunk","requestId":"7","values":[$snapshot]}"""
-
-  private fun shippedSnapshots(frame: String): List<ThreadProjection> =
-    RpcFrames.parse(frame).filterIsInstance<ServerFrame.Chunk>().flatMap { chunk -> chunk.values.map { ShippedThreadReducer.snapshot(it as JsonObject) } }
 
   private fun sliceAndDecode(codec: ThreadStreamCodec, frame: String) {
     slicer.slice(
@@ -106,14 +98,6 @@ class CodecPerfTest {
         "streaming codec, compact (reused)" to { sliceAndDecode(reusedCompact, compactFrame) },
         "frame routing only, plain" to { routeOnly(plainFrame) },
         "frame routing only, compact" to { routeOnly(compactFrame) },
-        "shipped runtime, plain, tree only" to { blackhole = shippedSnapshots(plainFrame) },
-        "shipped runtime, plain, typed" to {
-          var last: Any? = null
-          for (projection in shippedSnapshots(plainFrame)) {
-            for (row in projection.visible) last = TurnItemDecoder.decode(row.item)
-          }
-          blackhole = last
-        },
       )
     for ((_, work) in paths) repeat(WARM_UPS) { work() }
     println("codec-bench heavy snapshot, plain ${plainFrame.length} chars, compact ${compactFrame.length} chars, every path warmed $WARM_UPS times first, $SAMPLES samples")

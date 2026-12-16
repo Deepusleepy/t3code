@@ -4,7 +4,7 @@ import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.domain.TextChunks
-import dev.deepu.fast.core.model.MdBlock
+import dev.deepu.fast.core.markdown.MdBlock
 
 /**
  * One render-ready transcript row. [key] is stable across updates and is the list item key.

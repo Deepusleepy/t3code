@@ -7,6 +7,7 @@ import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
 import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.PairingFailed
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
@@ -274,7 +275,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: PairingFailed) {
-      return PairResult.Failed(failureOf(failure.reason), failure.message ?: failure.reason.name)
+      return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
     } catch (failure: Exception) {
       return PairResult.Failed(PairFailure.Unknown, failure.message ?: failure.toString())
     }
@@ -406,14 +407,5 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     fun ackWindowOf(descriptor: String): Int =
       if ("wsAckWindow" !in descriptor) 1
       else runCatching { WireJson.decodeFromString(EnvironmentDescriptor.serializer(), descriptor).capabilities["wsAckWindow"]?.toString()?.trim('"')?.toInt() }.getOrNull() ?: 1
-
-    fun failureOf(reason: dev.deepu.fast.core.PairFailure): PairFailure =
-      when (reason) {
-        dev.deepu.fast.core.PairFailure.InvalidLink -> PairFailure.InvalidLink
-        dev.deepu.fast.core.PairFailure.Unreachable -> PairFailure.Unreachable
-        dev.deepu.fast.core.PairFailure.ProtocolMismatch -> PairFailure.ProtocolMismatch
-        dev.deepu.fast.core.PairFailure.CodeRejected -> PairFailure.CodeRejected
-        dev.deepu.fast.core.PairFailure.Unknown -> PairFailure.Unknown
-      }
   }
 }

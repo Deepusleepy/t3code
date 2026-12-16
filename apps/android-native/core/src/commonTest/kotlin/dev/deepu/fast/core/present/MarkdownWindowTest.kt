@@ -4,7 +4,7 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.markdown.MarkdownParser
 import dev.deepu.fast.core.markdown.StreamingParser
-import dev.deepu.fast.core.model.MdBlock
+import dev.deepu.fast.core.markdown.MdBlock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

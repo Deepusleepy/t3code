@@ -1,17 +1,32 @@
 package dev.deepu.fast.core.markdown
 
-typealias MdBlock = dev.deepu.fast.core.model.MdBlock
-typealias MdParagraph = dev.deepu.fast.core.model.MdParagraph
-typealias MdHeading = dev.deepu.fast.core.model.MdHeading
-typealias MdCode = dev.deepu.fast.core.model.MdCode
-typealias MdList = dev.deepu.fast.core.model.MdList
-typealias MdListItem = dev.deepu.fast.core.model.MdListItem
-typealias MdQuote = dev.deepu.fast.core.model.MdQuote
-typealias MdTable = dev.deepu.fast.core.model.MdTable
-typealias MdRule = dev.deepu.fast.core.model.MdRule
-typealias MdImage = dev.deepu.fast.core.model.MdImage
-typealias MdInline = dev.deepu.fast.core.model.MdInline
-typealias InlineSpan = dev.deepu.fast.core.model.InlineSpan
-typealias InlineStyle = dev.deepu.fast.core.model.InlineStyle
-typealias CodeSpan = dev.deepu.fast.core.model.CodeSpan
-typealias CodeToken = dev.deepu.fast.core.model.CodeToken
+/** Markdown parsed at ingest. Inline styling is precomputed as spans over plain text. */
+sealed interface MdBlock
+
+data class MdParagraph(val text: MdInline) : MdBlock
+
+data class MdHeading(val level: Int, val text: MdInline) : MdBlock
+
+data class MdCode(val language: String?, val code: String, val highlights: List<CodeSpan>) : MdBlock
+
+data class MdList(val ordered: Boolean, val start: Int, val items: List<MdListItem>) : MdBlock
+
+data class MdListItem(val checked: Boolean?, val blocks: List<MdBlock>)
+
+data class MdQuote(val blocks: List<MdBlock>) : MdBlock
+
+data class MdTable(val header: List<MdInline>, val rows: List<List<MdInline>>) : MdBlock
+
+data object MdRule : MdBlock
+
+data class MdImage(val url: String, val alt: String) : MdBlock
+
+data class MdInline(val text: String, val spans: List<InlineSpan>)
+
+data class InlineSpan(val start: Int, val end: Int, val style: InlineStyle, val url: String? = null)
+
+enum class InlineStyle { Bold, Italic, Code, Strike, Link }
+
+data class CodeSpan(val start: Int, val end: Int, val token: CodeToken)
+
+enum class CodeToken { Keyword, String, Number, Comment, Type, Function, Punctuation, Constant }

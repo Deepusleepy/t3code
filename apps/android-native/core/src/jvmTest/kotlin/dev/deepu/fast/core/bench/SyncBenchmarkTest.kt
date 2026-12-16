@@ -4,7 +4,6 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.auth.InMemoryCredentialStore
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInSupport
 import dev.deepu.fast.core.persist.MemoryVault
@@ -35,14 +34,11 @@ internal suspend fun <T> StateFlow<T>.await(what: String, timeoutMs: Long = 15_0
   }
 
 /**
- * The end-to-end sync benchmark: the old runtime and the new client against one seeded host through
- * a shaping proxy, in one session, rounds alternating which side goes first. Run with
- * `-PsyncBench=old|new|both -PbenchRounds=n`. Each side asks for the forms it ships; the server
- * records what was asked and the suite asserts it, so neither side can pass by asking for less.
+ * The end-to-end sync benchmark: the client against one seeded host through a shaping proxy. Run
+ * with `-PsyncBench -PbenchRounds=n`. The client asks for every form it ships; the server records
+ * what was asked and the suite asserts it, so the client cannot pass by asking for less.
  */
 class SyncBenchmarkTest {
-  enum class Side { Old, New }
-
   private class Profile(val title: String, val network: NetworkProfile, val hostLatency: Boolean, val streams: Boolean)
 
   private class Scenario(val name: String, val visits: Int?, val opens: String? = null)
@@ -98,64 +94,24 @@ class SyncBenchmarkTest {
 
   @Test
   fun measureSyncEndToEnd() {
-    val requested = System.getProperty("fast.syncBench") ?: "old"
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
-    val sides =
-      when (requested) {
-        "old" -> listOf(Side.Old)
-        "new" -> listOf(Side.New)
-        "both" -> listOf(Side.Old, Side.New)
-        else -> error("fast.syncBench is old, new or both, not $requested")
-      }
     val out = File("build/bench").apply { mkdirs() }
-    for (side in sides) warmupSide(side)
-    val streamed = HashMap<Side, MutableList<Metrics>>()
+    warmup()
     for (round in 1..rounds) {
-      val order = if (round % 2 == 0) sides.reversed() else sides
-      for (side in order) {
-        val report = StringBuilder()
-        for (profile in profiles) {
-          val rows = runSuite(side, profile)
-          if (profile.streams) rows.firstOrNull { it.name == STREAM_GATED }?.let { streamed.getOrPut(side, ::ArrayList) += it }
-          report.append(table(side, profile, rows))
-        }
-        verifyEveryFormDelivered(side)
-        File(out, "sync-${side.name.lowercase()}-$round.txt").writeText(report.toString())
-        println(report)
-      }
+      val report = StringBuilder()
+      for (profile in profiles) report.append(table(profile, runSuite(profile)))
+      verifyEveryFormDelivered()
+      File(out, "sync-new-$round.txt").writeText(report.toString())
+      println(report)
     }
-    val old = streamed[Side.Old] ?: return
-    val new = streamed[Side.New] ?: return
-    compareStreams(out, old, new)
   }
 
-  private fun compareStreams(out: File, old: List<Metrics>, new: List<Metrics>) {
-    val oldMs = old.map { it.liveMs }.sorted()
-    val newMs = new.map { it.liveMs }.sorted()
-    val oldMedian = oldMs[oldMs.size / 2]
-    val newMedian = newMs[newMs.size / 2]
-    val allowedMs = oldMedian + maxOf(0.05 * oldMedian, 2 * (oldMs.last() - oldMs.first()))
-    val oldRx = old.map { it.rx }.sorted()[old.size / 2]
-    val newRx = new.map { it.rx }.sorted()[new.size / 2]
-    val oldTx = old.map { it.tx }.sorted()[old.size / 2]
-    val newTx = new.map { it.tx }.sorted()[new.size / 2]
-    val text = buildString {
-      for (i in old.indices) appendLine("row 1b old round ${i + 1}: p50 %.3f ms rx %d tx %d".format(old[i].liveMs, old[i].rx, old[i].tx))
-      for (i in new.indices) appendLine("row 1b new round ${i + 1}: p50 %.3f ms rx %d tx %d".format(new[i].liveMs, new[i].rx, new[i].tx))
-      appendLine("row 1b medians: p50 per token old %.3f ms new %.3f ms allowed %.3f ms; host bytes old %d new %d; client bytes old %d new %d".format(oldMedian, newMedian, allowedMs, oldRx, newRx, oldTx, newTx))
-    }
-    File(out, "sync-1b.txt").writeText(text)
-    println(text)
-    assertTrue(newMedian <= allowedMs, text)
-    assertTrue(newRx <= oldRx, text)
-  }
-
-  private fun warmupSide(side: Side) = runBlocking {
+  private fun warmup() = runBlocking {
     val server = SeededT3Server(simulateHostLatency = false)
     val proxy = TcpShapingProxy(server.port, NetworkProfile.WifiLan)
     val dir = Files.createTempDirectory("fast-sync-warmup").toFile()
     val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
-    val factory = sideFactory(side, server, proxy, sqlite)
+    val factory = clients(proxy, sqlite)
     val env = EnvironmentId(server.environmentId)
     val cached = ThreadRef(env, ThreadId("t-untouched"))
     try {
@@ -182,26 +138,18 @@ class SyncBenchmarkTest {
     }
   }
 
-  private fun sideFactory(side: Side, server: SeededT3Server, proxy: TcpShapingProxy, sqlite: CountingSQLiteDriver): BenchSide {
+  private fun clients(proxy: TcpShapingProxy, sqlite: CountingSQLiteDriver): BenchSide {
     val pairUrl = "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE"
-    return when (side) {
-      Side.Old -> {
-        val credentials = InMemoryCredentialStore()
-        BenchSide { dir, _ -> OldBenchClient(sqlite, File(dir, "bench.db").absolutePath, credentials, pairUrl) }
-      }
-      Side.New -> {
-        val vault = MemoryVault()
-        BenchSide { dir, offsetMs -> NewBenchClient(sqlite, dir, vault, pairUrl, offsetMs) }
-      }
-    }
+    val vault = MemoryVault()
+    return BenchSide { dir, offsetMs -> NewBenchClient(sqlite, dir, vault, pairUrl, offsetMs) }
   }
 
-  private fun runSuite(side: Side, profile: Profile): List<Metrics> = runBlocking {
+  private fun runSuite(profile: Profile): List<Metrics> = runBlocking {
     val server = SeededT3Server(simulateHostLatency = profile.hostLatency)
     val proxy = TcpShapingProxy(server.port, profile.network)
     val dir = Files.createTempDirectory("fast-sync-bench").toFile()
     val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
-    val factory = sideFactory(side, server, proxy, sqlite)
+    val factory = clients(proxy, sqlite)
     val env = EnvironmentId(server.environmentId)
     fun ref(id: String) = ThreadRef(env, ThreadId(id))
     val results = ArrayList<Metrics>()
@@ -256,8 +204,8 @@ class SyncBenchmarkTest {
           allocMb = (totalAllocatedBytes() - allocBefore).coerceAtLeast(0L) / (1024.0 * 1024.0),
           note = note,
         )
-      println("sync-bench ${side.name} ${profile.title} ${scenario.name} live=%.1fms".format(liveMs))
-      verify(side, scenario, host, metrics)
+      println("sync-bench ${profile.title} ${scenario.name} live=%.1fms".format(liveMs))
+      verify(scenario, host, metrics)
       return metrics
     }
 
@@ -512,14 +460,14 @@ class SyncBenchmarkTest {
     return host
   }
 
-  private fun verify(side: Side, scenario: Scenario, host: ServerStats, metrics: Metrics) {
+  private fun verify(scenario: Scenario, host: ServerStats, metrics: Metrics) {
     if (scenario.opens != null) {
       val others = host.subscribes.filter { it.stream == "thread" && it.thread != scenario.opens }.map { it.thread }
       assertTrue(others.isEmpty(), "${scenario.name}: thread streams other than ${scenario.opens} were counted: $others")
     }
     for (record in host.subscribes) {
-      val expected = askedFlags(side, record.stream)
-      assertEquals(expected, record.flags, "${scenario.name}: $side asked ${record.flags} on ${record.stream}")
+      val expected = askedFlags(record.stream)
+      assertEquals(expected, record.flags, "${scenario.name}: asked ${record.flags} on ${record.stream}")
       val partial = OptIn.entries.filter { it.support == OptInSupport.Partial && it.stream.name.lowercase() == record.stream }.map { it.wireKey }
       assertTrue(record.flags.none { it in partial }, "${scenario.name}: a partial form was asked: ${record.flags}")
       if (scenario.name in NO_OP_SCENARIOS) assertTrue(record.markerOnly, "${scenario.name}: a no-op ${record.stream} resume got more than its completion marker: ${record.payload}")
@@ -527,43 +475,37 @@ class SyncBenchmarkTest {
       assertTrue(record.flags.containsAll(form), "${scenario.name}: delivered $form for ${record.flags}")
       val missing = record.flags.filter { it in ALWAYS_DELIVERED_FORMS && it !in form }
       assertTrue(missing.isEmpty(), "${scenario.name}: ${record.stream} snapshot asked $missing and was sent without them")
-      deliveredForms.getOrPut(side) { HashSet() } += form
+      deliveredForms += form
     }
     if (scenario.name == "S9_bg_6s_fg_resume") assertTrue(host.pingFrames > 0 || host.subscribeThreadCalls > 0, "S9: nothing after the foreground proved the socket live: no ping and no subscribe")
     if (scenario.name == "S12_home_fling") assertEquals(0L, metrics.draftWrites, "S12: a fling wrote drafts")
-    when (side) {
-      Side.Old -> assertEquals(0, host.configRpcs, "${scenario.name}: the old runtime asks no config")
-      Side.New -> assertEquals(host.wsUpgrades, host.configRpcs, "${scenario.name}: one config per socket")
-    }
+    assertEquals(host.wsUpgrades, host.configRpcs, "${scenario.name}: one config per socket")
     assertEquals(host.expectedAcks, host.ackFrames, "${scenario.name}: acks for ${host.chunkFrames} chunks at windows ${host.ackWindows}: ${host.ackGaps}")
-    if (side == Side.New && scenario.visits != null) assertEquals(scenario.visits.toLong(), metrics.visits, "${scenario.name}: visits")
-    if (side == Side.New) NEW_SQL_WRITES[scenario.name]?.let { assertTrue(metrics.sqlWrites in it, "${scenario.name}: ${metrics.sqlWrites} SQL writes, budget $it") }
+    if (scenario.visits != null) assertEquals(scenario.visits.toLong(), metrics.visits, "${scenario.name}: visits")
+    SQL_WRITES[scenario.name]?.let { assertTrue(metrics.sqlWrites in it, "${scenario.name}: ${metrics.sqlWrites} SQL writes, budget $it") }
   }
 
-  private val deliveredForms = HashMap<Side, MutableSet<String>>()
+  private val deliveredForms = HashSet<String>()
 
-  private fun verifyEveryFormDelivered(side: Side) {
+  private fun verifyEveryFormDelivered() {
     val detectable = setOf("compactShell", "compactIds", "acceptCompactIds", "acceptCompactTurnItems", "acceptDedupedBodies")
-    val asked = askedFlags(side, "shell") + askedFlags(side, "thread")
-    val never = asked.filter { it in detectable && it !in deliveredForms[side].orEmpty() }
-    assertTrue(never.isEmpty(), "$side asked $never on every snapshot of the suite and never got them")
+    val asked = askedFlags("shell") + askedFlags("thread")
+    val never = asked.filter { it in detectable && it !in deliveredForms }
+    assertTrue(never.isEmpty(), "the client asked $never on every snapshot of the suite and never got them")
   }
 
-  private fun askedFlags(side: Side, stream: String): Set<String> =
-    when (side) {
-      Side.Old -> if (stream == "shell") OLD_SHELL else OLD_THREAD
-      Side.New -> OptIn.entries.filter { it.stream.name.lowercase() == stream && it.support != OptInSupport.Partial }.mapTo(LinkedHashSet()) { it.wireKey }
-    }
+  private fun askedFlags(stream: String): Set<String> =
+    OptIn.entries.filter { it.stream.name.lowercase() == stream && it.support != OptInSupport.Partial }.mapTo(LinkedHashSet()) { it.wireKey }
 
   private fun flagBytes(record: SubscribeRecord): Long {
-    val old = if (record.stream == "shell") OLD_SHELL else OLD_THREAD
-    return record.flags.filter { it !in old }.sumOf { flag -> ",\"$flag\":true".length.toLong() }.also {
-      for (flag in record.flags) if (flag !in old) check(record.payload.contains("\"$flag\":true"))
+    val baseline = if (record.stream == "shell") BASELINE_SHELL_FLAGS else BASELINE_THREAD_FLAGS
+    return record.flags.filter { it !in baseline }.sumOf { flag -> ",\"$flag\":true".length.toLong() }.also {
+      for (flag in record.flags) if (flag !in baseline) check(record.payload.contains("\"$flag\":true"))
     }
   }
 
-  private fun table(side: Side, profile: Profile, rows: List<Metrics>): String = buildString {
-    appendLine("### ${side.name}: ${profile.title}")
+  private fun table(profile: Profile, rows: List<Metrics>): String = buildString {
+    appendLine("### ${profile.title}")
     appendLine("| Scenario | FirstPaint | Live | RX | TX | TX+RX | Decoded | TCP | RPCs | Streams | Acks | SQL R/W/Txn | SQL ms | Alloc MB | Visits |")
     appendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for (r in rows) {
@@ -587,7 +529,7 @@ class SyncBenchmarkTest {
     for (r in rows) {
       appendLine(
         listOf(
-          "raw", side.name, profile.network.name + if (profile.hostLatency) "+host" else "", r.name, r.firstPaintMs ?: "", r.liveMs, r.rx, r.tx, r.decoded, r.tcp, r.rpcs, r.streams,
+          "raw", "New", profile.network.name + if (profile.hostLatency) "+host" else "", r.name, r.firstPaintMs ?: "", r.liveMs, r.rx, r.tx, r.decoded, r.tcp, r.rpcs, r.streams,
           r.acks, r.configRpcs, r.configTx, r.configRx, r.flagTx, r.visits, r.sqlReads, r.sqlWrites, r.sqlTxns, r.sqlMs, r.draftReads, r.draftWrites, r.allocMb, r.configDecoded,
           r.rxFrameHeaders,
         ).joinToString("\t")
@@ -599,13 +541,13 @@ class SyncBenchmarkTest {
   private companion object {
     const val WARMUP_COLD_STARTS = 8
     const val ACK_SETTLE_NS = 3_000_000_000L
-    val OLD_SHELL = setOf("requestCompletionMarker", "acceptShellDeltas")
-    val OLD_THREAD = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")
+    val BASELINE_SHELL_FLAGS = setOf("requestCompletionMarker", "acceptShellDeltas")
+    val BASELINE_THREAD_FLAGS = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")
     const val STREAM_GATED = "S11_stream_20kb"
     val NO_OP_SCENARIOS = setOf("S1_cold_start_noop", "S5_open_cached_untouched")
     val DECODED_BYTE_GATE = setOf("S6_open_stale_replay")
     val ALWAYS_DELIVERED_FORMS = setOf("compactShell", "compactIds", "acceptCompactIds")
-    val NEW_SQL_WRITES =
+    val SQL_WRITES =
       mapOf(
         "S1_cold_start_noop" to 0L..0L,
         "S1_aged" to 1L..1L,

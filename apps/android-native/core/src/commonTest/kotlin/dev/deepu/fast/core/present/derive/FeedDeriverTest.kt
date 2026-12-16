@@ -6,7 +6,6 @@ import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.domain.Visibility
-import dev.deepu.fast.core.feed.FeedFixtures
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.CallState
 import dev.deepu.fast.core.present.CompactionState

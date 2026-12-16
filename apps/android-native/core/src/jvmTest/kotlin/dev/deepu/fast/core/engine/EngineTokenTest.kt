@@ -8,7 +8,7 @@ import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.TurnItem
-import dev.deepu.fast.core.model.MdCode
+import dev.deepu.fast.core.markdown.MdCode
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow

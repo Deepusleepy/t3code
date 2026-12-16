@@ -1,7 +1,6 @@
 package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.domain.ThreadState
-import dev.deepu.fast.core.feed.FeedFixtures
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.testing.Golden

@@ -1,16 +1,6 @@
 package dev.deepu.fast.core.markdown
 
 import dev.deepu.fast.core.domain.TextChunks
-import dev.deepu.fast.core.model.MdBlock
-import dev.deepu.fast.core.model.MdCode
-import dev.deepu.fast.core.model.MdHeading
-import dev.deepu.fast.core.model.MdImage
-import dev.deepu.fast.core.model.MdInline
-import dev.deepu.fast.core.model.MdList
-import dev.deepu.fast.core.model.MdParagraph
-import dev.deepu.fast.core.model.MdQuote
-import dev.deepu.fast.core.model.MdRule
-import dev.deepu.fast.core.model.MdTable
 import dev.deepu.fast.core.present.ChunkedList
 
 /**

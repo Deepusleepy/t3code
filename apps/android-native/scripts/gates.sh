@@ -25,12 +25,14 @@ gradle :app:testDebugUnitTest
 counts app/build/test-results/testDebugUnitTest
 gradle :app:compileDebugKotlin
 gradle -PfastClient=real :app:compileDebugKotlin :app:verifyReleaseHasNoFakeHost
-echo "== scripts/old-runtime-unchanged.sh --core-only"
-scripts/old-runtime-unchanged.sh --core-only
-echo "== the app names no old runtime"
+echo "== nothing names the old runtime"
 stale_profile_until_unit_8=baseline-prof.txt
-if grep -rnE "core\.(model|sync|store|commands|feed)\.|FastClient|RpcSession|CredentialStore|StableHash|RowHash" --exclude="$stale_profile_until_unit_8" app/src baselineprofile/src; then
-  echo "the app still names the old runtime"
+if grep -rnE "core\.(model|sync|store|commands|feed)\.|FastClient|RpcSession|CredentialStore|StableHash|RowHash" --exclude="$stale_profile_until_unit_8" core/src app/src baselineprofile/src fakehost/src; then
+  echo "something still names the old runtime"
+  exit 1
+fi
+if grep -rn "kotlinx.serialization.json" core/src/commonMain/kotlin/dev/deepu/fast/core/present; then
+  echo "the presenters still parse JSON"
   exit 1
 fi
 echo "gates green"

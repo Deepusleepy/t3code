@@ -1,39 +1,5 @@
 package dev.deepu.fast.core.markdown
 
-import dev.deepu.fast.core.model.MdBlock
-import dev.deepu.fast.core.model.MdCode
-import dev.deepu.fast.core.model.MdHeading
-import dev.deepu.fast.core.model.MdImage
-import dev.deepu.fast.core.model.MdList
-import dev.deepu.fast.core.model.MdListItem
-import dev.deepu.fast.core.model.MdParagraph
-import dev.deepu.fast.core.model.MdQuote
-import dev.deepu.fast.core.model.MdRule
-import dev.deepu.fast.core.model.MdTable
-
-/**
- * Parsed markdown plus the source offset where each top-level block starts. When text grows by
- * appending, [MarkdownParser.parse] keeps every block but the last and re-parses from there.
- */
-class MarkdownDocument internal constructor(
-  val text: String,
-  val blocks: List<MdBlock>,
-  internal val blockStarts: IntArray,
-  internal val blockHashes: LongArray = hashAll(blocks),
-) {
-  private companion object {
-    fun hashAll(blocks: List<MdBlock>): LongArray {
-      if (blocks.isEmpty()) return LongArray(0)
-      val hasher = StableHasher()
-      return LongArray(blocks.size) { index ->
-        hasher.reset()
-        BlockHash.block(hasher, blocks[index])
-        hasher.finish()
-      }
-    }
-  }
-}
-
 internal class IntBuf(initialCapacity: Int = 16) {
   var data = IntArray(initialCapacity)
   var size = 0
@@ -45,74 +11,21 @@ internal class IntBuf(initialCapacity: Int = 16) {
 }
 
 object MarkdownParser {
-  private val EMPTY = MarkdownDocument("", emptyList(), IntArray(0), LongArray(0))
-
-  fun parse(text: String): List<MdBlock> = parse(text, null).blocks
-
-  fun parse(text: String, previous: MarkdownDocument?): MarkdownDocument {
-    if (text.isEmpty()) return EMPTY
-    if (previous != null && previous.text.length <= text.length && previous.blocks.isNotEmpty()) {
-      if (previous.text.length == text.length && previous.text == text) return previous
-      if (text.startsWith(previous.text)) {
-        val last = previous.blocks.size - 1
-        val reuse = if (last > 0 && lastBlockMayJoinPrevious(previous, previous.blockStarts[last])) last - 1 else last
-        val from = previous.blockStarts[reuse]
-        val tail = parseFrom(text, from)
-        val total = reuse + tail.blocks.size
-        val blocks = ArrayList<MdBlock>(total)
-        val hashes = LongArray(total)
-        for (index in 0 until reuse) blocks.add(previous.blocks[index])
-        previous.blockHashes.copyInto(hashes, 0, 0, reuse)
-        for (index in tail.blocks.indices) {
-          val block = tail.blocks[index]
-          val target = reuse + index
-          val old = if (target < previous.blocks.size) previous.blocks[target] else null
-          val sameStart = target < previous.blockStarts.size && tail.blockStarts[index] == previous.blockStarts[target]
-          val keep = old != null && sameStart && old == block
-          blocks.add(if (keep) old!! else block)
-          hashes[target] = if (keep) previous.blockHashes[target] else tail.blockHashes[index]
-        }
-        val starts = IntArray(total)
-        previous.blockStarts.copyInto(starts, 0, 0, reuse)
-        tail.blockStarts.copyInto(starts, reuse)
-        return MarkdownDocument(text, blocks, starts, hashes)
-      }
-    }
-    return parseFrom(text, 0)
-  }
-
-  private fun lastBlockMayJoinPrevious(previous: MarkdownDocument, start: Int): Boolean {
-    val before = previous.blocks[previous.blocks.size - 2]
-    if (before is MdCode || before is MdHeading || before == MdRule) return false
-    val text = previous.text
-    if (text.indexOf('\n', start) >= 0 || start < 2) return false
-    val lineStart = text.lastIndexOf('\n', start - 2) + 1
-    for (i in lineStart until start - 1) {
-      if (!text[i].isWhitespace()) return true
-    }
-    return false
-  }
-
-  private fun parseFrom(text: String, from: Int): MarkdownDocument {
+  fun parse(text: String): List<MdBlock> {
+    if (text.isEmpty()) return emptyList()
     val len = text.length
-    val estLines = ((len - from) ushr 5) + 4
-    val lines = ArrayList<String>(estLines)
-    val lineStarts = IntBuf(estLines)
-    var start = from
+    val lines = ArrayList<String>((len ushr 5) + 4)
+    var start = 0
     while (start <= len) {
       val newline = text.indexOf('\n', start)
       val end = if (newline < 0) len else newline
       val trimmedEnd = if (end > start && text[end - 1] == '\r') end - 1 else end
       val raw = if (start == 0 && trimmedEnd == len) text else text.substring(start, trimmedEnd)
       lines.add(expandLeadingTabs(raw))
-      lineStarts.add(start)
       if (newline < 0) break
       start = newline + 1
     }
-    val blockLines = IntBuf(minOf(lines.size, 32).coerceAtLeast(4))
-    val blocks = BlockParser(lines, blockLines).parse()
-    val starts = IntArray(blockLines.size) { lineStarts.data[blockLines.data[it]] }
-    return MarkdownDocument(text, blocks, starts)
+    return BlockParser(lines, null).parse()
   }
 
   internal fun expandLeadingTabs(line: String): String {
@@ -475,7 +388,7 @@ internal class BlockParser(private val lines: List<String>, private val blockSta
     val header = splitRow(lines[start])
     if (delimCells.size != header.size) return null
     if (nesting > 0 && header.size > MarkdownLimits.MAX_TABLE_COLUMNS) return null
-    val rows = ArrayList<List<dev.deepu.fast.core.model.MdInline>>()
+    val rows = ArrayList<List<MdInline>>()
     var index = start + 2
     while (index < lines.size) {
       val line = lines[index]

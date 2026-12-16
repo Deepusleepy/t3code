@@ -1,9 +1,9 @@
 package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.markdown.MdBlock
 import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
-import dev.deepu.fast.core.model.MdBlock
 
 internal class WindowCaps(val rows: Int, val bytes: Long) {
   companion object {

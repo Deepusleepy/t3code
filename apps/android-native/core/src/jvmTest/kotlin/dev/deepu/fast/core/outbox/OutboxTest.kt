@@ -1,5 +1,7 @@
 package dev.deepu.fast.core.outbox
 
+import dev.deepu.fast.core.engine.ConnectFailure
+import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.MessageId
 import androidx.sqlite.execSQL
@@ -20,9 +22,7 @@ import dev.deepu.fast.core.fakehost.ClientRequest
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.Reply
-import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.Liveness
-import dev.deepu.fast.core.net.RpcSession
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
@@ -84,17 +84,17 @@ class OutboxTest {
       while (true) {
         val session =
           try {
-            RpcSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, Liveness(replyTimeoutMs = replyTimeoutMs))
-          } catch (lost: ConnectionLost) {
+            WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, Liveness(replyTimeoutMs = replyTimeoutMs))
+          } catch (refused: ConnectFailure) {
             null
           }
         if (session != null) {
           try {
-            rig.outbox.connect(port(session), SESSION)
+            rig.outbox.connect(session.commands, SESSION)
             session.ended.await()
           } finally {
             rig.outbox.disconnect()
-            session.cancel()
+            session.close()
           }
         }
         delay(100)
@@ -102,11 +102,9 @@ class OutboxTest {
     }
 
   private suspend fun TestScope.session(host: FakeHost) =
-    RpcSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, Liveness(replyTimeoutMs = 60_000))
+    WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, Liveness(replyTimeoutMs = 60_000))
 
-  private fun TestScope.port(session: RpcSession) = CommandPort { payload ->
-    backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { dispatchOutcome { session.call(CommandWire.DISPATCH, WireJson.parseToJsonElement(payload) as JsonObject) } }
-  }
+  private fun port(session: WireSession) = session.commands
 
   private fun TestScope.replying(reply: suspend (String) -> DispatchOutcome) = CommandPort { payload -> backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { reply(payload) } }
 
