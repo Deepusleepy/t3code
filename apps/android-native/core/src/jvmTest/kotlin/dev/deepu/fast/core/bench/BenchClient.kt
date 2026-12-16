@@ -19,11 +19,15 @@ internal interface BenchClient : AutoCloseable {
 
   fun touchDown(ref: ThreadRef)
 
+  fun touchDownImmediate(ref: ThreadRef) = touchDown(ref)
+
   fun cancelTouch(ref: ThreadRef)
 
   suspend fun open(ref: ThreadRef)
 
   suspend fun awaitThreadLive(ref: ThreadRef)
+
+  suspend fun awaitRow(ref: ThreadRef, sentinel: String)
 
   suspend fun loadOlder(ref: ThreadRef)
 

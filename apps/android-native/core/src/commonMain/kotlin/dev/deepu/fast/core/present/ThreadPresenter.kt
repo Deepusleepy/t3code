@@ -78,6 +78,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var windowMoved = false
   private var windowTrimmed = false
   private var retained = false
+  private var cachedForegroundBytes = -1L
 
   var lane: (LaneParse) -> Unit = {}
 
@@ -103,11 +104,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     get() = rows.size
 
   internal fun foregroundCacheBytes(): Long {
+    if (cachedForegroundBytes >= 0L) return cachedForegroundBytes
     var total = deriver.heapBytes()
     if (index.isNotEmpty()) total += mapBytes(index.size, keyOwnedBytes = 0L, valueBytes = 16L)
     if (itemSlots.isNotEmpty()) total += mapBytes(itemSlots.size, keyOwnedBytes = 0L, valueBytes = 24L)
     if (foldedMessages.isNotEmpty()) total += mapBytes(foldedMessages.size, keyOwnedBytes = 0L, valueBytes = 0L)
     if (foldedItems.isNotEmpty()) total += mapBytes(foldedItems.size, keyOwnedBytes = 0L, valueBytes = 0L)
+    cachedForegroundBytes = total
     return total
   }
 
@@ -396,6 +399,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     lastMessageRow = NO_ROW
     lastItemTarget = null
     lastItemSlot = null
+    cachedForegroundBytes = 0L
     clearDirty()
     return republish(next)
   }
@@ -436,6 +440,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         else -> Unit
       }
     }
+    cachedForegroundBytes = -1L
   }
 
   private fun republish(next: ChunkedList<FeedRow>): ThreadModel? {
@@ -494,6 +499,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val pending = if (blocked) NO_PENDING else pending(state, receipts)
     val timeline = if (shows) visible(deriver.derive(state!!)) else emptyList()
     place(if (pending.rows.isEmpty()) timeline else timeline + pending.rows, if (shows) state else null)
+    cachedForegroundBytes = -1L
     window.rebuilt()
     rows = window.apply(rows, index, lane)
     val outcomes = view.controls

@@ -304,4 +304,27 @@ class ThreadPresenterTest {
     assertSame(publicUser.key, publicUser.key, "public UserMessageRow.key must not allocate a new String per read")
     assertSame(publicAssistant.key, publicAssistant.key, "public AssistantMessageRow.key must not allocate a new String per read")
   }
+
+  @Test
+  fun cachedForegroundBytesTracksDeriveRetainAndLookupRebuild() {
+    val presenter = ThreadPresenter()
+    val state = turns(24)
+    val currentView = view(state)
+    val model = presenter.present(currentView, emptyList(), null, emptyList())
+    val initialBytes = presenter.foregroundCacheBytes()
+    assertTrue(initialBytes > 0L)
+    assertEquals(initialBytes, presenter.foregroundCacheBytes())
+
+    val bigger = turns(36)
+    presenter.present(view(bigger), emptyList(), null, emptyList())
+    val biggerBytes = presenter.foregroundCacheBytes()
+    assertTrue(biggerBytes > initialBytes)
+
+    presenter.retain(view(bigger))
+    assertEquals(0L, presenter.foregroundCacheBytes())
+
+    presenter.leased(bigger)
+    presenter.viewport(model.rows.first().key, model.rows.last().key, bigger)
+    assertTrue(presenter.foregroundCacheBytes() > 0L)
+  }
 }

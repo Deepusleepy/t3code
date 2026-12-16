@@ -68,9 +68,14 @@ internal class FeedDeriver {
   private var bounds = IntArray(0)
   private var latestRunId: RunId? = null
   private var latestIndex = -1
+  private var cachedHeapBytes = -1L
 
   internal fun heapBytes(): Long {
-    if (slots.isEmpty() && segments.isEmpty() && slotByItem.isEmpty()) return 0L
+    if (cachedHeapBytes >= 0L) return cachedHeapBytes
+    if (slots.isEmpty() && segments.isEmpty() && slotByItem.isEmpty()) {
+      cachedHeapBytes = 0L
+      return 0L
+    }
     var keyed = 0L
     for (i in slots.indices) if (slots[i].hasCachedKey) keyed++
     var segBytes = 0L
@@ -78,13 +83,16 @@ internal class FeedDeriver {
       val s = segments[i]
       segBytes += 24L + 24L + 16L + s.slots.size * 4L + 24L + 16L + s.rows.size * 4L
     }
-    return slots.size * (32L + 32L + 4L) +
-      keyed * 64L +
-      hashMapBytes(slotByItem.size, valueBoxed = false) +
-      hashMapBytes(runFirst.size, valueBoxed = true) +
-      hashMapBytes(runLast.size, valueBoxed = true) +
-      segBytes +
-      bounds.size * 4L + 16L
+    val bytes =
+      slots.size * (32L + 32L + 4L) +
+        keyed * 64L +
+        hashMapBytes(slotByItem.size, valueBoxed = false) +
+        hashMapBytes(runFirst.size, valueBoxed = true) +
+        hashMapBytes(runLast.size, valueBoxed = true) +
+        segBytes +
+        bounds.size * 4L + 16L
+    cachedHeapBytes = bytes
+    return bytes
   }
 
   private fun hashMapBytes(size: Int, valueBoxed: Boolean): Long {
@@ -144,6 +152,7 @@ internal class FeedDeriver {
       if (contains && !compacting) compacting = result.rows.any { it is DividerRow && it.kind == DividerKind.Compaction && it.active }
     }
     segments = next
+    cachedHeapBytes = -1L
     thinking(output, current, latestRun, workingSince, compacting)?.let(output::add)
     return output
   }
