@@ -54,6 +54,9 @@ sealed interface ControlResult {
 
   /** The thread already holds a control for that request or run. Nothing was stored or sent. */
   data class Duplicate(val holder: OperationId) : ControlResult
+
+  /** It was to replace a control the thread no longer holds. Nothing was stored or sent. */
+  data object Gone : ControlResult
 }
 
 /**
@@ -239,20 +242,28 @@ private constructor(
     ask {
       val key = ControlKey.of(command)
       val holder = ops.values.firstOrNull { it is Control && it.key == key } as Control?
+      if (holder == null && replaces != null) return@ask ControlResult.Gone
       if (holder != null && !(replaces != null && replaces.operation == holder.id && replaces.attempt == holder.dispatch && provablyNotApplied(holder))) {
         return@ask ControlResult.Duplicate(holder.id)
       }
       val commandId = newId()
       val op = Control(operation, command, commandId, CommandWire.control(command, commandId), shown, session, ReceiptStatus.NotSent, attempts = 0, mayHaveLeft = false)
-      val goesNow = admit(op) == GateAnswer.Go
+      val first = admit(op)
+      val goesNow = first == GateAnswer.Go
       val now = nowMs()
       store.storeControl(grant, NewControl(op.id, op.thread, commandId, op.payload, shown?.let(ModelBlobs.shown::encode), now, firstAttemptAtMs = if (goesNow) now else null), holder?.id)
       if (holder != null) ops.remove(holder.id)
       ops[op.id] = op
-      if (goesNow) op.attempts = 1
-      if (!leaveOrSettle(op) && goesNow) {
-        op.refunds = 1
-        refundsDue = true
+      when (first) {
+        GateAnswer.Go -> {
+          op.attempts = 1
+          if (!leaveOrSettle(op)) {
+            op.refunds = 1
+            refundsDue = true
+          }
+        }
+        is GateAnswer.Wait -> op.waitingOn = first.reason
+        is GateAnswer.Over -> over(op, first.reason)
       }
       ControlResult.Stored(op.id)
     }
@@ -683,7 +694,7 @@ private constructor(
         op.phase = ReceiptStatus.Failed
         store.markFailed(grant, id)
       }
-      DispatchOutcome.NotSent -> op.phase = if (op is Control && !op.mayHaveLeft) ReceiptStatus.NotSent else ReceiptStatus.Uncertain
+      DispatchOutcome.NotSent -> op.phase = if (op is Control && !op.mayHaveLeft && op.unresolvedSends.isEmpty()) ReceiptStatus.NotSent else ReceiptStatus.Uncertain
       DispatchOutcome.SessionLost, DispatchOutcome.NoReply -> op.phase = ReceiptStatus.Uncertain
     }
   }
@@ -715,8 +726,8 @@ private constructor(
 
   /** A stop or decision made on this device comes back as it was, uncertain if it may have left. It has no checked session, so only a tap sends it. */
   private fun restoreControl(row: StoredOperation): Control? {
-    if (!row.isControl || row.gen == UserStore.IMPORTED_GEN) return null
-    val command = CommandWire.readControl(row.payload)?.takeIf { it.thread == row.thread } ?: return null
+    if (!row.isControl || row.gen == UserStore.IMPORTED_GEN || row.unreadable != null) return null
+    val command = CommandWire.readControl(row.payload, row.commandId)?.takeIf { it.thread == row.thread } ?: return null
     val shown =
       when (val blob = row.shown) {
         null -> if (command is ControlCommand.Stop) null else return null

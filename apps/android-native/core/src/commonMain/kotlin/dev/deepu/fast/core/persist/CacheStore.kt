@@ -38,6 +38,9 @@ data class CacheKey(val owner: Owner, val resource: CacheResource)
 sealed interface CacheChange {
   val owner: Owner
   val revision: Long
+
+  /** A row that goes: hidden from readers at once, retried with every write until it commits, and the cache is marked stale while it cannot. */
+  sealed interface Deletion : CacheChange
   val key: CacheKey
 
   /** A complete resume base: its cursor, basis and both blobs commit together. */
@@ -51,7 +54,7 @@ sealed interface CacheChange {
   }
 
   /** Authoritative deletion: the rows go, older pending writes for them are fenced, and only a new base brings the thread back. */
-  class ThreadDeleted(override val owner: Owner, val thread: ThreadId, override val revision: Long) : CacheChange {
+  class ThreadDeleted(override val owner: Owner, val thread: ThreadId, override val revision: Long) : Deletion {
     override val key = CacheKey(owner, CacheResource.Thread(thread))
   }
 
@@ -61,7 +64,7 @@ sealed interface CacheChange {
   }
 
   /** Access to the list was refused: its row goes. */
-  class ShellGone(override val owner: Owner, override val revision: Long) : CacheChange {
+  class ShellGone(override val owner: Owner, override val revision: Long) : Deletion {
     override val key = CacheKey(owner, CacheResource.Shell)
   }
 }
@@ -277,13 +280,13 @@ private constructor(
   private var acceptedFloor = 0L
   private val retryable = HashMap<CacheKey, Long>()
   private val tombstones = LinkedHashSet<CacheKey>()
-  private val unfinishedDeletions = LinkedHashMap<CacheKey, CacheChange.ThreadDeleted>()
+  private val unfinishedDeletions = LinkedHashMap<CacheKey, CacheChange.Deletion>()
   private val unfinishedRetirements = LinkedHashMap<EnvironmentId, Long>()
   private var markedStale = false
   private var flagRaised = false
 
   fun submit(change: CacheChange) {
-    if (change is CacheChange.ThreadDeleted) updateHidden { it.submitted(change.key) }
+    if (change is CacheChange.Deletion) updateHidden { it.submitted(change.key) }
     enqueue(Command.Change(change))
   }
 
@@ -442,7 +445,7 @@ private constructor(
 
   private fun stage(change: CacheChange, pending: MutableMap<CacheKey, CacheChange>) {
     val taken = accept(change, pending)
-    if (change !is CacheChange.ThreadDeleted) return
+    if (change !is CacheChange.Deletion) return
     if (taken) unfinishedDeletions[change.key] = change
     updateHidden { it.staged(change.key, taken) }
   }
@@ -488,11 +491,11 @@ private constructor(
           exec("DELETE FROM shell_cache WHERE env = ? AND gen < ?", env.value, belowGen)
         }
         for ((key, deletion) in deleting) {
-          deleteThread(deletion.owner, deletion.thread)
+          apply(deletion)
           if (key !in pending) written += CacheEvent.Durable(key, deletion.revision)
         }
         for ((key, change) in pending) {
-          if (change !is CacheChange.ThreadDeleted) apply(change)
+          if (change !is CacheChange.Deletion) apply(change)
           written += CacheEvent.Durable(key, change.revision)
         }
         for ((at, atMs) in opens) {
@@ -501,7 +504,7 @@ private constructor(
             at.first.env.value, at.first.gen, at.second.value, atMs,
           )
         }
-        if (pending.values.any { it !is CacheChange.ThreadDeleted }) written += enforceBudget(pending.keys)
+        if (pending.values.any { it !is CacheChange.Deletion }) written += enforceBudget(pending.keys)
         if (markedStale) script("PRAGMA user_version=$SCHEMA")
       }
     } catch (failure: Exception) {

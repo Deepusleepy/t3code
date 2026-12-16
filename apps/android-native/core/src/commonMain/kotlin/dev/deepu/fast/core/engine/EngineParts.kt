@@ -98,6 +98,9 @@ internal sealed interface EngineMessage {
   class BaseUnusable(val thread: ThreadId) : EngineMessage
 
   class Forbidden(val thread: ThreadId) : EngineMessage
+
+  /** A tap asked [owner]'s thread to recover: a link waiting out its backoff connects now. */
+  class Hurry(val owner: ThreadOwner) : EngineMessage
 }
 
 /** What every owner of one engine shares. */

@@ -488,7 +488,13 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
       val result = stored.getCompleted()
       post(ThreadMessage.ControlAnswered(key, operation, result))
-      reply.complete(IntentResult.Issued(if (result is ControlResult.Duplicate) result.holder else operation))
+      reply.complete(
+        when (result) {
+          is ControlResult.Duplicate -> IntentResult.Issued(result.holder)
+          ControlResult.Gone -> IntentResult.Refused(IntentRefusal.UnknownOperation)
+          is ControlResult.Stored -> IntentResult.Issued(operation)
+        }
+      )
     }
   }
 
@@ -498,6 +504,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       reply.complete(IntentResult.Refused(IntentRefusal.UnknownOperation))
       return
     }
+    subscription.renew()
+    parts.toEngine(EngineMessage.Hurry(this))
     val kind = receipt.kind
     val refusal = if (kind is OperationKind.Control) ThreadIntents.refusal(kind.command, kind.shown, state, freshness) else null
     if (refusal != null) {

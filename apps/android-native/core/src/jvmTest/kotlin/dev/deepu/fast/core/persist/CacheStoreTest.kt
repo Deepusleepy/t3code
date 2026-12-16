@@ -392,6 +392,25 @@ class CacheStoreTest {
   }
 
   @Test
+  fun aListDeletionThatFailedReadsAsGoneIsRetriedAndStaysGoneAfterARestart() = runTest {
+    val s = opened()
+    s.cache.submit(CacheChange.Shell(s.owner, 1, bytes(7), bytes(1, 2)))
+    s.cache.flush()
+    withConnection(s.temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON shell_cache BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    s.cache.submit(CacheChange.ShellGone(s.owner, 2))
+    s.cache.flush()
+    assertTrue(s.events.any { it is CacheEvent.WriteFailed })
+    assertNull(s.cache.shell(s.owner), "a list whose deletion failed must not read again")
+    s.cache.submit(CacheChange.Shell(s.owner, 1, bytes(7), bytes(1, 2)))
+    s.cache.flush()
+    assertNull(s.cache.shell(s.owner), "older output stays fenced")
+    s.storage.close()
+    val reopened = s.temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+    assertNull(reopened.cache.shell(s.owner), "a refused list must not paint again after a restart")
+    reopened.close()
+  }
+
+  @Test
   fun oneEvictionStaysWithinTheResumeWriteBudget() = runTest {
     val s = opened(CacheBudget(maxBytes = Long.MAX_VALUE, maxThreads = 1))
     s.cache.submit(base(s.owner, t1, 1, 1))

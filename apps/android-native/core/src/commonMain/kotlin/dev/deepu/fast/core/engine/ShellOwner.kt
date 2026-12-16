@@ -10,6 +10,7 @@ import dev.deepu.fast.core.persist.StoredShell
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +53,7 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
   private var unwritten = false
   private var rowHasBasis = false
   private var rowCursor = Seq.None
+  private var handoff: Job? = null
 
   override val holdsAttach: Boolean
     get() = !storedHandled
@@ -78,7 +80,7 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     when (message) {
       is ShellMessage.StoredLoaded -> storedLoaded(message)
       is ShellMessage.BaseLoaded -> subscription.baseLoaded(message.attempt, message.gen, stored, if (stored == null) BaseMismatch.Absent else null)
-      ShellMessage.Flush -> if (isDue()) write(null)
+      ShellMessage.Flush -> if (isDue()) write()
       ShellMessage.WriteLost -> {
         unwritten = true
         rowHasBasis = false
@@ -87,7 +89,11 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
       is ShellMessage.Close -> {
         dropStream()
         when (message.unwritten) {
-          Unwritten.Store -> if (isDue()) write(message.stored) else message.stored.complete(Unit)
+          Unwritten.Store -> {
+            if (isDue()) write()
+            val pending = handoff
+            if (pending == null) message.stored.complete(Unit) else pending.invokeOnCompletion { message.stored.complete(Unit) }
+          }
           Unwritten.Drop -> message.stored.complete(Unit)
         }
         firstPaint.complete(Unit)
@@ -151,6 +157,9 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
       if (changes.any(Changes.Content)) unwritten = true
       if (changes.any(Changes.Completed) && live.cursor > rowCursor) unwritten = true
       if (changes.any(Changes.Completed + Changes.Basis)) writeOnCatchUp()
+    } else if (rowHasBasis && changes.any(Changes.Basis)) {
+      stored = null
+      paint?.let { store(it, null) }
     }
     if (!changes.isEmpty || changed) {
       changed = false
@@ -164,9 +173,9 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
 
   private fun writeOnCatchUp() {
     when {
-      subscription.isStorable -> if (unwritten || !rowHasBasis) write(null)
+      subscription.isStorable -> if (unwritten || !rowHasBasis) write()
       subscription.isAwaitingIdentity -> Unit
-      unwritten || rowHasBasis -> write(null)
+      unwritten || rowHasBasis -> write()
     }
   }
 
@@ -176,26 +185,23 @@ internal class ShellOwner(parts: EngineParts) : StreamActor<ShellState, ShellStr
     post(ShellMessage.BaseLoaded(attempt, baseGen))
   }
 
-  private fun write(done: CompletableDeferred<Unit>?) {
-    val state = subscription.state
-    if (state == null) {
-      done?.complete(Unit)
-      return
-    }
-    val basis = subscription.basis()?.takeIf { subscription.isStorable }
+  private fun write() {
+    val state = subscription.state ?: return
+    store(state, subscription.basis()?.takeIf { subscription.isStorable })
+  }
+
+  private fun store(state: ShellState, basis: CacheBasis?) {
     unwritten = false
     rowHasBasis = basis != null
     rowCursor = state.cursor
     val revision = parts.storage.cacheRevisions.next()
-    parts.decodeScope.launch {
+    handoff = parts.decodeScope.launch {
       try {
         parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(state)), Seq.None))
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failed: Exception) {
         parts.faults.report(StreamKey.Shell, StreamFault.StoreFailed(failed.toString()))
-      } finally {
-        done?.complete(Unit)
       }
     }
   }

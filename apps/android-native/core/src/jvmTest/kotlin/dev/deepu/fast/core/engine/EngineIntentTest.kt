@@ -173,6 +173,56 @@ class EngineIntentTest {
   }
 
   @Test
+  fun aTapOnAWaitingSteerRestartsAThreadStreamThatGaveUpAndItLeavesOnce() = runTest {
+    val rig = EngineRig(this)
+    rig.limits = StreamLimits(maxFaults = 2)
+    val thread = rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.refusal = json("""{"_tag":"ThreadUnavailable"}""")
+    thread.endStreams()
+    rig.pass(100)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    rig.pass(60_000)
+    assertIs<Freshness.Failed>(lease.view.value.freshness)
+    assertEquals(ReceiptStatus.Saved, rig.engine.receipts.value[steer]?.status)
+    thread.refusal = null
+    rig.pass(60_000)
+    assertTrue(rig.dispatches().isEmpty(), "a stream that gave up stays down until a tap")
+    assertIs<IntentResult.Retried>(lease.submit(ThreadIntent.Retry(steer)))
+    rig.pass(5_000)
+    assertEquals(Freshness.Current, lease.view.value.freshness)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[steer]?.status)
+    assertEquals(listOf<String?>("faster"), rig.ledger.texts())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aTapOnAWaitingSteerWhileTheLinkBacksOffConnectsAtOnce() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    rig.host.refuseUpgrades = 503
+    rig.host.killAll()
+    rig.pass(100)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    rig.pass(120_000)
+    val refused = rig.host.connections.size
+    while (rig.host.connections.size == refused) rig.pass(100)
+    rig.host.refuseUpgrades = null
+    rig.pass(1_000)
+    assertTrue(rig.dispatches().isEmpty(), "the link is waiting out its backoff")
+    assertIs<IntentResult.Retried>(lease.submit(ThreadIntent.Retry(steer)))
+    rig.pass(1_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[steer]?.status)
+    assertEquals(listOf<String?>("faster"), rig.ledger.texts())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aSteerSavedOfflineWaitsForTheThreadToCatchUpAndThenLeavesOnce() = runTest {
     val rig = EngineRig(this)
     rig.thread(lifecycle, through = 70)
@@ -416,9 +466,16 @@ class EngineIntentTest {
     rig.pass(500)
     assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[OperationId("message")]?.status)
     assertFalse(OperationId("first") in rig.engine.receipts.value, "this snapshot reaches the owner after the first tap and does not hold it")
+    rig.disk.holding = true
+    rig.owners.release()
+    rig.pass(100)
+    assertFalse(first.isCompleted, "the first decision is still being stored")
     val second = lease.respond(OperationId("second"), ApprovalDecision.Decline)
     val third = lease.respond(OperationId("third"), ApprovalDecision.Accept)
-    rig.owners.release()
+    rig.pass(100)
+    assertEquals(IntentResult.Issued(OperationId("first")), second.takeIf { it.isCompleted }?.await(), "the owner still holds the key the older snapshot lacks")
+    assertEquals(IntentResult.Issued(OperationId("first")), third.takeIf { it.isCompleted }?.await())
+    rig.disk.release()
     rig.pass(1_000)
     assertIs<IntentResult.Sent>(message.await())
     assertEquals(IntentResult.Issued(OperationId("first")), first.await())
@@ -491,6 +548,27 @@ class EngineIntentTest {
     rig.pass(1_000)
     assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[decline]?.status)
     assertNull(rig.engine.receipts.value[allow])
+    assertEquals(listOf<String?>("decline"), rig.ledger.committed.values.map { it.string("decision") })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aDifferentChoiceTappedAfterTheRefusedOneWasDiscardedIsRefusedAndTheNextTapDecides() = runTest {
+    val (rig, _, lease) = unansweredApproval()
+    var refusals = 1
+    rig.commandScript = { request -> if (request.payload.string("type") == "runtime-request.respond" && refusals-- > 0) CommandLedger.refusal(request) else null }
+    val allow = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Accept)).operation
+    rig.pass(1_000)
+    assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[allow]?.status)
+    val discarded = async(start = CoroutineStart.UNDISPATCHED) { rig.engine.discard(allow) }
+    val stale = lease.respond(OperationId(freshTap()), ApprovalDecision.Decline)
+    rig.pass(1_000)
+    assertTrue(discarded.await())
+    assertEquals(IntentResult.Refused(IntentRefusal.UnknownOperation), stale.await(), "the choice it was to replace is gone")
+    assertEquals(1, rig.responds().size)
+    val decline = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Decline)).operation
+    rig.pass(1_000)
+    assertEquals(ReceiptStatus.Accepted, rig.engine.receipts.value[decline]?.status)
     assertEquals(listOf<String?>("decline"), rig.ledger.committed.values.map { it.string("decision") })
     rig.assertQuiet()
   }

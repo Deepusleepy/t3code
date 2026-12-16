@@ -14,6 +14,7 @@ import dev.deepu.fast.core.domain.ResponseCapability
 import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.CountedDispatcher
+import dev.deepu.fast.core.engine.HeldDispatcher
 import dev.deepu.fast.core.engine.plus
 import dev.deepu.fast.core.fakehost.ClientRequest
 import dev.deepu.fast.core.fakehost.CommandLedger
@@ -32,9 +33,11 @@ import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.persist.withConnection
+import dev.deepu.fast.core.present.Operations
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -416,6 +419,22 @@ class OutboxTest {
     assertEquals(Reopened.Going, after.outbox.confirm(id, t1).await())
     after.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(listOf(queuedCommand), ledger.committed.keys.toList())
+  }
+
+  @Test
+  fun aMessageWithheldUnderAnOlderGrantShowsWhyItEndedAndOffersOnlyDiscard() = runTest {
+    val gone = DispatchGate { departure, _ -> if (departure is Departure.Message && departure.run != null) GateAnswer.Over(OverReason.TargetRunEnded) else GateAnswer.Go }
+    val before = rig(gate = gone)
+    before.outbox.connect({ error("nothing may leave") }, SESSION)
+    val steer = before.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
+    before.outbox.awaitStatus(steer, ReceiptStatus.Withheld(OverReason.TargetRunEnded))
+    before.outbox.close()
+    before.storage.pair("e1")
+    val after = rig(before.storage, gate = gone)
+    val receipt = after.outbox.receipts.value.getValue(steer)
+    assertEquals(ReceiptStatus.Withheld(OverReason.TargetRunEnded), receipt.status)
+    val model = assertNotNull(Operations.describe(receipt, null))
+    assertEquals(listOf(false, true), listOf(model.canRetry, model.canDiscard))
   }
 
   @Test
@@ -921,6 +940,46 @@ class OutboxTest {
   }
 
   @Test
+  fun aStoredControlThatDoesNotReadBackAsItsWriterWroteItRestoresDiscardOnly() = runTest {
+    val stop = ControlCommand.Stop(t1, RunId("r1"))
+    val allow = ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null)
+    val cases =
+      listOf<Triple<String, ControlCommand, (JsonObject) -> JsonObject>>(
+        Triple("a stop that does not hold the queue", stop) { JsonObject(it - "holdQueue") },
+        Triple("a stop whose holdQueue is false", stop) { JsonObject(it + ("holdQueue" to JsonPrimitive(false))) },
+        Triple("a response with both answers and a decision", allow) { JsonObject(it + ("answers" to JsonObject(emptyMap()))) },
+        Triple("a payload whose command id is not the row's", allow) { JsonObject(it + ("commandId" to JsonPrimitive("someone-else"))) },
+      )
+    val restored = LinkedHashMap<String, Boolean>()
+    for ((case, command, edit) in cases) {
+      val rig = rig()
+      val id = (rig.outbox.control(command, if (command is ControlCommand.Stop) null else shownQ1, SESSION).await() as ControlResult.Stored).id
+      settle()
+      rig.outbox.close()
+      val stored = WireJson.parseToJsonElement(rig.storage.user.operations(env).single { it.id == id }.payload) as JsonObject
+      val payload = edit(stored).toString().replace("'", "''")
+      withConnection(rig.temp!!.paths.user) { it.execSQL("UPDATE outbox SET payload = '$payload' WHERE op = '${id.value}'") }
+      val again = rig(rig.storage)
+      restored[case] = again.outbox.receipts.value[id]?.kind == OperationKind.ImportedControl
+      again.outbox.close()
+      rig.storage.close()
+    }
+    assertEquals(cases.associate { it.first to true }, restored, "discard-only")
+  }
+
+  @Test
+  fun aStoredControlWhoseStatusCannotBeReadRestoresDiscardOnly() = runTest {
+    val rig = rig()
+    val id = (rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
+    settle()
+    rig.outbox.close()
+    withConnection(rig.temp!!.paths.user) { it.execSQL("UPDATE outbox SET status = 'Withheld', reason = 'ReasonFromANewerVersion' WHERE op = '${id.value}'") }
+    val again = rig(rig.storage)
+    assertEquals(OperationKind.ImportedControl, again.outbox.receipts.value[id]?.kind)
+    assertEquals(1, again.errors.size, "the unreadable row is reported")
+  }
+
+  @Test
   fun aControlTheGateProvesOverIsWithheldAndNoTapSendsIt() = runTest {
     var answer: GateAnswer = GateAnswer.Over(OverReason.RequestClosed)
     val host = FakeHost(backgroundScope)
@@ -1052,6 +1111,51 @@ class OutboxTest {
   }
 
   @Test
+  fun aReplaceWhoseHolderWasDiscardedFirstStoresAndSendsNothing() = runTest {
+    val script = Scripted(ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"))))
+    val rig = rig()
+    rig.outbox.connect(scripted(script), SESSION)
+    val allow = (rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
+    rig.outbox.awaitStatus(allow, ReceiptStatus.Rejected("OrchestratorCommandRejectedError"))
+    val seenRefused = rig.outbox.seen(allow)
+    val discard = rig.outbox.discard(seenRefused)
+    val replace = rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null), shownQ1, SESSION, replaces = seenRefused)
+    assertTrue(discard.await())
+    assertEquals(ControlResult.Gone, replace.await(), "a replace decided against a holder that is gone stores nothing")
+    settle()
+    assertEquals(1, script.payloads.size)
+    assertTrue(rig.storage.user.operations(env).isEmpty())
+    assertTrue(rig.outbox.receipts.value.isEmpty())
+  }
+
+  @Test
+  fun aRetryTheSocketRefusedWhileTheFirstAttemptIsUnresolvedKeepsTheDecisionUncertain() = runTest {
+    for ((firstEnds, after) in listOf(DispatchOutcome.SessionLost to ReceiptStatus.Uncertain, DispatchOutcome.NotSent to ReceiptStatus.NotSent)) {
+      val firstReply = CompletableDeferred<DispatchOutcome>()
+      val rig = rig()
+      rig.outbox.connect(CommandPort { firstReply }, SESSION)
+      val allow = (rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
+      settle()
+      rig.outbox.disconnect()
+      rig.outbox.connect(replying { DispatchOutcome.NotSent }, SESSION)
+      settle()
+      assertEquals(Reopened.Going, rig.outbox.retry(allow, t1, SESSION).await())
+      settle()
+      assertEquals(ReceiptStatus.Uncertain, rig.outbox.status(allow), "the first attempt may still land")
+      firstReply.complete(firstEnds)
+      settle()
+      assertEquals(after, rig.outbox.status(allow), "$firstEnds")
+      if (after == ReceiptStatus.Uncertain) {
+        val seen = rig.outbox.seen(allow)
+        assertFalse(rig.outbox.discard(seen).await())
+        assertEquals(ControlResult.Duplicate(allow), rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null), shownQ1, SESSION, replaces = seen).await())
+      }
+      rig.outbox.close()
+      rig.storage.close()
+    }
+  }
+
+  @Test
   fun aDiscardDecidedBeforeARetryWentOutIsRefusedOnceThatRetryIsUncertain() = runTest {
     for (retryEnds in listOf(DispatchOutcome.NoReply, DispatchOutcome.NotSent)) {
       val script = Scripted(ArrayDeque(listOf(DispatchOutcome.Refused("OrchestratorCommandRejectedError"), retryEnds)))
@@ -1076,12 +1180,22 @@ class OutboxTest {
     var silent = true
     CommandLedger(host) { if (silent && it.payload.string("type") == "runtime-request.respond") Reply.Silent else null }
     val rig = rig()
-    rig.outbox.connect(port(session(host)), SESSION)
+    val live = port(session(host))
+    val marksAtDispatch = ArrayList<Deferred<Long?>>()
+    rig.outbox.connect(
+      CommandPort { payload ->
+        val commandId = json(payload).string("commandId")
+        marksAtDispatch += backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { rig.storage.user.operations(env).single { it.commandId == commandId }.firstSentAtMs }
+        live.dispatch(payload)
+      },
+      SESSION,
+    )
     val command = ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null)
     val allow = (rig.outbox.control(command, shownQ1, SESSION).await() as ControlResult.Stored).id
     settle()
     val decisions = { dispatches(host).map { it.payload }.filter { it.string("type") == "runtime-request.respond" } }
     assertEquals(1, decisions().size)
+    assertNotNull(marksAtDispatch.single().await(), "the attempt is durable before the decision reaches the port")
     rig.outbox.close()
     host.killAll()
     silent = false
@@ -1101,8 +1215,33 @@ class OutboxTest {
   }
 
   @Test
-  fun aRetryThatMustWaitLeavesOnceWhicheverOfTheAnswerAndTheCatchUpComesFirst() = runTest {
-    for (answerFirst in listOf(true, false)) {
+  fun aDecisionTheGateHeldBackStaysForATapEvenWhenTheGateOpensWhileItIsStored() = runTest {
+    var open = false
+    val disk = HeldDispatcher(StandardTestDispatcher(testScheduler))
+    val storage = TempStorage().open(backgroundScope, disk)
+    val rig = rig(storage, gate = { departure, _ -> if (departure is Departure.Control && !open) GateAnswer.Wait(WaitReason.ThreadNotCurrent) else GateAnswer.Go })
+    val port = CountingPort(replying { DispatchOutcome.Accepted })
+    rig.outbox.connect(port, SESSION)
+    settle()
+    disk.holding = true
+    val issued = rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION)
+    settle()
+    open = true
+    disk.release()
+    settle()
+    val allow = (issued.await() as ControlResult.Stored).id
+    settle()
+    assertEquals(0, port.dispatches, "a decision the gate held back leaves only on a tap")
+    assertEquals(ReceiptStatus.NotSent, rig.outbox.status(allow))
+    assertEquals(0 to null, rig.storage.user.operations(env).single { it.id == allow }.let { it.attempts to it.firstSentAtMs })
+    assertEquals(Reopened.Going, rig.outbox.retry(allow, t1, SESSION).await())
+    settle()
+    assertEquals(1, port.dispatches)
+  }
+
+  @Test
+  fun aRetryThatMustWaitLeavesOnceWhicheverOfTheTapAndTheCatchUpComesFirst() = runTest {
+    for (order in listOf("tap, catch-up", "catch-up, tap", "tap and catch-up queued together")) {
       var current = true
       val host = FakeHost(backgroundScope)
       val ledger = CommandLedger(host, refuseText("steer", times = 1))
@@ -1112,15 +1251,31 @@ class OutboxTest {
       settle()
       assertTrue(rig.outbox.status(steer) is ReceiptStatus.Rejected)
       current = false
-      val tap = rig.outbox.retry(steer, t1, SESSION)
-      runCurrent()
-      if (answerFirst) assertEquals(Reopened.Waiting, tap.await())
-      current = true
-      rig.outbox.recheck()
-      if (!answerFirst) assertEquals(Reopened.Waiting, tap.await())
+      val reopened =
+        when (order) {
+          "tap, catch-up" -> {
+            val tap = rig.outbox.retry(steer, t1, SESSION)
+            runCurrent()
+            current = true
+            rig.outbox.recheck()
+            tap
+          }
+          "catch-up, tap" -> {
+            current = true
+            rig.outbox.recheck()
+            rig.outbox.retry(steer, t1, SESSION)
+          }
+          else -> {
+            val tap = rig.outbox.retry(steer, t1, SESSION)
+            current = true
+            rig.outbox.recheck()
+            tap
+          }
+        }
+      assertEquals(if (order == "tap, catch-up") Reopened.Waiting else Reopened.Going, reopened.await(), order)
       settle()
-      assertEquals(ReceiptStatus.Accepted, rig.outbox.status(steer), "answer first: $answerFirst")
-      assertEquals(listOf<String?>("steer"), ledger.texts(), "answer first: $answerFirst")
+      assertEquals(ReceiptStatus.Accepted, rig.outbox.status(steer), order)
+      assertEquals(listOf<String?>("steer"), ledger.texts(), order)
       linked.cancel()
       rig.outbox.close()
       rig.storage.close()

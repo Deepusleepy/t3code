@@ -127,7 +127,7 @@ internal class ControlFollowUp(private val thread: ThreadId) {
   fun answered(key: ControlKey, operation: OperationId, result: ControlResult?) {
     if (submitted[key] != operation) return
     when (result) {
-      null -> submitted.remove(key)
+      null, ControlResult.Gone -> submitted.remove(key)
       is ControlResult.Duplicate -> submitted[key] = result.holder
       is ControlResult.Stored -> Unit
     }

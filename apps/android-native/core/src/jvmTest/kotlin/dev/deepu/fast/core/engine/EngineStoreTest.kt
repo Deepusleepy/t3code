@@ -12,12 +12,14 @@ import dev.deepu.fast.core.testing.assertSameThread
 import dev.deepu.fast.core.testing.decodePage
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -143,6 +145,28 @@ class EngineStoreTest {
     assertNull(thread.asks.last())
     assertEquals(Freshness.Deleted, again.view.value.freshness)
     rig.assertQuiet()
+  }
+
+  @Test
+  fun aCloseWhileAThreadBaseIsStillEncodingWaitsForItToReachTheCache() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 74)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq)
+    thread.happen(lifecycle.event(75))
+    rig.pass(100)
+    rig.decode.holding = true
+    rig.pass(2_000)
+    assertEquals(74, rig.storage.cache.manifest(rig.owner, T1)?.seq, "the base is still encoding")
+    val closed = backgroundScope.launch { rig.engine.close() }
+    rig.pass(100)
+    assertFalse(closed.isCompleted, "a clean close waits for the base on its way")
+    rig.decode.release()
+    rig.pass(100)
+    assertTrue(closed.isCompleted)
+    assertEquals(75, rig.storage.cache.manifest(rig.owner, T1)?.seq)
   }
 
   @Test

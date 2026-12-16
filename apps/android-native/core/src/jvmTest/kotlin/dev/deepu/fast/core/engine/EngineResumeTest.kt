@@ -209,7 +209,10 @@ class EngineResumeTest {
     val stored = rig.engine.shell.value.state
     rig.host.refuseUpgrades = 503
     rig.restart()
+    var atCompletion: ShellView? = null
+    rig.engine.firstListPaint.invokeOnCompletion { atCompletion = rig.engine.shell.value }
     rig.pass(100)
+    assertEquals(stored, atCompletion?.state, "the list is published before the first paint completes")
     val opened = rig.driver.stepped.indexOfLast { it.first == "cache.db" && it.second.contains("MIN(gen)") }
     val reads = rig.driver.stepped.drop(opened + 1).filter { it.first == "cache.db" && it.second.trimStart().startsWith("SELECT") }.map { it.second }
     assertTrue(reads.first().contains("FROM shell_cache"), "$reads")
@@ -352,6 +355,34 @@ class EngineResumeTest {
   }
 
   @Test
+  fun aResumeRefusedBeforeProofIsNotOfferedAgainAfterARestart() = runTest {
+    val rig = storedList()
+    val stored = rig.rowState()
+    val unavailable = json("""{"_tag":"ShellUnavailable"}""")
+    rig.shell.resume = { stream, _ ->
+      rig.shell.resume = null
+      rig.shell.refusal = unavailable
+      stream.fail(unavailable)
+    }
+    rig.configAnswer(5_000, connection = 1)
+    rig.restart()
+    rig.pass(1_000)
+    assertEquals(listOf<Long?>(null, 40), rig.shell.asks.take(2))
+    assertEquals(ViewSource.Paint, rig.engine.shell.value.source, "nothing was proven")
+    assertEquals(stored, rig.engine.shell.value.state, "what is shown stays shown")
+    assertNull(rig.rowBasis(), "the refused base is no resume base on disk")
+    assertEquals(stored, rig.rowState())
+    rig.shell.refusal = null
+    val asked = rig.shell.asks.size
+    rig.restart()
+    rig.pass(2_000)
+    assertNull(rig.shell.asks[asked], "the next start asks fresh")
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    assertNotNull(rig.rowBasis())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aColdListResumeKeepsTheIdentityRefreshThatArrivedBeforeTheHostWasKnown() = runTest {
     val rig = storedList()
     rig.shell.enrichment = identitySet
@@ -379,9 +410,10 @@ class EngineResumeTest {
 
   @Test
   fun aSessionThatComesUpBeforeTheStoredListIsReadStillResumesBySequence() = runTest {
-    for (ordering in listOf("socket, disk, answer", "socket, answer, disk", "socket lost, socket, disk")) {
+    for (ordering in listOf("socket, disk, answer", "socket, answer, disk", "socket lost, socket, disk", "socket lost, disk, socket")) {
       val rig = storedList()
       val before = rig.shellSubscribes().size
+      val portBefore = rig.portSubscribes.size
       if (ordering == "socket, disk, answer") rig.configAnswer(2_000, connection = 1)
       rig.restart()
       rig.disk.holding = true
@@ -392,9 +424,21 @@ class EngineResumeTest {
         rig.pass(5_000)
         assertEquals(LinkState.Online, rig.engine.link.value, ordering)
       }
+      if (ordering == "socket lost, disk, socket") {
+        rig.host.refuseUpgrades = 503
+        rig.host.killAll()
+        rig.pass(100)
+        assertTrue(rig.engine.link.value is LinkState.Offline, ordering)
+      }
       assertEquals(before, rig.shellSubscribes().size, "$ordering: nothing is asked before the row was read")
       rig.disk.release()
       rig.pass(5_000)
+      if (ordering == "socket lost, disk, socket") {
+        assertEquals(emptyList(), rig.portSubscribes.drop(portBefore), "$ordering: nothing is asked on a socket that died")
+        rig.host.refuseUpgrades = null
+        rig.pass(30_000)
+      }
+      assertEquals(listOf(SubscribeWire.SHELL to false), rig.portSubscribes.drop(portBefore).filter { it.first == SubscribeWire.SHELL }, ordering)
       assertEquals(listOf<Long?>(null, 40), rig.shell.asks, ordering)
       assertEquals(listOf(rig.host.connections.last().index), rig.shellSubscribes().drop(before), ordering)
       assertEquals(Freshness.Current, rig.engine.shell.value.freshness, ordering)
@@ -422,6 +466,22 @@ class EngineResumeTest {
   }
 
   @Test
+  fun aRefusedListWhoseDeletionFailedNeverPaintsAgainWhenTheGrantReopensOffline() = runTest {
+    val rig = storedList()
+    withConnection(rig.temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON shell_cache BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    rig.shell.refusal = json("""{"_tag":"EnvironmentAuthorizationError"}""")
+    rig.host.killAll()
+    rig.pass(2_000)
+    assertEquals(Freshness.Forbidden, rig.engine.shell.value.freshness)
+    assertNull(rig.engine.shell.value.state)
+    rig.host.refuseUpgrades = 503
+    rig.reopen()
+    rig.pass(1_000)
+    assertNull(rig.engine.shell.value.state, "the refused list paints again")
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aFreshSnapshotThatCompletesBeforeServerConfigStillStoresAResumeBaseWithOneWrite() = runTest {
     val rig = EngineRig(this)
     rig.configAnswer(500, connection = 0)
@@ -437,6 +497,26 @@ class EngineResumeTest {
     assertEquals(listOf<Long?>(null, 40), rig.shell.asks)
     assertEquals(1, rig.listWrites())
     rig.assertQuiet()
+  }
+
+  @Test
+  fun aCloseWhileTheListWriteIsStillEncodingWaitsForItToReachTheCache() = runTest {
+    val rig = EngineRig(this)
+    rig.configAnswer(500, connection = 0)
+    rig.start()
+    rig.pass(200)
+    assertEquals(Freshness.Current, rig.engine.shell.value.freshness)
+    rig.decode.holding = true
+    rig.pass(1_000)
+    assertEquals(0, rig.listWrites(), "the write is still encoding")
+    val closed = backgroundScope.launch { rig.engine.close() }
+    rig.pass(100)
+    assertFalse(closed.isCompleted, "a clean close waits for the write on its way")
+    rig.decode.release()
+    rig.pass(100)
+    assertTrue(closed.isCompleted)
+    assertEquals(1, rig.listWrites())
+    assertNotNull(rig.rowBasis())
   }
 
   @Test

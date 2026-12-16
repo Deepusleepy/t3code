@@ -182,11 +182,15 @@ object CommandWire {
       is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
     }
 
-  /** The command [control] wrote into [payload], or null for anything it could not have written. */
-  internal fun readControl(payload: String): ControlCommand? {
+  /** The command [control] wrote into [payload] as [commandId], or null for anything it could not have written exactly so. */
+  internal fun readControl(payload: String, commandId: String): ControlCommand? {
     val body = runCatching { Json.parseToJsonElement(payload) }.getOrNull() as? JsonObject ?: return null
+    val command = parseControl(body) ?: return null
+    return command.takeIf { Json.parseToJsonElement(control(it, commandId)) == body }
+  }
+
+  private fun parseControl(body: JsonObject): ControlCommand? {
     val thread = body.text("threadId")?.let(::ThreadId) ?: return null
-    if (body.text("commandId") == null) return null
     val request = body.text("requestId")?.let(::RuntimeRequestId)
     return when (body.text("type")) {
       "run.interrupt" -> body.text("runId")?.let { ControlCommand.Stop(thread, RunId(it)) }

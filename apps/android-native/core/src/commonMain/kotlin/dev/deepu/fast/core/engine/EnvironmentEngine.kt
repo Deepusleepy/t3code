@@ -539,6 +539,7 @@ private constructor(
         reconcile(trim = grew)
       }
       is EngineMessage.BaseUnusable -> mirror.forget(message.thread)
+      is EngineMessage.Hurry -> if (isCurrent(message.owner) && session == null && wire.isRunning) wire.hurry()
       is EngineMessage.Forbidden -> {
         forbidden += message.thread
         write(CacheChange.ThreadDeleted(config.owner, message.thread, config.storage.cacheRevisions.next()), Seq.None)

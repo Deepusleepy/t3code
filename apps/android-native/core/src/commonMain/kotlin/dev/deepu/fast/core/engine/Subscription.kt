@@ -734,7 +734,9 @@ internal class Subscription<S : Any, V>(
 
   /** A catch-up from a base on disk that the host failed on a socket still up: that base, and the state proven from it, is never offered again. */
   private fun dropStoredBaseOf(current: Attempt<S, V>) {
-    if (current.cold && current.phase is Phase.Resuming) dropBase()
+    if (!current.cold || current.phase !is Phase.Resuming) return
+    if (!whole) changes += Changes.Basis
+    dropBase()
   }
 
   private fun resync(current: Attempt<S, V>) {

@@ -54,7 +54,8 @@ class UserStoreTest {
 
   @Test
   fun aSubmitLeavesExactlyTheTextThatWasNotSentAsTheDraft() = runTest {
-    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val temp = TempStorage()
+    val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
     storage.pair("e1")
     val user = storage.user
     assertTrue(user.saveDraft(held(owner), thread, 2, "hello world"))
@@ -69,6 +70,11 @@ class UserStoreTest {
     assertEquals(SubmitResult.Stale, user.submit(submission("d", 9, text = "x", remainder = DraftRemainder(10, ""))))
     assertEquals(Draft(10, "typed later", SentRevision(7, OperationId("c"))), user.draft(env, thread), "a remainder at or below the stored revision writes nothing")
     assertEquals(listOf("a", "b", "c"), user.operations(env).map { it.id.value })
+    withConnection(temp.paths.user) { it.execSQL("CREATE TRIGGER no_draft BEFORE UPDATE ON drafts BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
+    val failed = runCatching { user.submit(submission("e", 11, text = "typed later", remainder = DraftRemainder(12, ""))) }
+    assertTrue(failed.getOrNull() !is SubmitResult.Submitted, "$failed")
+    assertEquals(listOf("a", "b", "c"), user.operations(env).map { it.id.value }, "a draft write that failed takes its outbox row with it")
+    assertEquals(Draft(10, "typed later", SentRevision(7, OperationId("c"))), user.draft(env, thread))
     storage.close()
   }
 

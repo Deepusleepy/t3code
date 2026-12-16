@@ -147,11 +147,16 @@ internal class HostShell(private val snapshot: JsonObject) {
 
   /** Answers a resume in place of the usual reply, given what it would carry before its marker. */
   var resume: ((HostStream, List<JsonElement>) -> Unit)? = null
+  var refusal: JsonObject? = null
   private val streams = ArrayList<HostStream>()
 
   fun subscribed(stream: HostStream) {
     val after = stream.request.payload.long("afterSequence")
     asks += after
+    refusal?.let { error ->
+      stream.fail(error)
+      return
+    }
     streams.removeAll { !it.open }
     streams += stream
     val values = ArrayList<JsonElement>()
@@ -275,6 +280,9 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   var limits = StreamLimits()
   var liveness = Liveness()
 
+  /** Every subscribe the engine put on a session port, with whether that port's socket had already ended. */
+  val portSubscribes = ArrayList<Pair<String, Boolean>>()
+
   /** The process-wide cap the next engine opened reports to. Null: one of its own. */
   var residents: Residents? = null
 
@@ -358,7 +366,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           owner = owner,
           storage = storage,
           cacheFeed = feed,
-          connector = WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, elapsed, liveness),
+          connector = LoggedConnector(WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, elapsed, liveness), portSubscribes),
           fills = fills,
           scope = scope,
           dispatchers = EngineDispatchers(pool, owners, decode),
@@ -435,6 +443,18 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
     holding = false
     for ((context, block) in held) inner.dispatch(context, block)
     held.clear()
+  }
+}
+
+private class LoggedConnector(private val inner: SessionConnector, private val log: MutableList<Pair<String, Boolean>>) : SessionConnector {
+  override suspend fun connect(ackWindow: Int): SessionPort {
+    val port = inner.connect(ackWindow)
+    return object : SessionPort by port {
+      override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
+        log += tag to port.ended.isCompleted
+        return port.subscribe(tag, payload, sink)
+      }
+    }
   }
 }
 
