@@ -52,6 +52,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   val window = MarkdownWindow()
   private var rows: ChunkedList<FeedRow> = ChunkedList.empty()
   private var index = HashMap<String, Int>()
+  private var keysFellBack = false
   private var last: ThreadModel? = null
   private val submitting = LinkedHashMap<OperationId, MessageShown>()
   private val submittingControls = LinkedHashMap<OperationId, ControlCommand>()
@@ -153,12 +154,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val row =
       if (messageId == lastMessageTarget) lastMessageRow
       else {
-        val found = index[AssistantMessageRow.keyFor(messageId)]
         val resolved =
-          when {
-            found != null && rows[found] is AssistantMessageRow -> found
-            messageId in foldedMessages -> FOLDED_ROW
-            else -> NO_ROW
+          when (val found = assistantRowOf(messageId)) {
+            null -> if (messageId in foldedMessages) FOLDED_ROW else NO_ROW
+            else -> found
           }
         lastMessageTarget = messageId
         lastMessageRow = resolved
@@ -172,6 +171,34 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         window.grew(rows[row].key, chars)
       }
     }
+  }
+
+  private fun assistantRowOf(messageId: String): Int? {
+    if (!keysFellBack) {
+      val found = index[AssistantMessageRow.keyFor(messageId)] ?: return null
+      return if (rows[found] is AssistantMessageRow) found else null
+    }
+    var match: Int? = null
+    for (at in 0 until rows.size) {
+      val row = rows[at]
+      if (row is AssistantMessageRow && row.messageId.value == messageId) {
+        if (match != null) return NO_ROW
+        match = at
+      }
+    }
+    return match
+  }
+
+  private fun claim(row: FeedRow, position: Int): FeedRow {
+    val key = row.key
+    val holder = index.put(key, position) ?: return row
+    index[key] = holder
+    var attempt = 1
+    var fallback = row.fallbackKey(attempt)
+    while (index.containsKey(fallback)) fallback = row.fallbackKey(++attempt)
+    index[fallback] = position
+    keysFellBack = true
+    return row.withKey(fallback)
   }
 
   private fun noteReasoning(itemId: String) {
@@ -652,15 +679,22 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       if (current.isEmpty()) return
       index = HashMap()
       itemSlots = HashMap()
+      keysFellBack = false
       rows = ChunkedList.empty()
       return
     }
     if (current.isEmpty()) {
       if (index.isEmpty() && next.size > 16) index = HashMap(next.size * 4 / 3 + 1)
+      keysFellBack = false
       val items = state?.items
+      var renamed: ArrayList<FeedRow>? = null
       for (position in next.indices) {
-        val row = next[position]
-        index[row.key] = position
+        val row = claim(next[position], position)
+        if (row !== next[position]) {
+          val out = renamed ?: ArrayList(next)
+          out[position] = row
+          renamed = out
+        }
         when (row) {
           is ReasoningRow -> {
             val id = row.itemId.value
@@ -675,7 +709,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
           else -> Unit
         }
       }
-      rows = current.withTail(0, next)
+      rows = current.withTail(0, renamed ?: next)
       return
     }
     ensureLookups(state?.items)
@@ -715,12 +749,17 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         else -> Unit
       }
     }
-    val placed = tail ?: next.subList(first, next.size)
+    var placed: List<FeedRow> = tail ?: next.subList(first, next.size)
     val items = state?.items
     for (at in placed.indices) {
-      val row = placed[at]
       val position = first + at
-      index[row.key] = position
+      val row = claim(placed[at], position)
+      if (row !== placed[at]) {
+        val out = tail ?: ArrayList(placed)
+        out[at] = row
+        tail = out
+        placed = out
+      }
       when (row) {
         is ReasoningRow -> {
           val id = row.itemId.value

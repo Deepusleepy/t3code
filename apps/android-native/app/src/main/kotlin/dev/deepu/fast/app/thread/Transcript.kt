@@ -106,14 +106,14 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
   fun keyOf(item: Int): String {
     val block = blockOf(item)
     val key = rowKeyOf(item)
-    return if (block <= 0) key else key + BLOCK_SEPARATOR + block
+    return if (block <= 0) key else "$BLOCK_PREFIX$block:$key"
   }
 
   fun indexOfKey(key: String): Int {
-    val cut = key.lastIndexOf(BLOCK_SEPARATOR)
-    if (split >= 0 && cut > 0 && key.regionMatches(0, rows[split].key, 0, cut) && rows[split].key.length == cut) {
-      val block = key.substring(cut + 1).toIntOrNull()
-      if (block != null) return split + block.coerceAtMost(blocks - 1)
+    if (split >= 0) {
+      val cut = blockNumberEnd(key, rows[split].key)
+      val block = if (cut > 0) key.substring(BLOCK_PREFIX.length, cut).toIntOrNull() ?: 0 else 0
+      if (block > 0) return split + block.coerceAtMost(blocks - 1)
     }
     for (index in rows.indices.reversed()) {
       if (rows[index].key == key) return if (split in 0 until index) index + blocks - 1 else index
@@ -153,7 +153,7 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
   }
 
   companion object {
-    const val BLOCK_SEPARATOR = '#'
+    private const val BLOCK_PREFIX = "block:"
     internal const val TYPE_HISTORY = 0
     private const val TYPE_USER = 1
     private const val TYPE_ASSISTANT = 2
@@ -177,6 +177,16 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
 
     const val WHOLE_ROW = -1
 
+    fun isItemOf(itemKey: String, rowKey: String): Boolean = itemKey == rowKey || blockNumberEnd(itemKey, rowKey) > 0
+
+    private fun blockNumberEnd(itemKey: String, rowKey: String): Int {
+      val end = itemKey.length - rowKey.length - 1
+      val isBlockOfRow =
+        end > BLOCK_PREFIX.length && itemKey.startsWith(BLOCK_PREFIX) && itemKey.indexOf(':', BLOCK_PREFIX.length) == end &&
+          itemKey.regionMatches(end + 1, rowKey, 0, rowKey.length)
+      return if (isBlockOfRow) end else -1
+    }
+
     fun streamingSplitKey(rows: List<FeedRow>): String? {
       for (index in rows.indices.reversed()) {
         val row = rows[index]
@@ -199,7 +209,7 @@ class TranscriptActions(
 
 private const val END_OFFSET = 1_000_000
 
-private const val HISTORY_KEY = "history"
+private const val HISTORY_KEY = "history:"
 
 @Stable
 class TranscriptHandle internal constructor(val list: LazyListState, following: Boolean) {
@@ -283,7 +293,7 @@ fun Transcript(
     snapshotFlow {
         val key = held
         key != null && currentLive == null && !list.isScrollInProgress &&
-          list.layoutInfo.visibleItemsInfo.none { item -> (item.key as? String)?.let { it == key || it.startsWith(key + TranscriptItems.BLOCK_SEPARATOR) } == true }
+          list.layoutInfo.visibleItemsInfo.none { item -> (item.key as? String)?.let { TranscriptItems.isItemOf(it, key) } == true }
       }
       .filter { it }
       .collect { held = null }
