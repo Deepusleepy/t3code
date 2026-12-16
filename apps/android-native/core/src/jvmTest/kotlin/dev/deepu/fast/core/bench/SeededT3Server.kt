@@ -43,6 +43,7 @@ data class ServerStats(
   val rawDecodedWsTxBytes: Long,
   val rawDecodedHttpTxBytes: Long,
   val compressedWsTxBytes: Long,
+  val wsTxFrameHeaderBytes: Long,
   val deflateNegotiatedCount: Long,
   val configRpcs: Long,
   val configTxBytes: Long,
@@ -97,6 +98,7 @@ class SeededT3Server(
   private val rawDecodedWsTxBytes = AtomicLong(0)
   private val rawDecodedHttpTxBytes = AtomicLong(0)
   private val compressedWsTxBytes = AtomicLong(0)
+  private val wsTxFrameHeaderBytes = AtomicLong(0)
   private val deflateNegotiatedCount = AtomicLong(0)
   private val configRpcs = AtomicLong(0)
   private val configTxBytes = AtomicLong(0)
@@ -212,6 +214,7 @@ class SeededT3Server(
     rawDecodedWsTxBytes.set(0)
     rawDecodedHttpTxBytes.set(0)
     compressedWsTxBytes.set(0)
+    wsTxFrameHeaderBytes.set(0)
     deflateNegotiatedCount.set(0)
     configRpcs.set(0)
     configTxBytes.set(0)
@@ -238,6 +241,7 @@ class SeededT3Server(
       rawDecodedWsTxBytes = rawDecodedWsTxBytes.get(),
       rawDecodedHttpTxBytes = rawDecodedHttpTxBytes.get(),
       compressedWsTxBytes = compressedWsTxBytes.get(),
+      wsTxFrameHeaderBytes = wsTxFrameHeaderBytes.get(),
       deflateNegotiatedCount = deflateNegotiatedCount.get(),
       configRpcs = configRpcs.get(),
       configTxBytes = configTxBytes.get(),
@@ -2167,6 +2171,7 @@ class SeededT3Server(
   }
 
   private fun writeWsFrame(output: OutputStream, opcode: Int, rsv1: Boolean, payload: ByteArray) {
+    wsTxFrameHeaderBytes.addAndGet(frameBytes(payload.size, masked = false) - payload.size)
     val first = 0x80 or (if (rsv1) 0x40 else 0) or (opcode and 0x0F)
     output.write(first)
     val len = payload.size

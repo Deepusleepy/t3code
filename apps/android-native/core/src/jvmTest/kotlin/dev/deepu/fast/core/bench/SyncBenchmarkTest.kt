@@ -54,6 +54,7 @@ class SyncBenchmarkTest {
     val rx: Long,
     val tx: Long,
     val decoded: Long,
+    val rxFrameHeaders: Long,
     val tcp: Long,
     val rpcs: Long,
     val streams: Long,
@@ -196,6 +197,7 @@ class SyncBenchmarkTest {
           rx = wire.rxWireBytes,
           tx = wire.txWireBytes,
           decoded = host.rawDecodedWsTxBytes + host.rawDecodedHttpTxBytes,
+          rxFrameHeaders = host.wsTxFrameHeaderBytes,
           tcp = wire.tcpConnections,
           rpcs =
             host.subscribeShellCalls + host.subscribeThreadCalls + host.dispatchCommandCalls + host.visitCommands + host.getOlderSettledCalls +
@@ -552,12 +554,14 @@ class SyncBenchmarkTest {
     }
     appendLine()
     for (r in rows) if (r.flagTx > 0) appendLine("flags ${r.name}: tx=${r.flagTx}, the only bytes the wire gate subtracts")
+    for (r in rows) if (r.name in DECODED_BYTE_GATE) appendLine("bytes ${r.name}: decoded ${r.decoded} + frame headers ${r.rxFrameHeaders} + tx ${r.tx} = ${r.decoded + r.rxFrameHeaders + r.tx} gated; wire ${r.rx + r.tx} printed only")
     appendLine()
     for (r in rows) {
       appendLine(
         listOf(
           "raw", side.name, profile.network.name + if (profile.hostLatency) "+host" else "", r.name, r.firstPaintMs ?: "", r.liveMs, r.rx, r.tx, r.decoded, r.tcp, r.rpcs, r.streams,
           r.acks, r.configRpcs, r.configTx, r.configRx, r.flagTx, r.visits, r.sqlReads, r.sqlWrites, r.sqlTxns, r.sqlMs, r.draftReads, r.draftWrites, r.allocMb, r.configDecoded,
+          r.rxFrameHeaders,
         ).joinToString("\t")
       )
     }
@@ -570,6 +574,7 @@ class SyncBenchmarkTest {
     val OLD_THREAD = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")
     const val STREAM_GATED = "S11_stream_20kb"
     val NO_OP_SCENARIOS = setOf("S1_cold_start_noop", "S5_open_cached_untouched")
+    val DECODED_BYTE_GATE = setOf("S6_open_stale_replay")
     val ALWAYS_DELIVERED_FORMS = setOf("compactShell", "compactIds", "acceptCompactIds")
     val NEW_SQL_WRITES =
       mapOf(
