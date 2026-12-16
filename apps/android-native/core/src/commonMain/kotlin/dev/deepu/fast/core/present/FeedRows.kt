@@ -7,7 +7,8 @@ import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.markdown.MdBlock
 
 /**
- * One render-ready transcript row. [key] is stable across updates and is the list item key.
+ * One render-ready transcript row. [key] is stable across updates and is the list item key. Keys are unique within one
+ * model whatever ids the host sends, and never start with `block:` or `history:`, which the list keeps for its own items.
  * [foldKey] names the run fold that hides this row while collapsed; null means always visible.
  * Rows compare by identity: a row that did not change is the same instance in the next model.
  */
@@ -77,6 +78,8 @@ class AssistantMessageRow private constructor(
 
   internal fun withFold(foldKey: String?): AssistantMessageRow =
     if (this.foldKey == foldKey) this else AssistantMessageRow(pack(customKey, foldKey), messageId, text, blocks, streaming)
+
+  internal fun withKey(key: String): AssistantMessageRow = AssistantMessageRow(key, foldKey, messageId, text, blocks, streaming)
 
   internal companion object {
     const val PREFIX = "assistant:"
@@ -148,10 +151,12 @@ class UserMessageRow private constructor(
   internal fun withFold(foldKey: String?): UserMessageRow =
     if (this.foldKey == foldKey) this else UserMessageRow(sentAtEpochMs, messageId, text, pack(customKey, foldKey, attachments, delivery))
 
-  private companion object {
+  internal fun withKey(key: String): UserMessageRow = UserMessageRow(key, foldKey, messageId, text, attachments, sentAtEpochMs, delivery)
+
+  internal companion object {
     const val PREFIX = "user:"
 
-    fun pack(customKey: String?, foldKey: String?, attachments: List<AttachmentChip>, delivery: Delivery): Any? =
+    private fun pack(customKey: String?, foldKey: String?, attachments: List<AttachmentChip>, delivery: Delivery): Any? =
       when {
         customKey == null && attachments.isEmpty() && delivery === Delivery.Sent -> foldKey
         customKey == null && foldKey == null && attachments.isEmpty() -> delivery
@@ -160,8 +165,29 @@ class UserMessageRow private constructor(
   }
 }
 
-private fun defaultCustomKey(prefix: String, id: String): String? =
-  if (id.indexOf(':') < 0 && id != "live-activity-row" && id != "history") null else "$prefix$id"
+private fun defaultCustomKey(prefix: String, id: String): String? = if (id.indexOf(':') < 0) null else "$prefix$id"
+
+internal fun FeedRow.fallbackKey(attempt: Int): String =
+  when {
+    attempt == 1 && this is UserMessageRow && key === messageId.value -> UserMessageRow.PREFIX + key
+    attempt == 1 && this is AssistantMessageRow && key === messageId.value -> AssistantMessageRow.PREFIX + key
+    else -> "dup:$attempt:$key"
+  }
+
+internal fun FeedRow.withKey(key: String): FeedRow =
+  when (this) {
+    is AssistantMessageRow -> withKey(key)
+    is UserMessageRow -> withKey(key)
+    is ReasoningRow -> ReasoningRow(key, foldKey, itemId, text, preview, streaming, summary)
+    is RunFoldRow -> RunFoldRow(key, foldKey, runId, kind, startedAtEpochMs, endedAtEpochMs, hiddenRowCount, agentCount, open)
+    is WorkGroupRow -> WorkGroupRow(key, foldKey, summary, live, failed, entries)
+    is SubagentRow -> SubagentRow(key, foldKey, itemId, title, providerInstanceId, status, startedAtEpochMs, endedAtEpochMs)
+    is PlanRow -> PlanRow(key, foldKey, itemId, text, blocks, streaming)
+    is ErrorRow -> ErrorRow(key, foldKey, itemId, failureClass, message, atEpochMs)
+    is NoticeRow -> NoticeRow(key, foldKey, itemId, level, text)
+    is DividerRow -> DividerRow(key, foldKey, kind, label, active, failed)
+    is UnsupportedRow -> UnsupportedRow(key, foldKey, itemId, itemType, title)
+  }
 
 /** How a message stands: shown by the host as sent or failed, or still on this device. */
 sealed interface Delivery {

@@ -402,7 +402,7 @@ internal class FeedDeriver {
   }
 
   companion object {
-    const val LIVE_ACTIVITY_ROW_KEY = "live-activity-row"
+    const val LIVE_ACTIVITY_ROW_KEY = "activity:live"
   }
 }
 

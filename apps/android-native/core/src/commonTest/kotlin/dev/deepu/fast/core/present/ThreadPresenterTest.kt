@@ -27,6 +27,7 @@ import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.derive.TypedFeed
+import dev.deepu.fast.core.present.derive.describe
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -293,12 +294,9 @@ class ThreadPresenterTest {
     assertSame(assistant.messageId.value, assistant.key, "AssistantMessageRow.key must reuse messageId.value without allocating")
     assertSame(user.key, user.key, "UserMessageRow.key must not allocate a new String per read")
     assertSame(assistant.key, assistant.key, "AssistantMessageRow.key must not allocate a new String per read")
-    val reservedUser = UserMessageRow(null, MessageId("history"), "hi", emptyList(), 1L, Delivery.Sent)
-    val reservedAssistant = AssistantMessageRow(null, MessageId("item:x"), TextChunks.of("yo"), null, false)
-    assertEquals("user:history", reservedUser.key)
-    assertEquals("assistant:item:x", reservedAssistant.key)
-    assertSame(reservedUser.key, reservedUser.key)
-    assertSame(reservedAssistant.key, reservedAssistant.key)
+    val prefixedAssistant = AssistantMessageRow(null, MessageId("item:x"), TextChunks.of("yo"), null, false)
+    assertEquals("assistant:item:x", prefixedAssistant.key)
+    assertSame(prefixedAssistant.key, prefixedAssistant.key)
     val publicUser = UserMessageRow("user:m1", null, MessageId("m1"), "hi", emptyList(), 1L, Delivery.Sent)
     val publicAssistant = AssistantMessageRow("assistant:m2", null, MessageId("m2"), TextChunks.of("yo"), null, false)
     assertSame(publicUser.key, publicUser.key, "public UserMessageRow.key must not allocate a new String per read")
@@ -326,5 +324,82 @@ class ThreadPresenterTest {
     presenter.leased(bigger)
     presenter.viewport(model.rows.first().key, model.rows.last().key, bigger)
     assertTrue(presenter.foregroundCacheBytes() > 0L)
+  }
+
+  private fun hostFeed(vararg items: String): ThreadState =
+    TypedFeed.inline("""{"runs": [{"id": "r0", "ordinal": 1, "status": "running", "startedAt": 0}], "items": [${items.joinToString(",")}]}""")
+
+  private fun said(item: String, messageId: String, at: Int, fresh: Boolean = false) =
+    """{"id": "$item", "runId": "r0", "type": "user_message", "messageId": "$messageId", "text": "user $item", "freshContext": $fresh, "at": $at}"""
+
+  private fun replied(item: String, messageId: String, at: Int, streaming: Boolean = false) =
+    """{"id": "$item", "runId": "r0", "type": "assistant_message", "messageId": "$messageId", "text": "reply $item", "streaming": $streaming, "at": $at}"""
+
+  private fun assertKeysUnique(model: ThreadModel) {
+    val keys = model.rows.map { it.key }
+    val repeated = keys.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    assertTrue(repeated.isEmpty(), "repeated keys $repeated in\n${model.rows.describe()}")
+    assertTrue(keys.none { it.startsWith("block:") || it.startsWith("history:") }, "a row key entered the app's namespaces:\n${model.rows.describe()}")
+  }
+
+  @Test
+  fun rowKeysStayUniqueWhateverMessageIdsTheHostSends() {
+    val hostile =
+      arrayOf(
+        said("u0", "x", 0, fresh = true),
+        replied("a0", "x", 1),
+        said("u1", "x", 2, fresh = true),
+        replied("a1", "x", 3),
+        replied("a2", "x", 4),
+        said("u2", "reply#1", 5),
+        replied("a3", "reply", 6),
+        said("u3", "user:x", 7),
+        replied("a4", "work:c0", 8),
+        said("u4", "live-activity-row", 9),
+        replied("a5", "history", 10),
+        said("u5", "block:1:x", 11),
+        replied("a6", "dup:1:x", 12),
+        said("u6", "assistant", 13),
+        replied("a7", "block", 14),
+      )
+    val presenter = ThreadPresenter()
+    val first = presenter.present(view(hostFeed(*hostile)), listOf(sent("o1", "x", 100), sent("o2", "reply", 101)), null, emptyList())
+    assertKeysUnique(first)
+    val grown = presenter.present(view(hostFeed(*hostile, replied("a8", "x", 15), said("u7", "x", 16))), listOf(sent("o1", "x", 100)), null, emptyList())
+    assertKeysUnique(grown)
+    val again = presenter.present(view(hostFeed(*hostile, replied("a8", "x", 15), said("u7", "x", 16))), listOf(sent("o1", "x", 100)), null, emptyList())
+    assertKeysUnique(again)
+    assertEquals(grown.rows.map { it.key }, again.rows.map { it.key }, "fallback keys are stable across derives")
+  }
+
+  @Test
+  fun aReplySharingItsPromptsIdStreamsIntoTheReplyInPlace() {
+    var state = hostFeed(said("u0", "x", 0), replied("a0", "x", 1, streaming = true))
+    val presenter = ThreadPresenter(unpresentedPatches = 64)
+    val initial = presenter.present(view(state), emptyList(), null, emptyList())
+    assertKeysUnique(initial)
+    val derives = presenter.derives
+    val reply = state.items["a0"] as TurnItem.AssistantMessage
+    val text = reply.text.append(" more")
+    state = state.copy(items = state.items.put("a0", reply.copy(text = text)))
+    val delta =
+      ThreadStreamValue.TextDelta(
+        sequence = dev.deepu.fast.core.domain.Seq(100),
+        target = DeltaTarget.Message,
+        id = "x",
+        mirrorItemId = dev.deepu.fast.core.ItemId("a0"),
+        offset = reply.text.length,
+        chunk = " more",
+        occurredAt = Timestamp(2000),
+        updatedAt = Timestamp(2000),
+        mirrorUpdatedAt = Timestamp(2000),
+        done = false,
+      )
+    presenter.note(delta, state.items)
+    val model = assertIs<PresentStep.Publish>(presenter.turn(view(state), Changes.Content, allFast = true, inPlace = true, leased = true, emptyList(), null, emptyList())).model
+    assertEquals(derives, presenter.derives, "the token patched in place")
+    assertEquals("reply a0 more", model.rows.filterIsInstance<AssistantMessageRow>().single().text.toString())
+    assertEquals("user u0", model.rows.filterIsInstance<UserMessageRow>().single().text)
+    assertKeysUnique(model)
   }
 }
