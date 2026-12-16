@@ -331,6 +331,21 @@ androidComponents {
   }
 }
 
+val generatedBaselineProfile = layout.projectDirectory.file("src/main/generated/baselineProfiles/baseline-prof.txt")
+
+val renameBaselineProfileInternalsToRelease =
+  tasks.register("renameBaselineProfileInternalsToRelease") {
+    val profile = generatedBaselineProfile.asFile
+    doLast {
+      profile.writeText(profile.readText().replace("\$app_nonMinifiedRelease", "\$app_release"))
+    }
+  }
+
+tasks.matching { it.name == "generateBaselineProfile" }.configureEach {
+  finalizedBy(renameBaselineProfileInternalsToRelease, pruneReleaseBaselineProfile)
+}
+pruneReleaseBaselineProfile.configure { mustRunAfter(renameBaselineProfileInternalsToRelease) }
+
 tasks.matching { it.name == "compileReleaseArtProfile" }.configureEach {
   dependsOn(verifyReleaseBaselineProfile)
 }
