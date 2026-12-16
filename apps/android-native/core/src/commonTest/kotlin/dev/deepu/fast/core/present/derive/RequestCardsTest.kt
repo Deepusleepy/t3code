@@ -14,11 +14,14 @@ import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.Operations
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.RequestCard
+import dev.deepu.fast.core.present.RequestType
+import dev.deepu.fast.core.present.Requirement
 import dev.deepu.fast.core.present.WaitingCard
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -68,13 +71,13 @@ class RequestCardsTest {
     val cards = cards(retained)
     val approval = assertIs<ApprovalCard>(cards.of("rq1"))
     assertEquals("Delete build cache?", approval.prompt)
-    assertEquals(listOf(Triple("Delete", "Removes 2 GB", ApprovalDecision.Accept), Triple("Keep", null, ApprovalDecision.Decline)), approval.choices.map { Triple(it.label, it.warning, it.decision) })
+    assertEquals(listOf(Triple("Delete", "Removes 2 GB", ChoiceKind.AllowOnce), Triple("Keep", null, ChoiceKind.Decline)), approval.choices.map { Triple(it.label, it.warning, it.kind) })
 
     val question = assertIs<QuestionCard>(cards.of("rq2"))
     val prompt = question.prompts.single()
     assertEquals("Branch name?", prompt.prompt)
     assertEquals(AnswerValue.Single("feature/x"), prompt.initial)
-    assertTrue(prompt.optional)
+    assertEquals(Requirement.Optional, prompt.requirement)
   }
 
   @Test
@@ -83,10 +86,11 @@ class RequestCardsTest {
     assertEquals(listOf("rq1", "rq2", "rq3", "rq5"), cards.map { it.request.value })
 
     val command = assertIs<ApprovalCard>(cards[0])
-    assertEquals("command", command.title)
+    assertNull(command.title)
+    assertEquals(RequestType.Command, command.type)
     assertEquals("Run tests?", command.prompt)
     assertEquals("Touches the network", command.reason)
-    assertEquals(listOf(ApprovalDecision.Accept to "Allow", ApprovalDecision.Decline to "Decline"), command.choices.map { it.decision to it.label })
+    assertEquals(listOf(ChoiceKind.AllowOnce to "Allow", ChoiceKind.Decline to "Decline"), command.choices.map { it.kind to it.label })
     assertTrue(command.takesFeedback)
 
     val question = assertIs<QuestionCard>(cards[1])
@@ -98,7 +102,7 @@ class RequestCardsTest {
     assertEquals(listOf("Unit", "UI"), question.prompts[1].choices.map { it.value })
 
     val edit = assertIs<ApprovalCard>(cards[2])
-    assertEquals(listOf("Allow once", "Allow session", "Decline"), edit.choices.map { it.label })
+    assertEquals(listOf(ChoiceKind.AllowOnce to null, ChoiceKind.AllowForSession to null, ChoiceKind.Decline to null), edit.choices.map { it.kind to it.label })
     assertFalse(edit.takesFeedback)
 
     assertIs<WaitingCard>(cards[3])

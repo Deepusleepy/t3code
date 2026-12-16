@@ -25,10 +25,10 @@ internal object Operations {
 
   /** A send the owner is storing in this turn: no receipt yet, and nothing to retry or discard until it has one. */
   fun submitting(id: OperationId): OperationModel =
-    OperationModel(id, ActionKind.Send, OperationPhase.Sending, null, null, null, canRetry = false, canDiscard = false, decision = null)
+    OperationModel(id, ActionKind.Send, OperationPhase.Sending, null, null, null, canRetry = false, canDiscard = false, decision = null, attempt = 0)
 
   fun refused(id: OperationId, kind: ActionKind, refusal: Refusal): OperationModel =
-    OperationModel(id, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null)
+    OperationModel(id, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null, attempt = 0)
 
   fun refusal(reason: IntentRefusal): Refusal? =
     when (reason) {
@@ -103,31 +103,28 @@ internal object Operations {
     discard: Boolean,
     hostMessage: String? = null,
     decision: DecisionSummary? = null,
-  ) = OperationModel(receipt.id, kind, phase, receipt.waitingOn, null, hostMessage, retry, discard, decision)
+  ) = OperationModel(receipt.id, kind, phase, receipt.waitingOn, null, hostMessage, retry, discard, decision, receipt.attempt)
 
   private fun decision(command: ControlCommand, shown: RequestShown?): DecisionSummary =
     when (command) {
-      is ControlCommand.Stop -> DecisionSummary(listOf("Stop"))
-      is ControlCommand.Dismiss -> DecisionSummary(listOf("Dismiss"))
+      is ControlCommand.Stop -> DecisionSummary.Stop
+      is ControlCommand.Dismiss -> DecisionSummary.Dismiss
       is ControlCommand.Respond -> {
-        val card = shown?.card as? ShownCard.Approval
-        val label = card?.let { RequestCards.choiceLabel(it, command.decision) } ?: RequestCards.defaultLabel(command.decision)
-        val feedback = command.feedback?.trim()?.ifEmpty { null }
-        DecisionSummary(if (feedback == null) listOf(label) else listOf(label, feedback))
+        val label = (shown?.card as? ShownCard.Approval)?.let { RequestCards.hostLabel(it, command.decision) }
+        DecisionSummary.Respond(RequestCards.kindOf(command.decision), label, command.feedback?.trim()?.ifEmpty { null })
       }
       is ControlCommand.Answer -> {
         val questions = (shown?.card as? ShownCard.Input)?.questions.orEmpty()
-        val lines = ArrayList<String>(command.answers.size * 2)
-        for ((id, answer) in command.answers) {
-          questions.firstOrNull { it.id == id }?.question?.let(lines::add)
-          lines.add(
-            when (answer) {
-              is AnswerValue.Single -> answer.value
-              is AnswerValue.Multi -> answer.values.joinToString(", ")
-            },
-          )
-        }
-        DecisionSummary(lines)
+        DecisionSummary.Answer(
+          command.answers.map { (id, answer) ->
+            val question = questions.firstOrNull { it.id == id }
+            val values = when (answer) {
+              is AnswerValue.Single -> listOf(answer.value)
+              is AnswerValue.Multi -> answer.values
+            }
+            AnsweredPrompt(question?.question, values.map { value -> question?.let { RequestCards.optionLabel(it, value) } ?: value })
+          },
+        )
       }
     }
 }

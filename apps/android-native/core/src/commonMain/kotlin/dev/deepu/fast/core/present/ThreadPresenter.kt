@@ -323,8 +323,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         continue
       }
       val shown = entry.shown
-      val pending = PendingMessage(entry.operation, shown.target, label(state, shown.target))
-      rows.add(UserMessageRow("user:$id", null, shown.messageId, shown.text, shown.attachments, shown.createdAtMs, Delivery.Sent, pending))
+      val pending = Delivery.Pending(entry.operation, shown.target, label(state, shown.target))
+      rows.add(UserMessageRow("user:$id", null, shown.messageId, shown.text, shown.attachments, shown.createdAtMs, pending))
     }
     return Pending(rows, others ?: emptyList())
   }
@@ -491,12 +491,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         when (held) {
           is AssistantMessageRow -> row is AssistantMessageRow && held.key == row.key && held.foldKey == row.foldKey && held.messageId == row.messageId && held.text === row.text && held.streaming == row.streaming && row.blocks == null
           is PlanRow -> row is PlanRow && held.key == row.key && held.foldKey == row.foldKey && held.itemId == row.itemId && held.text === row.text && held.streaming == row.streaming && row.blocks == null
-          is UserMessageRow -> held.pending != null && row is UserMessageRow && samePending(held, row)
+          is UserMessageRow -> held.delivery is Delivery.Pending && row is UserMessageRow && samePending(held, row)
           else -> false
         }
     private fun samePending(held: UserMessageRow, row: UserMessageRow): Boolean =
       held.key == row.key && held.foldKey == row.foldKey && held.messageId == row.messageId && held.text == row.text && held.attachments == row.attachments &&
-        held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery && held.pending == row.pending
+        held.sentAtEpochMs == row.sentAtEpochMs && held.delivery == row.delivery
 
     private val NO_CONTROLS = Controls(emptyList(), emptyMap(), emptyMap())
     private val SEND = ComposerModel(SendOffer.Send)

@@ -9,6 +9,7 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.derive.RequestCards
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +40,7 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
     val intent =
       when (action) {
         is ThreadAction.Stop -> ThreadIntent.Stop(action.control.run)
-        is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, action.choice.decision, action.feedback)
+        is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, RequestCards.decisionOf(action.choice.kind), action.feedback)
         is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers)
         is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown)
       }

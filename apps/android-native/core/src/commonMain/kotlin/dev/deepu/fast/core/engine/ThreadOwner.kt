@@ -15,7 +15,7 @@ import dev.deepu.fast.core.markdown.StreamingMarkdown
 import dev.deepu.fast.core.markdown.StreamingParser
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.Operations
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
@@ -518,7 +518,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal) {
-    refusals = refusals + OperationModel(operation, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null)
+    refusals = refusals + Operations.refused(operation, kind, refusal)
     presenter?.needsDerive = true
   }
 

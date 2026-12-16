@@ -65,7 +65,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       ref = ThreadRef(environment, thread),
       section = ThreadListSection.Unsent,
       sortKey = ascending(0) + "\u0000" + thread.value,
-      title = "Unsent message",
+      title = null,
       projectId = ProjectId(""),
       projectTitle = "",
       environmentLabel = environmentLabel,

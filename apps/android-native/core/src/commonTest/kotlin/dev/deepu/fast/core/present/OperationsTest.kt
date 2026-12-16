@@ -120,9 +120,9 @@ class OperationsTest {
   @Test
   fun aDecisionSummarySaysWhatTheUserChose() {
     val respond = OperationKind.Control(ControlCommand.Respond(thread, RuntimeRequestId("rq1"), ApprovalDecision.AcceptForSession, "  be careful "), null)
-    assertEquals(listOf("Allow session", "be careful"), Operations.describe(Receipt(id, thread, respond, ReceiptStatus.Sending), null)!!.decision!!.lines)
+    assertEquals(DecisionSummary.Respond(ChoiceKind.AllowForSession, null, "be careful"), Operations.describe(Receipt(id, thread, respond, ReceiptStatus.Sending), null)!!.decision)
     val answer = OperationKind.Control(ControlCommand.Answer(thread, RuntimeRequestId("rq2"), mapOf("q1" to AnswerValue.Multi(listOf("Unit", "UI")))), null)
-    assertEquals(listOf("Unit, UI"), Operations.describe(Receipt(id, thread, answer, ReceiptStatus.Sending), null)!!.decision!!.lines)
-    assertEquals(listOf("Stop"), Operations.describe(Receipt(id, thread, stop, ReceiptStatus.Sending), null)!!.decision!!.lines)
+    assertEquals(DecisionSummary.Answer(listOf(AnsweredPrompt(null, listOf("Unit", "UI")))), Operations.describe(Receipt(id, thread, answer, ReceiptStatus.Sending), null)!!.decision)
+    assertEquals(DecisionSummary.Stop, Operations.describe(Receipt(id, thread, stop, ReceiptStatus.Sending), null)!!.decision)
   }
 }

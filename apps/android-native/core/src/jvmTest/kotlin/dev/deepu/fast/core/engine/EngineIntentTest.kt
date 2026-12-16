@@ -12,6 +12,7 @@ import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.ApprovalDecision
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.SendTarget
+import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.core.outbox.AttachmentRef
@@ -597,20 +598,20 @@ class EngineIntentTest {
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
-    fun pendingRows() = lease.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.pending != null }
+    fun pendingRows() = lease.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.delivery is Delivery.Pending }
     rig.disk.holding = true
     val first = async { lease.submit(ThreadIntent.Send("queued", emptyList(), SendMode.Queue, 1)) }
     val again = async { lease.submit(ThreadIntent.Send("queued", emptyList(), SendMode.Queue, 1)) }
     rig.pass(10)
     assertFalse(first.isCompleted)
     assertEquals(listOf("queued", "queued"), pendingRows().map { it.text }, "each tap shows its row before storage answers")
-    assertEquals(SendTarget.Queue, pendingRows().first().pending?.target)
+    assertEquals(SendTarget.Queue, (pendingRows().first().delivery as? Delivery.Pending)?.target)
     rig.disk.release()
     rig.pass(100)
     val stored = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(first.await()).result).operation.id
     assertEquals(SubmitResult.Duplicate(stored), assertIs<IntentResult.Sent>(again.await()).result)
     rig.pass(100)
-    assertEquals(listOf(stored), pendingRows().map { it.pending?.operation?.id })
+    assertEquals(listOf(stored), pendingRows().map { (it.delivery as? Delivery.Pending)?.operation?.id })
     rig.assertQuiet()
   }
 
@@ -643,7 +644,7 @@ class EngineIntentTest {
     val messageId = assertNotNull(stored.string("messageId"))
     val rows = reopened.model.value.rows.filterIsInstance<UserMessageRow>().filter { it.key == "user:$messageId" }
     val row = rows.single()
-    val pending = assertNotNull(row.pending)
+    val pending = assertIs<Delivery.Pending>(row.delivery)
     assertEquals("steer_active", mode.string("type"))
     assertEquals(SendTarget.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.target)
     assertEquals(SendTarget.Steer(r1), pending.target)

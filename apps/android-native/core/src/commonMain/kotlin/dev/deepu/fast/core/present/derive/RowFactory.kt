@@ -28,7 +28,7 @@ internal class RowFactory {
   val previous = HashMap<String, FeedRow>()
 
   fun user(key: String, id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery) =
-    UserMessageRow(key, null, id, text, attachments, sentAt, delivery, null)
+    UserMessageRow(key, null, id, text, attachments, sentAt, delivery)
 
   fun assistant(key: String, id: MessageId, text: TextChunks, streaming: Boolean) =
     AssistantMessageRow(key, null, id, text, null, streaming)
