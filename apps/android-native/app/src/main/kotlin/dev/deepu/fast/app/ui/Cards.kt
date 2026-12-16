@@ -17,19 +17,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.foundation.text.input.clearText
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -47,6 +47,8 @@ import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.QuestionDraft
 import dev.deepu.fast.core.present.QuestionPrompt
 import dev.deepu.fast.core.present.WaitingCard
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 
 @Composable
 private fun CardFrame(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -197,7 +199,6 @@ private fun CardTextField(state: TextFieldState, placeholder: String) {
 @Composable
 fun QuestionCardView(
   card: QuestionCard,
-  customAnswers: Map<String, TextFieldState>,
   onSubmit: (Map<String, AnswerValue>) -> Unit,
   onDismiss: () -> Unit,
   onRetry: (OperationId) -> Unit,
@@ -206,7 +207,8 @@ fun QuestionCardView(
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val selections = remember(card.key) { mutableStateMapOf<String, List<String>>() }
+  val selections = rememberSelections(card.key)
+  val customAnswers = rememberCustomAnswers(card.key) { customAnswerFields(card) }
   for (prompt in card.prompts) {
     val custom = customAnswers[prompt.id] ?: continue
     LaunchedEffect(card.key, prompt.id) {
@@ -260,8 +262,30 @@ fun QuestionCardView(
   }
 }
 
-fun customAnswerFields(card: QuestionCard): Map<String, TextFieldState> =
+private fun customAnswerFields(card: QuestionCard): Map<String, TextFieldState> =
   card.prompts.filter { it.allowsCustom }.associate { it.id to TextFieldState((it.initial as? AnswerValue.Single)?.value.orEmpty()) }
+
+@Composable
+internal fun rememberSelections(cardKey: String): SnapshotStateMap<String, List<String>> =
+  rememberSaveable(cardKey, saver = selectionsSaver) { mutableStateMapOf() }
+
+@Composable
+internal fun rememberCustomAnswers(cardKey: String, initial: () -> Map<String, TextFieldState>): Map<String, TextFieldState> =
+  rememberSaveable(cardKey, saver = customAnswersSaver, init = initial)
+
+private val selectionsSaver: Saver<SnapshotStateMap<String, List<String>>, Any> =
+  listSaver(
+    save = { map -> map.flatMap { (id, values) -> listOf(id, ArrayList(values)) } },
+    restore = { saved ->
+      mutableStateMapOf<String, List<String>>().apply { saved.chunked(2).forEach { (id, values) -> put(id as String, (values as List<*>).map { it as String }) } }
+    },
+  )
+
+private val customAnswersSaver: Saver<Map<String, TextFieldState>, Any> =
+  listSaver(
+    save = { fields -> fields.flatMap { (id, field) -> listOf(id, field.text.toString()) } },
+    restore = { saved -> saved.chunked(2).associate { (id, text) -> id as String to TextFieldState(text as String) } },
+  )
 
 private fun draftOf(prompt: QuestionPrompt, selections: Map<String, List<String>>, custom: Map<String, TextFieldState>): QuestionDraft =
   QuestionDraft(selected = selections[prompt.id].orEmpty(), custom = custom[prompt.id]?.text?.toString())

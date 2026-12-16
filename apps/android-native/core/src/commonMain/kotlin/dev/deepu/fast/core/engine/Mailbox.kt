@@ -10,6 +10,13 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+/**
+ * An actor's inbox: messages are handled one at a time in arrival order on [scope], and [handle]
+ * never suspends. A message whose handling throws is reported to [onError] and answered through
+ * [undelivered] with its failure, and the turn goes on. Once [scope] ends or [stop] is called no
+ * further message is handled; every message left or posted later is answered through [undelivered]
+ * with no failure, exactly once. Pinned by MailboxTest.
+ */
 @OptIn(ExperimentalAtomicApi::class, DelicateCoroutinesApi::class)
 internal abstract class Mailbox<M : Any>(private val scope: CoroutineScope, private val onError: (Throwable) -> Unit) {
   private class Node<M>(val message: M) {

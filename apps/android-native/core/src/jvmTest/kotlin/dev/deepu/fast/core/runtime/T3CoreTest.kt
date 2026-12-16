@@ -3,6 +3,7 @@ package dev.deepu.fast.core.runtime
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.MemoryLegacySecrets
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ThreadListRow
@@ -311,5 +312,46 @@ class T3CoreTest {
     assertFalse(File(rig.temp.paths.legacy).exists())
     assertEquals(emptyList(), core.environments.value)
     assertEquals(emptyList(), core.threads.value.rows)
+  }
+
+  @Test
+  fun aResetThatCannotFinishSaysSoOnTheRecoveryScreenAndTheNextOneFinishes() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
+    val core = rig.start()
+    rig.settle()
+    assertEquals(Startup.Failed(StartupFailure.StorageUnopenable), core.startup.value)
+    rig.vault.failClears = true
+    val failing = async { runCatching { core.reset() } }
+    rig.pass()
+    assertTrue(failing.await().isSuccess, "a reset reports through startup, never by throwing into the screen")
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+
+    rig.vault.failClears = false
+    rig.driver.failStatement = null
+    val retried = async { core.reset() }
+    rig.pass()
+    retried.await()
+    assertIs<Startup.Ready>(core.startup.value)
+    assertEquals(emptyMap(), rig.vault.secrets)
+    assertEquals(emptyList(), core.environments.value)
+  }
+
+  @Test
+  fun aDatabaseTheFileSystemKeptIsAnIncompleteResetNotAFreshStart() = runTest {
+    val rig = paired()
+    rig.kill()
+    File(rig.temp.paths.legacy).writeText("not a database")
+    rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
+    rig.files = DatabaseFiles {}
+    val core = rig.start()
+    rig.settle()
+    rig.driver.failStatement = null
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+    assertTrue(File(rig.temp.paths.legacy).exists())
   }
 }

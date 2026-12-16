@@ -6,10 +6,8 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import java.io.File
 import java.security.KeyStore
-import java.security.UnrecoverableKeyException
-import javax.crypto.BadPaddingException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
-import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -26,44 +24,26 @@ interface SecretSealer {
 }
 
 fun KeystoreSecretVault(noBackupDir: File): SealedSecretVault =
-  SealedSecretVault(File(noBackupDir, "vault.bin"), KeystoreSealer("fast.vault")) { unusable ->
+  SealedSecretVault(File(noBackupDir, "vault.bin"), KeystoreSealer(AndroidKeystoreKeys("fast.vault"))) { unusable ->
     Log.w("SealedSecretVault", "The vault can't be opened; discarding it so hosts can be paired again", unusable)
   }
 
 fun KeystoreLegacyCredentials(noBackupDir: File): LegacyCredentials =
-  LegacyCredentials(File(noBackupDir, "credentials.bin"), KeystoreSealer("fast.credentials"))
+  LegacyCredentials(File(noBackupDir, "credentials.bin"), KeystoreSealer(AndroidKeystoreKeys("fast.credentials")))
 
-class KeystoreSealer(private val alias: String) : SecretSealer {
-  override fun seal(plain: ByteArray): ByteArray {
-    val cipher = Cipher.getInstance(TRANSFORMATION)
-    cipher.init(Cipher.ENCRYPT_MODE, key())
-    return cipher.iv + cipher.doFinal(plain)
-  }
+/** The key that seals one file. [existing] is null only when the key is gone; any failure to reach it throws. */
+interface SealingKeys {
+  fun existing(): SecretKey?
 
-  override fun open(sealed: ByteArray): ByteArray {
-    if (sealed.size <= IV_BYTES) throw UnusableSecrets(IllegalStateException("Sealed secrets are truncated"))
-    return try {
-      val cipher = Cipher.getInstance(TRANSFORMATION)
-      cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
-      cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
-    } catch (tampered: BadPaddingException) {
-      throw UnusableSecrets(tampered)
-    } catch (truncated: IllegalBlockSizeException) {
-      throw UnusableSecrets(truncated)
-    } catch (invalidated: KeyPermanentlyInvalidatedException) {
-      throw UnusableSecrets(invalidated)
-    } catch (unrecoverable: UnrecoverableKeyException) {
-      throw UnusableSecrets(unrecoverable)
-    }
-  }
+  fun create(): SecretKey
 
-  override fun discardKey() {
-    KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(alias)
-  }
+  fun discard()
+}
 
-  private fun key(): SecretKey {
-    val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-    (store.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+class AndroidKeystoreKeys(private val alias: String) : SealingKeys {
+  override fun existing(): SecretKey? = (store().getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+
+  override fun create(): SecretKey {
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
     generator.init(
       KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -75,8 +55,46 @@ class KeystoreSealer(private val alias: String) : SecretSealer {
     return generator.generateKey()
   }
 
+  override fun discard() {
+    store().deleteEntry(alias)
+  }
+
+  private fun store(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
   private companion object {
     const val KEYSTORE = "AndroidKeyStore"
+  }
+}
+
+/**
+ * Seals with AES-GCM under [keys]. Sealed bytes count as never openable again only when they are
+ * too short to hold a seal, their key was permanently invalidated or is gone, or the key rejects
+ * their tag. Every other failure of the key provider is transient and is thrown as it came.
+ */
+class KeystoreSealer(private val keys: SealingKeys) : SecretSealer {
+  override fun seal(plain: ByteArray): ByteArray {
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, keys.existing() ?: keys.create())
+    return cipher.iv + cipher.doFinal(plain)
+  }
+
+  override fun open(sealed: ByteArray): ByteArray {
+    if (sealed.size < IV_BYTES + TAG_BITS / 8) throw UnusableSecrets(IllegalStateException("Sealed secrets are truncated"))
+    return try {
+      val key = keys.existing() ?: throw UnusableSecrets(IllegalStateException("The key that sealed these secrets is gone"))
+      val cipher = Cipher.getInstance(TRANSFORMATION)
+      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
+      cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
+    } catch (invalidated: KeyPermanentlyInvalidatedException) {
+      throw UnusableSecrets(invalidated)
+    } catch (rejected: AEADBadTagException) {
+      throw UnusableSecrets(rejected)
+    }
+  }
+
+  override fun discardKey() = keys.discard()
+
+  private companion object {
     const val TRANSFORMATION = "AES/GCM/NoPadding"
     const val IV_BYTES = 12
     const val TAG_BITS = 128

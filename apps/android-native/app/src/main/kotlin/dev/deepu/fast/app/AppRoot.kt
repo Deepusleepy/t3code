@@ -13,12 +13,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -36,12 +38,18 @@ import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.unsupported.UnsupportedScreen
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.Startup
+import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.StartupNotice
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -56,7 +64,7 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
       return
     }
     is Startup.Failed -> {
-      StartupFailed(current.message, onReset = { scope.launch { core.reset() } })
+      StartupFailed(current.reason, onReset = { scope.launch { core.reset() } })
       return
     }
   }
@@ -67,42 +75,39 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
   }
   val warm = remember(core) { WarmHandles(core) }
   val initial = remember { launches.value }
-  var handled by rememberSaveable { mutableLongStateOf(if (initial.pairingUrl != null) initial.seq - 1 else initial.seq) }
+  val startThread = remember { if (initial.pairingUrl == null) initial.destination(core.environments.value) else null }
+  var handled by rememberSaveable { mutableLongStateOf(if (startThread != null) initial.seq else NO_LAUNCH_HANDLED) }
   val stack =
     rememberSaveable(saver = BackStack.Saver) {
-      val environment = core.environments.value.firstOrNull()
-      val base = if (environment == null) Route.Pair("0") else Route.Home("0")
-      val thread = initial.thread ?: initial.fakeThreadId?.let { id -> environment?.let { ThreadRef(it.id, ThreadId(id)) } }
-      val opened = if (environment != null && thread != null) listOf(base, Route.Thread("1", thread)) else listOf(base)
+      val base = if (core.environments.value.isEmpty()) Route.Pair("0") else Route.Home("0")
+      val opened = listOfNotNull(base, startThread?.let { Route.Thread("1", it) })
       BackStack(opened, opened.size.toLong())
     }
-  var pendingAutoSend by rememberSaveable { mutableStateOf(initial.autoSend) }
+  var pendingSend by rememberSaveable(saver = PendingSend.Saver) { mutableStateOf(startThread?.let { PendingSend.of(it, initial.autoSend) }) }
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make -> stack.replaceAll(make).forEach(holder::removeState) }
   LaunchedEffect(stack.top.id) { warm.clear() }
   LaunchedEffect(Unit) {
-    core.environments.collect { environments ->
-      val only = stack.routes.singleOrNull()
-      if (environments.isNotEmpty() && only is Route.Pair && only.link == null) replaceAll { id -> Route.Home(id) }
-    }
-  }
-  LaunchedEffect(Unit) {
-    launches.collect { request ->
+    launches.collectLatest { request ->
+      if (request.seq <= handled) return@collectLatest
       val pairingUrl = request.pairingUrl
-      val thread = request.thread
-      if (request.seq <= handled) return@collect
+      if (pairingUrl != null) {
+        handled = request.seq
+        if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
+        else stack.push { id -> Route.Pair(id, pairingUrl) }
+        return@collectLatest
+      }
+      if (!request.opensThread) {
+        handled = request.seq
+        return@collectLatest
+      }
+      val thread = core.environments.mapNotNull(request::destination).first()
       handled = request.seq
-      when {
-        pairingUrl != null ->
-          if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
-          else stack.push { id -> Route.Pair(id, pairingUrl) }
-        thread != null -> {
-          val top = stack.top
-          if (!(top is Route.Thread && top.ref == thread)) {
-            replaceAll { id -> Route.Home(id) }
-            stack.push { id -> Route.Thread(id, thread) }
-          }
-        }
+      pendingSend = PendingSend.of(thread, request.autoSend)
+      val top = stack.top
+      if (!(top is Route.Thread && top.ref == thread)) {
+        replaceAll { id -> Route.Home(id) }
+        stack.push { id -> Route.Thread(id, thread) }
       }
     }
   }
@@ -140,8 +145,8 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
             warm,
             route,
             fronts,
-            autoSend = pendingAutoSend,
-            onAutoSendConsumed = { pendingAutoSend = null },
+            autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
+            onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
             onOpenUnsupported = openUnsupported,
           )
@@ -151,11 +156,40 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
   }
 }
 
+private const val NO_LAUNCH_HANDLED = 0L
+
+private fun LaunchRequest.destination(environments: List<EnvironmentModel>): ThreadRef? {
+  val thread = thread
+  if (thread != null) return thread.takeIf { environments.any { it.id == thread.environmentId } }
+  val id = fakeThreadId ?: return null
+  return environments.firstOrNull()?.let { ThreadRef(it.id, ThreadId(id)) }
+}
+
+private val LaunchRequest.opensThread: Boolean
+  get() = thread != null || fakeThreadId != null
+
+private class PendingSend(val thread: ThreadRef, val text: String) {
+  companion object {
+    fun of(thread: ThreadRef, text: String?): PendingSend? = text?.let { PendingSend(thread, it) }
+
+    val Saver: Saver<MutableState<PendingSend?>, List<String>> =
+      Saver(
+        save = { state -> state.value?.let { listOf(it.thread.environmentId.value, it.thread.threadId.value, it.text) } ?: emptyList() },
+        restore = { saved -> mutableStateOf(if (saved.size == 3) PendingSend(ThreadRef(EnvironmentId(saved[0]), ThreadId(saved[1])), saved[2]) else null) },
+      )
+  }
+}
+
 @Composable
-private fun StartupFailed(reason: String, onReset: () -> Unit) {
-  var confirming by rememberSaveable { mutableStateOf(false) }
+private fun StartupFailed(reason: StartupFailure, onReset: () -> Unit) {
+  var confirming by rememberSaveable(reason) { mutableStateOf(false) }
+  val (title, detail) =
+    when (reason) {
+      StartupFailure.StorageUnopenable -> "Could not open local data" to "The data saved on this device could not be read."
+      StartupFailure.ResetIncomplete -> "Reset did not finish" to "Some local data could not be removed. Reset again to finish."
+    }
   Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    EmptyState("Could not open local data", reason, Modifier.align(Alignment.Center)) {
+    EmptyState(title, detail, Modifier.align(Alignment.Center)) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 3)) {
         Txt(
           "Resetting removes cached threads, saved hosts and unsent messages from this device. You will pair again.",

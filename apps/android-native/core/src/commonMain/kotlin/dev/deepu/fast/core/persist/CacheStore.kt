@@ -292,16 +292,16 @@ private constructor(
     class Flush(val done: CompletableDeferred<Unit>) : Command
   }
 
-  private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deleted: Set<CacheKey>, val deleting: Map<CacheKey, Int>) {
+  private class Hidden(val retiredBelow: Map<EnvironmentId, Long>, val deletedUncommitted: Set<CacheKey>, val deletingUnseen: Map<CacheKey, Int>) {
     fun owner(owner: Owner): Boolean = owner.gen < (retiredBelow[owner.env] ?: Long.MIN_VALUE)
 
-    fun key(key: CacheKey): Boolean = owner(key.owner) || key in deleted || key in deleting
+    fun key(key: CacheKey): Boolean = owner(key.owner) || key in deletedUncommitted || key in deletingUnseen
 
-    fun submitted(key: CacheKey): Hidden = Hidden(retiredBelow, deleted, deleting + (key to (deleting[key] ?: 0) + 1))
+    fun submitted(key: CacheKey): Hidden = Hidden(retiredBelow, deletedUncommitted, deletingUnseen + (key to (deletingUnseen[key] ?: 0) + 1))
 
     fun staged(key: CacheKey, unfinished: Boolean): Hidden {
-      val left = (deleting[key] ?: 1) - 1
-      return Hidden(retiredBelow, if (unfinished) deleted + key else deleted, if (left > 0) deleting + (key to left) else deleting - key)
+      val left = (deletingUnseen[key] ?: 1) - 1
+      return Hidden(retiredBelow, if (unfinished) deletedUncommitted + key else deletedUncommitted, if (left > 0) deletingUnseen + (key to left) else deletingUnseen - key)
     }
   }
 
@@ -333,7 +333,7 @@ private constructor(
    * read as gone and are deleted with the next write or at the next open.
    */
   fun retire(env: EnvironmentId, belowGen: Long): Deferred<Unit> {
-    updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deleted, it.deleting) }
+    updateHidden { Hidden(it.retiredBelow + (env to maxOf(belowGen, it.retiredBelow[env] ?: Long.MIN_VALUE)), it.deletedUncommitted, it.deletingUnseen) }
     val done = CompletableDeferred<Unit>()
     enqueue(Command.Retire(env, belowGen, done))
     return done
@@ -636,7 +636,7 @@ private constructor(
 
   private fun publishDeletions() {
     val deleted = unfinishedDeletions.keys.toSet()
-    if (hidden.load().deleted != deleted) updateHidden { Hidden(it.retiredBelow, deleted, it.deleting) }
+    if (hidden.load().deletedUncommitted != deleted) updateHidden { Hidden(it.retiredBelow, deleted, it.deletingUnseen) }
   }
 
   private suspend fun markStale(failure: Exception) {

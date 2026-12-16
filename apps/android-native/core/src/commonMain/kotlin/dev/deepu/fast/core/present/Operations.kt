@@ -1,7 +1,6 @@
 package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.engine.ControlOutcome
-import dev.deepu.fast.core.engine.IntentRefusal
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.OperationKind
@@ -28,21 +27,6 @@ internal object Operations {
 
   fun refused(id: OperationId, kind: ActionKind, refusal: Refusal): OperationModel =
     OperationModel(id, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null, attempt = 0)
-
-  fun refusal(reason: IntentRefusal): Refusal? =
-    when (reason) {
-      IntentRefusal.NotCurrent -> Refusal.NotCurrent
-      IntentRefusal.ThreadDeleted -> Refusal.ThreadDeleted
-      IntentRefusal.Forbidden -> Refusal.Forbidden
-      IntentRefusal.RunEnded -> Refusal.RunEnded
-      IntentRefusal.RunNotExecuting -> Refusal.RunNotExecuting
-      IntentRefusal.UnknownRequest -> Refusal.UnknownRequest
-      IntentRefusal.RequestClosed -> Refusal.RequestClosed
-      IntentRefusal.RequestChanged -> Refusal.RequestChanged
-      IntentRefusal.PromptNotShown -> Refusal.PromptNotShown
-      IntentRefusal.NotAnswerable -> Refusal.NotAnswerable
-      IntentRefusal.UnknownOperation -> null
-    }
 
   fun kindOf(command: ControlCommand): ActionKind =
     when (command) {

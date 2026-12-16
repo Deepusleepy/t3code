@@ -608,14 +608,21 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     foldedMessages.clear()
     foldedItems.clear()
     var hidden: HashSet<String>? = null
+    var flipped = false
     for (row in derived) {
       if (row !is RunFoldRow) continue
-      val open = (row.kind == FoldKind.Working || row.kind == FoldKind.Pending) != (row.key in toggled)
-      if (!open) (hidden ?: HashSet<String>().also { hidden = it }).add(row.key)
+      val flip = row.key in toggled
+      flipped = flipped || flip
+      if (row.open == flip) (hidden ?: HashSet<String>().also { hidden = it }).add(row.key)
     }
-    val closed = hidden ?: return derived
+    if (hidden == null && !flipped) return derived
+    val closed = hidden.orEmpty()
     val out = ArrayList<FeedRow>(derived.size)
     for (row in derived) {
+      if (row is RunFoldRow && row.key in toggled) {
+        out.add(row.flipped())
+        continue
+      }
       val fold = row.foldKey
       if (fold != null && fold in closed) {
         when (row) {
@@ -851,3 +858,5 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       }
   }
 }
+
+private fun RunFoldRow.flipped(): RunFoldRow = RunFoldRow(key, foldKey, runId, kind, startedAtEpochMs, endedAtEpochMs, hiddenRowCount, agentCount, !open)

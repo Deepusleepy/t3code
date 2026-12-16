@@ -1,9 +1,11 @@
 package dev.deepu.fast.app.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -25,23 +27,23 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
-import dev.deepu.fast.core.persist.CredentialRef
-import dev.deepu.fast.core.persist.SecretVault
+import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -60,11 +62,12 @@ class CardsPressTest {
   private val world = FakeWorld(host, socketThread, tokenDelayMs = 150)
   private val ref = ThreadRef(EnvironmentId(world.environment), ThreadId(THREAD))
   private lateinit var core: T3Core
+  private val counts = CompositionCounts()
 
   @Before
   fun open() {
     val dir = File(compose.activity.filesDir, "cards-press").apply { deleteRecursively() }
-    core = T3Core(corePlatform(dir, File(dir, "fast.db"), MemoryVault(), null, host, host, scope, nowMs = ::realMs, elapsedMs = ::realMs))
+    core = T3Core(corePlatform(dir, File(dir, "fast.db"), InMemoryVault(), null, host, host, scope, nowMs = ::realMs, elapsedMs = ::realMs))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
     runBlocking {
@@ -75,7 +78,9 @@ class CardsPressTest {
     }
     compose.setContent {
       FastThemeProvider {
-        ThreadScreen(core, WarmHandles(core), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {})
+        CompositionLocalProvider(LocalCompositionCountsForTests provides counts) {
+          ThreadScreen(core, WarmHandles(core), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {})
+        }
       }
     }
   }
@@ -94,10 +99,10 @@ class CardsPressTest {
     onHost { world.ask(THREAD, listOf("req-1" to "Run rm -rf build?")) }
     awaitNode(hasText("Run rm -rf build?"))
     release()
-    assertFalse(sent(RESPOND))
 
     compose.onNode(hasText("Allow")).performClick()
     awaitSent(RESPOND)
+    assertEquals(1, count(RESPOND), "the released press sent nothing ahead of the fresh tap")
   }
 
   @Test
@@ -112,10 +117,73 @@ class CardsPressTest {
     probe.close()
     compose.waitForIdle()
     release()
-    assertFalse(sent(INTERRUPT))
 
     compose.onNode(hasContentDescription("Stop")).performClick()
     awaitSent(INTERRUPT)
+    assertEquals(1, count(INTERRUPT), "the released press stopped nothing ahead of the fresh tap")
+  }
+
+  @Test
+  fun aStopHeldWhileTheFieldFillsQueuesNothing() {
+    onHost { world.ask(THREAD, emptyList()) }
+    awaitNode(hasContentDescription("Stop"))
+    press(hasContentDescription("Stop"))
+    compose.onNode(hasSetTextAction()).performTextInput("private note")
+    compose.waitForIdle()
+    release()
+    compose.onNode(hasSetTextAction()).assert(hasText("private note"))
+
+    compose.onNode(hasContentDescription("Queue message")).performClick()
+    compose.waitUntil(WAIT_MS) { "private note" in texts() }
+    assertEquals(listOf<String?>("private note"), texts())
+    assertFalse(sent(INTERRUPT), "the held Stop neither stopped nor sent")
+  }
+
+  @Test
+  fun everyCardIsReachableAndTheSelectionStaysWhenAnotherCardLeaves() {
+    onHost { world.ask(THREAD, listOf("rq-waiting" to null, "rq-blank" to " ", "rq-deploy" to "Deploy to staging?")) }
+    awaitNode(hasText("3 of 3"))
+    compose.onNode(hasText("Allow")).assertExists()
+
+    compose.onNode(hasContentDescription("Previous request")).performClick()
+    awaitNode(hasText("2 of 3"))
+    compose.onNode(hasContentDescription("Previous request")).performClick()
+    awaitNode(hasText("1 of 3"))
+    compose.onNode(hasText("Waiting for the host to send this request")).assertExists()
+    compose.onNode(hasContentDescription("Next request")).performClick()
+    awaitNode(hasText("2 of 3"))
+
+    onHost { world.resolve(THREAD, "rq-waiting") }
+    awaitNode(hasText("1 of 2"))
+    compose.onNode(hasText("Allow")).assertDoesNotExist()
+
+    compose.onNode(hasContentDescription("Next request")).performClick()
+    awaitNode(hasText("2 of 2"))
+    compose.onNode(hasText("Allow")).performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf<String?>("rq-deploy"), synchronized(world) { world.ledger.committed.values.filter { it.string("type") == RESPOND }.map { it.string("requestId") } })
+  }
+
+  @Test
+  fun aStreamingReplyRecomposesNeitherTheBottomPanelsNorTheComposer() {
+    compose.onNode(hasSetTextAction()).performTextInput(LONG_PROMPT)
+    compose.onNode(hasContentDescription("Send")).performClick()
+    awaitNode(hasContentDescription("Stop"))
+    val probe = core.thread(ref)
+    fun revisionsAfter(start: Long, count: Int) = runBlocking { withTimeout(WAIT_MS) { probe.model.first { it.revision >= start + count } } }
+    revisionsAfter(probe.model.value.revision, 1)
+    compose.waitForIdle()
+    val panels = counts["BottomPanels"]
+    val composer = counts["Composer"]
+    val streamed = revisionsAfter(probe.model.value.revision, 3)
+    compose.waitForIdle()
+    probe.close()
+    assertTrue(streamed.stop != null, "the reply was still streaming at the end of the window")
+    assertEquals(panels to composer, counts["BottomPanels"] to counts["Composer"], "tokens arrived and the bottom of the screen stayed put")
+
+    compose.onNode(hasSetTextAction()).performTextInput("x")
+    compose.waitForIdle()
+    assertTrue(counts["Composer"] > composer, "the count sees a composition the composer does need")
   }
 
   private fun press(matcher: SemanticsMatcher) {
@@ -127,15 +195,17 @@ class CardsPressTest {
   private fun release() {
     compose.onRoot().performTouchInput { up() }
     compose.waitForIdle()
-    Thread.sleep(SETTLE_MS)
-    compose.waitForIdle()
   }
 
   private fun awaitNode(matcher: SemanticsMatcher) = compose.waitUntil(WAIT_MS) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
 
   private fun onHost(block: () -> Unit) = runBlocking(socketThread.coroutineContext.minusKey(Job)) { block() }
 
-  private fun sent(kind: String): Boolean = synchronized(world) { kind in world.ledger.kinds() }
+  private fun sent(kind: String): Boolean = count(kind) > 0
+
+  private fun count(kind: String): Int = synchronized(world) { world.ledger.kinds().count { it == kind } }
+
+  private fun texts(): List<String?> = synchronized(world) { world.ledger.texts() }
 
   private fun awaitSent(kind: String) {
     compose.waitUntil(WAIT_MS) { sent(kind) }
@@ -144,29 +214,11 @@ class CardsPressTest {
 
   private fun realMs(): Long = Instant.now().toEpochMilli()
 
-  private class MemoryVault : SecretVault {
-    private val secrets = ConcurrentHashMap<String, String>()
-
-    override suspend fun warm() = Unit
-
-    override suspend fun read(ref: CredentialRef): String? = secrets[ref.key]
-
-    override suspend fun write(ref: CredentialRef, secret: String) {
-      secrets[ref.key] = secret
-    }
-
-    override suspend fun delete(ref: CredentialRef) {
-      secrets.remove(ref.key)
-    }
-
-    override suspend fun clear() = secrets.clear()
-  }
-
   private companion object {
     const val THREAD = "thread-3"
     const val RESPOND = "runtime-request.respond"
     const val INTERRUPT = "run.interrupt"
     const val WAIT_MS = 15_000L
-    const val SETTLE_MS = 500L
+    const val LONG_PROMPT = "Walk me through every screen that changed and why it changed."
   }
 }

@@ -196,6 +196,7 @@ class ReasoningRow(
   }
 }
 
+/** [open] says whether the run's rows show. A fold opens by default while its run works or waits, and the screen's toggle flips that. */
 class RunFoldRow(
   override val key: String,
   override val foldKey: String?,
@@ -205,6 +206,7 @@ class RunFoldRow(
   val endedAtEpochMs: Long?,
   val hiddenRowCount: Int,
   val agentCount: Int,
+  val open: Boolean,
 ) : FeedRow
 
 enum class FoldKind { Working, Worked, Stopped, Continued, Pending }

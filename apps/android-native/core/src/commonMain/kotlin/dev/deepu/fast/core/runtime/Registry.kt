@@ -159,7 +159,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       } catch (failure: Throwable) {
         storesJob.cancel()
         platform.onError(failure)
-        startups.value = Startup.Failed(failure.message ?: failure.toString())
+        startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
         return
       }
     val imported =
@@ -327,16 +327,29 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   private suspend fun wiped() {
-    val held = stores.exchange(null)
-    if (held == null) {
-      Storage.wipe(platform.paths, platform.files, platform.vault, platform.legacySecrets)
-    } else {
-      for (slot in held.drafts.closeAll()) slot.end()
-      for (host in hosts.value.byEnv.values) host.engine?.close()
-      swap(emptyMap())
-      held.storage.fullReset()
-      platform.legacySecrets?.discard()
-      held.job.cancel()
+    try {
+      val held = stores.exchange(null)
+      if (held == null) {
+        Storage.wipe(platform.paths, platform.files, platform.vault, platform.legacySecrets)
+      } else {
+        try {
+          for (slot in held.drafts.closeAll()) slot.end()
+          for (host in hosts.value.byEnv.values) host.engine?.close()
+          swap(emptyMap())
+          held.storage.fullReset()
+          platform.legacySecrets?.discard()
+        } finally {
+          held.job.cancel()
+        }
+      }
+      val left = platform.paths.let { listOf(it.user, it.cache, it.legacy) }.flatMap { path -> DATABASE_SUFFIXES.map { path + it } }.filter(platform.fileExists)
+      check(left.isEmpty()) { "reset left $left" }
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Throwable) {
+      platform.onError(failure)
+      startups.value = Startup.Failed(StartupFailure.ResetIncomplete)
+      return
     }
     boot()
   }
@@ -382,6 +395,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
 
   private companion object {
+    val DATABASE_SUFFIXES = listOf("", "-wal", "-shm", "-journal")
     val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
 
     fun merge(each: List<List<ThreadListRow>>): List<ThreadListRow> =
