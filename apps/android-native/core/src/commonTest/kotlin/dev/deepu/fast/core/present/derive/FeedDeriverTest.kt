@@ -57,7 +57,7 @@ class FeedDeriverTest {
   fun settledTurnFoldsWorkUnderWorkedAndKeepsTheFinalAnswer() {
     val rows = derive("settled-turn.json")
     val visible = rows.visibleRows()
-    assertEquals(listOf("user:m1", "run-fold:r1", "assistant:m3"), visible.map { it.key }, rows.describe())
+    assertEquals(listOf("m1", "run-fold:r1", "m3"), visible.map { it.key }, rows.describe())
 
     val fold = assertIs<RunFoldRow>(rows.keyed("run-fold:r1"))
     assertEquals(FoldKind.Worked, fold.kind)
@@ -65,13 +65,13 @@ class FeedDeriverTest {
     assertEquals(125_000L, fold.endedAtEpochMs!! - fold.startedAtEpochMs!!)
     val hidden = rows.filter { it.foldKey == fold.key }
     assertEquals(fold.hiddenRowCount, hidden.size)
-    assertTrue(hidden.any { it.key == "assistant:m2" }, "interim narration folds away\n${rows.describe()}")
+    assertTrue(hidden.any { it.key == "m2" }, "interim narration folds away\n${rows.describe()}")
     val commands = hidden.filterIsInstance<WorkGroupRow>().flatMap { it.entries }.filter { it.kind == WorkKind.Command }
     assertEquals(3, commands.size)
     assertTrue(commands.any { it.failed && it.exitCode == 1 })
     assertTrue(rows.none { it.key.contains(":i8") || it.key.contains(":i9") }, "todo lists and checkpoints are suppressed")
 
-    val answer = assertIs<AssistantMessageRow>(rows.keyed("assistant:m3"))
+    val answer = assertIs<AssistantMessageRow>(rows.keyed("m3"))
     assertFalse(answer.streaming)
     assertNull(answer.blocks, "the deriver leaves parsing to the presenter's window")
     assertTrue(answer.text.toString().startsWith("#"))
@@ -122,7 +122,7 @@ class FeedDeriverTest {
     assertEquals(work("i2"), rows.single { it.foldKey == stopped.key && it is WorkGroupRow }.key)
     val worked = assertIs<RunFoldRow>(rows.keyed("run-fold:r2"))
     assertEquals(FoldKind.Worked, worked.kind)
-    assertEquals(listOf("user:m1", "run-fold:r1", "user:m2", "run-fold:r2", "assistant:m3"), rows.visibleRows().map { it.key }, rows.describe())
+    assertEquals(listOf("m1", "run-fold:r1", "m2", "run-fold:r2", "m3"), rows.visibleRows().map { it.key }, rows.describe())
 
     val root = fixture("stopped-then-new.json")
     val onlyFirst =
@@ -148,7 +148,7 @@ class FeedDeriverTest {
     assertEquals(90_000L, continued.endedAtEpochMs!! - continued.startedAtEpochMs!!)
     assertEquals(listOf(work("i2")), rows.filter { it.foldKey == folds[0].key }.map { it.key })
     assertEquals(listOf(work("i4")), rows.filter { it.foldKey == continued.key }.map { it.key })
-    assertEquals(listOf("user:m1", folds[0].key, "user:m2", continued.key, "assistant:m3"), rows.visibleRows().map { it.key })
+    assertEquals(listOf("m1", folds[0].key, "m2", continued.key, "m3"), rows.visibleRows().map { it.key })
   }
 
   @Test
@@ -174,12 +174,12 @@ class FeedDeriverTest {
     assertEquals(FeedLabel.Compaction(CompactionState.Done, 549_000, 16_800), compaction.label)
     val unknown = assertIs<UnsupportedRow>(visible.keyed(item("i11")))
     assertEquals("mystery_future_item", unknown.itemType)
-    assertTrue(visible.any { it.key == "assistant:m2" })
+    assertTrue(visible.any { it.key == "m2" })
 
     val keys = rows.map { it.key }.toSet()
     assertFalse("user:async-answer:rq9" in keys, "folded question answers do not repeat as bubbles")
-    assertFalse("user:m10" in keys, "pending queued turns are suppressed")
-    assertFalse("assistant:m9" in keys, "blank replies are suppressed")
+    assertFalse("m10" in keys, "pending queued turns are suppressed")
+    assertFalse("m9" in keys, "blank replies are suppressed")
     assertTrue(rows.filterIsInstance<WorkGroupRow>().flatMap { it.entries }.none { (it.label as? FeedLabel.Said)?.text?.contains("Preparing workspace") == true })
   }
 
@@ -281,7 +281,7 @@ class FeedDeriverTest {
     val edited = JsonObject(items.last().jsonObject + ("text" to JsonPrimitive("A different final answer")))
     val after = deriver.derive(reusing(base, TypedFeed.state(JsonObject(root + ("items" to JsonArray(items.dropLast(1) + edited))))))
     val changed = after.indices.filter { after[it] !== before[it] }.map { after[it].key }
-    assertEquals(listOf("assistant:m3"), changed, after.describe())
+    assertEquals(listOf("m3"), changed, after.describe())
   }
 
   @Test

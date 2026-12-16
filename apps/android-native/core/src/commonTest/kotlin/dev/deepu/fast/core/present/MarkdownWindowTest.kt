@@ -209,6 +209,31 @@ class MarkdownWindowTest {
     assertEquals(MarkdownParser.parse(text.toString()), next)
   }
 
+  @Test
+  fun aStreamingPatchThatCrossesAggregateCapRefitsOtherParsedRows() {
+    val body = TextChunks.of("p\n\n".repeat(450))
+    val staticRows = (0 until 8).map { row("r$it", body) }
+    var streamText = TextChunks.of("s\n\n".repeat(40))
+    var rows = ChunkedList.of(staticRows + row("s", streamText, streaming = true))
+    val index = indexOf(rows)
+    val window = MarkdownWindow()
+    rows = window.apply(rows, index) {}
+    assertEquals(9, window.parsedRows)
+    assertTrue(window.bytes <= WindowCaps.Foreground.bytes)
+    repeat(30) { step ->
+      val chunk = "w$step\n\n".repeat(25)
+      streamText = streamText.append(chunk)
+      window.grew("s", chunk.length)
+      val blocks = window.patched("s", streamText, window.isWanted("s"))
+      rows = rows.set(8, row("s", streamText, blocks, streaming = true))
+      if (window.exceedsCap()) rows = window.refit(rows, index)
+      assertTrue(window.bytes <= WindowCaps.Foreground.bytes, "step $step: window bytes ${window.bytes} exceeded cap")
+    }
+    assertNotNull(blocksOf(rows, "s"), "pinned streaming row stays parsed")
+    val olderParsed = (0 until 8).count { blocksOf(rows, "r$it") != null }
+    assertTrue(olderParsed < 8, "older rows must be evicted when aggregate cap is crossed, still had $olderParsed")
+  }
+
   private companion object {
     const val INLINE_OPEN = 4_096
     const val LONG_FENCE = 1_024

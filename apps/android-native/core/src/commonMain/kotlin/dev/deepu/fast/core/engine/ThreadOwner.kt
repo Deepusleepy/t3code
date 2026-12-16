@@ -153,6 +153,9 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   val markdownBytes: Long
     get() = presenter?.window?.bytes ?: 0L
 
+  internal val presenterLookupCount: Int
+    get() = presenter?.lookupCount ?: 0
+
   fun markViewed() {
     viewed.store(true)
   }
@@ -263,7 +266,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
       is ThreadMessage.Front -> visits.cameToFront(message.epoch)
-      is ThreadMessage.Viewport -> presenter?.viewport(message.first, message.last, published.value.state)
+      is ThreadMessage.Viewport -> if (isLeased) presenter?.viewport(message.first, message.last, published.value.state)
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)
       is ThreadMessage.Parsed -> {
         val held = presenter
@@ -281,7 +284,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         if (!isLeased) {
           val held = presenter
           if (held != null) {
-            publish(held.retain(published.value))
+            publish(held.retain())
             reportPresentedBytes(held, force = true)
           }
           visits.reset()
@@ -333,13 +336,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   override fun received(values: List<ThreadStreamValue>, chars: Int) {
     turnChars += chars
     val held = presenter
-    if (held != null) {
-      val items = subscription.state?.items
-      for (index in values.indices) {
-        val value = values[index]
-        if (!spec.isFastDelta(value)) allFast = false
-        else if (items != null) held.note(value as ThreadStreamValue.TextDelta, items)
-        else held.invalidate()
+    if (held != null && values.isNotEmpty()) {
+      if (!isLeased) {
+        allFast = false
+        held.invalidate()
+      } else {
+        val items = subscription.state?.items
+        for (index in values.indices) {
+          val value = values[index]
+          if (!spec.isFastDelta(value)) allFast = false
+          else if (items != null) held.note(value as ThreadStreamValue.TextDelta, items)
+          else held.invalidate()
+        }
       }
     }
     if (!checkControls && !controls.isEmpty) {
