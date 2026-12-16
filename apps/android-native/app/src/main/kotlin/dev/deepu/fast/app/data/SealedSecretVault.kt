@@ -26,8 +26,7 @@ class SealedSecretVault(
   private val lock = Mutex()
   private var cache: Map<String, String>? = null
 
-  /** Decrypts the file now, so the first [read] after it costs no Keystore work. */
-  suspend fun warm() {
+  override suspend fun warm() {
     lock.withLock { all() }
   }
 
