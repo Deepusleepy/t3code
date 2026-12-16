@@ -191,6 +191,49 @@ private constructor(
     private const val MAX_FENCES = 1024
     private const val MAX_TOMBSTONES = 4096
 
+    internal class OpenedReader(val reader: Sql, val serialReader: CoroutineDispatcher, val oldest: List<Pair<EnvironmentId, Long>>) {
+      suspend fun close() = withContext(serialReader + NonCancellable) { reader.close() }
+    }
+
+    internal suspend fun openRaw(
+      driver: SQLiteDriver,
+      path: String,
+      deleteFiles: (String) -> Unit,
+      readerDispatcher: CoroutineDispatcher,
+    ): OpenedReader {
+      val serialReader = readerDispatcher.limitedParallelism(1)
+      return withContext(serialReader) {
+        val reader = openReader(driver, path) ?: run {
+          deleteFiles(path)
+          create(driver, path)
+          openReader(driver, path) ?: error("cache.db unreadable after recreation")
+        }
+        val oldest =
+          try {
+            reader.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
+          } catch (failure: Throwable) {
+            runCatching { reader.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+          }
+        OpenedReader(reader, serialReader, oldest)
+      }
+    }
+
+    internal fun attach(
+      driver: SQLiteDriver,
+      path: String,
+      opened: OpenedReader,
+      writerDispatcher: CoroutineDispatcher,
+      scope: CoroutineScope,
+      events: CacheEventStream,
+      grants: GrantFloors,
+      staleFlag: CacheStaleFlag,
+      budget: CacheBudget = CacheBudget(),
+    ): CacheStore =
+      CacheStore(driver, path, opened.reader, opened.serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events, staleFlag).apply {
+        for ((env, gen) in opened.oldest) if (gen < grants.floor(env)) retire(env, grants.floor(env))
+      }
+
     /**
      * Opens only the reader. A file from another schema, one SQLite cannot read, or one a failed
      * deletion marked stale is deleted with its journal files and created afresh. Rows of grants
@@ -207,20 +250,7 @@ private constructor(
       grants: GrantFloors,
       staleFlag: CacheStaleFlag,
       budget: CacheBudget = CacheBudget(),
-    ): CacheStore {
-      val serialReader = readerDispatcher.limitedParallelism(1)
-      return withContext(serialReader) {
-        val reader = openReader(driver, path) ?: run {
-          deleteFiles(path)
-          create(driver, path)
-          openReader(driver, path) ?: error("cache.db unreadable after recreation")
-        }
-        val oldest = reader.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
-        CacheStore(driver, path, reader, serialReader, writerDispatcher.limitedParallelism(1), scope, budget, events, staleFlag).apply {
-          for ((env, gen) in oldest) if (gen < grants.floor(env)) retire(env, grants.floor(env))
-        }
-      }
-    }
+    ): CacheStore = attach(driver, path, openRaw(driver, path, deleteFiles, readerDispatcher), writerDispatcher, scope, events, grants, staleFlag, budget)
 
     private fun openReader(driver: SQLiteDriver, path: String): Sql? {
       val sql = runCatching { Sql(driver.open(path)) }.getOrNull() ?: return null
@@ -346,6 +376,50 @@ private constructor(
     }
   }
 
+  internal fun <T> readPaintAsync(
+    owner: Owner,
+    thread: ThreadId,
+    codec: BlobCodec<T>,
+    scope: CoroutineScope,
+    onError: (Exception) -> Unit,
+    onResult: (T?) -> Unit,
+  ) {
+    scope.launch(readerDispatcher) {
+      val key = CacheKey(owner, CacheResource.Thread(thread))
+      if (hidden.load().key(key)) {
+        onResult(null)
+        return@launch
+      }
+      val blob =
+        try {
+          reader.queryOne("SELECT paint FROM thread_paint WHERE env = ? AND gen = ? AND thread = ?", owner.env.value, owner.gen, thread.value) { it.blob(0) }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onError(failure)
+          onResult(null)
+          return@launch
+        }
+      if (blob == null) {
+        onResult(null)
+        return@launch
+      }
+      val decoded =
+        try {
+          codec.decode(blob)
+        } catch (unreadable: BlobFormatException) {
+          events.emit(CacheEvent.Unreadable(key, unreadable))
+          null
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onError(failure)
+          null
+        }
+      onResult(decoded)
+    }
+  }
+
   suspend fun resumeBase(owner: Owner, thread: ThreadId): ResumeBase? {
     if (hidden.load().key(CacheKey(owner, CacheResource.Thread(thread)))) return null
     return read {
@@ -359,6 +433,25 @@ private constructor(
   suspend fun shell(owner: Owner): StoredShell? {
     if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) return null
     return read { queryOne("SELECT basis, state FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), checkNotNull(it.blob(1))) } }
+  }
+
+  internal fun readShellAsync(owner: Owner, scope: CoroutineScope, onResult: (StoredShell?, Exception?) -> Unit) {
+    scope.launch(readerDispatcher) {
+      if (hidden.load().key(CacheKey(owner, CacheResource.Shell))) {
+        onResult(null, null)
+        return@launch
+      }
+      val row =
+        try {
+          reader.queryOne("SELECT basis, state FROM shell_cache WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { StoredShell(it.blob(0), checkNotNull(it.blob(1))) }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onResult(null, failure)
+          return@launch
+        }
+      onResult(row, null)
+    }
   }
 
   /** Stops taking writes, commits what is queued, and closes both connections. */

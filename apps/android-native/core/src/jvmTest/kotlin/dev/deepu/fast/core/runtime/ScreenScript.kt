@@ -13,13 +13,18 @@ import kotlinx.coroutines.launch
  * every new `unclaimed` value, `send` with the composer the button was drawn from, `presented` for
  * each model while on screen and in front, and a last `edit` before `close`.
  */
-internal class ScreenScript(val handle: ThreadHandle, private val scope: CoroutineScope, private val recording: Boolean = true, private val onModel: (ThreadModel) -> Unit = {}) {
+internal class ScreenScript(
+  val handle: ThreadHandle,
+  private val scope: CoroutineScope,
+  private val recording: Boolean = true,
+  var inFront: Boolean = true,
+  private val onModel: (ThreadModel) -> Unit = {},
+) {
   var field = ""
     private set
 
   var claiming = true
   var onScreen = true
-  var inFront = true
   val models = ArrayList<ThreadModel>()
   private val jobs = ArrayList<Job>()
 

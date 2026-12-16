@@ -80,6 +80,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     post(ShellMessage.StoredLoaded(row, failure))
   }
 
+  fun storedLoadedOffMain(row: StoredShell?, failure: Exception?) {
+    deliverOffMain(ShellMessage.StoredLoaded(row, failure))
+  }
+
   fun flush() {
     post(ShellMessage.Flush)
   }
@@ -194,16 +198,18 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       stored = null
       paint?.let { store(it, null) }
     }
+    var publishedNow = false
     if (!changes.isEmpty || changed) {
       changed = false
       published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
       presentList()
-      parts.toEngine(EngineMessage.ShellPublished)
+      publishedNow = true
     }
     if (paintHandled) {
       paintHandled = false
       firstPaint.complete(Unit)
     }
+    if (publishedNow) parts.toEngine(EngineMessage.ShellPublished)
     if (flushAsked) {
       flushAsked = false
       if (isDue()) write()

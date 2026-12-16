@@ -475,6 +475,7 @@ private constructor(
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     config.storage.cache.opened(config.owner, owner.thread, config.nowMs())
+    if (isNew) owner.preloadPaint()
     owner.opened(lease)
     residents[owner.thread]?.let { entry ->
       entry.project = projectOf(owner.thread)
@@ -654,14 +655,8 @@ private constructor(
   }
 
   private fun readShell() {
-    scope.launch {
-      try {
-        shellOwner.storedLoaded(config.storage.cache.shell(config.owner), null)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        shellOwner.storedLoaded(null, failure)
-      }
+    config.storage.cache.readShellAsync(config.owner, parts.scope) { row, failure ->
+      shellOwner.storedLoadedOffMain(row, failure)
     }
   }
 

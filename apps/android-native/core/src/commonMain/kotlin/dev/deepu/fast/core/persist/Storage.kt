@@ -10,6 +10,8 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -118,7 +120,24 @@ private constructor(
       budget: CacheBudget = CacheBudget(),
     ): Storage {
       val events = CacheEventStream(budget.maxUnreadEvents)
-      val user = UserStore.open(driver, paths.user, dispatchers.user)
+      val (user, startup, openedCache) =
+        coroutineScope {
+          val userTask = async { runCatching { UserStore.openWithStartup(driver, paths.user, dispatchers.user) } }
+          val cacheTask = async { runCatching { CacheStore.openRaw(driver, paths.cache, files::delete, dispatchers.cacheReader) } }
+          val userResult = userTask.await()
+          val cacheResult = cacheTask.await()
+          if (userResult.isFailure) {
+            cacheResult.getOrNull()?.let { runCatching { it.close() } }
+            throw userResult.exceptionOrNull()!!
+          }
+          val (user, startup) = userResult.getOrThrow()
+          if (cacheResult.isFailure) {
+            val failure = cacheResult.exceptionOrNull()!!
+            runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+          }
+          Triple(user, startup, cacheResult.getOrThrow())
+        }
       val cacheAfter: suspend (Boolean, GrantFloors) -> CacheStore = { stale, floors ->
         if (stale) {
           files.delete(paths.cache)
@@ -127,11 +146,16 @@ private constructor(
         CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, floors, user.cacheStale, budget)
       }
       val reopenCache = suspend { cacheAfter(user.cacheIsStale(), user.grantFloors()) }
-      val (startup, cache) =
+      val cache =
         try {
-          val startup = user.startup()
-          startup to cacheAfter(startup.cacheStale, startup.floors)
+          if (startup.cacheStale) {
+            openedCache.close()
+            cacheAfter(true, startup.floors)
+          } else {
+            CacheStore.attach(driver, paths.cache, openedCache, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
+          }
         } catch (failure: Throwable) {
+          runCatching { openedCache.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }

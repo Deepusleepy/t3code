@@ -42,7 +42,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   }
 
   private val job = SupervisorJob(parts.scope.coroutineContext[Job])
-  private val scope = CoroutineScope(parts.scope.coroutineContext + job + parts.dispatchers.owners)
+  protected val actorScope = CoroutineScope(parts.scope.coroutineContext + job + parts.dispatchers.owners)
+  private val scope = actorScope
 
   private val reads = CoroutineScope(scope.coroutineContext + parts.dispatchers.decode)
   protected val subscription = Subscription(spec, this, parts.owner, parts.forms, parts.ids, parts.limits)
@@ -108,6 +109,9 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   /** False once the owner has stopped. The message then went to [undelivered]. */
   protected fun post(message: M): Boolean = mailbox.post(Turn.Own(message))
+
+  /** As [post], but an idle owner handles [message] on the calling thread, which must not be the main thread. */
+  protected fun deliverOffMain(message: M): Boolean = mailbox.deliverOffMain(Turn.Own(message))
 
   /** Posts [message] after [afterMs], unless the owner stopped first or the returned job was cancelled. */
   protected fun postLater(afterMs: Long, message: M): Job = later(afterMs, Turn.Own(message))
