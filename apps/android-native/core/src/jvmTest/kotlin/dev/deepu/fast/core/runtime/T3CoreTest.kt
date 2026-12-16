@@ -6,6 +6,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.DatabaseFiles
+import dev.deepu.fast.core.persist.JvmDatabaseFiles
 import dev.deepu.fast.core.persist.MemoryLegacySecrets
 import dev.deepu.fast.core.persist.OldDatabase
 import dev.deepu.fast.core.persist.withConnection
@@ -437,5 +438,54 @@ class T3CoreTest {
     resetting.await()
     assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
     assertTrue(File(rig.temp.paths.legacy).exists())
+  }
+
+  @Test
+  fun aResetThatCouldNotRemoveTheOldDatabaseKeepsUserDataSoARestartNeverImportsItAgain() = runTest {
+    val rig = paired()
+    OldDatabase.write(rig.temp.paths.legacy, 2) { host("e-old", "Old desk", "https://old.example", 11) }
+    val legacyPath = rig.temp.paths.legacy
+    rig.files = DatabaseFiles { path -> if (path != legacyPath) JvmDatabaseFiles.delete(path) }
+    val core = rig.restart()
+    rig.pass()
+    assertEquals(listOf(env), core.environments.value.map { it.id })
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+    rig.files = JvmDatabaseFiles
+    val restarted = rig.restart()
+    rig.pass()
+    assertIs<Startup.Ready>(restarted.startup.value)
+    assertFalse(EnvironmentId("e-old") in restarted.environments.value.map { it.id }, "a reset killed after it failed must not bring the old app's hosts back")
+  }
+
+  @Test
+  fun aResetWhoseVaultRefusesStillClosesBothDatabases() = runTest {
+    val rig = paired()
+    rig.vault.failClears = true
+    val resetting = async { rig.core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), rig.core.startup.value)
+    for (name in listOf("user.db", "cache.db")) assertEquals(rig.driver.opens[name] ?: 0, rig.driver.closes[name] ?: 0, "$name connections left open")
+  }
+
+  @Test
+  fun aSecretFileTheResetCouldNotRemoveIsAnIncompleteReset() = runTest {
+    for (kept in listOf("vault", "legacy")) {
+      val rig = paired()
+      val file = File(rig.temp.dir, "$kept.bin").apply { writeText("sealed") }
+      val legacy = MemoryLegacySecrets()
+      if (kept == "vault") rig.vault.keptFiles = listOf(file.path) else legacy.keptFiles = listOf(file.path)
+      rig.legacy = legacy
+      val core = rig.restart()
+      rig.pass()
+      val resetting = async { core.reset() }
+      rig.pass()
+      resetting.await()
+      assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value, kept)
+      rig.kill()
+    }
   }
 }

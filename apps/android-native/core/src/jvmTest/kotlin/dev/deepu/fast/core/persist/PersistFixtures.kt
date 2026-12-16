@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 
 class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver()) : SQLiteDriver {
   val opens = HashMap<String, Int>()
+  val closes = HashMap<String, Int>()
   var writes = 0
 
   var statements = 0
@@ -38,6 +39,11 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
     var inTransaction = false
     val pending = ArrayList<String>()
     return object : SQLiteConnection by connection {
+      override fun close() {
+        synchronized(this@CountingDriver) { closes[name] = (closes[name] ?: 0) + 1 }
+        connection.close()
+      }
+
       override fun prepare(sql: String): SQLiteStatement {
         val statement = connection.prepare(sql)
         val verb = sql.trimStart().substringBefore(' ').uppercase()
@@ -106,7 +112,13 @@ object JvmDatabaseFiles : DatabaseFiles {
 
 class MemoryVault : SecretVault {
   val secrets = LinkedHashMap<CredentialRef, String>()
+
+  /** Files this vault reports as its own and never deletes, as a vault whose clear silently left them does. */
+  var keptFiles: List<String> = emptyList()
   val deleted = ArrayList<CredentialRef>()
+
+  override val files: List<String>
+    get() = keptFiles
 
   /** When set, a write stores its secret and then waits here, as a slow vault does. */
   var holdAfterWrite: CompletableDeferred<Unit>? = null
@@ -154,7 +166,13 @@ class MemoryVault : SecretVault {
 
 class MemoryLegacySecrets(private val credentials: Map<EnvironmentId, Credential> = emptyMap()) : LegacySecrets {
   val reads = ArrayList<EnvironmentId>()
+
+  /** Files these secrets report as their own and never delete, as a discard that silently left them does. */
+  var keptFiles: List<String> = emptyList()
   var discarded = false
+
+  override val files: List<String>
+    get() = keptFiles
 
   /** Environments whose read throws, as an unavailable Keystore does, until removed. */
   val failing = HashSet<EnvironmentId>()

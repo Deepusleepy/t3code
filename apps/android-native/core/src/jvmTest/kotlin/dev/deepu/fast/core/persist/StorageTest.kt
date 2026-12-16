@@ -152,7 +152,7 @@ class StorageTest {
     storage.close()
     OldDatabase.write(temp.paths.legacy, 2) { host("e1", "Desk", "https://desk", 11) }
     val legacy = MemoryLegacySecrets()
-    Storage.wipe(temp.paths, JvmDatabaseFiles, vault, legacy)
+    Storage.wipe(temp.paths, JvmDatabaseFiles, { File(it).exists() }, vault, legacy)
     assertTrue(vault.secrets.isEmpty())
     for (path in listOf(temp.paths.user, temp.paths.cache, temp.paths.legacy)) assertFalse(File(path).exists(), path)
     assertTrue(legacy.discarded)
@@ -165,7 +165,7 @@ class StorageTest {
     val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
     storage.pair("e1")
     storage.pair("e2")
-    storage.fullReset()
+    storage.fullReset({ File(it).exists() }, null)
     assertTrue(vault.secrets.isEmpty())
     assertFalse(File(temp.paths.user).exists())
     assertFalse(File(temp.paths.cache).exists())

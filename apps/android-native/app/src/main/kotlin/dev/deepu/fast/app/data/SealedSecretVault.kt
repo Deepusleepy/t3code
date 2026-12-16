@@ -26,6 +26,9 @@ class SealedSecretVault(
   private val lock = Mutex()
   private var cache: Map<String, String>? = null
 
+  override val files: List<String>
+    get() = listOf(file.path, temp().path)
+
   override suspend fun warm() {
     lock.withLock { all() }
   }

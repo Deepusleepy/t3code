@@ -705,6 +705,48 @@ class EngineIntentTest {
   }
 
   @Test
+  fun aReopenBeforeTheCloseIsHandledShowsOnlyTheNewVisitsRefusals() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 113)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    val old = OperationId("stop-old")
+    assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), lease.submit(old, ThreadIntent.Stop(RunId("gone"))).await())
+    rig.pass(100)
+    assertEquals(listOf(old), lease.model.value.operations.map { it.id })
+    lease.release()
+    val again = rig.engine.lease(T1)
+    val fresh = OperationId("stop-new")
+    val refused = again.submit(fresh, ThreadIntent.Stop(RunId("gone")))
+    rig.pass(1_000)
+    assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), refused.await())
+    assertEquals(listOf(fresh), again.model.value.operations.map { it.id })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRefusalThatArrivesAfterTheLastCloseIsShownOnTheNextVisit() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 113)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    val late = OperationId("stop-late")
+    val refused = lease.submit(late, ThreadIntent.Stop(RunId("gone")))
+    lease.release()
+    rig.pass(1_000)
+    assertEquals(IntentResult.Refused(IntentRefusal.RunEnded), refused.await())
+    val again = rig.engine.lease(T1)
+    rig.pass(1_000)
+    assertEquals(listOf(late), again.model.value.operations.map { it.id })
+    again.release()
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.engine.lease(T1).also { rig.pass(1_000) }.model.value.operations.map { it.id })
+    rig.assertQuiet()
+  }
+
+  @Test
   fun anAnswerToACardThatIsNotAnswerableIsRefused() = runTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 113)

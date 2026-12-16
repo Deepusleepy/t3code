@@ -7,6 +7,8 @@ import java.util.concurrent.ConcurrentHashMap
 class InMemoryVault : SecretVault {
   private val secrets = ConcurrentHashMap<String, String>()
 
+  override val files: List<String> = emptyList()
+
   override suspend fun warm() = Unit
 
   override suspend fun read(ref: CredentialRef): String? = secrets[ref.key]

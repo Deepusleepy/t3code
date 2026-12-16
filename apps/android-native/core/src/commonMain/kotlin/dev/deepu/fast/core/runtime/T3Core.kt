@@ -29,7 +29,11 @@ interface T3Core {
 
   fun lifecycle(event: AppLifecycle)
 
-  /** Main-safe, never suspends, never blocks, never throws. Before Ready, or for a host that is not open, it returns an ended handle. */
+  /**
+   * Main-safe, never suspends, never blocks, never throws. Before Ready, or for a host that is not
+   * open, it returns an ended handle. The returned handle takes the thread's draft from every
+   * handle opened before it (see [ThreadHandle]).
+   */
   fun thread(ref: ThreadRef): ThreadHandle
 
   suspend fun pair(link: String): PairResult
