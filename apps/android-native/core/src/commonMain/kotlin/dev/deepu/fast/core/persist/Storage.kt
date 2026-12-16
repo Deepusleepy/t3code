@@ -190,10 +190,7 @@ private constructor(
      * start that could not open its stores, or a reset that stopped part way. Throws when anything
      * is left; running it again continues.
      */
-    suspend fun wipe(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) =
-      erase(driver, paths, files, exists, vault, legacySecrets, onError)
-
-    private suspend fun erase(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) {
+    suspend fun wipe(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) {
       try {
         markResetStarted(driver, paths.resetStarted)
       } catch (failure: Exception) {
@@ -332,7 +329,7 @@ private constructor(
       } finally {
         user.close()
       }
-      erase(driver, paths, files, exists, vault, legacySecrets, onError)
+      wipe(driver, paths, files, exists, vault, legacySecrets, onError)
     }
 
   suspend fun close() =

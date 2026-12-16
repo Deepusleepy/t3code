@@ -18,6 +18,8 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +52,7 @@ fun Composer(
   claims: IntState,
   composer: ComposerModel,
   stop: StopControl?,
-  onSend: (shown: CharSequence) -> Unit,
+  onSend: () -> Unit,
   onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -109,9 +111,10 @@ fun Composer(
             }
           },
         )
-        val shown = text.text
-        val slot = sendSlot(composer, stop, shown.isNotBlank())
-        key(stop?.run, slot, claims.intValue) { SendButton(slot, { onSend(shown) }) { if (stop != null) onStop(stop) } }
+        val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
+        val slot = sendSlot(composer, stop, hasText)
+        val seenClaims = claims.intValue
+        key(stop?.run, slot, seenClaims) { SendButton(slot, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
       }
     }
   }
@@ -119,6 +122,7 @@ fun Composer(
 
 @Composable
 private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
+  countComposition("SendButton")
   val theme = Fast.theme
   val colors = theme.colors
   val (fill, tint) =
