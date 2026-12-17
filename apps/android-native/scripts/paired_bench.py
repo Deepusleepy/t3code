@@ -703,7 +703,7 @@ def main() -> int:
     args = ap.parse_args()
 
     root = repo_root()
-    lock_path = os.environ.get("HEAVY_LOCK", "/Users/deepu/Developer/Sandbox/Scratchpad/android-native-2026-12-15/heavy.lock")
+    lock_path = os.environ.get("HEAVY_LOCK") or str(Path.home() / ".t3code-android-heavy.lock")
     cache_dir = Path(args.cache) if args.cache else Path(tempfile.gettempdir()) / "t3code-paired-bench-cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
