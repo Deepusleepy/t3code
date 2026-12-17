@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-lock=${HEAVY_LOCK:-/Users/deepu/Developer/Sandbox/Scratchpad/android-native-2026-12-15/heavy.lock}
+lock=${HEAVY_LOCK:-$HOME/.t3code-android-heavy.lock}
 export JAVA_HOME=${GATES_JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 
 gradle() {
