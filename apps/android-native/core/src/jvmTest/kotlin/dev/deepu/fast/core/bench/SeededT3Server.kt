@@ -314,7 +314,7 @@ class SeededT3Server(
             "id" to JsonPrimitive(pid),
             "title" to JsonPrimitive("Workspace-$p"),
             "hasCustomTitle" to JsonPrimitive(false),
-            "workspaceRoot" to JsonPrimitive("/Users/deepu/Developer/Projects/repo-$p"),
+            "workspaceRoot" to JsonPrimitive("/Users/bench/Developer/Projects/repo-$p"),
             "repositoryIdentity" to JsonObject(mapOf("owner" to JsonPrimitive("Deepusleepy"), "name" to JsonPrimitive("repo-$p"))),
             "defaultModelSelection" to JsonObject(mapOf("instanceId" to JsonPrimitive("codex"), "model" to JsonPrimitive("gpt-5.4"))),
             "defaultThreadEnvMode" to JsonPrimitive("worktree"),
