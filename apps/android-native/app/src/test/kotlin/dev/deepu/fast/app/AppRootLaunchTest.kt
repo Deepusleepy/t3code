@@ -34,6 +34,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,6 +63,83 @@ class AppRootLaunchTest {
 
   @Test
   fun pairedLinkShowsReadyMessagesInTheNextFrame() = framesToMessages(tap = false)
+
+  @Test
+  fun quickTapOnCachedThreadShowsNewestMessageOnFirstFrameWithoutLoading() {
+    val dir = File(compose.activity.filesDir, "launch-cached").apply { deleteRecursively() }
+    val vault = InMemoryVault()
+    val seedScope = coreScope()
+    val seededRef: ThreadRef
+    val title: String
+    val newestMessage: String
+    try {
+      val seed = T3Core(corePlatform(dir, File(dir, "fast.db"), vault, null, host, host, seedScope))
+      seed.start()
+      seed.lifecycle(AppLifecycle.Foreground)
+      runBlocking {
+        withTimeout(WAIT_MS) {
+          seed.startup.first { it is Startup.Ready }
+          check(seed.pair(world.pairingLink) is PairResult.Paired)
+          val row = seed.threads.first { it.rows.isNotEmpty() }.rows.first()
+          seededRef = row.ref
+          title = checkNotNull(row.title)
+          val handle = seed.thread(seededRef)
+          val model = handle.model.first { it.status == ThreadStatus.Current && it.rows.isNotEmpty() }
+          newestMessage = model.rows.filterIsInstance<UserMessageRow>().last().text
+          handle.presented(model)
+          handle.close()
+          seed.lifecycle(AppLifecycle.Background)
+          val cacheFile = File(dir, "cache.db")
+          while (!hasCachedPaint(cacheFile, seededRef.threadId.value)) kotlinx.coroutines.delay(10)
+        }
+      }
+    } finally {
+      seedScope.cancel()
+    }
+
+    val core = T3Core(corePlatform(dir, File(dir, "fast.db"), vault, null, host, host, scope))
+    core.start()
+    core.lifecycle(AppLifecycle.Foreground)
+    runBlocking {
+      withTimeout(WAIT_MS) {
+        core.startup.first { it is Startup.Ready }
+        core.threads.first { list -> list.rows.any { it.ref == seededRef } }
+      }
+    }
+    val launches = MutableStateFlow(LaunchRequest(1))
+    var openedHandle: ThreadHandle? = null
+    val observed =
+      object : T3Core by core {
+        override fun thread(ref: ThreadRef) = core.thread(ref).also { openedHandle = it }
+      }
+    compose.setContent { FastThemeProvider { FastAppRoot(observed, mutableIntStateOf(0), launches) } }
+    compose.waitForIdle()
+    compose.mainClock.autoAdvance = false
+
+    host.faults.delay(WAIT_MS) { it.tag == "Chunk" && seededRef.threadId.value in it.text }
+    compose.onNode(hasText(title)).performTouchInput {
+      down(center)
+      advanceEventTime(10)
+      up()
+    }
+    compose.waitForIdle()
+    val opened = checkNotNull(openedHandle)
+    runBlocking { withTimeout(WAIT_MS) { opened.model.first { it.rows.isNotEmpty() } } }
+    compose.mainClock.advanceTimeByFrame()
+
+    assertFalse("first frame must never show Loading messages", shows("Loading messages"))
+    assertTrue("first frame must show the newest cached message", shows(newestMessage))
+    assertEquals(ThreadStatus.Syncing, opened.model.value.status)
+  }
+
+  private fun hasCachedPaint(file: File, threadId: String): Boolean {
+    if (!file.exists()) return false
+    return runCatching {
+      android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+        db.rawQuery("SELECT 1 FROM thread_paint WHERE thread = ? LIMIT 1", arrayOf(threadId)).use { it.moveToFirst() }
+      }
+    }.getOrDefault(false)
+  }
 
   private fun framesToMessages(tap: Boolean) {
     val core = readyCore()

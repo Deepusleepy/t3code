@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
@@ -42,6 +43,7 @@ import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.unsupported.UnsupportedScreen
 import dev.deepu.fast.core.EnvironmentId
@@ -144,7 +146,9 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
   }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
-  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
+  val context = LocalContext.current
+  val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
+  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors, LocalIs24Hour provides is24Hour) {
     val route = stack.top
     holder.SaveableStateProvider(route.id) {
       when (route) {

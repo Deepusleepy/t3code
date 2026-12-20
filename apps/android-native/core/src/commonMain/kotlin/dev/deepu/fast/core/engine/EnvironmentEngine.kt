@@ -3,7 +3,9 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.isoInstant
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
@@ -24,6 +26,7 @@ import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.ThreadManifest
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.runtime.Front
 import dev.deepu.fast.core.runtime.Residents
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -270,6 +273,7 @@ private constructor(
   private val residents = LinkedHashMap<ThreadId, Entry>()
   private val leaseIds = AtomicLong(0)
   private val shutdown = AtomicReference<CompletableDeferred<Unit>?>(null)
+  private val prefetched = AtomicReference<PrefetchedPaint?>(null)
   private val mirror = CacheMirror(config.owner)
   private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private var awaited: Set<ThreadId> = emptySet()
@@ -315,12 +319,76 @@ private constructor(
    * wait on storage, for the one read of the grant's stored cursors that starts with the engine.
    * It may be called from the main thread. Null once the engine is closing.
    */
+  fun prefetch(thread: ThreadId) {
+    if (shutdown.load() != null) return
+    val current = threads.load() ?: return
+    if (thread in current || thread in forbidden.load()) return
+    val existing = prefetched.load()
+    if (existing != null && existing.thread == thread && !existing.isCancelled) return
+    val slot = PrefetchedPaint(thread)
+    prefetched.exchange(slot)?.cancel()
+    config.storage.cache.readPaintAsync(config.owner, thread, ModelBlobs.thread, parts.scope, config.onError) { state ->
+      if (slot.isCancelled) return@readPaintAsync
+      if (state == null || state.meta.id != thread) {
+        slot.completeMiss()
+        return@readPaintAsync
+      }
+      slot.attachedOwner()?.let { owner ->
+        owner.deliverPaint(state)
+        return@readPaintAsync
+      }
+      val prepared = preparePaint(thread, state, slot.modelOwner)
+      slot.completePrepared(prepared)
+    }
+  }
+
+  fun cancelPrefetch(thread: ThreadId? = null) {
+    val current = prefetched.load() ?: return
+    if (thread != null && current.thread != thread) return
+    if (prefetched.compareAndSet(current, null)) current.cancel()
+  }
+
+  private fun takePrefetch(thread: ThreadId): PrefetchedPaint? {
+    val current = prefetched.load() ?: return null
+    if (current.thread != thread) return null
+    return if (prefetched.compareAndSet(current, null)) current else null
+  }
+
+  private fun initialPaintFreshness(): Freshness =
+    when (wire.state.value) {
+      LinkState.Online, LinkState.Connecting -> Freshness.Syncing
+      else -> Freshness.Stale(StaleReason.Offline)
+    }
+
+  private fun preparePaint(thread: ThreadId, state: ThreadState, modelOwner: Any): PreparedPaint {
+    val project = projectOf(thread)
+    val freshness = initialPaintFreshness()
+    val receipts = outbox.receipts.value.values.filter { it.thread == thread }
+    val presenter = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars)
+    var needsLane = false
+    presenter.lane = { needsLane = true }
+    presenter.leased(state)
+    val view = ThreadView(1, state, ViewSource.Paint, freshness, emptyMap(), Subscription.NO_SESSION)
+    val model = presenter.present(view, receipts, project, emptyList())
+    return PreparedPaint(state, freshness, project, receipts, modelOwner, presenter, model, needsLane)
+  }
+
   fun open(thread: ThreadId): ThreadLease? {
+    val allowed = thread !in forbidden.load()
+    var slot = if (allowed) takePrefetch(thread)?.takeUnless { it.isCancelled } else null
+    if (!allowed) cancelPrefetch(thread)
     while (true) {
-      val current = threads.load() ?: return null
+      val current = threads.load() ?: run {
+        slot?.cancel()
+        return null
+      }
       var owner = current[thread]
+      val created = owner == null
+      val prepared = if (created) slot?.preparedOrNull() else null
+      val missed = created && slot?.isMiss == true
       if (owner == null) {
-        owner = ThreadOwner(thread, parts, outbox, projectOf(thread))
+        owner = ThreadOwner(thread, parts, outbox, projectOf(thread), initialPaintFreshness(), prepared, slot?.modelOwner)
+        if (slot != null && (prepared != null || missed || !slot.isCancelled)) owner.markPaintAsked()
         if (!threads.compareAndSet(current, current + (thread to owner))) {
           owner.discard()
           continue
@@ -329,9 +397,86 @@ private constructor(
       if (owner.tryLease()) {
         val lease = leaseIds.incrementAndFetch()
         mailbox.post(Call.Leased(owner, lease))
+        if (created && allowed) {
+          val pending = slot
+          slot = null
+          if (pending != null) {
+            if (prepared == null && !missed) pending.attach(owner)
+          } else {
+            owner.preloadPaint()
+          }
+        } else {
+          slot?.cancel()
+          slot = null
+        }
         return ThreadLease(owner, lease, config.front) { released -> released.unlease(); mailbox.post(Call.Released(released)) }
       }
       threads.compareAndSet(current, current - thread)
+    }
+  }
+
+  private class PrefetchedPaint(val thread: ThreadId) {
+    val modelOwner = Any()
+    private val state = AtomicReference<Any?>(PENDING)
+
+    val isCancelled: Boolean
+      get() = state.load() === CANCELLED
+
+    val isMiss: Boolean
+      get() = state.load() === MISS
+
+    fun preparedOrNull(): PreparedPaint? = state.load() as? PreparedPaint
+
+    fun attachedOwner(): ThreadOwner? = state.load() as? ThreadOwner
+
+    fun cancel() {
+      state.compareAndSet(PENDING, CANCELLED)
+    }
+
+    fun completeMiss() {
+      when (val prev = state.exchange(MISS)) {
+        is ThreadOwner -> prev.deliverPaint(null)
+        else -> Unit
+      }
+    }
+
+    fun completePrepared(prepared: PreparedPaint) {
+      while (true) {
+        when (val prev = state.load()) {
+          PENDING -> if (state.compareAndSet(PENDING, prepared)) return
+          is ThreadOwner -> {
+            prev.deliverPreparedPaint(prepared)
+            return
+          }
+          else -> return
+        }
+      }
+    }
+
+    fun attach(owner: ThreadOwner) {
+      while (true) {
+        when (val prev = state.load()) {
+          PENDING -> if (state.compareAndSet(PENDING, owner)) return
+          is PreparedPaint -> {
+            owner.deliverPreparedPaint(prev)
+            return
+          }
+          MISS -> {
+            owner.deliverPaint(null)
+            return
+          }
+          else -> {
+            owner.preloadPaint()
+            return
+          }
+        }
+      }
+    }
+
+    private companion object {
+      val PENDING = Any()
+      val CANCELLED = Any()
+      val MISS = Any()
     }
   }
 
@@ -699,6 +844,7 @@ private constructor(
   private fun leftFront() {
     if (!inFront) return
     inFront = false
+    cancelPrefetch()
     shellOwner.flush()
     for (entry in residents.values) entry.owner.flush()
     reconcile(trim = false)
@@ -741,6 +887,7 @@ private constructor(
 
   private fun close(done: CompletableDeferred<Unit>, unwritten: Unwritten) {
     closing = true
+    cancelPrefetch()
     config.residents.remove(config.owner)
     config.cacheFeed.leave(config.owner)
     expiry?.cancel()

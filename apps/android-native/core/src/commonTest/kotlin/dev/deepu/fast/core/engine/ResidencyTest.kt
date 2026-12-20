@@ -133,6 +133,22 @@ class ResidencyTest {
   }
 
   @Test
+  fun thePaintTailDropsHistoricalRunsAttemptsCheckpointsAndPlans() {
+    val withHistory =
+      window.copy(
+        deps =
+          window.deps.copy(
+            attempts = window.deps.attempts.put("a-old", Attempt("a-old", RunId("r-old"), "n1", AttemptStatus.Completed)),
+            checkpoints = window.deps.checkpoints.put("c-old", dev.deepu.fast.core.domain.Checkpoint("c-old", emptyList(), null)),
+          )
+      )
+    val tail = Residency.paintTail(withHistory, rows = 3)
+    assertTrue(tail.deps.attempts.isEmpty)
+    assertTrue(tail.deps.checkpoints.isEmpty)
+    assertTrue(tail.deps.plans.isEmpty)
+  }
+
+  @Test
   fun aPageDroppedAndAskedForAgainStillHidesWhatASupersededAttemptOfItsRunSendsLater() {
     val lifecycle = (Golden.json("trace/lifecycle").getValue("steps") as JsonArray).map { (it as JsonObject).getValue("value") as JsonObject }
     val farRun = RunId("r-far")

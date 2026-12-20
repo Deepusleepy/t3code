@@ -60,6 +60,8 @@ internal sealed interface ThreadMessage {
 
   class PaintLoaded(val paint: ThreadState?) : ThreadMessage
 
+  class PaintPrepared(val prepared: PreparedPaint) : ThreadMessage
+
   class BaseLoaded(val attempt: Long, val gen: Long, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?, val bytes: Long) : ThreadMessage
 
   class Submit(val operation: OperationId, val intent: ThreadIntent, val reply: CompletableDeferred<IntentResult>) : ThreadMessage
@@ -131,23 +133,47 @@ private value class VisitLeases(val bits: Long) {
 
 private class VisitRefusal(val visit: Long, val model: OperationModel)
 
+internal class PreparedPaint(
+  val state: ThreadState,
+  val freshness: Freshness,
+  val project: String?,
+  val receipts: List<Receipt>,
+  val modelOwner: Any,
+  val presenter: ThreadPresenter,
+  val model: ThreadModel,
+  val needsLane: Boolean,
+)
+
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
-internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox, initialProject: String? = null) :
+internal class ThreadOwner(
+  val thread: ThreadId,
+  parts: EngineParts,
+  private val outbox: Outbox,
+  initialProject: String? = null,
+  private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
+  initialPaint: PreparedPaint? = null,
+  sharedModelOwner: Any? = null,
+) :
   StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
   private val leases = AtomicLong(VisitLeases.NONE.bits)
   private val viewed = AtomicBoolean(false)
-  private val published = MutableStateFlow(ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION))
+  private val published =
+    MutableStateFlow(
+      if (initialPaint != null) ThreadView(1, initialPaint.state, ViewSource.Paint, initialPaint.freshness, emptyMap(), Subscription.NO_SESSION)
+      else ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION)
+    )
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
-  val modelOwner = Any()
-  private val models = MutableStateFlow(ThreadPresenter.opening(modelOwner))
+  val modelOwner = initialPaint?.modelOwner ?: sharedModelOwner ?: Any()
+  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner))
   val model: StateFlow<ThreadModel> = models.asStateFlow()
-  private var presenter: ThreadPresenter? = null
+  private var presenter: ThreadPresenter? = initialPaint?.presenter
   private var allFast = true
   private var presentAsked = false
   private var paintArrived = false
-  private var project: String? = initialProject
-  private var threadReceipts: List<Receipt> = emptyList()
+  private var attachedOnce = false
+  private var project: String? = initialPaint?.project ?: initialProject
+  private var threadReceipts: List<Receipt> = initialPaint?.receipts ?: emptyList()
   private var visitRefusals: List<VisitRefusal> = emptyList()
   private var refusals: List<OperationModel> = emptyList()
   private var presentedBytes = 0L
@@ -155,9 +181,9 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private val controls = ControlFollowUp(thread)
   private val visits = Visits(thread, parts.visitMarks, { parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
-  private var revision = 0L
-  private var paint: ThreadState? = null
-  private val paintAsked = AtomicBoolean(false)
+  private var revision = if (initialPaint != null) 1L else 0L
+  private var paint: ThreadState? = initialPaint?.state
+  private val paintAsked = AtomicBoolean(initialPaint != null)
   private var changed = false
   private var checkControls = false
   private var fillCursor: String? = null
@@ -167,6 +193,13 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var reportedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
   private var flushAsked = false
+
+  init {
+    if (initialPaint != null) {
+      initialPaint.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+      if (initialPaint.needsLane) initialPaint.presenter.requestWindowApply()
+    }
+  }
 
   val isLeased: Boolean
     get() = VisitLeases(leases.load()).open > 0
@@ -223,6 +256,22 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         deliverOffMain(ThreadMessage.PaintLoaded(state))
       }
     }
+  }
+
+  fun markPaintAsked() {
+    paintAsked.store(true)
+  }
+
+  fun deliverPaint(state: ThreadState?) {
+    deliverOffMain(ThreadMessage.PaintLoaded(state))
+  }
+
+  fun deliverPreparedPaint(prepared: PreparedPaint) {
+    deliverOffMain(ThreadMessage.PaintPrepared(prepared))
+  }
+
+  override fun onAttached() {
+    attachedOnce = true
   }
 
   fun refused() {
@@ -339,6 +388,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)
+      is ThreadMessage.PaintPrepared -> adoptPrepared(message.prepared)
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
         subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
@@ -434,13 +484,22 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       checkControls = false
       if (!controls.isEmpty && controls.resolve(subscription.state, freshness, subscription.completions, outbox::superseded)) changed = true
     }
+    var presentChanges = changes
     if (!changes.isEmpty || changed) {
       changed = false
       val live = subscription.state
-      published.value = ThreadView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, controls.outcomes, subscription.currentOn)
+      val nextState = live ?: paint
+      val nextSource = if (live == null && paint != null) ViewSource.Paint else ViewSource.Live
+      val nextFreshness = effectiveFreshness()
+      val prev = published.value
+      if (prev.state === nextState && prev.source == nextSource && prev.freshness == nextFreshness && prev.controls === controls.outcomes && prev.currentOn == subscription.currentOn) {
+        if (presentChanges == Changes.Freshness) presentChanges = Changes.None
+      } else {
+        published.value = ThreadView(++revision, nextState, nextSource, nextFreshness, controls.outcomes, subscription.currentOn)
+      }
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
     }
-    present(changes, inPlace)
+    present(presentChanges, inPlace)
     if (flushAsked) {
       flushAsked = false
       writes.flush()
@@ -499,6 +558,33 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         else -> ThreadMessage.BaseLoaded(attempt, baseGen, StoredBase(ModelBlobs.basis.decode(stored.basis), state), null, stored.resume.size.toLong())
       }
     }
+
+  private fun effectiveFreshness(): Freshness {
+    val sub = subscription.freshness
+    return if (subscription.state == null && paint != null && isLeased && !attachedOnce && sub == Freshness.Stale(StaleReason.Paused)) initialFreshness else sub
+  }
+
+  private fun adoptPrepared(prepared: PreparedPaint) {
+    if (prepared.state.meta.id != thread || subscription.state != null || subscription.isGone) return
+    if (presenter != null || !isLeased || project != prepared.project || threadReceipts != prepared.receipts || prepared.modelOwner !== modelOwner) {
+      showPaint(prepared.state)
+      return
+    }
+    paint = prepared.state
+    val freshness = effectiveFreshness()
+    if (freshness != prepared.freshness) {
+      changed = true
+      paintArrived = true
+      newPresenter().leased(prepared.state)
+      return
+    }
+    prepared.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+    presenter = prepared.presenter
+    if (prepared.needsLane) prepared.presenter.requestWindowApply()
+    published.value = ThreadView(++revision, paint, ViewSource.Paint, freshness, controls.outcomes, subscription.currentOn)
+    publish(prepared.model)
+    reportPresentedBytes(prepared.presenter, force = false)
+  }
 
   private fun showPaint(stored: ThreadState?) {
     if (stored == null || stored.meta.id != thread || subscription.state != null || subscription.isGone) return

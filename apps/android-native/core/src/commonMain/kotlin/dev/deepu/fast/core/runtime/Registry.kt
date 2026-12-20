@@ -133,6 +133,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
   }
 
+  override fun prefetch(ref: ThreadRef) {
+    if (startups.value !is Startup.Ready) return
+    hosts.value.byEnv[ref.environmentId]?.engine?.prefetch(ref.threadId)
+  }
+
+  override fun cancelPrefetch(ref: ThreadRef) {
+    hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
+  }
+
   override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
 
   override suspend fun forget(environment: EnvironmentId) {

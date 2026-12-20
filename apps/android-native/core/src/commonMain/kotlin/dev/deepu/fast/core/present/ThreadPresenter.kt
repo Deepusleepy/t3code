@@ -58,6 +58,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private val submittingControls = LinkedHashMap<OperationId, ControlCommand>()
   private var proofRuns: RecordMap<Run>? = null
   private var proofCompleted: Run? = null
+  private var summaryRuns: RecordMap<Run>? = null
+  private var summaryExecuting: Run? = null
+  private var summaryHasActive = false
   private var derivedTimeline: Timeline? = null
   private var itemSlots = HashMap<String, ItemSlot>()
   private var foldedMessages = HashSet<String>()
@@ -123,6 +126,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   fun invalidate() {
     needsDerive = true
+  }
+
+  fun requestWindowApply() {
+    windowMoved = true
   }
 
   fun note(delta: ThreadStreamValue.TextDelta, items: RecordMap<TurnItem>) {
@@ -413,6 +420,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     foldedItems = HashSet()
     proofRuns = null
     proofCompleted = null
+    summaryRuns = null
+    summaryExecuting = null
+    summaryHasActive = false
     derivedTimeline = null
     lastMessageTarget = null
     lastMessageRow = UNSLOTTED_ROW
@@ -812,10 +822,29 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return Controls(all, byRequest, byRun, settled ?: emptySet())
   }
 
-  private fun stop(state: ThreadState, byRun: Map<String, OperationModel>): StopControl? {
+  private fun summarizeRuns(runs: RecordMap<Run>) {
+    if (runs === summaryRuns) return
     var executing: Run? = null
-    state.runs.forEach { run -> if (run.status.isExecuting && (executing == null || run.ordinal > executing!!.ordinal)) executing = run }
-    val run = executing ?: return null
+    var active = false
+    var completed: Run? = null
+    runs.forEach { run ->
+      if (run.status.isActive) {
+        active = true
+        if (run.status.isExecuting && (executing == null || run.ordinal > executing!!.ordinal)) executing = run
+      } else if (run.status.isTerminal && (completed == null || run.ordinal > completed!!.ordinal)) {
+        completed = run
+      }
+    }
+    summaryRuns = runs
+    summaryExecuting = executing
+    summaryHasActive = active
+    proofRuns = runs
+    proofCompleted = completed
+  }
+
+  private fun stop(state: ThreadState, byRun: Map<String, OperationModel>): StopControl? {
+    summarizeRuns(state.runs)
+    val run = summaryExecuting ?: return null
     return StopControl(run.id, run.startedAt.msOrNull(), byRun[run.id.value])
   }
 
@@ -838,19 +867,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val offer =
       when {
         status == ThreadStatus.Deleted || status == ThreadStatus.Forbidden || status == ThreadStatus.Failed || status == ThreadStatus.Unpaired -> SendOffer.Unavailable
-        state != null && state.runs.any { it.status.isActive } -> SendOffer.Queue
+        state != null && run { summarizeRuns(state.runs); summaryHasActive } -> SendOffer.Queue
         else -> SendOffer.Send
       }
     return if (offer == SendOffer.Send) SEND else if (offer == SendOffer.Queue) QUEUE else UNAVAILABLE
   }
 
   private fun proof(session: Long, state: ThreadState): VisitProof {
-    if (state.runs !== proofRuns) {
-      var completed: Run? = null
-      state.runs.forEach { run -> if (run.status.isTerminal && (completed == null || run.ordinal > completed!!.ordinal)) completed = run }
-      proofRuns = state.runs
-      proofCompleted = completed
-    }
+    summarizeRuns(state.runs)
     val run = proofCompleted
     val held = last?.proof
     if (held != null && held.session == session && held.activityAt == state.activityAt && held.completedRun == run?.id && held.completedAt == (run?.completedAt ?: dev.deepu.fast.core.domain.Timestamp.None)) return held
