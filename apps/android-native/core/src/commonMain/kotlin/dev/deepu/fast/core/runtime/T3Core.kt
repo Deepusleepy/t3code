@@ -36,6 +36,10 @@ interface T3Core {
    */
   fun thread(ref: ThreadRef): ThreadHandle
 
+  fun prefetch(ref: ThreadRef) = Unit
+
+  fun cancelPrefetch(ref: ThreadRef) = Unit
+
   suspend fun pair(link: String): PairResult
 
   suspend fun forget(environment: EnvironmentId)

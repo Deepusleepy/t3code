@@ -93,7 +93,7 @@ internal class Out(capacity: Int) {
 }
 
 internal class In(val r: BlobReader) {
-  private val ids = ArrayList<String>()
+  private val ids = ArrayList<String>(64)
 
   fun bool(): Boolean = r.bool()
 

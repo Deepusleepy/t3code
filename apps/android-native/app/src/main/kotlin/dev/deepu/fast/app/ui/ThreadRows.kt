@@ -25,7 +25,7 @@ import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.PerfMarks
-import dev.deepu.fast.app.nav.Press
+import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
@@ -55,14 +55,21 @@ private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatu
 
 const val WARM_AFTER_MS = 30L
 
-fun Modifier.openGesture(ref: ThreadRef, onPress: (ThreadRef) -> Press, onCancel: (Press) -> Unit, onOpen: (ThreadRef) -> Unit): Modifier =
-  pointerInput(ref, onPress, onCancel, onOpen) {
+fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit): Modifier =
+  pointerInput(ref, warm, onOpen) {
     detectTapGestures(
       onPress = {
         PerfMarks.touchDown(ref)
-        if (withTimeoutOrNull(WARM_AFTER_MS) { tryAwaitRelease() } == null) {
-          val press = onPress(ref)
-          if (!tryAwaitRelease()) onCancel(press)
+        warm.touchDown(ref)
+        val released = withTimeoutOrNull(WARM_AFTER_MS) { tryAwaitRelease() }
+        if (released == null) {
+          val press = warm.press(ref)
+          if (!tryAwaitRelease()) {
+            warm.cancel(press)
+            warm.cancelTouch(ref)
+          }
+        } else if (!released) {
+          warm.cancelTouch(ref)
         }
       },
       onTap = { onOpen(ref) },
@@ -111,7 +118,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
 }
 
 @Composable
-fun ThreadCardRow(row: ThreadListRow, onPress: (ThreadRef) -> Press, onCancel: (Press) -> Unit, onOpen: (ThreadRef) -> Unit) {
+fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -129,7 +136,7 @@ fun ThreadCardRow(row: ThreadListRow, onPress: (ThreadRef) -> Press, onCancel: (
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, onPress, onCancel, onOpen)
+      .openGesture(row.ref, warm, onOpen)
       .padding(horizontal = space.rowPadH, vertical = space.rowPadV)
   ) {
     Column {
@@ -187,7 +194,7 @@ fun ThreadCardRow(row: ThreadListRow, onPress: (ThreadRef) -> Press, onCancel: (
 }
 
 @Composable
-fun ThreadSlimRow(row: ThreadListRow, onPress: (ThreadRef) -> Press, onCancel: (Press) -> Unit, onOpen: (ThreadRef) -> Unit) {
+fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -196,7 +203,7 @@ fun ThreadSlimRow(row: ThreadListRow, onPress: (ThreadRef) -> Press, onCancel: (
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, onPress, onCancel, onOpen)
+      .openGesture(row.ref, warm, onOpen)
       .heightIn(min = theme.size.slimRowMinHeight)
       .padding(horizontal = space.rowPadH, vertical = space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,

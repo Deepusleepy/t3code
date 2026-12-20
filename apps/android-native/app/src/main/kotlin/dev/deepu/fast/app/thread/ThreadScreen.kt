@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -39,7 +38,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.nav.Route
@@ -52,7 +50,6 @@ import dev.deepu.fast.app.ui.ApprovalCardView
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.OperationLine
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
@@ -127,31 +124,27 @@ fun ThreadScreen(
       )
     }
   val theme = Fast.theme
-  val context = LocalContext.current
-  val is24Hour = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
   ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
-    CompositionLocalProvider(LocalIs24Hour provides is24Hour) {
-      Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-          AppBar(
-            title = model.header.title,
-            subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
-            subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
-            onBack = onBack,
-          ) {
-            IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
-            IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
-            IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
-          }
-          Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-            if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
-            Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
-            ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
-          }
-          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.composer, model.stop, handle, field, open.claims, transcript)
+    Box(Modifier.fillMaxSize()) {
+      Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+        AppBar(
+          title = model.header.title,
+          subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
+          subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
+          onBack = onBack,
+        ) {
+          IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
+          IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
+          IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
         }
-        PresentedMark(handle, model, fronts)
+        Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+          if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
+          Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
+          ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+        }
+        BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.composer, model.stop, handle, field, open.claims, transcript)
       }
+      PresentedMark(handle, model, fronts)
     }
   }
 }
