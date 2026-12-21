@@ -26,6 +26,7 @@ import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.lane.wire.InteractionMode as WireInteractionMode
 import dev.deepu.fast.core.lane.wire.LaunchThread
+import dev.deepu.fast.core.lane.wire.ReadProjectFile
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 import dev.deepu.fast.core.lane.wire.WorkspaceKind
 import dev.deepu.fast.core.net.ExitResult
@@ -68,6 +69,7 @@ class LauncherTest {
   private class Host(val id: EnvironmentId) : SessionPort {
     val calls = ArrayList<Calls>()
     var scratch: suspend () -> String = { """{"projectId":"p-scratch-${id.value}"}""" }
+    var file: suspend () -> String = { """{"relativePath":"t3.json","contents":"","byteLength":0,"truncated":false,"exists":false}""" }
     var launched: suspend (String) -> String = { payload -> """{"threadId":"${LaunchThread.read(JsonReader(payload)).threadId!!.value}","resumed":false}""" }
 
     override val info: Deferred<ServerInfo> = CompletableDeferred()
@@ -81,6 +83,7 @@ class LauncherTest {
       val reply =
         when (tag) {
           "projects.ensureScratch" -> scratch()
+          "projects.readFile" -> file()
           "orchestration.launchThread" -> launched(payload)
           else -> error("unexpected $tag")
         }
@@ -534,6 +537,22 @@ class LauncherTest {
     assertNotNull(rig.shells).value = ShellView(2, shell.copy(threads = RecordMap.empty<ThreadSummary>().put(first.id.value, first)), ViewSource.Live, Freshness.Current)
     rig.pass()
     assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+  }
+
+  @Test
+  fun theProjectsT3JsonSetsTheWorkspaceWhenNeitherTheProjectNorTheHostDoes() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = configWith(settings = """{"defaultThreadEnvMode":null}"""))
+    val port = rig.ports.getValue(a)
+    port.file = { Golden.text("plain/ProjectFile") }
+    val handle = rig.launcher.open()
+    rig.pass()
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    assertEquals(listOf("/work/app"), port.calls.filter { it.tag == "projects.readFile" }.map { ReadProjectFile.read(JsonReader(it.payload)).cwd })
+    handle.edit("Try it in a worktree")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
   }
 
   @Test

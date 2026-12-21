@@ -154,6 +154,22 @@ export const types: Record<string, TypePick> = {
     fields: ["projectId"],
     seed: { projectId: "p-scratch" },
   },
+  ReadProjectFile: {
+    schema: ["projects.readFile", "payload"],
+    fields: ["cwd", "relativePath", "allowMissing"],
+    seed: { cwd: "/work/app", relativePath: "t3.json", allowMissing: true },
+  },
+  ProjectFile: {
+    schema: ["projects.readFile", "success"],
+    fields: ["contents", "truncated", "exists"],
+    seed: {
+      relativePath: "t3.json",
+      contents: '{\n  // team default\n  "defaultThreadEnvMode": "worktree",\n}\n',
+      byteLength: 57,
+      truncated: false,
+      exists: true,
+    },
+  },
   HostConfig: {
     schema: ["server.getConfig", "success"],
     fields: [
@@ -261,4 +277,9 @@ export const rpcs: Record<string, RpcPick> = {
   },
   launchThread: { tag: "orchestration.launchThread", payload: "LaunchThread", success: "Launched" },
   ensureScratch: { tag: "projects.ensureScratch", payload: null, success: "ScratchProject" },
+  readProjectFile: {
+    tag: "projects.readFile",
+    payload: "ReadProjectFile",
+    success: "ProjectFile",
+  },
 };

@@ -16,6 +16,7 @@ import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
+import dev.deepu.fast.core.lane.wire.ReadProjectFile
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -69,6 +71,11 @@ internal class Launcher(
 
   private val states = MutableStateFlow(initial(stored, registered))
   private val dirty = Channel<Unit>(Channel.CONFLATED)
+
+  /** What each project's t3.json asks for, by host, as last read. Kept across screens and read again once per screen. */
+  private val files = MutableStateFlow<Map<EnvironmentId, Map<ProjectId, Boolean>>>(emptyMap())
+  private val fileReads = MutableStateFlow<Map<Pair<EnvironmentId, ProjectId>, Int>>(emptyMap())
+  @Volatile private var screens = 0
   @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
 
   private fun indexOf(state: ShellState?): ShellIndex? {
@@ -91,6 +98,7 @@ internal class Launcher(
   }
 
   fun open(): NewThreadHandle {
+    screens++
     while (true) {
       val now = states.value
       val settled = now.phase is LaunchPhase.Started || (now.phase is LaunchPhase.Failed && now.draft.sent == null)
@@ -103,7 +111,30 @@ internal class Launcher(
   fun present(now: State = states.value): NewThreadModel {
     val all = hosts.value
     val host = NewThreadPresenter.hostOf(now.draft, all)
-    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }))
+    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }), filesOf(host?.id))
+  }
+
+  private fun filesOf(environment: EnvironmentId?): Map<ProjectId, Boolean> = environment?.let { files.value[it] }.orEmpty()
+
+  /** Reads [project]'s t3.json from its host once per screen, while the old answer still shows. */
+  private fun readFile(environment: EnvironmentId, project: ProjectId, root: String) {
+    val key = environment to project
+    val screen = screens
+    while (true) {
+      val asked = fileReads.value
+      if (asked[key] == screen) return
+      if (fileReads.compareAndSet(asked, asked + (key to screen))) break
+    }
+    val lane = port(environment) ?: return
+    scope.launch {
+      val read = lane.call(PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
+      if (read is Outcome.Offline || read is Outcome.Unconfirmed) return@launch
+      val worktree = (read as? Outcome.Ok)?.value?.let(::worktreeOf)
+      files.update { all ->
+        val held = all[environment].orEmpty()
+        if (held[project] == worktree) all else all + (environment to if (worktree == null) held - project else held + (project to worktree))
+      }
+    }
   }
 
   /** Keeps [target] equal to the model until the returned job is cancelled. The shell is indexed once per shell state, not per keystroke. */
@@ -112,9 +143,14 @@ internal class Launcher(
       val selected =
         combine(states, hosts) { now, all -> NewThreadPresenter.hostOf(now.draft, all)?.id?.let(shell) }.distinctUntilChanged { a, b -> a === b }
       val shells = selected.flatMapLatest { views -> views?.map { it.state } ?: flowOf(null) }.distinctUntilChanged { a, b -> a === b }
-      combine(states, hosts, facts, shells) { now, all, known, held ->
+      combine(states, hosts, facts, shells, files) { now, all, known, held, read ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
-        now to NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { known[it.id] }, indexOf(held))
+        val hostFacts = host?.let { known[it.id] }
+        val index = indexOf(held)
+        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, index, host?.let { read[it.id] }.orEmpty())
+        val asking = resolved.fileProject
+        if (host != null && asking != null) index?.rootOf(asking)?.let { readFile(host.id, asking, it) }
+        now to NewThreadPresenter.show(now.draft, now.phase, now.incoming, all, hostFacts, resolved)
       }.collect { (now, model) -> if (states.value === now) target.value = model }
     }
 
@@ -122,7 +158,7 @@ internal class Launcher(
     if (draft.text.isBlank() || draft.project != null) return draft
     val all = hosts.value
     val host = NewThreadPresenter.hostOf(draft, all) ?: return draft
-    val project = NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state)).project ?: return draft
+    val project = NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state), filesOf(host.id)).project ?: return draft
     return draft.copy(project = project)
   }
 
@@ -169,7 +205,7 @@ internal class Launcher(
       val all = hosts.value
       val startable =
         NewThreadPresenter.hostOf(draft, all)?.let { host ->
-          NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state))
+          NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state), filesOf(host.id))
             .takeIf { NewThreadPresenter.canStart(it, locked?.initialMessage?.text ?: draft.text, now.phase) }
             ?.let { host.id to it }
         }

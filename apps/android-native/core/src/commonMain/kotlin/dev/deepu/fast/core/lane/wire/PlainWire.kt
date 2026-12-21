@@ -32,6 +32,8 @@ internal object PlainRpcs {
   private object LaunchThreadRpc { val rpc = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read) }
   val ensureScratch get() = EnsureScratchRpc.rpc
   private object EnsureScratchRpc { val rpc = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read) }
+  val readProjectFile get() = ReadProjectFileRpc.rpc
+  private object ReadProjectFileRpc { val rpc = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read) }
 }
 
 internal data class Dispatched(
@@ -635,6 +637,90 @@ internal data class ScratchProject(
   private object Keys : KeyTable("ScratchProject") {
     init {
       key("projectId")
+    }
+  }
+}
+internal data class ReadProjectFile(
+  val cwd: String,
+  val relativePath: String,
+  val allowMissing: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    out.key("relativePath"); JsonWriter.quote(out, relativePath)
+    if (allowMissing != null) { out.key("allowMissing"); out.append(allowMissing) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ReadProjectFile {
+      var cwd: String? = null
+      var relativePath: String? = null
+      var allowMissing: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> cwd = r.readString()
+          1 -> relativePath = r.readString()
+          2 -> allowMissing = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return ReadProjectFile(
+        cwd = cwd ?: r.fail("missing ReadProjectFile.cwd"),
+        relativePath = relativePath ?: r.fail("missing ReadProjectFile.relativePath"),
+        allowMissing = allowMissing,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ReadProjectFile") {
+    init {
+      key("cwd")
+      key("relativePath")
+      key("allowMissing")
+    }
+  }
+}
+internal data class ProjectFile(
+  val contents: String,
+  val truncated: Boolean,
+  val exists: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("contents"); JsonWriter.quote(out, contents)
+    out.key("truncated"); out.append(truncated)
+    if (exists != null) { out.key("exists"); out.append(exists) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ProjectFile {
+      var contents: String? = null
+      var truncated: Boolean? = null
+      var exists: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> contents = r.readString()
+          1 -> truncated = r.readBoolean()
+          2 -> exists = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return ProjectFile(
+        contents = contents ?: r.fail("missing ProjectFile.contents"),
+        truncated = truncated ?: r.fail("missing ProjectFile.truncated"),
+        exists = exists,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProjectFile") {
+    init {
+      key("contents")
+      key("truncated")
+      key("exists")
     }
   }
 }

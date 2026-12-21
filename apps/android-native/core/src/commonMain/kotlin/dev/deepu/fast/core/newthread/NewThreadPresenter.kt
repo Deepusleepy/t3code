@@ -165,6 +165,8 @@ internal class Resolved(
   val workspaces: List<WorkspaceMode>,
   /** Choices the user holds that the host no longer offers. They are never swapped for another; Start waits for a new pick. */
   val unsupported: Set<StartBlocker>,
+  /** The project whose t3.json sets the workspace, when neither the project nor the host does. */
+  val fileProject: ProjectId? = null,
 )
 
 internal object NewThreadPresenter {
@@ -201,8 +203,10 @@ internal object NewThreadPresenter {
       seen.plan == resolved.plan &&
       seen.workspace == resolved.workspace
 
-  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?): NewThreadModel {
-    val resolved = resolve(draft, hosts, facts, index)
+  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, Boolean> = emptyMap()): NewThreadModel =
+    show(draft, phase, incoming, hosts, facts, resolve(draft, hosts, facts, index, files))
+
+  fun show(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved): NewThreadModel {
     val sent = draft.sent
     val text = sent?.initialMessage?.text ?: draft.text
     return NewThreadModel(
@@ -234,9 +238,10 @@ internal object NewThreadPresenter {
    * What a launch would send. Each choice the draft leaves open follows the official app: access is the project's own
    * default, else the host's, within the administrator's limit; the model is the project's own default, else the host's,
    * else the one last picked on this device, never a legacy model; the workspace is the project's own default, else the
-   * host's. A thread already in the project never sets what the next one starts with.
+   * host's, else what [files], each project's t3.json, asks for. A thread already in the project never sets what the next
+   * one starts with.
    */
-  fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?): Resolved {
+  fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, Boolean> = emptyMap()): Resolved {
     val host = hostOf(draft, hosts)
     val projectChoices = choices(index, facts)
     val sent = draft.sent
@@ -270,10 +275,13 @@ internal object NewThreadPresenter {
     val runtimes = runtimesOf(provider, ceiling)
     val runtime = draft.runtime?.takeIf { allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, runtimes)
     val workspaces = workspacesOf(project, facts, index)
-    val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { it in workspaces && worktreeByDefault(existing, own, facts, index) } ?: WorkspaceMode.Local
+    val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
+    val root = existing?.let { index?.rootOf(it) }
+    val fileProject = existing?.takeIf { draft.workspace == null && worktreeOffered && facts != null && own?.worktree == null && facts.defaults.worktree == null && !isScratch(root, facts) }
+    val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { worktreeOffered && worktreeByDefault(existing, root, own, facts, index, files) } ?: WorkspaceMode.Local
     val plan = draft.plan == true
     val unsupported = unsupportedOf(runtime in runtimes, !plan || provider == null || provider.offersPlanMode, workspace in workspaces)
-    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported)
+    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, fileProject)
   }
 
   private fun unsupportedOf(runtime: Boolean, plan: Boolean, workspace: Boolean): Set<StartBlocker> {
@@ -368,19 +376,22 @@ internal object NewThreadPresenter {
     }
 
   /**
-   * The project's own workspace default, else the host's. A host default of a worktree leaves a project the host made in its
-   * new-projects folder local until its first thread. Scratch is always local.
+   * The project's own workspace default, else the host's, else its t3.json's. A host default of a worktree leaves a project
+   * the host made in its new-projects folder local until its first thread. Scratch is always local.
    */
-  private fun worktreeByDefault(project: ProjectId?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?): Boolean {
-    if (project == null) return false
-    val root = index?.rootOf(project)
-    val scratch = facts?.scratchRoot
-    if (root != null && scratch != null && root.startsWith(scratch)) return false
+  private fun worktreeByDefault(project: ProjectId?, root: String?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, Boolean>): Boolean {
+    if (project == null || facts == null || isScratch(root, facts)) return false
     own?.worktree?.let { return it }
-    if (facts?.defaults?.worktree != true) return false
+    val host = facts.defaults.worktree ?: return files[project] == true
+    if (!host) return false
     val newProjects = facts.newProjectsRoot
     if (newProjects == null || root == null || index == null || index.hasThreads(project)) return true
     return !isDirectChild(newProjects, root)
+  }
+
+  private fun isScratch(root: String?, facts: HostFacts): Boolean {
+    val scratch = facts.scratchRoot
+    return root != null && scratch != null && root.startsWith(scratch)
   }
 
   private fun isDirectChild(parent: String, folder: String): Boolean {
