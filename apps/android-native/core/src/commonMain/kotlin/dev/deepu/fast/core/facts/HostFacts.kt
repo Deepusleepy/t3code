@@ -52,9 +52,11 @@ data class ProviderFacts(
   val models: List<ModelFacts>,
 ) {
   val usable: Boolean get() = enabled && ready
+
+  fun modelFor(name: String): ModelFacts? = models.firstOrNull { it.slug == name } ?: models.firstOrNull { name in it.aliases }
 }
 
-data class ModelFacts(val slug: String, val label: String, val shortLabel: String?, val group: String?, val isDefault: Boolean, val isLegacy: Boolean, val isCustom: Boolean)
+data class ModelFacts(val slug: String, val label: String, val shortLabel: String?, val group: String?, val isDefault: Boolean, val isLegacy: Boolean, val isCustom: Boolean, val aliases: List<String> = emptyList())
 
 /** What a new thread starts with unless the user picks otherwise. Null where the host set nothing. */
 data class LaunchDefaults(val instanceId: String?, val model: String?, val runtimeMode: RuntimeMode?, val worktree: Boolean?)
@@ -105,7 +107,7 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
           unavailableReason = provider.unavailableReason,
           runtimeModes = provider.supportedRuntimeModes.map(::runtimeMode),
           offersPlanMode = provider.showInteractionModeToggle ?: true,
-          models = provider.models.map { ModelFacts(it.slug, it.name, it.shortName, it.subProvider, it.isDefault == true, it.isLegacy == true, it.isCustom) },
+          models = provider.models.map { ModelFacts(it.slug, it.name, it.shortName, it.subProvider, it.isDefault == true, it.isLegacy == true, it.isCustom, it.aliases) },
         )
       },
     defaults =

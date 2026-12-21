@@ -56,8 +56,6 @@ internal class ShellIndex(
   /** True when [project] has any thread, listed or only counted among the older settled ones. */
   fun hasThreads(project: ProjectId): Boolean = project.value in listedThreads || (settledCounts[project.value] ?: 0) > 0
 
-  fun rootOf(project: ProjectId): String? = projects.firstOrNull { it.id == project }?.workspaceRoot
-
   @Volatile private var held: Pair<String?, List<ProjectChoice>>? = null
 
   /** The project choices, the same list for as long as the shell and [scratchRoot] stay the same. */
@@ -65,13 +63,27 @@ internal class ShellIndex(
 
   private fun choicesOf(scratchRoot: String?): List<ProjectChoice> {
     val out = ArrayList<ProjectChoice>(projects.size + 1)
+    val scratch = scratchRoot?.let(::pathKey)?.takeIf { it.isNotEmpty() }
     var hasScratch = false
     for (project in projects) {
-      hasScratch = hasScratch || (scratchRoot != null && project.workspaceRoot.startsWith(scratchRoot))
-      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot)
+      val isScratch = scratch != null && pathKey(project.workspaceRoot) == scratch
+      hasScratch = hasScratch || isScratch
+      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot, isScratch)
     }
-    if (!hasScratch && scratchRoot != null) out += ProjectChoice(ProjectPick.Scratch, "Scratch", null)
+    if (!hasScratch && scratch != null) out += ProjectChoice(ProjectPick.Scratch, "Scratch", null, isScratch = true)
     return out
+  }
+
+  private fun pathKey(value: String): String {
+    val path = value.trim()
+    if (path.startsWith('/')) return if (path.endsWith('/')) path.trimEnd('/').ifEmpty { path } else path
+    val drive = path.length >= 2 && path[0].isLetter() && path[1] == ':' && (path.length == 2 || path[2] == '/' || path[2] == '\\')
+    if (drive || path.startsWith("\\\\")) {
+      val windows = path.replace('/', '\\').lowercase()
+      val trimmed = windows.trimEnd('\\').ifEmpty { windows }
+      return if (drive && trimmed.length == 2 && windows.length > 2) trimmed + '\\' else trimmed
+    }
+    return path.trimEnd('/', '\\').ifEmpty { path }
   }
 
   companion object {
@@ -166,7 +178,7 @@ internal class Resolved(
   /** Choices the user holds that the host no longer offers. They are never swapped for another; Start waits for a new pick. */
   val unsupported: Set<StartBlocker>,
   /** The project whose t3.json sets the workspace, when neither the project nor the host does. */
-  val fileProject: ProjectId? = null,
+  val fileRoot: String? = null,
 )
 
 internal object NewThreadPresenter {
@@ -203,7 +215,7 @@ internal object NewThreadPresenter {
       seen.plan == resolved.plan &&
       seen.workspace == resolved.workspace
 
-  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, Boolean> = emptyMap()): NewThreadModel =
+  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead> = emptyMap()): NewThreadModel =
     show(draft, phase, incoming, hosts, facts, resolve(draft, hosts, facts, index, files))
 
   fun show(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved): NewThreadModel {
@@ -241,7 +253,7 @@ internal object NewThreadPresenter {
    * host's, else what [files], each project's t3.json, asks for. A thread already in the project never sets what the next
    * one starts with.
    */
-  fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, Boolean> = emptyMap()): Resolved {
+  fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead> = emptyMap()): Resolved {
     val host = hostOf(draft, hosts)
     val projectChoices = choices(index, facts)
     val sent = draft.sent
@@ -266,7 +278,7 @@ internal object NewThreadPresenter {
         unsupported = emptySet(),
       )
     }
-    val chosen = choiceOf(draft.project, projectChoices, facts?.scratchRoot)
+    val chosen = choiceOf(draft.project, projectChoices)
     val project = chosen?.pick
     val existing = (project as? ProjectPick.Existing)?.id
     val own = existing?.let { facts?.projectDefaults?.get(it) }
@@ -277,12 +289,12 @@ internal object NewThreadPresenter {
     val runtime = draft.runtime?.takeIf { allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, runtimes)
     val workspaces = workspacesOf(project, facts, index)
     val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
-    val root = chosen?.path
-    val fileProject = existing?.takeIf { draft.workspace == null && worktreeOffered && facts != null && own?.worktree == null && facts.defaults.worktree == null && !isScratch(root, facts) }
-    val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { worktreeOffered && worktreeByDefault(existing, root, own, facts, index, files) } ?: WorkspaceMode.Local
+    val followsDefaults = draft.workspace == null && worktreeOffered && chosen?.isScratch == false
+    val fileRoot = chosen?.path?.takeIf { followsDefaults && own?.worktree == null && facts?.defaults?.worktree == null }
+    val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { followsDefaults && worktreeByDefault(existing, chosen?.path, own, facts, index, files) } ?: WorkspaceMode.Local
     val plan = draft.plan == true
     val unsupported = unsupportedOf(runtime in runtimes, !plan || provider == null || provider.offersPlanMode, workspace in workspaces)
-    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, fileProject)
+    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, fileRoot)
   }
 
   private fun unsupportedOf(runtime: Boolean, plan: Boolean, workspace: Boolean): Set<StartBlocker> {
@@ -326,12 +338,12 @@ internal object NewThreadPresenter {
 
   private fun choices(index: ShellIndex?, facts: HostFacts?): List<ProjectChoice> = (index ?: ShellIndex.Empty).choices(facts?.scratchRoot)
 
-  private fun choiceOf(picked: ProjectPick?, choices: List<ProjectChoice>, scratchRoot: String?): ProjectChoice? {
-    if (picked == null) return choices.firstOrNull()
-    choices.firstOrNull { it.pick == picked }?.let { return it }
-    if (picked != ProjectPick.Scratch || scratchRoot == null) return null
-    return choices.firstOrNull { it.path?.startsWith(scratchRoot) == true }
-  }
+  private fun choiceOf(picked: ProjectPick?, choices: List<ProjectChoice>): ProjectChoice? =
+    when (picked) {
+      null -> choices.firstOrNull()
+      ProjectPick.Scratch -> choices.firstOrNull { it.isScratch }
+      is ProjectPick.Existing -> choices.firstOrNull { it.pick == picked }
+    }
 
   /** The providers as [own] project sees them: a project can turn a provider on or off for itself. */
   private fun providersIn(providers: List<ProviderFacts>, own: ProjectDefaults?): List<ProviderFacts> {
@@ -342,7 +354,7 @@ internal object NewThreadPresenter {
 
   private fun modelOf(picked: ModelPick?, last: ModelPick?, providers: List<ProviderFacts>, own: ProjectDefaults?, host: LaunchDefaults?): ModelPick? {
     if (picked != null) return offered(providers, picked.instanceId, picked.model, legacy = true)
-    val ownNamed = own != null && own.setsModel && providers.firstOrNull { it.instanceId == own.instanceId }?.enabled != false
+    val ownNamed = own != null && own.setsModel && (own.instanceId == null || providers.any { it.instanceId == own.instanceId && it.enabled })
     val named = if (ownNamed) offered(providers, own?.instanceId, own?.model, legacy = false) else offered(providers, host?.instanceId, host?.model, legacy = false)
     return named
       ?: last?.let { offered(providers, it.instanceId, it.model, legacy = false) }
@@ -354,15 +366,14 @@ internal object NewThreadPresenter {
   private fun offered(providers: List<ProviderFacts>, instanceId: String?, model: String?, legacy: Boolean): ModelPick? {
     if (instanceId == null || model == null) return null
     val provider = providers.firstOrNull { it.instanceId == instanceId && it.usable } ?: return null
-    val facts = provider.models.firstOrNull { it.slug == model } ?: return null
+    val facts = provider.modelFor(model) ?: return null
     return if (facts.isLegacy && !legacy && provider.driver != ANTIGRAVITY) null else ModelPick(instanceId, model)
   }
 
-  /** [wanted], held to the administrator's [ceiling]; when the model cannot run it, the first access the model offers. */
   private fun defaultRuntime(wanted: RuntimeMode?, ceiling: RuntimeMode?, runtimes: List<RuntimeMode>): RuntimeMode {
     val asked = wanted ?: RuntimeMode.FullAccess
     val mode = if (ceiling != null && !allows(ceiling, asked)) ceiling else asked
-    return if (mode in runtimes) mode else runtimes.firstOrNull() ?: mode
+    return if (mode in runtimes) mode else ALL_RUNTIMES.lastOrNull { allows(mode, it) && it in runtimes } ?: mode
   }
 
   private fun allows(ceiling: RuntimeMode?, mode: RuntimeMode): Boolean = ceiling == null || rank(mode) <= rank(ceiling)
@@ -380,19 +391,14 @@ internal object NewThreadPresenter {
    * The project's own workspace default, else the host's, else its t3.json's. A host default of a worktree leaves a project
    * the host made in its new-projects folder local until its first thread. Scratch is always local.
    */
-  private fun worktreeByDefault(project: ProjectId?, root: String?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, Boolean>): Boolean {
-    if (project == null || facts == null || isScratch(root, facts)) return false
+  private fun worktreeByDefault(project: ProjectId?, root: String?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead>): Boolean {
+    if (project == null || facts == null) return false
     own?.worktree?.let { return it }
-    val host = facts.defaults.worktree ?: return files[project] == true
+    val host = facts.defaults.worktree ?: return files[project]?.let { it.root == root && it.worktree } == true
     if (!host) return false
     val newProjects = facts.newProjectsRoot
     if (newProjects == null || root == null || index == null || index.hasThreads(project)) return true
     return !isDirectChild(newProjects, root)
-  }
-
-  private fun isScratch(root: String?, facts: HostFacts): Boolean {
-    val scratch = facts.scratchRoot
-    return root != null && scratch != null && root.startsWith(scratch)
   }
 
   private fun isDirectChild(parent: String, folder: String): Boolean {
@@ -406,7 +412,7 @@ internal object NewThreadPresenter {
 
   private fun runtimesOf(provider: ProviderFacts?, ceiling: RuntimeMode?): List<RuntimeMode> {
     val offered = offeredRuntimes(provider)
-    return if (ceiling == null || offered.all { allows(ceiling, it) }) offered else offered.filter { allows(ceiling, it) }
+    return if (ceiling == null || ceiling == RuntimeMode.FullAccess || offered.all { allows(ceiling, it) }) offered else offered.filter { allows(ceiling, it) }
   }
 
   private fun offeredRuntimes(provider: ProviderFacts?): List<RuntimeMode> {

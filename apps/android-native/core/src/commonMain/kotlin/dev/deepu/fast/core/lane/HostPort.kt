@@ -49,22 +49,26 @@ internal sealed interface Outcome<out R> {
  * try that cannot leave is [Outcome.Unconfirmed], never [Outcome.Offline], since the host may have acted.
  */
 internal class HostPort(
-  private val sessions: StateFlow<SessionPort?>,
+  val sessions: StateFlow<SessionPort?>,
   private val link: StateFlow<LinkState>,
   private val hurry: () -> Unit,
   private val waitMs: Long = 10_000,
 ) {
   suspend fun <P, R> call(rpc: Rpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 0, sentBefore)
 
+  suspend fun <P, R> callOn(session: SessionPort, rpc: Rpc<P, R>, payload: P): Outcome<R> =
+    send(rpc, rpc.encode(payload), resends = 0, sentBefore = false, bound = session)
+
   suspend fun <P, R> command(rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 1, sentBefore)
 
-  private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean): Outcome<R> {
+  private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean, bound: SessionPort? = null): Outcome<R> {
     var left = resends
     var unsent = 1
     var mayHaveLeft = sentBefore
     while (true) {
+      if (bound != null && (sessions.value !== bound || bound.ended.isCompleted)) return Outcome.Offline
       val session =
-        session()
+        bound ?: session()
           ?: return when {
             mayHaveLeft -> Outcome.Unconfirmed
             link.value == LinkState.Unauthorized -> Outcome.NotPermitted
@@ -75,7 +79,7 @@ internal class HostPort(
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (notSent: RequestNotSent) {
-        if (unsent-- == 0) return if (mayHaveLeft) Outcome.Unconfirmed else Outcome.Offline
+        if (bound != null || unsent-- == 0) return if (mayHaveLeft) Outcome.Unconfirmed else Outcome.Offline
       } catch (lost: ConnectionLost) {
         mayHaveLeft = true
         if (left-- == 0) return Outcome.Unconfirmed

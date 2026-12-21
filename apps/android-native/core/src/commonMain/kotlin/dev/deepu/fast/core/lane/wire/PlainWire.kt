@@ -840,6 +840,7 @@ internal data class HostModel(
   val subProvider: String? = null,
   val isDefault: Boolean? = null,
   val isLegacy: Boolean? = null,
+  val aliases: List<String> = emptyList(),
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -850,6 +851,7 @@ internal data class HostModel(
     if (subProvider != null) { out.key("subProvider"); JsonWriter.quote(out, subProvider) }
     if (isDefault != null) { out.key("isDefault"); out.append(isDefault) }
     if (isLegacy != null) { out.key("isLegacy"); out.append(isLegacy) }
+    if (aliases.isNotEmpty()) { out.key("aliases"); out.writeList(aliases) { JsonWriter.quote(out, it) } }
     out.append('}')
   }
 
@@ -862,6 +864,7 @@ internal data class HostModel(
       var subProvider: String? = null
       var isDefault: Boolean? = null
       var isLegacy: Boolean? = null
+      var aliases: List<String> = emptyList()
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> slug = r.readString()
@@ -871,6 +874,7 @@ internal data class HostModel(
           4 -> subProvider = if (r.readNull()) null else r.readString()
           5 -> isDefault = if (r.readNull()) null else r.readBoolean()
           6 -> isLegacy = if (r.readNull()) null else r.readBoolean()
+          7 -> aliases = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(r.readString()) }
           else -> r.skipValue()
         }
       }
@@ -882,6 +886,7 @@ internal data class HostModel(
         subProvider = subProvider,
         isDefault = isDefault,
         isLegacy = isLegacy,
+        aliases = aliases,
       )
     }
   }
@@ -895,6 +900,7 @@ internal data class HostModel(
       key("subProvider")
       key("isDefault")
       key("isLegacy")
+      key("aliases")
     }
   }
 }

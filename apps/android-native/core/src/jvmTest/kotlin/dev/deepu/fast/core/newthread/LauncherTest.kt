@@ -57,6 +57,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -94,6 +95,8 @@ class LauncherTest {
 
     override fun close() = Unit
 
+    fun roots() = calls.filter { it.tag == "projects.readFile" }.map { ReadProjectFile.read(JsonReader(it.payload)).cwd }
+
     fun launches(): List<LaunchThread> = calls.filter { it.tag == "orchestration.launchThread" }.map { LaunchThread.read(JsonReader(it.payload)) }
   }
 
@@ -118,6 +121,7 @@ class LauncherTest {
     val hosts = MutableStateFlow(links.map { (id, link) -> EnvironmentModel(id, id.value, "http://${id.value}", link) })
     val facts = MutableStateFlow(links.keys.associateWith { factsOf(it, config) })
     val shells = shell?.let { MutableStateFlow(ShellView(1, it, ViewSource.Live, Freshness.Current)) }
+    val views = links.keys.associateWith { shells }.toMutableMap()
     val disk = Disk().also { it.stored = stored }
     val errors = ArrayList<Throwable>()
     private var ids = 0
@@ -125,7 +129,7 @@ class LauncherTest {
       Launcher(
         test.backgroundScope, stored, links.keys, { draft -> disk.save(draft) },
         { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
-        hosts, facts, { shells }, { "id-${++ids}" }, 400, errors::add,
+        hosts, facts, views::get, { "id-${++ids}" }, 400, errors::add,
       )
 
     fun facts(change: (HostFacts) -> HostFacts) {
@@ -155,6 +159,10 @@ class LauncherTest {
 
   private val repoShell =
     ShellState(RecordMap.empty<Project>().put(repo.value, Project(repo, "App", "/work/app", RawJson("{}"), Timestamp(1), Timestamp(1))), RecordMap.empty(), null, emptyMap(), Seq.None)
+
+  private fun repoAt(root: String) = repoShell.copy(projects = repoShell.projects.put(repo.value, repoShell.projects[repo.value]!!.copy(workspaceRoot = root)))
+
+  private fun fileConfig() = configWith(settings = """{"defaultThreadEnvMode":null}""")
 
   private fun startAsShown(handle: NewThreadHandle, seen: NewThreadModel, text: String) = handle.start(seen, text)
 
@@ -547,12 +555,161 @@ class LauncherTest {
     val handle = rig.launcher.open()
     rig.pass()
     assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
-    assertEquals(listOf("/work/app"), port.calls.filter { it.tag == "projects.readFile" }.map { ReadProjectFile.read(JsonReader(it.payload)).cwd })
+    assertEquals(listOf("/work/app"), port.roots())
     handle.edit("Try it in a worktree")
     rig.pass()
     handle.start()
     rig.pass()
     assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun switchingHostsNeverSendsThePreviousCheckoutPathToTheNewHost() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online), shell = repoAt("/private/a"), config = fileConfig())
+    val delayed = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Current))
+    rig.views[b] = delayed
+    val handle = rig.launcher.open()
+    runCurrent()
+    handle.pickHost(b)
+    runCurrent()
+    assertEquals(emptyList(), rig.ports.getValue(b).roots())
+    delayed.value = ShellView(1, repoAt("/other/b"), ViewSource.Live, Freshness.Current)
+    runCurrent()
+    assertEquals(listOf("/private/a"), rig.ports.getValue(a).roots())
+    assertEquals(listOf("/other/b"), rig.ports.getValue(b).roots())
+  }
+
+  @Test
+  fun aFileDefaultRetriesOncePerLiveSessionEvenWhenTheHostConfigDoesNotChange() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Offline), shell = repoShell, config = fileConfig())
+    val sessions = rig.sessions.getValue(a)
+    sessions.value = null
+    val handle = rig.launcher.open()
+    rig.pass(11_000)
+    val first = rig.ports.getValue(a)
+    first.file = { throw ReplyTimeout("projects.readFile") }
+    sessions.value = first
+    rig.link(a, LinkStatus.Online)
+    runCurrent()
+    handle.edit("Use the project default")
+    runCurrent()
+    assertEquals(listOf("/work/app"), first.roots())
+    val stale = Host(a)
+    val missing = stale.file
+    val late = CompletableDeferred<String>()
+    stale.file = { late.await() }
+    sessions.value = stale
+    runCurrent()
+    assertEquals(listOf("/work/app"), stale.roots())
+    val next = Host(a)
+    next.file = { Golden.text("plain/ProjectFile") }
+    sessions.value = next
+    runCurrent()
+    late.complete(missing())
+    runCurrent()
+    handle.start()
+    runCurrent()
+    assertEquals(listOf("/work/app"), next.roots())
+    assertEquals(WorkspaceKind.Worktree, next.launches().single().workspaceStrategy.type)
+  }
+
+  @Test
+  fun reopeningTheDraftIgnoresAnOlderFileReply() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    val missing = port.file
+    val late = CompletableDeferred<String>()
+    port.file = { late.await() }
+    val first = rig.launcher.open()
+    runCurrent()
+    first.close()
+    port.file = { Golden.text("plain/ProjectFile") }
+    val current = rig.launcher.open()
+    runCurrent()
+    late.complete(missing())
+    runCurrent()
+    assertEquals(WorkspaceMode.NewWorktree, current.model.value.workspace)
+  }
+
+  @Test
+  fun forgettingAHostDropsItsCachedWorkspaceEvenForAnUnpinnedDraft() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    rig.ports.getValue(a).file = { Golden.text("plain/ProjectFile") }
+    val first = rig.launcher.open()
+    runCurrent()
+    assertEquals(WorkspaceMode.NewWorktree, first.model.value.workspace)
+    rig.launcher.hostGone(a)
+    runCurrent()
+    assertEquals(listOf("/work/app"), rig.ports.getValue(a).roots())
+    first.close()
+    rig.sessions.getValue(a).value = null
+    assertEquals(WorkspaceMode.Local, rig.launcher.open().model.value.workspace)
+  }
+
+  @Test
+  fun aRepositoryBesideScratchStillReadsItsWorkspaceAndScratchRemainsSelectable() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoAt("/work/scratch-tools"), config = fileConfig())
+    rig.facts { it.copy(scratchRoot = "/work/scratch") }
+    val port = rig.ports.getValue(a)
+    port.file = { Golden.text("plain/ProjectFile") }
+    val handle = rig.launcher.open()
+    runCurrent()
+    assertEquals(listOf("/work/scratch-tools"), port.roots())
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    handle.pickProject(ProjectPick.Scratch)
+    assertEquals(ProjectPick.Scratch, handle.model.value.project)
+    rig.facts { it.copy(scratchRoot = "C:/Work/Scratch/") }
+    rig.shells!!.value = ShellView(2, repoAt("""c:\work\scratch"""), ViewSource.Live, Freshness.Current)
+    runCurrent()
+    assertEquals(ProjectPick.Existing(repo), handle.model.value.projects.single().pick)
+    assertEquals(WorkspaceMode.Local, handle.model.value.workspace)
+    assertEquals(listOf("/work/scratch-tools"), port.roots())
+  }
+
+  @Test
+  fun aSavedModelAliasWinsOverTheStickyModelAndIsSentAsSaved() = runTest {
+    val own = """{"defaultModelSelection":{"instanceId":"ag","model":"antigravity-default"}}"""
+    val models = """[{"slug":"gemini","name":"Gemini","isCustom":false,"aliases":["antigravity-default","pro"]},{"slug":"pro","name":"Pro","isCustom":false}]"""
+    val ag = """{"instanceId":"ag","driver":"antigravity","enabled":true,"installed":true,"status":"ready","models":$models}"""
+    val codex = Golden.json("plain/HostConfig").getValue("providers").jsonArray.first()
+    val config = configWith(settings = """{"projectSettingsOverrides":{"p-repo":$own}}""", top = """{"providers":[$ag,$codex]}""")
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online), shell = repoShell, config = config)
+    val handle = rig.launcher.open()
+    handle.pickModel(ModelPick("codex", "gpt-5.4"))
+    handle.pickHost(b)
+    val shown = handle.model.value
+    val provider = shown.providers.single { it.instanceId == "ag" }
+    assertEquals("gemini", provider.modelFor(assertNotNull(shown.model).model)?.slug)
+    assertEquals("pro", provider.modelFor("pro")?.slug)
+    handle.edit("Use the saved alias")
+    runCurrent()
+    handle.start()
+    runCurrent()
+    val sent = rig.ports.getValue(b).launches().single().modelSelection
+    assertEquals("ag", sent.instanceId)
+    assertEquals("antigravity-default", sent.model)
+  }
+
+  @Test
+  fun aDeletedProjectProviderFallsBackToTheHostsModelBeforeTheCatalogDefault() = runTest {
+    val own = """{"defaultModelSelection":{"instanceId":"deleted","model":"old"},"providerInstances":{"claude":{"enabled":true}}}"""
+    val config = configWith(settings = """{"defaultModelSelection":{"instanceId":"claude","model":"opus"},"projectSettingsOverrides":{"p-repo":$own}}""")
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = config)
+    assertEquals(ModelPick("claude", "opus"), rig.launcher.open().model.value.model)
+  }
+
+  @Test
+  fun theDefaultUsesTheBroadestOfferedAccessWithinThePolicyAndSavedMode() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    rig.facts { it.copy(defaults = it.defaults.copy(runtimeMode = RuntimeMode.FullAccess), maxRuntime = RuntimeMode.Auto) }
+    val handle = rig.launcher.open()
+    assertEquals(RuntimeMode.AutoAcceptEdits, handle.model.value.runtime)
+    rig.facts { it.copy(defaults = it.defaults.copy(runtimeMode = RuntimeMode.Auto), maxRuntime = null) }
+    handle.edit("Stay within the saved access")
+    runCurrent()
+    handle.start()
+    runCurrent()
+    assertEquals(WireRuntimeMode.AutoAcceptEdits, rig.ports.getValue(a).launches().single().runtimeMode)
   }
 
   @Test

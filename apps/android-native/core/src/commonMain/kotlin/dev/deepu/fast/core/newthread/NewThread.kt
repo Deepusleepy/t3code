@@ -100,7 +100,7 @@ data class NewThreadModel(
     get() = blockers.isEmpty() && phase != LaunchPhase.Starting
 }
 
-data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?)
+data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false)
 
 sealed interface ProjectPick {
   data class Existing(val id: ProjectId) : ProjectPick

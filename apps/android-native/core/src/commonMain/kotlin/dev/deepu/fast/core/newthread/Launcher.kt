@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
@@ -37,11 +38,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+internal class FileRead(val root: String, val screen: Int, val sessionEnd: Job, val worktree: Boolean)
 
 /**
  * Holds the app's one launch draft, saves it, and launches it. The draft's ids are minted once and
@@ -72,9 +75,7 @@ internal class Launcher(
   private val states = MutableStateFlow(initial(stored, registered))
   private val dirty = Channel<Unit>(Channel.CONFLATED)
 
-  /** What each project's t3.json asks for, by host, as last read. Kept across screens and read again once per screen. */
-  private val files = MutableStateFlow<Map<EnvironmentId, Map<ProjectId, Boolean>>>(emptyMap())
-  private val fileReads = MutableStateFlow<Map<Pair<EnvironmentId, ProjectId>, Int>>(emptyMap())
+  private val files = MutableStateFlow<Map<EnvironmentId, Map<ProjectId, FileRead>>>(emptyMap())
   @Volatile private var screens = 0
   @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
 
@@ -114,44 +115,65 @@ internal class Launcher(
     return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }), filesOf(host?.id))
   }
 
-  private fun filesOf(environment: EnvironmentId?): Map<ProjectId, Boolean> = environment?.let { files.value[it] }.orEmpty()
+  private fun filesOf(environment: EnvironmentId?): Map<ProjectId, FileRead> = environment?.let { files.value[it] }.orEmpty()
 
-  /** Reads [project]'s t3.json from its host once per screen, while the old answer still shows. */
-  private fun readFile(environment: EnvironmentId, project: ProjectId, root: String) {
-    val key = environment to project
-    val screen = screens
-    while (true) {
-      val asked = fileReads.value
-      if (asked[key] == screen) return
-      if (fileReads.compareAndSet(asked, asked + (key to screen))) break
-    }
+  private fun CoroutineScope.readFile(file: FileRequest) {
+    val (environment, project, root, session) = file
     val lane = port(environment) ?: return
-    scope.launch {
-      val read = lane.call(PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
+    val screen = screens
+    val request: FileRead
+    while (true) {
+      val all = files.value
+      val held = all[environment].orEmpty()
+      val previous = held[project]?.takeIf { it.root == root }
+      if (previous?.screen == screen && previous.sessionEnd === session.ended) return
+      if (session.ended.isCompleted || lane.sessions.value !== session || screen != screens) return
+      val next = FileRead(root, screen, session.ended, previous?.worktree == true)
+      if (files.compareAndSet(all, all + (environment to (held + (project to next))))) {
+        request = next
+        break
+      }
+    }
+    launch {
+      val read = lane.callOn(session, PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
       if (read is Outcome.Offline || read is Outcome.Unconfirmed) return@launch
-      val worktree = (read as? Outcome.Ok)?.value?.let(::worktreeOf)
+      val worktree = (read as? Outcome.Ok)?.value?.let(::worktreeOf) == true
+      if (worktree == request.worktree) return@launch
       files.update { all ->
-        val held = all[environment].orEmpty()
-        if (held[project] == worktree) all else all + (environment to if (worktree == null) held - project else held + (project to worktree))
+        val held = all[environment] ?: return@update all
+        if (held[project] !== request || screen != screens || lane.sessions.value !== session || session.ended.isCompleted) return@update all
+        all + (environment to (held + (project to FileRead(root, screen, session.ended, worktree))))
       }
     }
   }
 
-  /** Keeps [target] equal to the model until the returned job is cancelled. The shell is indexed once per shell state, not per keystroke. */
+  private class HostShell(val environment: EnvironmentId?, val state: ShellState?, val session: SessionPort?)
+
+  private data class FileRequest(val environment: EnvironmentId, val project: ProjectId, val root: String, val session: SessionPort)
+
   fun follow(target: MutableStateFlow<NewThreadModel>): Job =
     scope.launch {
-      val selected =
-        combine(states, hosts) { now, all -> NewThreadPresenter.hostOf(now.draft, all)?.id?.let(shell) }.distinctUntilChanged { a, b -> a === b }
-      val shells = selected.flatMapLatest { views -> views?.map { it.state } ?: flowOf(null) }.distinctUntilChanged { a, b -> a === b }
+      val selected = combine(states.distinctUntilChangedBy { it.draft.environment }, hosts) { now, all ->
+        val id = NewThreadPresenter.hostOf(now.draft, all)?.id
+        Triple(id, id?.let(shell), id?.let(port)?.sessions)
+      }.distinctUntilChanged()
+      val shells = selected.flatMapLatest { (id, views, sessions) ->
+        combine(views ?: flowOf(null), sessions ?: flowOf(null)) { view, session -> HostShell(id, view?.state, session) }
+      }.distinctUntilChanged { a, b -> a.environment == b.environment && a.state === b.state && a.session === b.session }
       combine(states, hosts, facts, shells, files) { now, all, known, held, read ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
+        if (host?.id != held.environment || states.value !== now) return@combine null
         val hostFacts = host?.let { known[it.id] }
-        val index = indexOf(held)
-        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, index, host?.let { read[it.id] }.orEmpty())
-        val asking = resolved.fileProject
-        if (host != null && asking != null) index?.rootOf(asking)?.let { readFile(host.id, asking, it) }
-        now to NewThreadPresenter.show(now.draft, now.phase, now.incoming, all, hostFacts, resolved)
-      }.collect { (now, model) -> if (states.value === now) target.value = model }
+        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, indexOf(held.state), host?.let { read[it.id] }.orEmpty())
+        val model = NewThreadPresenter.show(now.draft, now.phase, now.incoming, all, hostFacts, resolved)
+        if (states.value !== now) return@combine null
+        target.value = model
+        val project = resolved.project as? ProjectPick.Existing
+        if (host == null || project == null || resolved.fileRoot == null || held.session == null) null
+        else FileRequest(host.id, project.id, resolved.fileRoot, held.session)
+      }.distinctUntilChanged().collect { request ->
+        if (request != null) readFile(request)
+      }
     }
 
   fun holdingShownProject(draft: Draft): Draft {
@@ -234,6 +256,7 @@ internal class Launcher(
    * editable draft on no host. Returns the draft to store with the host's removal, or null when the draft was not on it.
    */
   fun hostGone(environment: EnvironmentId): StoredLaunchDraft? {
+    files.update { it - environment }
     while (true) {
       val now = states.value
       if (now.draft.environment != environment && now.attempt?.environment != environment) return null

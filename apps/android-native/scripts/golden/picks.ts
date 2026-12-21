@@ -201,6 +201,7 @@ export const types: Record<string, TypePick> = {
       "providers[].models[].isCustom",
       "providers[].models[].isDefault",
       "providers[].models[].isLegacy",
+      "providers[].models[].aliases",
       "settings.defaultModelSelection.instanceId",
       "settings.defaultModelSelection.model",
       "settings.defaultModelSelection.options",

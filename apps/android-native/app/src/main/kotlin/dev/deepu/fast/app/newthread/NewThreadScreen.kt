@@ -231,9 +231,11 @@ private fun NewThreadPickers(
     Section("Project") { for (each in projects) Choice(each.title, each.pick == project, enabled) { handle.pickProject(each.pick) } }
     for (provider in providers) {
       Section(provider.label + if (provider.usable) "" else " · " + (provider.unavailableReason ?: "unavailable")) {
+        val selected = selectedModel?.takeIf { it.instanceId == provider.instanceId }?.let { provider.modelFor(it.model) }
         for (each in provider.models) {
-          val pick = ModelPick(provider.instanceId, each.slug)
-          Choice(each.shortLabel ?: each.label, pick == selectedModel, enabled && provider.usable) { handle.pickModel(pick) }
+          Choice(each.shortLabel ?: each.label, each === selected, enabled && provider.usable) {
+            handle.pickModel(if (each === selected && selectedModel != null) selectedModel else ModelPick(provider.instanceId, each.slug))
+          }
         }
       }
     }
