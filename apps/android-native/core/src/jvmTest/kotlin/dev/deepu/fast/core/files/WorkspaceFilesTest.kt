@@ -181,7 +181,7 @@ class WorkspaceFilesTest {
     screen.cool("b.ts")
     rig.core.pass(200)
     screen.close()
-    assertEquals(3, rig.asked(FakeFiles.READ))
+    assertEquals(2, rig.asked(FakeFiles.READ), "a finger gone before the request left asks nothing")
   }
 
   @Test

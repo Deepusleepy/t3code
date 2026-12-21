@@ -73,7 +73,8 @@ fun MdInline.toAnnotated(palette: MdPalette, openFile: ((FileLink) -> Unit)? = n
         val url = span.url
         if (url != null) {
           val file = if (openFile != null) FileLinks.ofUrl(url) else null
-          builder.addLink(if (file != null && openFile != null) fileLink(file, palette, openFile) else LinkAnnotation.Url(url, palette.linkStyles), start, end)
+          if (file != null && openFile != null) builder.addLink(fileLink(file, palette, openFile), start, end)
+          else builder.addLink(LinkAnnotation.Url(url, palette.linkStyles), start, end)
         } else {
           builder.addStyle(palette.linkSpan, start, end)
         }

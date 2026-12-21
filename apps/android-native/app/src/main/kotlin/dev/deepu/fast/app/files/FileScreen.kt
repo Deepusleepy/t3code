@@ -191,9 +191,9 @@ private fun TextFile(content: FileContent.Text, path: String, tools: TextTools, 
     LaunchedEffect(marks, painter, columns) {
       val before = layout
       if (before != null && before === made) return@LaunchedEffect
-      val topLine = before?.let { it.rows.line(it.topRow) }
       val next = made ?: SourceLayout(marks, withContext(Dispatchers.Default) { SourceRows.wrapped(source, columns!!) }, painter, density, list)
-      if (topLine != null && before.rows.columns != columns) {
+      if (before != null && before.rows.columns != columns) {
+        val topLine = before.rows.line(before.topRow)
         val (page, offset) = SourceLayout.placeOf(next.rows.row(minOf(topLine, source.lineCount - 1)), painter, height = 0)
         list.requestScrollToItem(page, offset)
       }

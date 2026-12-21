@@ -115,8 +115,8 @@ fun ThreadScreen(
   onAutoSendConsumed: () -> Unit,
   onBack: () -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
-  onPush: ((id: String) -> Route) -> Unit,
   onOpenThread: (ThreadRef) -> Unit,
+  onPush: ((id: String) -> Route) -> Unit = {},
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle

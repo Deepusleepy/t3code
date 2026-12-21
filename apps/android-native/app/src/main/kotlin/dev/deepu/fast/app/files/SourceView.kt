@@ -269,7 +269,7 @@ internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntR
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
           if (list.isScrollInProgress || sliding.isScrollInProgress) return@awaitEachGesture
           val marks = layout.marks
-          suspend fun follow(extend: (Offset) -> Unit) {
+          suspend fun AwaitPointerEventScope.follow(extend: (Offset) -> Unit) {
             val active = Drag(down.position, extend)
             drag = active
             try {
@@ -342,16 +342,18 @@ private fun between(fixed: Int, moving: Int): Selected.Characters =
 
 private enum class Touch { Tap, Moved, Held }
 
-private suspend fun AwaitPointerEventScope.awaitRelease(id: PointerId, from: Offset, slop: Float, heldMs: Long): Touch =
+private suspend fun AwaitPointerEventScope.awaitRelease(id: PointerId, from: Offset, slop: Float, heldMs: Long): Touch {
+  var touch: Touch? = null
   withTimeoutOrNull(heldMs) {
-    while (true) {
+    while (touch == null) {
       val event = awaitPointerEvent(PointerEventPass.Initial)
-      val change = event.changes.firstOrNull { it.id == id } ?: return@withTimeoutOrNull Touch.Moved
-      if (event.changes.size > 1 || (change.position - from).getDistance() > slop) return@withTimeoutOrNull Touch.Moved
-      if (!change.pressed) return@withTimeoutOrNull Touch.Tap
+      val change = event.changes.firstOrNull { it.id == id }
+      if (change == null || event.changes.size > 1 || (change.position - from).getDistance() > slop) touch = Touch.Moved
+      else if (!change.pressed) touch = Touch.Tap
     }
-    @Suppress("UNREACHABLE_CODE") Touch.Moved
-  } ?: Touch.Held
+  }
+  return touch ?: Touch.Held
+}
 
 /** Follows [id] until it lifts, and keeps the lists under it still. */
 private suspend fun AwaitPointerEventScope.dragged(id: PointerId, onMove: (Offset) -> Unit) {
