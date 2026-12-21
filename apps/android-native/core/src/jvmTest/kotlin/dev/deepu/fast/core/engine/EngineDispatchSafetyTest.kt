@@ -427,4 +427,33 @@ class EngineDispatchSafetyTest {
     assertTrue(rig.dispatches().isEmpty())
     rig.assertQuiet()
   }
+
+  private fun queued(id: String, sequence: Long, held: Boolean): JsonObject =
+    run(id, "queued", sequence).replacing("event", "payload", "queueHeld", value = held).replacing("event", "payload", "queuePosition", value = 0L)
+
+  private fun EngineRig.resumeIds(): List<String?> = dispatches().filter { it.payload.string("type") == "queue.resume" }.map { it.payload.string("commandId") }.distinct()
+
+  @Test
+  fun everyHoldOfTheQueueResumesOnceEvenWhenTappedTwice() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    val tap = async { lease.submit(ThreadIntent.ResumeQueue()) }
+    val doubleTap = async { lease.submit(ThreadIntent.ResumeQueue()) }
+    rig.pass(100)
+    assertEquals(assertIs<IntentResult.Issued>(tap.await()).operation, assertIs<IntentResult.Issued>(doubleTap.await()).operation)
+    assertEquals(1, rig.resumeIds().size, "a double tap during the first flight sends one resume")
+    thread.happen(run("rb", "running", 75), run("rb", "completed", 76), queued("rd", 77, held = true))
+    rig.pass(1_000)
+    assertIs<IntentResult.Issued>(lease.submit(ThreadIntent.ResumeQueue()))
+    rig.pass(100)
+    val resumes = rig.resumeIds()
+    assertEquals(2, resumes.size, "the second hold resumes with its own command")
+    assertTrue(resumes.none { it == null })
+    rig.assertQuiet()
+  }
 }

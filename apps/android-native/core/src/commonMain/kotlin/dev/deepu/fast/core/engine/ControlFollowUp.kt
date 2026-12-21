@@ -2,7 +2,6 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadState
-import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
 import dev.deepu.fast.core.outbox.OperationKind
@@ -58,8 +57,9 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     var nextKeyed: HashMap<ControlKey, Receipt>? = null
     for (receipt in receipts.values) {
       val kind = receipt.kind as? OperationKind.Control ?: continue
-      if (receipt.thread != thread || (kind.command is ControlCommand.ResumeQueue && receipt.status == ReceiptStatus.Accepted)) continue
-      (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[ControlKey.of(kind.command)] = receipt
+      val key = ControlKey.of(kind.command)
+      if (receipt.thread != thread || (key.freedWhenSettled && isSettled(receipt))) continue
+      (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[key] = receipt
     }
     keyed = nextKeyed ?: emptyMap()
     val each = open.entries.iterator()
@@ -139,6 +139,8 @@ internal class ControlFollowUp(private val thread: ThreadId) {
       }
     }
   }
+
+  private fun isSettled(receipt: Receipt): Boolean = receipt.status == ReceiptStatus.Accepted || receipt.status is ReceiptStatus.Withheld || outcomes[receipt.id] == ControlOutcome.Superseded
 
   private fun isOpen(status: ReceiptStatus?): Boolean =
     status == ReceiptStatus.Uncertain || status == ReceiptStatus.Failed || status == ReceiptStatus.NotSent || status is ReceiptStatus.Rejected || status is ReceiptStatus.Held

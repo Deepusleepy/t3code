@@ -873,7 +873,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         is ControlCommand.Respond -> byRequest[command.request.value] = model
         is ControlCommand.Answer -> byRequest[command.request.value] = model
         is ControlCommand.Dismiss -> byRequest[command.request.value] = model
-        is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent) resume = model
+        is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent && model.phase != OperationPhase.Over) resume = model
         is ControlCommand.CancelQueued -> byQueuedRun[command.run.value] = model
         null -> {}
       }

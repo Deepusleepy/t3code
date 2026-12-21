@@ -241,7 +241,7 @@ private constructor(
   fun control(operation: OperationId, command: ControlCommand, shown: RequestShown?, session: Long, replaces: Seen? = null): Deferred<ControlResult> =
     ask {
       val key = ControlKey.of(command)
-      val holder = ops.values.firstOrNull { it is Control && it.key == key } as Control?
+      val holder = ops.values.firstOrNull { it is Control && it.key == key && !(key.freedWhenSettled && isSettled(it)) } as Control?
       if (holder == null && replaces != null) return@ask ControlResult.Gone
       if (holder != null && !(replaces != null && replaces.operation == holder.id && replaces.attempt == holder.dispatch && provablyNotApplied(holder))) {
         return@ask ControlResult.Duplicate(holder.id)

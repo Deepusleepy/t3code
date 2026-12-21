@@ -87,6 +87,9 @@ sealed interface ControlCommand {
 internal data class ControlKey(val thread: ThreadId, val on: On, val target: String) {
   enum class On { Run, Request, Queue, QueuedRun }
 
+  val freedWhenSettled: Boolean
+    get() = on == On.Queue
+
   companion object {
     fun of(command: ControlCommand): ControlKey =
       when (command) {
