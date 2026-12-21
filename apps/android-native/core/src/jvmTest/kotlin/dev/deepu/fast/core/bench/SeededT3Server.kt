@@ -1096,6 +1096,7 @@ class SeededT3Server(
                             }
                           }
                         val reply = chunkFrame(reqId, listOf(event))
+                        streamChunks.computeIfAbsent("$socketId/$reqId") { AtomicLong(0) }.incrementAndGet()
                         configDecodedBytes.addAndGet(reply.toByteArray(Charsets.UTF_8).size.toLong())
                         configRxBytes.addAndGet(sendWsText(reply))
                       }

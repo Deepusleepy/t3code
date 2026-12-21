@@ -414,8 +414,7 @@ private constructor(
           }
         if (update != null && !update.unchanged && update.environmentId == known.environmentId) later.trySend(update)
       }
-      val open = streams.load()[id]
-      if (open != null && !loss.isCompleted) socketRef?.send(open.ackFrame)
+      streams.load()[id]?.let(::acknowledge)
     }
 
     override fun ended(end: StreamEnd) {
@@ -514,10 +513,12 @@ private constructor(
     return Handle(stream)
   }
 
+  private fun acknowledge(stream: Stream) {
+    if ((ackWindow == 1 || stream.received.incrementAndFetch() % ackWindow == 0) && !loss.isCompleted) socketRef?.send(stream.ackFrame)
+  }
+
   private inner class Handle(private val stream: Stream) : StreamHandle {
-    override fun ack() {
-      if ((ackWindow == 1 || stream.received.incrementAndFetch() % ackWindow == 0) && !loss.isCompleted) socketRef?.send(stream.ackFrame)
-    }
+    override fun ack() = acknowledge(stream)
 
     override fun cancel() {
       if (take(streams, stream.id) != null && !loss.isCompleted) socketRef?.send(RpcFrames.interrupt(stream.id))
