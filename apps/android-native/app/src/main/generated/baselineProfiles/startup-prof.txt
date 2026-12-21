@@ -10303,8 +10303,6 @@ Ldev/deepu/fast/core/persist/Migration;
 SPLdev/deepu/fast/core/persist/Migration;-><init>(ILjava/util/List;)V
 SPLdev/deepu/fast/core/persist/Migration;->getVersion()I
 Ldev/deepu/fast/core/persist/Registration;
-SPLdev/deepu/fast/core/persist/Registration;-><init>(Ldev/deepu/fast/core/Owner;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V
-SPLdev/deepu/fast/core/persist/Registration;-><init>(Ldev/deepu/fast/core/Owner;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLkotlin/jvm/internal/DefaultConstructorMarker;)V
 SPLdev/deepu/fast/core/persist/Registration;->getCredential-p2xZr-4()Ljava/lang/String;
 SPLdev/deepu/fast/core/persist/Registration;->getDescriptor()Ljava/lang/String;
 SPLdev/deepu/fast/core/persist/Registration;->getLabel()Ljava/lang/String;
