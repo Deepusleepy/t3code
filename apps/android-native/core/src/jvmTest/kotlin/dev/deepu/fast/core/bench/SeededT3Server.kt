@@ -68,10 +68,10 @@ private fun frameBytes(payloadSize: Int, masked: Boolean): Long =
 
 class SeededT3Server(
   @Volatile var simulateHostLatency: Boolean = false,
+  val environmentId: String = "env-bench-1",
 ) : AutoCloseable {
   private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
   val port: Int = serverSocket.localPort
-  val environmentId = "env-bench-1"
 
   private val running = AtomicBoolean(true)
   private val connections = CopyOnWriteArrayList<Socket>()
@@ -277,6 +277,11 @@ class SeededT3Server(
       shellChangeLog.clear()
       changeLogMinSequence = Long.MAX_VALUE
     }
+  }
+
+  /** Events up to now can no longer be replayed to [threadId], as after the host pruned them. */
+  fun forgetEvents(threadId: String) {
+    synchronized(this) { threadData.getValue(threadId).eventLog.clear() }
   }
 
   fun mutateShell(count: Int, sentinelPrefix: String = "Delta"): Long {

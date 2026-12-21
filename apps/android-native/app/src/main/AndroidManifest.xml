@@ -9,6 +9,9 @@
     android:label="Fast (unofficial)"
     android:theme="@style/Theme.Fast"
     android:usesCleartextTraffic="true">
+    <profileable
+      android:shell="${traceable}"
+      tools:targetApi="29" />
     <provider
       android:name="androidx.startup.InitializationProvider"
       android:authorities="${applicationId}.androidx-startup"

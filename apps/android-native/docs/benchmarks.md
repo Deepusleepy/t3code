@@ -78,6 +78,7 @@ The JVM suite uses two separate fakes by design:
 Compares two commits (or `WORKTREE` against a base commit) in alternating worker runs across 3 network profiles (`wifi-lan`, `wifi-lan+host`, `wan-relay+host`) covering 12 gated sync scenarios (`S1_cold_start_noop`, `S1_aged`, `S2` through `S10`) plus `S11_stream_20kb` (row 1b paced streaming).
 
 - **Transport parity:** `BenchClient` uses `OkHttpTransport.noDelay()` (matching production `Platform.kt`).
+- **Network model:** the shaped proxy charges a new connection its handshake. The local kernel completes a connect at once, so what the client sends before its first answer waits one round trip for TCP on `wifi-lan` (http) and two on `wan-relay` (TCP and TLS 1.3). Results before this model, printed without a `network` line, read one or two round trips too fast wherever a case connects. The two sides of a comparison must use the same model, and the gate fails when they do not.
 - **Timer precision:** `TcpShapingProxy`, `SeededT3Server`, `SyncBenchmarkTest`, and `BenchClient` use hybrid park + spin waits (1.5 ms spin tail) and run `placementProbe()` before `touchDown`, eliminating macOS timer-coalescing bias between worker PIDs.
 - **Client-only allocations:** `SyncBenchmarkTest` sums `ThreadMXBean.getThreadAllocatedBytes` excluding server, shaping proxy, probe, and JVM system threads (and subtracts synchronous server frame-emit allocations in `S11`).
 - **Gate rules:**
@@ -86,6 +87,23 @@ Compares two commits (or `WORKTREE` against a base commit) in alternating worker
   - Wire bytes fail when `cand > ref * 1.01 + 16 B`.
   - Exact count gates enforce `tcp`, `rpcs`, `streams`, `sqlWrites`, `sqlTxns`, and `decoded`.
 - **Gate proof:** Verified at this head with A/A (`RESULT: PASS`, 0/36 gated cells failing; row 1b `6.504` vs `6.597 ms`, client alloc `10.22` vs `10.13 MB`) and 5 targeted sabotage checks (+4 ms `S1` live, +0.25 MB `S3` client alloc, +1 `S1` SQL write, +2% `S3` wire bytes, +2 ms `S11` live — all 5 failed loudly on the exact regressed cell).
+
+### Time to current (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*TimeToCurrentBenchTest'`)
+
+How long the app shows something older than the host has. `core/build/bench/time-to-current.txt` holds the table.
+
+- **Pull** starts when the app comes back, the network comes back or the host comes back. It ends at the first model that is marked current and holds everything the host had at the start.
+- **Push** starts when the host stores an event and ends at the model that holds it.
+- Every case ends with a comparison against a new client that has empty storage, row by row and thread by thread. Any difference fails the case, whatever its time.
+- The table also says how long a screen called itself current while it was behind.
+- The amount of work missed comes from one busy host: 52 events for a minute, 169 for 5 minutes, 634 for an hour, about 900 for a day.
+- `-PbenchRounds=n` repeats every case.
+
+On a device, `scripts/perf/phone-hour.ts` on the `perf/harness-2` branch measures the same thing to the drawn frame.
+
+## Bench marks
+
+`-PbenchBuild=true` builds log `T3Perf` marks and add sections to the system trace: touch, app in front, socket, subscribe, first answer, probe, each published and drawn model with a hash of what it held, and each list item's composition and measure. All of it lives in `PerfMarks.kt`. `verifyReleaseHasNoPerfMarks` fails a shipping build in which any of it survives R8.
 
 ## Reproduce
 

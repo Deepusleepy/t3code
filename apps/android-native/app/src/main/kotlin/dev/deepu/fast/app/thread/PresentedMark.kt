@@ -7,10 +7,12 @@ import androidx.compose.runtime.IntState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.remember
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarks
+import dev.deepu.fast.app.PerfMarksPublished
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.runtime.ThreadHandle
@@ -23,10 +25,17 @@ import dev.deepu.fast.core.runtime.ThreadHandle
 @Composable
 fun PresentedMark(handle: ThreadHandle, model: ThreadModel, fronts: IntState) {
   val marked = if (BuildConfig.BENCH_BUILD) remember(handle) { BooleanArray(2) } else null
+  val drawn = if (BuildConfig.BENCH_BUILD) remember(handle) { arrayOfNulls<ThreadModel>(1) } else null
+  val view = if (BuildConfig.BENCH_BUILD) LocalView.current else null
+  PerfMarksPublished(handle)
   Spacer(
     Modifier.size(1.dp).graphicsLayer().drawBehind {
       fronts.intValue
       handle.presented(model)
+      if (drawn != null && view != null && drawn[0] !== model) {
+        drawn[0] = model
+        PerfMarks.threadDrawn(view, handle.ref, model)
+      }
       if (marked != null) {
         if (!marked[0] && model.rows.isNotEmpty() && model.status != ThreadStatus.Current) {
           marked[0] = true

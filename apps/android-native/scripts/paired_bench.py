@@ -409,6 +409,13 @@ def parse_raw_file(path: Path) -> dict[tuple[str, str], dict]:
     return rows
 
 
+def network_model(path: Path) -> str:
+    for line in path.read_text().splitlines():
+        if line.startswith("network\t"):
+            return line.split("\t")[1]
+    return "no-handshake"
+
+
 def paired_noise_bound(diffs: list[float]) -> float:
     n = len(diffs)
     if n < 2:
@@ -465,6 +472,10 @@ def evaluate_dir(
     cand_files = sorted(glob.glob(str(out_dir / "sync-new-*.txt")), key=lambda p: int(re.search(r"-(\d+)\.txt$", p).group(1)))
     if not ref_files or not cand_files or len(ref_files) != len(cand_files):
         return False, f"RESULT: FAIL\nmissing or unbalanced pair files: ref={len(ref_files)} cand={len(cand_files)}\n", {}
+
+    models = {side: {network_model(Path(p)) for p in files} for side, files in (("ref", ref_files), ("cand", cand_files))}
+    if len(models["ref"] | models["cand"]) != 1:
+        return False, f"RESULT: FAIL\nthe two sides were timed on different networks: ref={sorted(models['ref'])} cand={sorted(models['cand'])}\n", {}
 
     attempts = len(ref_files)
     ref_runs = [parse_raw_file(Path(p)) for p in ref_files]
@@ -723,6 +734,8 @@ def main() -> int:
                             )
 
                         _, _, matched = evaluate_dir(out_dir, args.probe_ratio, args.probe_spread, args.min_matched)
+                        if not matched:
+                            break
                         gated_counts = [matched.get((p, s), 0) for p in PROFILES for s in GATED_SCENARIOS]
                         stream_count = matched.get(("wifi-lan", "S11_stream_20kb"), 0)
                         min_g = min(gated_counts) if gated_counts else 0

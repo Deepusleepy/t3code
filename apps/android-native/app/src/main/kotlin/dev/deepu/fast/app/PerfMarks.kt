@@ -1,26 +1,221 @@
 package dev.deepu.fast.app
 
+import android.os.Trace
 import android.util.Log
+import android.view.View
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.net.WireListener
+import dev.deepu.fast.core.net.WireSocket
+import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.runtime.AppLifecycle
+import dev.deepu.fast.core.runtime.ThreadHandle
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/**
+ * What a benchmark reads from the log and the system trace. Everything here is dead code unless the
+ * build has `-PbenchBuild=true`, and `verifyReleaseHasNoPerfMarks` fails a shipping build in which any
+ * of it survives, so every mark belongs in this file.
+ */
 internal object PerfMarks {
   private const val TAG = "T3Perf"
+  private const val LISTED_ROWS = 40
 
-  fun touchDown(ref: ThreadRef) {
-    if (BuildConfig.BENCH_BUILD) Log.i(TAG, "touch_down thread=${ref.threadId.value}")
+  fun touchDown(ref: ThreadRef) = mark { "touch_down thread=${ref.threadId.value}" }
+
+  fun lifecycle(event: AppLifecycle) = mark { if (event == AppLifecycle.Foreground) "app_front" else "app_hidden" }
+
+  fun signed(startNs: Long) = mark { "dpop_sign_us=${(System.nanoTime() - startNs) / 1000}" }
+
+  fun threadPaintStale(ref: ThreadRef) = mark { "thread_paint_stale thread=${ref.threadId.value}" }
+
+  fun threadCurrent(ref: ThreadRef) = mark { "thread_current thread=${ref.threadId.value}" }
+
+  /** Frames of [view] that draw a model it did not show before are named once the frame reached the display's queue. */
+  fun threadDrawn(view: View, ref: ThreadRef, model: ThreadModel) {
+    if (!BuildConfig.BENCH_BUILD) return
+    view.viewTreeObserver.registerFrameCommitCallback {
+      mark { "thread_drawn thread=${ref.threadId.value} revision=${model.revision} status=${model.status}" }
+      rows.latest { "thread_rows thread=${ref.threadId.value} revision=${model.revision} status=${model.status} rows=${model.rows.size} messages=${messages(model)}" }
+    }
   }
 
-  fun subscribeSent(frame: String) {
-    if (!BuildConfig.BENCH_BUILD || !frame.contains("\"orchestration.subscribeThread\"")) return
-    val threadId = Regex("\"threadId\"\\s*:\\s*\"([^\"]+)\"").find(frame)?.groupValues?.getOrNull(1) ?: return
-    Log.i(TAG, "subscribe_sent thread=$threadId")
+  fun listDrawn(view: View, model: ThreadListModel) {
+    if (!BuildConfig.BENCH_BUILD) return
+    view.viewTreeObserver.registerFrameCommitCallback {
+      mark { "list_drawn revision=${model.revision} rows=${model.rows.size}" }
+      listRows.latest { "list_rows revision=${model.revision} threads=${model.rows.take(LISTED_ROWS).joinToString(",") { "${named(it.ref.threadId.value)}:${named(it.title.orEmpty())}:${it.status}" }}" }
+    }
   }
 
-  fun threadPaintStale(ref: ThreadRef) {
-    if (BuildConfig.BENCH_BUILD) Log.i(TAG, "thread_paint_stale thread=${ref.threadId.value}")
+  fun published(ref: ThreadRef, model: ThreadModel) = mark { "thread_published thread=${ref.threadId.value} revision=${model.revision} status=${model.status}" }
+
+  fun sockets(delegate: WireSocketFactory): WireSocketFactory = if (BuildConfig.BENCH_BUILD) PerfMarksSockets(delegate) else delegate
+
+  fun begin(section: String) {
+    if (BuildConfig.BENCH_BUILD) Trace.beginSection(section)
   }
 
-  fun threadCurrent(ref: ThreadRef) {
-    if (BuildConfig.BENCH_BUILD) Log.i(TAG, "thread_current thread=${ref.threadId.value}")
+  fun end() {
+    if (BuildConfig.BENCH_BUILD) Trace.endSection()
+  }
+
+  inline fun mark(text: () -> String) {
+    if (BuildConfig.BENCH_BUILD) Log.i(TAG, text())
+  }
+
+  private val rows by lazy(LazyThreadSafetyMode.NONE) { LatestLine() }
+  private val listRows by lazy(LazyThreadSafetyMode.NONE) { LatestLine() }
+
+  private fun messages(model: ThreadModel): String {
+    val shown = ArrayList<String>(LISTED_ROWS)
+    for (row in model.rows.asReversed()) {
+      when (row) {
+        is UserMessageRow -> shown += "${named(row.messageId.value)}:${row.text.length}"
+        is AssistantMessageRow -> shown += "${named(row.messageId.value)}:${row.text.length}"
+        else -> continue
+      }
+      if (shown.size == LISTED_ROWS) break
+    }
+    return shown.asReversed().joinToString(",")
+  }
+
+  private fun named(text: String): String = Integer.toHexString(text.hashCode())
+
+  private class LatestLine {
+    private val next = AtomicReference<(() -> String)?>(null)
+
+    fun latest(line: () -> String) {
+      if (next.getAndSet(line) == null) background.execute { next.getAndSet(null)?.let { mark(it) } }
+    }
+  }
+
+  private val background by lazy { Executors.newSingleThreadExecutor { work -> Thread(work, "perf-marks").apply { priority = Thread.MIN_PRIORITY } } }
+}
+
+/** Names every publication of [handle]'s model from off the main thread. */
+@Composable
+internal fun PerfMarksPublished(handle: ThreadHandle) {
+  if (!BuildConfig.BENCH_BUILD) return
+  LaunchedEffect(handle) { withContext(Dispatchers.Default) { handle.model.collect { PerfMarks.published(handle.ref, it) } } }
+}
+
+@Composable
+internal fun PerfMarksList(model: ThreadListModel) {
+  if (!BuildConfig.BENCH_BUILD) return
+  val view = LocalView.current
+  val drawn = remember { arrayOfNulls<ThreadListModel>(1) }
+  Spacer(
+    Modifier.size(1.dp).graphicsLayer().drawBehind {
+      if (drawn[0] !== model) {
+        drawn[0] = model
+        PerfMarks.listDrawn(view, model)
+      }
+    }
+  )
+}
+
+/** One list item, with its composition and its measure as sections of the system trace. */
+@Composable
+internal inline fun PerfMarksItem(kind: () -> Int, crossinline content: @Composable () -> Unit) {
+  if (!BuildConfig.BENCH_BUILD) {
+    content()
+  } else {
+    val shownKind = kind()
+    Layout({
+      PerfMarks.begin("item_compose $shownKind")
+      content()
+      PerfMarks.end()
+    }) { roots, constraints ->
+      PerfMarks.begin("item_measure $shownKind")
+      val placed = roots.map { it.measure(constraints) }
+      PerfMarks.end()
+      layout(placed.maxOfOrNull { it.width } ?: 0, placed.sumOf { it.height }) {
+        var y = 0
+        for (root in placed) {
+          root.place(0, y)
+          y += root.height
+        }
+      }
+    }
+  }
+}
+
+private class PerfMarksSockets(private val delegate: WireSocketFactory) : WireSocketFactory {
+  override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket {
+    PerfMarks.mark { "socket_dial" }
+    val streams = ConcurrentHashMap<String, String>()
+    val answered = ConcurrentHashMap.newKeySet<String>()
+    val socket =
+      delegate.open(
+        url,
+        headers,
+        object : WireListener {
+          override fun onOpen() {
+            PerfMarks.mark { "socket_open" }
+            listener.onOpen()
+          }
+
+          override fun onMessage(text: String) {
+            received(text, streams, answered)
+            listener.onMessage(text)
+          }
+
+          override fun onClosed(failure: Throwable?, httpCode: Int?) {
+            PerfMarks.mark { "socket_closed" }
+            listener.onClosed(failure, httpCode)
+          }
+        },
+      )
+    return object : WireSocket by socket {
+      override fun send(text: String): Boolean = socket.send(text).also { sent -> if (sent) sent(text, streams) }
+    }
+  }
+
+  private fun sent(frame: String, streams: MutableMap<String, String>) {
+    if ("\"Ping\"" in frame) return PerfMarks.mark { "probe_start" }
+    val stream =
+      when {
+        "\"orchestration.subscribeThread\"" in frame -> "thread=${THREAD.find(frame)?.groupValues?.get(1) ?: return}"
+        "\"orchestration.subscribeShell\"" in frame -> "list"
+        "\"subscribeServerConfig\"" in frame || "\"server.getConfig\"" in frame -> CONFIG
+        else -> return
+      }
+    REQUEST.find(frame)?.let { streams[it.groupValues[1]] = stream }
+    PerfMarks.mark { "subscribe_sent $stream" }
+  }
+
+  private fun received(frame: String, streams: Map<String, String>, answered: MutableSet<String>) {
+    if (frame.length < PONG_CHARS && "\"Pong\"" in frame) return PerfMarks.mark { "probe_end" }
+    val request = ANSWERED.find(frame)?.groupValues?.get(1) ?: return
+    val stream = streams[request] ?: return
+    if (answered.add(request)) PerfMarks.mark { if (stream == CONFIG) "config_in" else "first_answer $stream chars=${frame.length}" }
+    if ("\"synchronized\"" in frame) PerfMarks.mark { "marker_in $stream" }
+  }
+
+  private companion object {
+    const val CONFIG = "config"
+    const val PONG_CHARS = 64
+    val THREAD = Regex("\"threadId\"\\s*:\\s*\"([^\"]+)\"")
+    val REQUEST = Regex("\"id\"\\s*:\\s*\"?([^\",}]+)")
+    val ANSWERED = Regex("\"requestId\"\\s*:\\s*\"?([^\",}]+)")
   }
 }

@@ -717,6 +717,7 @@ class SyncBenchmarkTest {
 
   private fun table(profile: Profile, rows: List<Metrics>): String = buildString {
     appendLine("### ${profile.title}")
+    appendLine("network\t${NetworkProfile.MODEL}")
     appendLine("Method: warm class loading (JVM warmed before round 1; unit 8 phone run measures process-cold); S4a/S5-S7 are core-only tap latency with Call 35 30ms touch-slop warm delay.")
     appendLine("| Scenario | FirstPaint | FP CPU | Live | Live CPU | Probe us | GC | RX | TX | TX+RX | Decoded | TCP | RPCs | Streams | Acks | SQL R/W/Txn | SQL ms | Alloc MB | Visits |")
     appendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
