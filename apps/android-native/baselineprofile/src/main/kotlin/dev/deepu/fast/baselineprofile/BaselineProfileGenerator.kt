@@ -19,6 +19,30 @@ class BaselineProfileGenerator {
   @get:Rule val rule = BaselineProfileRule()
 
   @Test
+  fun generateStartup() {
+    val args = InstrumentationRegistry.getArguments()
+    val pairingUrl = args.getString("pairingUrl")
+    var paired = pairingUrl.isNullOrBlank()
+
+    rule.collect(
+      packageName = PACKAGE_NAME,
+      includeInStartupProfile = true,
+      maxIterations = 5,
+      stableIterations = 2,
+    ) {
+      if (!paired) {
+        pair(device, pairingUrl!!)
+        paired = true
+      }
+
+      killProcess()
+      pressHome()
+      startActivityAndWait()
+      check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
+    }
+  }
+
+  @Test
   fun generate() {
     val args = InstrumentationRegistry.getArguments()
     val pairingUrl = args.getString("pairingUrl")
@@ -38,11 +62,7 @@ class BaselineProfileGenerator {
       stableIterations = 2,
     ) {
       if (!paired) {
-        val pairLink = "deepufast://connections/new?pairingUrl=${Uri.encode(pairingUrl)}"
-        openDeepLink(pairLink)
-        check(device.wait(Until.hasObject(By.text("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
-        Thread.sleep(1_000)
-        killProcess()
+        pair(device, pairingUrl!!)
         paired = true
       }
 
@@ -90,6 +110,14 @@ class BaselineProfileGenerator {
         Thread.sleep(500)
       }
     }
+  }
+
+  private fun androidx.benchmark.macro.MacrobenchmarkScope.pair(device: UiDevice, pairingUrl: String) {
+    val pairLink = "deepufast://connections/new?pairingUrl=${Uri.encode(pairingUrl)}"
+    openDeepLink(pairLink)
+    check(device.wait(Until.hasObject(By.text("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
+    Thread.sleep(1_000)
+    killProcess()
   }
 
   private fun openDeepLink(uri: String) {

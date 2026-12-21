@@ -11,6 +11,7 @@ import dev.deepu.fast.core.testing.PresentFixtures
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
+import java.util.concurrent.locks.LockSupport
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -122,11 +123,28 @@ class SyncBenchmarkTest {
     return PlacementProbe(mainUs, defaultUs, ioUs)
   }
 
-  private fun totalAllocatedBytes(): Long {
+  private fun isNonClientThread(name: String): Boolean =
+    NON_CLIENT_THREAD_PREFIXES.any(name::startsWith)
+
+  private fun currentThreadAllocatedBytes(): Long {
     val bean = threadMxBean ?: return 0L
     if (!bean.isThreadAllocatedMemorySupported) return 0L
+    return bean.getThreadAllocatedBytes(Thread.currentThread().id).coerceAtLeast(0L)
+  }
+
+  private fun clientAllocatedBytes(): Long {
+    val bean = threadMxBean ?: return 0L
+    if (!bean.isThreadAllocatedMemorySupported) return 0L
+    val ids = bean.allThreadIds
+    val infos = bean.getThreadInfo(ids, 0)
+    val bytes = bean.getThreadAllocatedBytes(ids)
     var sum = 0L
-    for (bytes in bean.getThreadAllocatedBytes(bean.allThreadIds)) if (bytes > 0) sum += bytes
+    for (i in ids.indices) {
+      val info = infos[i] ?: continue
+      if (isNonClientThread(info.threadName)) continue
+      val b = bytes[i]
+      if (b > 0L) sum += b
+    }
     return sum
   }
 
@@ -156,18 +174,18 @@ class SyncBenchmarkTest {
     val proxy = TcpShapingProxy(server.port, NetworkProfile.WifiLan)
     val dir = Files.createTempDirectory("fast-sync-warmup").toFile()
     val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
-    val factory = clients(proxy, sqlite)
+    val factory = clientFactory(proxy, sqlite)
     val env = EnvironmentId(server.environmentId)
     val cached = ThreadRef(env, ThreadId("t-untouched"))
     val approval = ThreadRef(env, ThreadId("t-approval"))
     val long = ThreadRef(env, ThreadId("t-long-3000"))
     try {
       repeat(20) { placementProbe() }
-      factory.client(dir, 0).use { it.seed(SeedPlan(listOf(cached, approval), emptyMap())) }
+      factory(dir, 0).use { it.seed(SeedPlan(listOf(cached, approval), emptyMap())) }
       repeat(WARMUP_COLD_STARTS) { iteration ->
         proxy.awaitNoSockets()
         server.awaitIdle()
-        factory.client(dir, 0).use { client ->
+        factory(dir, 0).use { client ->
           client.start()
           client.awaitLive()
           if (iteration % 2 == 0) {
@@ -195,10 +213,10 @@ class SyncBenchmarkTest {
     }
   }
 
-  private fun clients(proxy: TcpShapingProxy, sqlite: CountingSQLiteDriver): BenchSide {
+  private fun clientFactory(proxy: TcpShapingProxy, sqlite: CountingSQLiteDriver): (File, Long) -> BenchClient {
     val pairUrl = "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE"
     val vault = MemoryVault()
-    return BenchSide { dir, offsetMs -> NewBenchClient(sqlite, dir, vault, pairUrl, offsetMs) }
+    return { dir, offsetMs -> BenchClient(sqlite, dir, vault, pairUrl, offsetMs) }
   }
 
   private fun runSuite(profile: Profile): List<Metrics> = runBlocking {
@@ -206,7 +224,7 @@ class SyncBenchmarkTest {
     val proxy = TcpShapingProxy(server.port, profile.network)
     val dir = Files.createTempDirectory("fast-sync-bench").toFile()
     val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
-    val factory = clients(proxy, sqlite)
+    val factory = clientFactory(proxy, sqlite)
     val env = EnvironmentId(server.environmentId)
     fun ref(id: String) = ThreadRef(env, ThreadId(id))
     val results = ArrayList<Metrics>()
@@ -234,6 +252,7 @@ class SyncBenchmarkTest {
       gcDeltaMs: Long,
       allocBefore: Long,
       note: String = "",
+      allocExcludeBytes: Long = 0L,
     ): Metrics {
       val host = settledAcks(server)
       val wire = proxy.stats()
@@ -275,7 +294,7 @@ class SyncBenchmarkTest {
           sqlMs = db.totalSqliteNs / 1e6,
           draftReads = db.draftReads,
           draftWrites = db.draftWrites,
-          allocMb = (totalAllocatedBytes() - allocBefore).coerceAtLeast(0L) / (1024.0 * 1024.0),
+          allocMb = (clientAllocatedBytes() - allocBefore - allocExcludeBytes).coerceAtLeast(0L) / (1024.0 * 1024.0),
           note = note,
         )
       println("sync-bench ${profile.title} ${scenario.name} live=%.1fms".format(liveMs))
@@ -288,12 +307,12 @@ class SyncBenchmarkTest {
       server.awaitIdle()
       reset()
       val probe = placementProbe()
-      val alloc = totalAllocatedBytes()
+      val alloc = clientAllocatedBytes()
       val gc0 = gcCount()
       val gct0 = gcTimeMs()
       val cpu0 = processCpuNs()
       val t0 = System.nanoTime()
-      val client = factory.client(files, offsetMs)
+      val client = factory(files, offsetMs)
       client.start()
       val firstPaint = (System.nanoTime() - t0) / 1e6
       val fpCpu = (processCpuNs() - cpu0) / 1e6
@@ -308,8 +327,8 @@ class SyncBenchmarkTest {
     }
 
     try {
-      factory.client(dir, 0).use { it.seed(seedPlan) }
-      factory.client(dir, 0).use { settled ->
+      factory(dir, 0).use { it.seed(seedPlan) }
+      factory(dir, 0).use { settled ->
         settled.start()
         settled.awaitLive()
         settled.lifecycle(BenchLifecycle.Background)
@@ -334,12 +353,13 @@ class SyncBenchmarkTest {
       try {
         suspend fun openTimed(scenario: Scenario, ref: ThreadRef, touchMs: Long?, sentinel: String?) {
           reset()
-          val alloc = totalAllocatedBytes()
-          if (touchMs != null) {
-            client.touchDown(ref)
-            delay(touchMs)
-          }
           val probe = placementProbe()
+          val alloc = clientAllocatedBytes()
+          if (touchMs != null) {
+            val touchStartNs = System.nanoTime()
+            client.touchDown(ref)
+            preciseWaitNs(touchStartNs + touchMs * 1_000_000L)
+          }
           val gc0 = gcCount()
           val gct0 = gcTimeMs()
           val cpu0 = processCpuNs()
@@ -363,14 +383,14 @@ class SyncBenchmarkTest {
 
         val coldDir = Files.createTempDirectory("fast-s4b").toFile()
         try {
-          factory.client(coldDir, 0).use { it.seed(SeedPlan(emptyList(), emptyMap())) }
-          factory.client(coldDir, 0).use { cold ->
+          factory(coldDir, 0).use { it.seed(SeedPlan(emptyList(), emptyMap())) }
+          factory(coldDir, 0).use { cold ->
             cold.start()
             cold.awaitLive()
             delay(100)
             reset()
             val probe = placementProbe()
-            val alloc = totalAllocatedBytes()
+            val alloc = clientAllocatedBytes()
             val gc0 = gcCount()
             val gct0 = gcTimeMs()
             val cpu0 = processCpuNs()
@@ -406,7 +426,7 @@ class SyncBenchmarkTest {
           delay(100)
           reset()
           val probe = placementProbe()
-          val alloc = totalAllocatedBytes()
+          val alloc = clientAllocatedBytes()
           val gc0 = gcCount()
           val gct0 = gcTimeMs()
           val cpu0 = processCpuNs()
@@ -431,7 +451,7 @@ class SyncBenchmarkTest {
           server.mutateThread("t-short-tools", turns = 1, toolsPerTurn = 1, sentinel = "BG_RESUME_OK")
           reset()
           val probe = placementProbe()
-          val alloc = totalAllocatedBytes()
+          val alloc = clientAllocatedBytes()
           val gc0 = gcCount()
           val gct0 = gcTimeMs()
           val cpu0 = processCpuNs()
@@ -448,12 +468,16 @@ class SyncBenchmarkTest {
           client.release(short)
         }
 
-        if (profile.streams) results += streamReply(client, server, ref("t-short-tools"), ::reset, ::capture)
+        if (profile.streams) {
+          results += streamReply(client, server, ref("t-short-tools"), ::reset) { sc, fp, live, fpCpu, liveCpu, probe, gc, gct, alloc, note, exclude ->
+            capture(sc, fp, live, fpCpu, liveCpu, probe, gc, gct, alloc, note, exclude)
+          }
+        }
 
         run {
           reset()
           val probe = placementProbe()
-          val alloc = totalAllocatedBytes()
+          val alloc = clientAllocatedBytes()
           val gc0 = gcCount()
           val gct0 = gcTimeMs()
           val cpu0 = processCpuNs()
@@ -475,7 +499,7 @@ class SyncBenchmarkTest {
         run {
           reset()
           val probe = placementProbe()
-          val alloc = totalAllocatedBytes()
+          val alloc = clientAllocatedBytes()
           val gc0 = gcCount()
           val gct0 = gcTimeMs()
           val cpu0 = processCpuNs()
@@ -500,13 +524,13 @@ class SyncBenchmarkTest {
       proxy.awaitNoSockets()
       server.awaitIdle()
       server.mutateThread("t-approval", turns = 1, toolsPerTurn = 2, sentinel = "TOP_UNREAD_OK", addApproval = true)
-      factory.client(dir, 0).use { fresh ->
+      factory(dir, 0).use { fresh ->
         fresh.start()
         fresh.awaitLive()
         delay(600)
         reset()
         val probe = placementProbe()
-        val alloc = totalAllocatedBytes()
+        val alloc = clientAllocatedBytes()
         val gc0 = gcCount()
         val gct0 = gcTimeMs()
         val cpu0 = processCpuNs()
@@ -538,7 +562,7 @@ class SyncBenchmarkTest {
     server: SeededT3Server,
     ref: ThreadRef,
     reset: () -> Unit,
-    capture: (Scenario, Double?, Double, Double?, Double, PlacementProbe, Long, Long, Long, String) -> Metrics,
+    capture: (Scenario, Double?, Double, Double?, Double, PlacementProbe, Long, Long, Long, String, Long) -> Metrics,
   ): List<Metrics> = coroutineScope {
     val out = ArrayList<Metrics>(2)
     client.open(ref)
@@ -546,22 +570,27 @@ class SyncBenchmarkTest {
     delay(100)
     reset()
     val probe = placementProbe()
-    val alloc = totalAllocatedBytes()
+    val alloc = clientAllocatedBytes()
     val gc0 = gcCount()
     val gct0 = gcTimeMs()
     val cpu0 = processCpuNs()
     val stamps = Channel<Long>(Channel.UNLIMITED)
     val collector = launch(start = CoroutineStart.UNDISPATCHED) { client.published(ref).collect { stamps.send(it) } }
+    var serverEmitAlloc = 0L
     val reply = server.StreamedReply(ref.threadId.value, PresentFixtures.richReply)
+    val startAlloc0 = currentThreadAllocatedBytes()
     reply.start()
+    serverEmitAlloc += (currentThreadAllocatedBytes() - startAlloc0).coerceAtLeast(0L)
     delay(200)
     while (stamps.tryReceive().isSuccess) Unit
     val tokens = reply.tokens
     val latencies = LongArray(tokens)
     var publications = 0
     for (token in 0 until tokens) {
+      val emitAlloc0 = currentThreadAllocatedBytes()
       val sent = System.nanoTime()
       check(reply.emitNext())
+      serverEmitAlloc += (currentThreadAllocatedBytes() - emitAlloc0).coerceAtLeast(0L)
       val published = withTimeout(5_000) { stamps.receive() }
       latencies[token] = published - sent
       publications++
@@ -579,7 +608,20 @@ class SyncBenchmarkTest {
     val sorted = latencies.sorted()
     val p50 = sorted[sorted.size / 2] / 1e6
     val p99 = sorted[(sorted.size * 99) / 100] / 1e6
-    val paced = capture(Scenario(STREAM_GATED, visits = 2), null, p50, null, liveCpu, probe, gcs, gct, alloc, "tokens=$tokens publications=$publications p50=%.3fms p99=%.3fms".format(p50, p99))
+    val paced =
+      capture(
+        Scenario(STREAM_GATED, visits = 2),
+        null,
+        p50,
+        null,
+        liveCpu,
+        probe,
+        gcs,
+        gct,
+        alloc,
+        "tokens=$tokens publications=$publications p50=%.3fms p99=%.3fms".format(p50, p99),
+        serverEmitAlloc,
+      )
     out += paced
     client.release(ref)
 
@@ -588,22 +630,27 @@ class SyncBenchmarkTest {
     delay(100)
     reset()
     val freeProbe = placementProbe()
-    val freeAlloc = totalAllocatedBytes()
+    val freeAlloc = clientAllocatedBytes()
     val freeGc0 = gcCount()
     val freeGct0 = gcTimeMs()
     val freeCpu0 = processCpuNs()
+    var freeEmitAlloc = 0L
     val free = server.StreamedReply(ref.threadId.value, PresentFixtures.richReply + "\n\nREPLY_DONE")
+    val freeStartAlloc0 = currentThreadAllocatedBytes()
     free.start()
+    freeEmitAlloc += (currentThreadAllocatedBytes() - freeStartAlloc0).coerceAtLeast(0L)
     val t0 = System.nanoTime()
     val finished = async { client.awaitRow(ref, "REPLY_DONE") }
+    val freeAllAlloc0 = currentThreadAllocatedBytes()
     free.emitAll()
+    freeEmitAlloc += (currentThreadAllocatedBytes() - freeAllAlloc0).coerceAtLeast(0L)
     finished.await()
     val total = (System.nanoTime() - t0) / 1e6
     val freeCpu = (processCpuNs() - freeCpu0) / 1e6
     val freeGcs = gcCount() - freeGc0
     val freeGct = gcTimeMs() - freeGct0
     delay(100)
-    out += capture(Scenario("S11_stream_20kb_free", visits = null), null, total, null, freeCpu, freeProbe, freeGcs, freeGct, freeAlloc, "report only")
+    out += capture(Scenario("S11_stream_20kb_free", visits = null), null, total, null, freeCpu, freeProbe, freeGcs, freeGct, freeAlloc, "report only", freeEmitAlloc)
     client.release(ref)
     out
   }
@@ -709,6 +756,39 @@ class SyncBenchmarkTest {
   private companion object {
     const val WARMUP_COLD_STARTS = 8
     const val ACK_SETTLE_NS = 3_000_000_000L
+    const val SPIN_TAIL_NS = 1_500_000L
+
+    fun preciseWaitNs(deadlineNs: Long) {
+      while (true) {
+        val rem = deadlineNs - System.nanoTime()
+        if (rem <= 0L) return
+        if (rem > SPIN_TAIL_NS) LockSupport.parkNanos(rem - SPIN_TAIL_NS)
+        else Thread.onSpinWait()
+      }
+    }
+    val NON_CLIENT_THREAD_PREFIXES =
+      listOf(
+        "seeded-t3-",
+        "shaping-proxy-",
+        "proxy-read-",
+        "proxy-write-",
+        "bench-probe-",
+        "GC ",
+        "G1 ",
+        "C1 ",
+        "C2 ",
+        "Compiler",
+        "Reference Handler",
+        "Finalizer",
+        "Signal Dispatcher",
+        "Notification Thread",
+        "Common-Cleaner",
+        "Service Thread",
+        "Monitor Deflation",
+        "Attach Listener",
+        "Sweeper",
+        "VM ",
+      )
     val BASELINE_SHELL_FLAGS = setOf("requestCompletionMarker", "acceptShellDeltas")
     val BASELINE_THREAD_FLAGS = setOf("requestCompletionMarker", "acceptBoundedSnapshot", "acceptPrunedOffWindowMessages", "acceptTextDeltas")
     const val WARM_CLASS_NOTE = "warm class loading (JVM warmed; unit 8 phone run is process-cold)"

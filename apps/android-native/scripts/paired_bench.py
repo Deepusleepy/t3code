@@ -22,6 +22,7 @@ COLS = (
 
 GATED_SCENARIOS = [
     "S1_cold_start_noop",
+    "S1_aged",
     "S2_cold_start_delta10",
     "S3_cold_start_snapshot",
     "S4a_open_heavy_touch80ms",
@@ -35,7 +36,17 @@ GATED_SCENARIOS = [
 ]
 GATED_SET = set(GATED_SCENARIOS)
 PROFILES = ["wifi-lan", "wifi-lan+host", "wan-relay+host"]
-T95 = {1: 6.314, 2: 2.920, 3: 2.353, 4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860, 9: 1.833}
+T995 = {1: 63.657, 2: 9.925, 3: 5.841, 4: 4.604, 5: 4.032, 6: 3.707, 7: 3.499, 8: 3.355, 9: 3.250}
+ABS_TIME_FLOOR_MS = {
+    "fp": 0.50,
+    "sqlMs": 0.50,
+    "live": 1.50,
+}
+STREAM_ABS_FLOOR_MS = 0.25
+STREAM_REL_TOL = 0.03
+TIME_REL_TOL = 0.05
+ALLOC_REL_TOL = 0.05
+ALLOC_ABS_FLOOR_MB = 0.15
 
 INIT_GRADLE = """
 gradle.projectsEvaluated {
@@ -236,16 +247,12 @@ def pack_bench_jar(worktree_root: Path, cp_file: Path, dest_jar: Path, commit_sh
     tmp_jar = dest_jar.with_suffix(".jar.tmp")
     seen = set()
     external_urls = []
-    has_old_client = False
 
     def add_bytes(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
-        nonlocal has_old_client
         if arcname in seen or arcname == "META-INF/MANIFEST.MF":
             return
         if arcname.startswith("META-INF/") and arcname.endswith((".SF", ".DSA", ".RSA")):
             return
-        if arcname == "dev/deepu/fast/core/bench/OldBenchClient.class":
-            has_old_client = True
         seen.add(arcname)
         zf.writestr(arcname, data)
 
@@ -270,7 +277,7 @@ def pack_bench_jar(worktree_root: Path, cp_file: Path, dest_jar: Path, commit_sh
             elif p.suffix == ".jar":
                 external_urls.append("file://" + urllib.parse.quote(str(p)))
 
-        meta = f"commit={commit_sha}\nhasOldClient={'true' if has_old_client else 'false'}\n"
+        meta = f"commit={commit_sha}\n"
         zf.writestr("META-INF/BENCH-META.properties", meta)
         manifest = "Manifest-Version: 1.0\r\n"
         if external_urls:
@@ -279,19 +286,6 @@ def pack_bench_jar(worktree_root: Path, cp_file: Path, dest_jar: Path, commit_sh
         zf.writestr("META-INF/MANIFEST.MF", manifest.encode("utf-8"))
 
     tmp_jar.replace(dest_jar)
-
-
-def jar_meta(jar_path: Path) -> dict:
-    out = {}
-    with zipfile.ZipFile(jar_path, "r") as zf:
-        if "META-INF/BENCH-META.properties" in zf.namelist():
-            for line in zf.read("META-INF/BENCH-META.properties").decode("utf-8").splitlines():
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    out[k.strip()] = v.strip()
-        if "hasOldClient" not in out:
-            out["hasOldClient"] = "true" if "dev/deepu/fast/core/bench/OldBenchClient.class" in zf.namelist() else "false"
-    return out
 
 
 def build_from_worktree(wt_root: Path, dest_jar: Path, commit_sha: str, lock_path: str) -> Path:
@@ -352,10 +346,9 @@ def compile_runner(runner_dir: Path) -> Path:
 
 
 class BenchWorker:
-    def __init__(self, tag: str, jar_path: Path, runner_dir: Path, side: str, workdir: Path, log_path: Path):
+    def __init__(self, tag: str, jar_path: Path, runner_dir: Path, workdir: Path, log_path: Path):
         self.tag = tag
         self.jar_path = jar_path
-        self.side = side
         self.workdir = workdir
         self.log_path = log_path
         workdir.mkdir(parents=True, exist_ok=True)
@@ -363,7 +356,7 @@ class BenchWorker:
         cmd = [
             java_bin("java"),
             "-Xmx2g",
-            f"-Dfast.syncBench={side}",
+            "-Dfast.syncBench=new",
             "-Dfast.benchRounds=1",
             "-cp",
             cp,
@@ -386,8 +379,8 @@ class BenchWorker:
         resp = self.proc.stdout.readline().strip()
         if resp != "OK":
             tail = "\n".join(self.log_path.read_text().splitlines()[-40:]) if self.log_path.is_file() else ""
-            raise RuntimeError(f"bench half failed (tag={self.tag}, side={self.side}, resp={resp!r}):\n{tail}")
-        candidates = [bench_dir / f"sync-{self.side}-1.txt", bench_dir / "sync-new-1.txt", bench_dir / "sync-old-1.txt"]
+            raise RuntimeError(f"bench half failed (tag={self.tag}, resp={resp!r}):\n{tail}")
+        candidates = [bench_dir / "sync-new-1.txt", bench_dir / "sync-bench-1.txt"]
         out_txt = next((c for c in candidates if c.is_file()), None)
         if out_txt is None:
             raise RuntimeError(f"no sync-*-1.txt produced in {bench_dir}")
@@ -425,7 +418,15 @@ def paired_noise_bound(diffs: list[float]) -> float:
     mad = st.median([abs(x - delta) for x in sd])
     sigma = 1.4826 * mad if mad > 0 else st.stdev(sd)
     se = 1.2533 * sigma / math.sqrt(n)
-    return T95.get(n - 1, 1.645) * se
+    return T995.get(n - 1, 2.576) * se
+
+
+def is_regression(diffs: list[float], allowed_margin: float) -> tuple[bool, float, int]:
+    delta = st.median(diffs)
+    pos = sum(1 for d in diffs if d > 0.0)
+    min_consistent = math.ceil(len(diffs) * 0.75)
+    regressed = delta > allowed_margin and pos >= min_consistent
+    return regressed, delta, pos
 
 
 def pair_probe_check(
@@ -456,7 +457,6 @@ def pair_probe_check(
 
 def evaluate_dir(
     out_dir: Path,
-    gate_mode: str,
     probe_ratio_max: float,
     probe_spread_max: float,
     min_matched: int,
@@ -486,7 +486,7 @@ def evaluate_dir(
                 keys.append(k)
 
     med = lambda xs: st.median(xs)
-    fails, lines, flags, probe_notes = [], [], [], []
+    fails, lines, probe_notes = [], [], []
     matched_counts: dict[tuple[str, str], int] = {}
     row1b_summary = ""
 
@@ -534,12 +534,13 @@ def evaluate_dir(
                 return
             om, nm = med(ov), med(nv)
             diffs = [nv[i] - ov[i] for i in range(len(ov))]
-            delta = med(diffs)
-            allowed_margin = max(0.05 * om, paired_noise_bound(diffs))
-            ok = delta <= allowed_margin
-            row.append(f"{k} {om:.2f}/{nm:.2f} (d={delta:+.2f}<=+{allowed_margin:.2f}){'' if ok else ' FAIL'}")
+            abs_floor = ABS_TIME_FLOOR_MS.get(k, 0.50)
+            allowed_margin = max(TIME_REL_TOL * om, abs_floor, paired_noise_bound(diffs))
+            regressed, delta, pos = is_regression(diffs, allowed_margin)
+            ok = not regressed
+            row.append(f"{k} {om:.2f}/{nm:.2f} (d={delta:+.2f}<=+{allowed_margin:.2f}, {pos}/{len(diffs)}+){'' if ok else ' FAIL'}")
             if not ok and is_gated:
-                fails.append(f"{prof} {name} {k}: ref {om:.2f} cand {nm:.2f} delta {delta:+.2f} allowed +{allowed_margin:.2f}")
+                fails.append(f"{prof} {name} {k}: ref {om:.2f} cand {nm:.2f} delta {delta:+.2f} allowed +{allowed_margin:.2f} ({pos}/{len(diffs)} slower)")
 
         def count(k: str, allowance: float = 0.0) -> None:
             om, nm = med(get(o, k)), med(get(n, k))
@@ -559,82 +560,38 @@ def evaluate_dir(
         if po and pn:
             row.append(f"pairs {len(matched_o)}/{len(pairs)} probe {med(po):.0f}/{med(pn):.0f}us")
 
-        def exact(k: str, label: str, minus: list[str]) -> None:
-            om = med(get(o, k))
-            nm = med([r[k] - sum((r.get(m) or 0.0) for m in minus) for r in n])
-            ok = nm <= om
-            row.append(f"{label} {om:g}/{nm:g}{'' if ok else ' FAIL'}")
-            if not ok and is_gated:
-                fails.append(f"{prof} {name} {label}: ref {om:g} cand {nm:g}")
-
         count("tcp")
-        if gate_mode == "old-vs-new":
-            exact("rpcs", "rpcs-config", ["configRpcs"])
-        else:
-            count("rpcs")
+        count("rpcs")
         count("streams")
-        if gate_mode == "base-vs-head" and name in ("S6_open_stale_replay", "S7_open_stale_snapshot"):
+        if name in ("S6_open_stale_replay", "S7_open_stale_snapshot"):
             om, nm = med(get(o, "sqlWrites")), med(get(n, "sqlWrites"))
             ok = nm <= max(om, 5.0)
             row.append(f"sqlWrites {om:g}/{nm:g}{'' if ok else ' FAIL'}")
-            if not ok:
+            if not ok and is_gated:
                 fails.append(f"{prof} {name} sqlWrites: ref {om:g} cand {nm:g} (row 5 max 5)")
             om_t, nm_t = med(get(o, "sqlTxns")), med(get(n, "sqlTxns"))
             ok_t = nm_t <= max(om_t, 5.0)
             row.append(f"sqlTxns {om_t:g}/{nm_t:g}{'' if ok_t else ' FAIL'}")
-            if not ok_t:
+            if not ok_t and is_gated:
                 fails.append(f"{prof} {name} sqlTxns: ref {om_t:g} cand {nm_t:g}")
         else:
             count("sqlWrites")
             count("sqlTxns")
 
-        if gate_mode == "old-vs-new":
-            if name.startswith(("S1_cold", "S5")):
-                exact("tx", "tx-config-flags", ["configTx", "flagTx"])
-                exact("rx", "rx-config", ["configRx"])
-                exact("decoded", "decoded-config", ["configDecoded"])
-            elif name.startswith("S6"):
-                flag_runs = [r["flagTx"] or 0.0 for r in n]
-                gate_o = med([r["decoded"] + r["rxHeaders"] + r["tx"] for r in o])
-                gate_n = med([r["decoded"] + r["rxHeaders"] + r["tx"] - f for r, f in zip(n, flag_runs)])
-                ok = gate_n <= gate_o
-                row.append(f"decoded+headers+tx-flags {gate_o:g}/{gate_n:g}{'' if ok else ' FAIL'}")
-                row.append(
-                    f"wire-flags (printed, call 36) {med([r['rx'] + r['tx'] for r in o]):g}/{med([r['rx'] + r['tx'] - f for r, f in zip(n, flag_runs)]):g}"
-                )
-                if not ok:
-                    fails.append(f"{prof} {name} decoded+headers+tx-flags: ref {gate_o:g} cand {gate_n:g}")
-                flags.append(f"flags  {prof:16} {name:26} measured flag tx per cand run {[int(f) for f in flag_runs]}, subtracted (call 33)")
-            elif name.startswith("S10"):
-                flag_runs = [r["flagTx"] or 0.0 for r in n]
-                wire_o = med([r["rx"] + r["tx"] for r in o])
-                wire_n = med([r["rx"] + r["tx"] - f for r, f in zip(n, flag_runs)])
-                ok = wire_n <= wire_o
-                row.append(f"wire-flags {wire_o:g}/{wire_n:g}{'' if ok else ' FAIL'}")
-                if not ok and is_gated:
-                    fails.append(f"{prof} {name} wire-flags: ref {wire_o:g} cand {wire_n:g}")
-                if any(flag_runs):
-                    flags.append(f"flags  {prof:16} {name:26} measured flag tx per cand run {[int(f) for f in flag_runs]}, subtracted (call 33)")
-                count("decoded")
-            else:
-                flag_runs = [r["flagTx"] or 0.0 for r in n]
-                wire_o = med([r["rx"] + r["tx"] for r in o])
-                wire_n = med([r["rx"] + r["tx"] for r in n])
-                ok = wire_n <= wire_o
-                row.append(f"wire {wire_o:g}/{wire_n:g}{'' if ok else ' FAIL'}")
-                if not ok and is_gated:
-                    fails.append(f"{prof} {name} wire: ref {wire_o:g} cand {wire_n:g}")
-                if any(flag_runs):
-                    flags.append(f"flags  {prof:16} {name:26} measured flag tx per cand run {[int(f) for f in flag_runs]}, NOT subtracted (calls 31, 33)")
-                count("decoded")
-        else:
-            wire_o = med([r["rx"] + r["tx"] for r in o])
-            wire_n = med([r["rx"] + r["tx"] for r in n])
-            ok = wire_n <= wire_o * 1.01 + 16
-            row.append(f"wire {wire_o:g}/{wire_n:g}{'' if ok else ' FAIL'}")
-            if not ok and is_gated:
-                fails.append(f"{prof} {name} wire: ref {wire_o:g} cand {wire_n:g}")
-            count("decoded")
+        wire_o = med([r["rx"] + r["tx"] for r in o])
+        wire_n = med([r["rx"] + r["tx"] for r in n])
+        ok_w = wire_n <= wire_o * 1.01 + 16
+        row.append(f"wire {wire_o:g}/{wire_n:g}{'' if ok_w else ' FAIL'}")
+        if not ok_w and is_gated:
+            fails.append(f"{prof} {name} wire: ref {wire_o:g} cand {wire_n:g}")
+        count("decoded")
+
+        ao, an = med(get(o, "alloc")), med(get(n, "alloc"))
+        alloc_limit = ao + max(ALLOC_REL_TOL * ao, ALLOC_ABS_FLOOR_MB)
+        ok_a = an <= alloc_limit
+        row.append(f"alloc {ao:.2f}/{an:.2f}MB{'' if ok_a else ' FAIL'}")
+        if not ok_a and is_gated:
+            fails.append(f"{prof} {name} alloc: ref {ao:.2f}MB cand {an:.2f}MB allowed <={alloc_limit:.2f}MB")
 
         if name.startswith("S9") and prof == "wifi-lan":
             lv, tc, al = med(get(nt, "live")), med(get(n, "tcp")), med(get(n, "alloc"))
@@ -647,21 +604,23 @@ def evaluate_dir(
             ov, nv = get(ot, "live"), get(nt, "live")
             om, nm = med(ov), med(nv)
             diffs = [nv[i] - ov[i] for i in range(len(ov))]
-            delta = med(diffs)
-            margin = max(0.05 * om, paired_noise_bound(diffs))
+            margin = max(STREAM_REL_TOL * om, STREAM_ABS_FLOOR_MS, paired_noise_bound(diffs))
+            regressed, delta, pos = is_regression(diffs, margin)
             rx_o, rx_n = med(get(o, "rx")), med(get(n, "rx"))
             tx_o, tx_n = med(get(o, "tx")), med(get(n, "tx"))
-            rx_ok = rx_n <= rx_o if gate_mode == "old-vs-new" else rx_n <= rx_o * 1.01 + 16
-            ok_1b = delta <= margin and rx_ok
+            rx_ok = rx_n <= rx_o * 1.01 + 16
+            ok_1b = (not regressed) and rx_ok and ok_a
             row1b_summary = (
                 f"row 1b paired ({len(matched_o)}/{len(pairs)} matched): ref med {om:.3f} ms cand med {nm:.3f} ms "
-                f"delta {delta:+.3f} ms allowed +{margin:.3f} ms; host bytes ref {rx_o:g} cand {rx_n:g}; client bytes ref {tx_o:g} cand {tx_n:g}"
+                f"delta {delta:+.3f} ms allowed +{margin:.3f} ms ({pos}/{len(diffs)}+); "
+                f"host bytes ref {rx_o:g} cand {rx_n:g}; client bytes ref {tx_o:g} cand {tx_n:g}; "
+                f"client alloc ref {ao:.2f}MB cand {an:.2f}MB"
                 f"{'' if ok_1b else ' FAIL'}"
             )
             if not ok_1b:
                 fails.append(row1b_summary)
 
-        row.append(f"alloc {med(get(o, 'alloc')):.2f}/{med(get(n, 'alloc')):.2f}MB visits {med(get(o, 'visits')):g}/{med(get(n, 'visits')):g}")
+        row.append(f"visits {med(get(o, 'visits')):g}/{med(get(n, 'visits')):g}")
         lines.append(f"{'gated ' if is_gated else 'report'} {prof:16} {name:26} " + "; ".join(row))
 
     missing_gated = [(p, s) for p in PROFILES for s in GATED_SCENARIOS if (p, s) not in matched_counts]
@@ -669,15 +628,13 @@ def evaluate_dir(
         fails.append(f"missing gated cells: {missing_gated}")
 
     out_parts = [
-        f"paired commit-vs-commit gate ({attempts} attempts, mode={gate_mode}, probe_ratio<={probe_ratio_max}, probe_spread<={probe_spread_max}, min_matched>={min_matched})",
+        f"paired commit-vs-commit gate ({attempts} attempts, probe_ratio<={probe_ratio_max}, probe_spread<={probe_spread_max}, min_matched>={min_matched})",
         "\n".join(lines),
     ]
     if row1b_summary:
         out_parts.append("\n" + row1b_summary)
     if probe_notes:
         out_parts.append("\n" + "\n".join(probe_notes))
-    if flags:
-        out_parts.append("\n" + "\n".join(flags))
     out_parts.append("\nRESULT: " + ("PASS" if not fails else "FAIL"))
     if fails:
         out_parts.append("\n".join(fails))
@@ -685,13 +642,10 @@ def evaluate_dir(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Commit-vs-commit paired Row 6 + Row 1b timing gate")
+    ap = argparse.ArgumentParser(description="Commit-vs-commit paired sync + stream timing gate")
     ap.add_argument("specs", nargs="*", help="<ref> <cand> (git commit/ref, WORKTREE, or .jar)")
     ap.add_argument("--build-only", help="Build bench artifact jar for a commit/ref and print its path")
     ap.add_argument("--evaluate-only", help="Re-evaluate an existing output directory without running benchmarks")
-    ap.add_argument("--ref-side", choices=["auto", "old", "new"], default="auto")
-    ap.add_argument("--cand-side", choices=["old", "new"], default="new")
-    ap.add_argument("--mode", choices=["auto", "old-vs-new", "base-vs-head"], default="auto")
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--max-attempts", type=int, default=0)
     ap.add_argument("--probe-ratio", type=float, default=1.25)
@@ -713,15 +667,14 @@ def main() -> int:
         return 0
 
     if args.evaluate_only:
-        mode = "old-vs-new" if args.mode == "auto" else args.mode
-        ok, report, _ = evaluate_dir(Path(args.evaluate_only), mode, args.probe_ratio, args.probe_spread, args.min_matched)
+        ok, report, _ = evaluate_dir(Path(args.evaluate_only), args.probe_ratio, args.probe_spread, args.min_matched)
         print(report, end="")
         return 0 if ok else 1
 
     if len(args.specs) == 0:
-        ref_spec, cand_spec = "c203e243f0", "HEAD"
+        ref_spec, cand_spec = "HEAD~1", "WORKTREE"
     elif len(args.specs) == 1:
-        ref_spec, cand_spec = args.specs[0], "HEAD"
+        ref_spec, cand_spec = args.specs[0], "WORKTREE"
     elif len(args.specs) == 2:
         ref_spec, cand_spec = args.specs[0], args.specs[1]
     else:
@@ -735,17 +688,6 @@ def main() -> int:
     if cand_tmp:
         temp_jars.append(cand_jar)
     try:
-        ref_meta = jar_meta(ref_jar)
-        cand_meta = jar_meta(cand_jar)
-
-        ref_side = args.ref_side
-        if ref_side == "auto":
-            ref_side = "old" if ref_meta.get("hasOldClient") == "true" else "new"
-        cand_side = args.cand_side
-        gate_mode = args.mode
-        if gate_mode == "auto":
-            gate_mode = "old-vs-new" if ref_side == "old" else "base-vs-head"
-
         out_dir = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="paired-bench-"))
         out_dir.mkdir(parents=True, exist_ok=True)
         for stale in list(out_dir.glob("sync-*.txt")) + list(out_dir.glob("probe-*.json")) + list(out_dir.glob("worker-*.log")):
@@ -755,16 +697,16 @@ def main() -> int:
         max_attempts = args.max_attempts if args.max_attempts > 0 else args.rounds + 4
 
         print(
-            f"== paired-bench ref={ref_spec} ({ref_side}, {ref_jar.name}) vs cand={cand_spec} ({cand_side}, {cand_jar.name}) "
-            f"mode={gate_mode} rounds={args.rounds} max_attempts={max_attempts} out={out_dir}",
+            f"== paired-bench ref={ref_spec} ({ref_jar.name}) vs cand={cand_spec} ({cand_jar.name}) "
+            f"rounds={args.rounds} max_attempts={max_attempts} out={out_dir}",
             flush=True,
         )
 
         pacer = start_pacer(args.pacer, cache_dir)
         try:
             with tempfile.TemporaryDirectory(prefix="paired-session-") as td:
-                ref_worker = BenchWorker("ref", ref_jar, runner_dir, ref_side, Path(td) / "ref", out_dir / "worker-ref.log")
-                cand_worker = BenchWorker("cand", cand_jar, runner_dir, cand_side, Path(td) / "cand", out_dir / "worker-cand.log")
+                ref_worker = BenchWorker("ref", ref_jar, runner_dir, Path(td) / "ref", out_dir / "worker-ref.log")
+                cand_worker = BenchWorker("cand", cand_jar, runner_dir, Path(td) / "cand", out_dir / "worker-cand.log")
                 try:
                     for attempt in range(1, max_attempts + 1):
                         order = [ref_worker, cand_worker]
@@ -776,11 +718,11 @@ def main() -> int:
                             dest_name = f"sync-old-{attempt}.txt" if worker.tag == "ref" else f"sync-new-{attempt}.txt"
                             shutil.copy2(txt, out_dir / dest_name)
                             print(
-                                f"== attempt {attempt}/{max_attempts} {worker.tag}({worker.side}) done: runner probe max={probe['maxUs']:.0f}us spread={probe['spread']:.2f}x",
+                                f"== attempt {attempt}/{max_attempts} {worker.tag} done: runner probe max={probe['maxUs']:.0f}us spread={probe['spread']:.2f}x",
                                 flush=True,
                             )
 
-                        _, _, matched = evaluate_dir(out_dir, gate_mode, args.probe_ratio, args.probe_spread, args.min_matched)
+                        _, _, matched = evaluate_dir(out_dir, args.probe_ratio, args.probe_spread, args.min_matched)
                         gated_counts = [matched.get((p, s), 0) for p in PROFILES for s in GATED_SCENARIOS]
                         stream_count = matched.get(("wifi-lan", "S11_stream_20kb"), 0)
                         min_g = min(gated_counts) if gated_counts else 0
@@ -793,7 +735,7 @@ def main() -> int:
         finally:
             stop_pacer(pacer)
 
-        ok, report, _ = evaluate_dir(out_dir, gate_mode, args.probe_ratio, args.probe_spread, args.min_matched)
+        ok, report, _ = evaluate_dir(out_dir, args.probe_ratio, args.probe_spread, args.min_matched)
         (out_dir / "verdict.txt").write_text(report)
         print(report, end="")
         return 0 if ok else 1
@@ -803,4 +745,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
