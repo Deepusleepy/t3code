@@ -108,7 +108,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onBack: () -> Unit) {
   Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
       AppBar(title = name, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
-        if (content is FileContent.Text) IconButton(Glyphs.Search, "Find in file", onClick = { if (tools.isFinding) tools.stopFinding() else tools.isFinding = true })
+        if (content is FileContent.Text) IconButton(Glyphs.Search, "Find", onClick = { if (tools.isFinding) tools.stopFinding() else tools.isFinding = true })
         IconButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
       }
       if (content is FileContent.Text && tools.isFinding) FindBar(find, tools)

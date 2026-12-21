@@ -8,10 +8,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import dev.deepu.fast.app.FastAppRoot
@@ -66,9 +68,9 @@ class FilesFlowTest {
   @Test
   fun linesFoundInTheTreeAreQuotedIntoTheThreadsMessage() {
     openFiles()
-    tap("src")
+    if (!shows("feed")) tap("src")
     waitFor("feed")
-    tap("feed")
+    if (!shows("FeedList.tsx")) tap("feed")
     waitFor("FeedList.tsx")
     tap("FeedList.tsx")
     val code = page("import { memo }")
@@ -91,7 +93,7 @@ class FilesFlowTest {
     waitFor("schema.ts")
     tap("schema.ts")
     page("Field 1 of")
-    compose.onNode(hasContentDescription("Find in file")).performClick()
+    compose.onNode(hasContentDescription("Find")).performClick()
     compose.onNode(hasSetTextAction()).performTextInput("defineField(\"field-19998\"")
     waitFor("1/1")
     page("field-19998")
@@ -115,6 +117,7 @@ class FilesFlowTest {
   @Test
   fun aDragOverTheLineNumbersChoosesEveryLineItPasses() {
     openFiles()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("package.json"))
     tap("package.json")
     page("\"demo\"").performTouchInput {
       down(Offset(4f, rowHeight() * 1.5f))
@@ -149,7 +152,7 @@ class FilesFlowTest {
       compose.onAllNodes(hasContentDescription("Files"))[0].performClick()
       shows("Files")
     }
-    waitFor("README.md")
+    waitFor("src")
   }
 
   private fun pairedCore(): T3Core {

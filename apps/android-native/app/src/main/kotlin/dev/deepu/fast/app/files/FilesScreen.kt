@@ -201,7 +201,7 @@ private fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onDown: () 
     if (depth != null) {
       if (entry.isFolder) Icon(if (isOpen) Glyphs.ChevronDown else Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall) else Spacer(Modifier.width(theme.size.iconSmall))
     }
-    Icon(if (entry.isFolder) Glyphs.Folder else FileGlyphs.File, if (entry.isFolder) colors.primaryText else colors.iconMuted, theme.size.iconCode)
+    Icon(if (entry.isFolder) Glyphs.Folder else FileGlyphs.File, if (entry.isFolder) colors.primaryText else colors.iconMuted, theme.size.iconSmall)
     Column(Modifier.weight(1f)) {
       Txt(entry.name, theme.type.body, if (entry.ignored) colors.foregroundTertiary else colors.foreground, maxLines = 1)
       if (depth == null && '/' in entry.path) Txt(entry.path.substringBeforeLast('/'), theme.type.label, colors.foregroundMuted, maxLines = 1)
