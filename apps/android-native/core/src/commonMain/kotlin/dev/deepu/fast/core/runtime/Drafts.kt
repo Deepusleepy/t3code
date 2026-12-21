@@ -285,7 +285,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
 
   private fun work(current: State): Work? {
     if (current.ended || current.busy) return null
-    if (current.load !is Load.Read) return if (current.load == Load.Pending) Work.Load else null
+    if (current.load !is Load.Read) return if (current.load == Load.Pending || (current.dirty && current.due != Due.None)) Work.Load else null
     current.pieces.firstOrNull { it.send?.parked != null }?.let { return Work.Release(it) }
     return if (current.dirty && current.due != Due.None) Work.Save else null
   }
@@ -333,7 +333,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
         var returned: List<Send> = emptyList()
         change { slot ->
           returned = slot.pieces.mapNotNull { piece -> piece.send?.takeIf { it.parked != null } }
-          slot.copy(busy = false, load = Load.Failed, pieces = slot.pieces.map { if (it.send?.parked != null) Piece(it.text) else it })
+          slot.copy(busy = false, load = Load.Failed, due = Due.None, refused = true, pieces = slot.pieces.map { if (it.send?.parked != null) Piece(it.text) else it })
         }
         for (send in returned) checkNotNull(send.parked).unsent(send.operation, Refusal.Storage)
         return false
@@ -341,7 +341,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val base = maxOf(stored?.revision ?: 0, stored?.sent?.revision ?: 0)
     val text = stored?.text.orEmpty()
     change {
-      val loaded = it.copy(load = Load.Read(base), saved = 0, busy = false)
+      val loaded = it.copy(load = Load.Read(base), saved = 0, busy = false, refused = false)
       if (text.isBlank()) loaded else loaded.copy(local = it.local + 1, pieces = listOf(Piece(text)) + it.pieces).let { merged -> if (merged.durable != text) merged.editedAt(merged.local) else merged }
     }
     return true

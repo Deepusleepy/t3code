@@ -339,8 +339,8 @@ class DraftsTest {
     val screen = rig.screen(ref)
     rig.pass()
     assertEquals(listOf("read failed"), rig.errors.map { it.message })
-    for (word in listOf("A", "A long", "A long thought", "A long thought typed for a minute")) {
-      screen.type(word)
+    for (word in listOf("A", " long", " thought", " typed for a minute")) {
+      screen.type(screen.field + word)
       rig.pass(15_000)
     }
     rig.core.lifecycle(AppLifecycle.Background)
