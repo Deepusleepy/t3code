@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.ThreadManifest
@@ -325,6 +326,8 @@ private constructor(
   /** This host's thread list, with a row for every unsent message even where the list has no thread. */
   val list: StateFlow<ThreadListModel>
     get() = shellOwner.list
+
+  internal fun rowPatches(read: () -> List<RowPatch>) = shellOwner.rowPatches(read)
 
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>

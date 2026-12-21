@@ -419,51 +419,83 @@ class ShellStreamCodec {
     }
     try {
       var roots: List<String>? = null
-      var sequence = Seq.None
-      var projects: LinkedHashMap<String, Project>? = null
-      var threads: LinkedHashMap<String, ThreadSummary>? = null
-      var olderSettled: OlderSettled? = null
-      var hasSnapshot = false
+      var snapshot: Container? = null
       r.beginObject()
       while (true) {
         when (r.nextKey(ShellItemKeys)) {
           JsonReader.END -> break
           ShellItemKeys.resolvedRepositoryIdentityRoots -> roots = records.strings()
-          ShellItemKeys.snapshot -> {
-            hasSnapshot = true
-            r.beginObject()
-            while (true) {
-              when (r.nextKey(ShellSnapshotKeys)) {
-                JsonReader.END -> break
-                ShellSnapshotKeys.snapshotSequence -> sequence = Seq(r.readCount())
-                ShellSnapshotKeys.projects -> {
-                  val out = LinkedHashMap<String, Project>()
-                  r.beginArray()
-                  while (r.nextElement()) project().let { out[it.id.value] = it }
-                  projects = out
-                }
-                ShellSnapshotKeys.threads -> {
-                  val out = LinkedHashMap<String, ThreadSummary>()
-                  r.beginArray()
-                  while (r.nextElement()) thread(compact).summary(compact).let { out[it.id.value] = it }
-                  threads = out
-                }
-                ShellSnapshotKeys.olderSettled -> olderSettled = olderSettled()
-                else -> r.skipValue()
-              }
-            }
-          }
+          ShellItemKeys.snapshot -> snapshot = container(compact)
           else -> r.skipValue()
         }
       }
-      if (!hasSnapshot) throw WireFault("shell value without snapshot")
-      if (!sequence.isKnown) throw WireFault("shell snapshot without sequence")
-      if (!compact && (projects == null || threads == null)) throw WireFault("shell snapshot without projects or threads")
-      roots?.let { return ShellStreamValue.IdentityRefresh(it, projects?.values?.toList().orEmpty()) }
-      return ShellStreamValue.Snapshot(sequence, RecordMap.owning(projects.orEmpty()), RecordMap.owning(threads.orEmpty()), olderSettled)
+      val read = snapshot ?: throw WireFault("shell value without snapshot")
+      val value = read.value()
+      roots?.let { return ShellStreamValue.IdentityRefresh(it, read.projects?.values?.toList().orEmpty()) }
+      return value
     } finally {
       ids = null
     }
+  }
+
+  /** Decodes the archived shell snapshot reply in `text[start, end)`: one snapshot container, compact when it says so. */
+  fun decodeArchived(text: String, start: Int = 0, end: Int = text.length): ShellStreamValue.Snapshot {
+    val r = reader
+    r.reset(text, start, end)
+    try {
+      var compact = false
+      r.prescan(ShellItemKeys) { key ->
+        when (key) {
+          ShellItemKeys.compactShell -> compact = r.readBoolean()
+          ShellItemKeys.ids -> if (r.isArray()) ids = RecordReader.idTable(r)
+        }
+        false
+      }
+      val snapshot = container(compact).value()
+      r.expectEnd()
+      return snapshot
+    } finally {
+      ids = null
+      r.release()
+    }
+  }
+
+  private class Container(val compact: Boolean, val sequence: Seq, val projects: LinkedHashMap<String, Project>?, val threads: LinkedHashMap<String, ThreadSummary>?, val olderSettled: OlderSettled?) {
+    fun value(): ShellStreamValue.Snapshot {
+      if (!sequence.isKnown) throw WireFault("shell snapshot without sequence")
+      if (!compact && (projects == null || threads == null)) throw WireFault("shell snapshot without projects or threads")
+      return ShellStreamValue.Snapshot(sequence, RecordMap.owning(projects.orEmpty()), RecordMap.owning(threads.orEmpty()), olderSettled)
+    }
+  }
+
+  private fun container(compact: Boolean): Container {
+    val r = reader
+    var sequence = Seq.None
+    var projects: LinkedHashMap<String, Project>? = null
+    var threads: LinkedHashMap<String, ThreadSummary>? = null
+    var olderSettled: OlderSettled? = null
+    r.beginObject()
+    while (true) {
+      when (r.nextKey(ShellSnapshotKeys)) {
+        JsonReader.END -> break
+        ShellSnapshotKeys.snapshotSequence -> sequence = Seq(r.readCount())
+        ShellSnapshotKeys.projects -> {
+          val out = LinkedHashMap<String, Project>()
+          r.beginArray()
+          while (r.nextElement()) project().let { out[it.id.value] = it }
+          projects = out
+        }
+        ShellSnapshotKeys.threads -> {
+          val out = LinkedHashMap<String, ThreadSummary>()
+          r.beginArray()
+          while (r.nextElement()) thread(compact).summary(compact).let { out[it.id.value] = it }
+          threads = out
+        }
+        ShellSnapshotKeys.olderSettled -> olderSettled = olderSettled()
+        else -> r.skipValue()
+      }
+    }
+    return Container(compact, sequence, projects, threads, olderSettled)
   }
 
   private fun olderSettled(): OlderSettled? {

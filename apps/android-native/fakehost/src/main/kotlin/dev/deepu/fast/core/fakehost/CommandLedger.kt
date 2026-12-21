@@ -9,10 +9,13 @@ import kotlinx.serialization.json.JsonPrimitive
  * a conflict, and a rejected id stays rejected.
  */
 class CommandLedger(host: FakeHost, private val script: (ClientRequest) -> Reply? = { null }) {
-  private class Receipt(val thread: String, val sequence: Int?, val rejection: String?)
+  private class Receipt(val thread: String, val sequence: Long?, val rejection: String?)
 
   private val receipts = LinkedHashMap<String, Receipt>()
   val committed = LinkedHashMap<String, JsonObject>()
+
+  /** The sequence an accepted command answers with. Without it, the count of commands committed so far. */
+  @Volatile var stamp: (() -> Long)? = null
 
   init {
     host.onCall(DISPATCH) { request -> dispatch(request) }
@@ -41,12 +44,12 @@ class CommandLedger(host: FakeHost, private val script: (ClientRequest) -> Reply
     }
     if (scripted != null) return scripted
     committed[commandId] = command
-    val sequence = committed.size
+    val sequence = stamp?.invoke() ?: committed.size.toLong()
     receipts[commandId] = Receipt(thread, sequence, null)
     return success(sequence)
   }
 
-  private fun success(sequence: Int) = Reply.Success(JsonObject(mapOf("sequence" to JsonPrimitive(sequence))))
+  private fun success(sequence: Long) = Reply.Success(JsonObject(mapOf("sequence" to JsonPrimitive(sequence))))
 
   companion object {
     const val DISPATCH = "orchestration.dispatchCommand"

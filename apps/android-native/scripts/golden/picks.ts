@@ -47,6 +47,7 @@ export const types: Record<string, TypePick> = {
   UnarchiveThread: command("thread.unarchive", ["commandId", "threadId"], { commandId: "c-unarchive", threadId: "t1" }),
   DeleteThread: command("thread.delete", ["commandId", "threadId", "onlyIfUnused"], { commandId: "c-delete", threadId: "t1", onlyIfUnused: true }),
   RenameThread: command("thread.metadata.update", ["commandId", "threadId", "title", "regenerateTitle"], { commandId: "c-rename", threadId: "t1", title: "Fix the \"scroll\" jank 😀" }),
+  ArchivedQuery: { schema: ["orchestration.getArchivedShellSnapshot", "payload"], fields: ["compactShell", "compactIds"], seed: { compactShell: true, compactIds: true } },
   ForceStopThread: { schema: ["orchestration.forceStopThread", "payload"], fields: ["threadId", "runId"], seed: { threadId: "t1", runId: "r1" } },
   ForceStopped: { schema: ["orchestration.forceStopThread", "success"], fields: ["outcome", "sharedWithThreadIds"], seed: { outcome: "shared", sharedWithThreadIds: ["t2", "t3"] } },
   LaunchThread: {

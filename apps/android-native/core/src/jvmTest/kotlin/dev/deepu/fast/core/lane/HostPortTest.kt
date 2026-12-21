@@ -76,7 +76,7 @@ class HostPortTest {
     val outcome = assertIs<Outcome.Ok<Dispatched>>(rig.finish(pending))
     assertEquals(listOf("c-lost", "c-lost"), rig.dispatches().map { it.payload.string("commandId") })
     assertEquals(1, rig.world.ledger.committed.size)
-    assertEquals(1L, outcome.value.sequence)
+    assertEquals(rig.world.sequenceNow, outcome.value.sequence)
   }
 
   @Test

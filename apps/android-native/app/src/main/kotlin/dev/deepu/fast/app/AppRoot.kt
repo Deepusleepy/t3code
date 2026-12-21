@@ -32,6 +32,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
@@ -163,6 +164,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onOpen = openThread,
             onOpenUnsupported = openUnsupported,
             onPair = { stack.push { id -> Route.Pair(id) } },
+            onOpenArchived = { stack.push { id -> Route.Archived(id) } },
           )
         is Route.Thread ->
           ThreadScreen(
@@ -177,6 +179,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
           )
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
         is Route.HostNotPaired -> HostNotPairedScreen(onBack = pop)
+        is Route.Archived -> ArchivedScreen(core, onBack = pop)
       }
     }
   }

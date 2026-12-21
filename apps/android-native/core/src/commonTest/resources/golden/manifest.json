@@ -1004,6 +1004,30 @@
       "expect": "same shell as dialect/shell-plain"
     },
     {
+      "name": "dialect/archived-plain",
+      "method": "orchestration.getArchivedShellSnapshot",
+      "direction": "value",
+      "expect": "same archived threads as dialect/archived-plain"
+    },
+    {
+      "name": "dialect/archived-compact",
+      "method": "orchestration.getArchivedShellSnapshot",
+      "direction": "value",
+      "expect": "same archived threads as dialect/archived-plain"
+    },
+    {
+      "name": "dialect/archived-ids",
+      "method": "orchestration.getArchivedShellSnapshot",
+      "direction": "value",
+      "expect": "same archived threads as dialect/archived-plain"
+    },
+    {
+      "name": "dialect/archived-all",
+      "method": "orchestration.getArchivedShellSnapshot",
+      "direction": "value",
+      "expect": "same archived threads as dialect/archived-plain"
+    },
+    {
       "name": "dialect/shell-thread-updated-plain",
       "method": "orchestration.subscribeShell",
       "direction": "value",

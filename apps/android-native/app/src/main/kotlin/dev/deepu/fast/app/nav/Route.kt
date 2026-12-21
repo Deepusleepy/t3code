@@ -17,6 +17,8 @@ sealed interface Route {
 
   data class HostNotPaired(override val id: String) : Route
 
+  data class Archived(override val id: String) : Route
+
   companion object {
     private const val SEP = '\u001F'
 
@@ -27,6 +29,7 @@ sealed interface Route {
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value)
         is Unsupported -> listOf("unsupported", route.id, route.title)
         is HostNotPaired -> listOf("host-not-paired", route.id)
+        is Archived -> listOf("archived", route.id)
       }.joinToString(SEP.toString())
 
     fun decode(raw: String): Route {
@@ -37,6 +40,7 @@ sealed interface Route {
         "thread" -> Thread(parts[1], ThreadRef(EnvironmentId(parts[2]), ThreadId(parts[3])))
         "unsupported" -> Unsupported(parts[1], parts[2])
         "host-not-paired" -> HostNotPaired(parts[1])
+        "archived" -> Archived(parts[1])
         else -> Home(parts.getOrElse(1) { "0" })
       }
     }

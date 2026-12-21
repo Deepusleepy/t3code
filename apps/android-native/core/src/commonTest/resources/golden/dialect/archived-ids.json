@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 2,
+  "snapshotSequence": 50,
+  "projects": [
+    {
+      "id": 0,
+      "title": "App",
+      "workspaceRoot": "/work/app",
+      "defaultModelSelection": null,
+      "scripts": [],
+      "createdAt": "2026-12-15T08:00:00.000Z",
+      "updatedAt": "2026-12-15T08:00:00.000Z"
+    }
+  ],
+  "threads": [
+    {
+      "createdBy": "user",
+      "creationSource": "mobile",
+      "id": 1,
+      "projectId": 0,
+      "title": "Archived",
+      "providerInstanceId": 2,
+      "modelSelection": {
+        "instanceId": 2,
+        "model": 3,
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          }
+        ]
+      },
+      "runtimeMode": "approval-required",
+      "interactionMode": "default",
+      "branch": null,
+      "worktreePath": null,
+      "lineage": {
+        "parentThreadId": null,
+        "relationshipToParent": null,
+        "rootThreadId": 1
+      },
+      "forkedFrom": null,
+      "activeProviderThreadId": null,
+      "latestRunId": null,
+      "latestRunRequestedAt": null,
+      "latestRunStartedAt": null,
+      "latestRunCompletedAt": null,
+      "activeRunId": null,
+      "status": "idle",
+      "pendingRuntimeRequest": null,
+      "latestVisibleMessage": null,
+      "latestUserMessageAt": null,
+      "hasActionableProposedPlan": false,
+      "pendingBackgroundTasks": [],
+      "providerInstanceHistory": [],
+      "itemCount": 0,
+      "visibleItemCount": 0,
+      "createdAt": "2026-12-15T08:00:00.000Z",
+      "updatedAt": "2026-12-15T08:00:00.000Z",
+      "archivedAt": "2026-12-14T08:00:00.000Z",
+      "settledOverride": null,
+      "settledAt": null,
+      "group": null,
+      "lastVisitedAt": null,
+      "deletedAt": null
+    },
+    {
+      "createdBy": "user",
+      "creationSource": "mobile",
+      "id": 4,
+      "projectId": 0,
+      "title": "Archived later",
+      "providerInstanceId": 2,
+      "modelSelection": {
+        "instanceId": 2,
+        "model": 3,
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          }
+        ]
+      },
+      "runtimeMode": "approval-required",
+      "interactionMode": "default",
+      "branch": null,
+      "worktreePath": null,
+      "lineage": {
+        "parentThreadId": null,
+        "relationshipToParent": null,
+        "rootThreadId": 4
+      },
+      "forkedFrom": null,
+      "activeProviderThreadId": null,
+      "latestRunId": null,
+      "latestRunRequestedAt": null,
+      "latestRunStartedAt": null,
+      "latestRunCompletedAt": null,
+      "activeRunId": null,
+      "status": "idle",
+      "pendingRuntimeRequest": null,
+      "latestVisibleMessage": null,
+      "latestUserMessageAt": null,
+      "hasActionableProposedPlan": false,
+      "pendingBackgroundTasks": [],
+      "providerInstanceHistory": [],
+      "itemCount": 0,
+      "visibleItemCount": 0,
+      "createdAt": "2026-12-15T08:00:00.000Z",
+      "updatedAt": "2026-12-15T08:00:00.000Z",
+      "archivedAt": "2026-12-15T08:00:00.000Z",
+      "settledOverride": null,
+      "settledAt": null,
+      "group": {
+        "id": "g1",
+        "name": "Android"
+      },
+      "lastVisitedAt": null,
+      "deletedAt": null
+    }
+  ],
+  "ids": [
+    "p1",
+    "t4",
+    "codex",
+    "gpt-5.4",
+    "t5"
+  ]
+}

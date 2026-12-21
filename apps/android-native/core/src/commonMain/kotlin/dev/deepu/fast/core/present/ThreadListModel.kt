@@ -28,7 +28,10 @@ enum class RowStatus {
   Idle,
 }
 
-/** [title] is null for a thread the list knows only by its unsent messages. */
+/**
+ * [title] is null for a thread the list knows only by its unsent messages. [pending] is true while
+ * a thread action on this row has not been accepted by the host yet; the row already shows its result.
+ */
 data class ThreadListRow(
   val ref: ThreadRef,
   val section: ThreadListSection,
@@ -49,6 +52,7 @@ data class ThreadListRow(
   val errorText: String?,
   val groupName: String?,
   val previewText: String?,
+  val pending: Boolean = false,
 ) {
   /** Snoozed until woken by hand: no time wakes it. */
   val snoozedIndefinitely: Boolean

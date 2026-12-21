@@ -32,7 +32,8 @@ class FakeWorld(
 ) {
   val pairingLink = "$origin/pair#token=$CODE"
 
-  private class World(val id: String, val projectId: String, val title: String) {
+  private class World(val id: String, val projectId: String, var title: String) {
+    var archivedAt: String? = null
     val runs = ArrayList<JsonObject>()
     val messages = ArrayList<JsonObject>()
     val items = ArrayList<JsonObject>()
@@ -70,11 +71,18 @@ class FakeWorld(
     host.onCall(CONFIG) { Reply.Success(config()) }
     host.onStream(SHELL) { stream -> subscribeShell(stream) }
     host.onStream(THREAD) { stream -> subscribeThread(stream) }
+    host.onCall(ARCHIVED) { Reply.Success(archivedSnapshot()) }
+    host.onCall(FORCE_STOP) { request -> forceStop(request.payload.string("threadId")) }
     ledger = CommandLedger(host) { request -> command(request.payload); null }
+    ledger.stamp = { synchronized(this) { sequence } }
   }
 
   val threadIds: List<String>
     get() = synchronized(this) { threads.keys.toList() }
+
+  /** The host's latest event sequence; an accepted command answers with it. */
+  val sequenceNow: Long
+    get() = synchronized(this) { sequence }
 
   fun itemCount(threadId: String): Int = synchronized(this) { threads.getValue(threadId).items.size }
 
@@ -148,7 +156,7 @@ class FakeWorld(
       } else {
         val touched = LinkedHashMap<String, Long>()
         for ((at, id) in shellLog) if (at > after) touched[id] = at
-        for ((id, at) in touched) values += threadUpdated(threads.getValue(id), at)
+        for ((id, at) in touched) values += threads[id]?.let { threadUpdated(it, at) } ?: threadRemoved(id, at)
       }
       values += HostWire.shellSynchronized(sequence)
       stream.emit(values)
@@ -182,6 +190,26 @@ class FakeWorld(
         "thread.visit" -> {
           world.lastVisitedAt = command.string("visitedAt") ?: world.lastVisitedAt
           shellChanged(world)
+        }
+        "thread.archive" -> {
+          world.archivedAt = now()
+          shellChanged(world)
+        }
+        "thread.unarchive" -> {
+          world.archivedAt = null
+          shellChanged(world)
+        }
+        "thread.metadata.update" -> {
+          world.title = command.string("title") ?: world.title
+          shellChanged(world)
+        }
+        "thread.delete" -> {
+          threads.remove(world.id)
+          world.reply?.cancel()
+          val sequence = ++sequence
+          shellLog += sequence to world.id
+          shellStreams.removeAll { !it.open }
+          for (stream in shellStreams) stream.emit(listOf(threadRemoved(world.id, sequence)))
         }
       }
     }
@@ -348,13 +376,33 @@ class FakeWorld(
     obj(
       "schemaVersion" to JsonPrimitive(2),
       "snapshotSequence" to JsonPrimitive(sequence),
-      "threads" to JsonArray(threads.values.map(::shellThread)),
+      "threads" to JsonArray(threads.values.filter { it.archivedAt == null }.map(::shellThread)),
       "archivedThreads" to JsonArray(emptyList()),
       "projects" to JsonArray(listOf(project("project-app", "Android app"), project("project-site", "Marketing site"))),
     )
 
   private fun threadUpdated(world: World, at: Long): JsonObject =
-    obj("kind" to str("thread.updated"), "sequence" to JsonPrimitive(at), "location" to str("active"), "thread" to shellThread(world))
+    obj("kind" to str("thread.updated"), "sequence" to JsonPrimitive(at), "location" to str(if (world.archivedAt == null) "active" else "archive"), "thread" to shellThread(world))
+
+  private fun threadRemoved(id: String, at: Long): JsonObject =
+    obj("kind" to str("thread.removed"), "sequence" to JsonPrimitive(at), "location" to str("active"), "threadId" to str(id))
+
+  private fun archivedSnapshot(): JsonObject =
+    synchronized(this) {
+      obj(
+        "schemaVersion" to JsonPrimitive(2),
+        "snapshotSequence" to JsonPrimitive(sequence),
+        "projects" to JsonArray(listOf(project("project-app", "Android app"), project("project-site", "Marketing site"))),
+        "threads" to JsonArray(threads.values.filter { it.archivedAt != null }.map(::shellThread)),
+      )
+    }
+
+  private fun forceStop(threadId: String?): Reply =
+    synchronized(this) {
+      val world = threads[threadId] ?: return Reply.Fail(obj("_tag" to str("OrchestrationV2ForceStopThreadError"), "threadId" to str(threadId.orEmpty())))
+      interrupt(world)
+      Reply.Success(obj("outcome" to str("killed"), "sharedWithThreadIds" to EMPTY))
+    }
 
   private fun shellThread(world: World): JsonObject {
     val running = world.activeRun != null
@@ -379,7 +427,7 @@ class FakeWorld(
       "latestUserMessageAt" to str(world.updatedAt), "latestUserAuthoredMessageAt" to str(world.updatedAt),
       "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(emptyList()), "providerInstanceHistory" to JsonArray(emptyList()),
       "goal" to JsonNull, "itemCount" to JsonPrimitive(world.items.size), "visibleItemCount" to JsonPrimitive(world.items.size),
-      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledOverride" to JsonNull, "settledAt" to JsonNull,
+      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to (world.archivedAt?.let(::str) ?: JsonNull), "settledOverride" to JsonNull, "settledAt" to JsonNull,
       "unsettledAt" to JsonNull, "snoozedUntil" to JsonNull, "snoozedAt" to JsonNull, "limitRecovery" to JsonNull, "pinnedAt" to JsonNull,
       "autoSettleDisabledAt" to JsonNull, "pinOrderKey" to JsonNull, "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull),
       "opens" to JsonNull, "titleRegeneration" to JsonNull, "lastTitleRegeneration" to JsonNull, "deletedAt" to JsonNull,
@@ -431,6 +479,8 @@ class FakeWorld(
     private const val CONFIG = "server.getConfig"
     private const val SHELL = "orchestration.subscribeShell"
     private const val THREAD = "orchestration.subscribeThread"
+    private const val ARCHIVED = "orchestration.getArchivedShellSnapshot"
+    private const val FORCE_STOP = "orchestration.forceStopThread"
     private const val TOKEN_CHARS = 11
     private const val TOKEN_DELAY_MS = 30L
     private const val BASE_MS = 1_765_780_000_000L

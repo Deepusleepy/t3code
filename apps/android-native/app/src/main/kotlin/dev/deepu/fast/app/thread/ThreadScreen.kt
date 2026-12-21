@@ -57,6 +57,8 @@ import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
+import dev.deepu.fast.app.actions.ForceStopOffer
+import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.countComposition
 import dev.deepu.fast.core.RuntimeRequestId
@@ -144,7 +146,7 @@ fun ThreadScreen(
           Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
           ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
         }
-        BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, handle, field, open.claims, transcript)
+        BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript)
       }
       PresentedMark(handle, model, fronts)
     }
@@ -190,6 +192,7 @@ private fun BottomPanels(
   queue: QueueModel,
   composer: ComposerModel,
   stop: StopControl?,
+  forceStop: ForceStopOffer,
   handle: ThreadHandle,
   field: TextFieldState,
   claims: IntState,
@@ -252,6 +255,7 @@ private fun BottomPanels(
         claims = claims,
         composer = composer,
         stop = stop,
+        forceStop = forceStop,
         onSend = {
           transcript.followNextAppend()
           handle.send(field.text.toString(), composer)?.let { field.clearText() }
