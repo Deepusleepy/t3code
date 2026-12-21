@@ -53,6 +53,8 @@ data class ThreadListRow(
   val groupName: String?,
   val previewText: String?,
   val pending: Boolean = false,
+  /** False while the thread is known only from an unsent message: the host has no thread to act on yet. */
+  val onHost: Boolean = true,
 ) {
   /** Snoozed until woken by hand: no time wakes it. */
   val snoozedIndefinitely: Boolean

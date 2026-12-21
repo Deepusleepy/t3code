@@ -226,6 +226,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       errorText = null,
       groupName = null,
       previewText = null,
+      onHost = false,
     )
 
   private fun row(thread: ThreadSummary, projectTitle: String, unsent: Boolean, nowMs: Long): ThreadListRow {

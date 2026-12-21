@@ -1,5 +1,8 @@
 package dev.deepu.fast.app.nav
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
 import dev.deepu.fast.core.ThreadRef
@@ -13,9 +16,6 @@ class WarmHandles(private val core: T3Core) : RememberObserver {
   private class Held(val press: Press, val handle: ThreadHandle)
 
   private var held: Held? = null
-
-  val hasHeld: Boolean
-    get() = held != null
 
   fun touchDown(ref: ThreadRef) {
     core.prefetch(ref)
@@ -51,4 +51,10 @@ class WarmHandles(private val core: T3Core) : RememberObserver {
   override fun onForgotten() = clear()
 
   override fun onAbandoned() = clear()
+}
+
+@Composable
+@NonRestartableComposable
+fun ReleaseWarmOnRouteChange(warm: WarmHandles, top: String) {
+  LaunchedEffect(top) { warm.clear() }
 }

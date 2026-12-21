@@ -472,9 +472,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private suspend fun forgotten(env: EnvironmentId) {
     val held = stores.load() ?: return
     for (slot in held.drafts.close(env)) slot.end()
-    val launch =
-      held.launcherOrNull()?.hostGone(env)
-        ?: if (held.storage.launchDraftAtOpen?.environment == env.value) held.launcher.hostGone(env) else null
+    val launcher = held.launcherOrNull() ?: if (held.storage.launchDraftAtOpen?.environment == env.value) held.launcher else null
+    val launch = launcher?.hostGone(env)
     hosts.value.byEnv[env]?.engine?.close()
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     swap(hosts.value.byEnv - env)
