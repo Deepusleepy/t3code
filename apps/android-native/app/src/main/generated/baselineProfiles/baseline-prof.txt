@@ -14523,7 +14523,6 @@ PLdev/deepu/fast/core/actions/ActionsModel;->forceStop(Ldev/deepu/fast/core/Thre
 SPLdev/deepu/fast/core/actions/ActionsModel;->getActions()Ljava/util/List;
 Ldev/deepu/fast/core/attach/HeldImages;
 SPLdev/deepu/fast/core/attach/HeldImages;-><clinit>()V
-SPLdev/deepu/fast/core/attach/HeldImages;-><init>(Ljava/util/List;I)V
 SPLdev/deepu/fast/core/attach/HeldImages;->access$getNONE$cp()Ldev/deepu/fast/core/attach/HeldImages;
 SPLdev/deepu/fast/core/attach/HeldImages;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/attach/HeldImages;->getImages()Ljava/util/List;
@@ -14545,7 +14544,6 @@ SPLdev/deepu/fast/core/attach/ImageService;->access$loaded(Ldev/deepu/fast/core/
 PLdev/deepu/fast/core/attach/ImageService;->getLaunch()Ldev/deepu/fast/core/attach/LaunchImages;
 SPLdev/deepu/fast/core/attach/ImageService;->loaded(Ldev/deepu/fast/core/persist/UserStore;Ldev/deepu/fast/core/attach/ImageSlot;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/attach/ImageService;->sweep(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/attach/ImageService;->tray(Ldev/deepu/fast/core/attach/ImageSlot;)Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/attach/ImageService;->trayOf(Ldev/deepu/fast/core/attach/ImageSlot;)Ldev/deepu/fast/core/attach/ImageService$Tray;
 SPLdev/deepu/fast/core/attach/ImageService;->uploader-CqfcQEw(Ljava/lang/String;)Ldev/deepu/fast/core/outbox/Uploader;
 Ldev/deepu/fast/core/attach/ImageService$$ExternalSyntheticBackportWithForwarding0;
@@ -14554,13 +14552,9 @@ Ldev/deepu/fast/core/attach/ImageService$Companion;
 SPLdev/deepu/fast/core/attach/ImageService$Companion;-><init>()V
 SPLdev/deepu/fast/core/attach/ImageService$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 Ldev/deepu/fast/core/attach/ImageService$Tray;
-SPLdev/deepu/fast/core/attach/ImageService$Tray;-><init>()V
 SPLdev/deepu/fast/core/attach/ImageService$Tray;->getHeld()Lkotlinx/coroutines/flow/MutableStateFlow;
 SPLdev/deepu/fast/core/attach/ImageService$Tray;->getState()Lkotlinx/coroutines/flow/MutableStateFlow;
 Ldev/deepu/fast/core/attach/ImageService$TrayState;
-SPLdev/deepu/fast/core/attach/ImageService$TrayState;-><init>(Ljava/util/List;Ljava/util/Set;I)V
-SPLdev/deepu/fast/core/attach/ImageService$TrayState;->copy$default(Ldev/deepu/fast/core/attach/ImageService$TrayState;Ljava/util/List;Ljava/util/Set;IILjava/lang/Object;)Ldev/deepu/fast/core/attach/ImageService$TrayState;
-SPLdev/deepu/fast/core/attach/ImageService$TrayState;->copy(Ljava/util/List;Ljava/util/Set;I)Ldev/deepu/fast/core/attach/ImageService$TrayState;
 SPLdev/deepu/fast/core/attach/ImageService$TrayState;->equals(Ljava/lang/Object;)Z
 SPLdev/deepu/fast/core/attach/ImageService$TrayState;->getHeld()Ldev/deepu/fast/core/attach/HeldImages;
 SPLdev/deepu/fast/core/attach/ImageService$TrayState;->getLoaded()Ljava/util/List;
@@ -14574,10 +14568,6 @@ SPLdev/deepu/fast/core/attach/ImageService$loaded$1;->invokeSuspend(Ljava/lang/O
 Ldev/deepu/fast/core/attach/ImageService$sweep$1;
 SPLdev/deepu/fast/core/attach/ImageService$sweep$1;-><init>(Ldev/deepu/fast/core/attach/ImageService;Lkotlin/coroutines/Continuation;)V
 SPLdev/deepu/fast/core/attach/ImageService$sweep$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
-Ldev/deepu/fast/core/attach/ImageService$tray$1;
-SPLdev/deepu/fast/core/attach/ImageService$tray$1;-><init>(Ldev/deepu/fast/core/attach/ImageService;Ldev/deepu/fast/core/attach/ImageSlot;Lkotlin/coroutines/Continuation;)V
-SPLdev/deepu/fast/core/attach/ImageService$tray$1;->create(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
-SPLdev/deepu/fast/core/attach/ImageService$tray$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
 Ldev/deepu/fast/core/attach/ImageService$uploader$1;
 SPLdev/deepu/fast/core/attach/ImageService$uploader$1;-><init>(Ldev/deepu/fast/core/attach/ImageService;Ljava/lang/String;)V
 Ldev/deepu/fast/core/attach/ImageSlot;
@@ -17734,7 +17724,6 @@ PLdev/deepu/fast/core/newthread/NewThreadPresenter;-><clinit>()V
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;-><init>()V
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->allows(Ldev/deepu/fast/core/domain/RuntimeMode;Ldev/deepu/fast/core/domain/RuntimeMode;)Z
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->blockers(Ldev/deepu/fast/core/newthread/Resolved;ZLjava/util/Set;)Ljava/util/Set;
-PLdev/deepu/fast/core/newthread/NewThreadPresenter;->blockersOf(Ldev/deepu/fast/core/newthread/Draft;Ldev/deepu/fast/core/newthread/Resolved;Ljava/util/List;ILdev/deepu/fast/core/facts/HostFacts;)Ljava/util/Set;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->choiceOf(Ldev/deepu/fast/core/newthread/ProjectPick;Ljava/util/List;)Ldev/deepu/fast/core/newthread/ProjectChoice;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->choices(Ldev/deepu/fast/core/newthread/ShellIndex;Ldev/deepu/fast/core/facts/HostFacts;)Ljava/util/List;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->defaultRuntime(Ldev/deepu/fast/core/domain/RuntimeMode;Ldev/deepu/fast/core/domain/RuntimeMode;Ljava/util/List;)Ldev/deepu/fast/core/domain/RuntimeMode;
@@ -18285,8 +18274,6 @@ SPLdev/deepu/fast/core/persist/UserStore;->images$lambda$62(Ldev/deepu/fast/core
 SPLdev/deepu/fast/core/persist/UserStore;->images(Ldev/deepu/fast/core/attach/ImageSlot;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/persist/UserStore;->onStore(Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/persist/UserStore;->pruneImages$core(JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/persist/UserStore;->pruneImages$lambda$87$lambda$86(JLdev/deepu/fast/core/persist/Sql;)Ljava/util/Set;
-SPLdev/deepu/fast/core/persist/UserStore;->pruneImages$lambda$87(JLdev/deepu/fast/core/persist/Sql;)Ljava/util/Set;
 SPLdev/deepu/fast/core/persist/UserStore;->readStartup$lambda$5(Landroidx/sqlite/SQLiteStatement;)Lkotlin/Pair;
 SPLdev/deepu/fast/core/persist/UserStore;->readStartup()Ldev/deepu/fast/core/persist/UserStartup;
 SPLdev/deepu/fast/core/persist/UserStore;->registration(Landroidx/sqlite/SQLiteStatement;)Ldev/deepu/fast/core/persist/Registration;
