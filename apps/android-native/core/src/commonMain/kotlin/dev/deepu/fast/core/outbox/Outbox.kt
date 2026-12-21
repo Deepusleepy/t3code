@@ -150,7 +150,7 @@ private constructor(
     var armed = false
   }
 
-  private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?, var checkedOn: Long, phase: ReceiptStatus.Progress, attempts: Int, mayHaveLeft: Boolean, var gen: Long) :
+  private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?, var checkedOn: Long, phase: ReceiptStatus.Progress, attempts: Int, mayHaveLeft: Boolean, var gen: Long, val lostItsCard: Boolean = false) :
     Sendable(id, command.thread, commandId, payload, phase, attempts, mayHaveLeft) {
     override val kind = OperationKind.Control(command, shown)
     override val departure = Departure.Control(command, shown)
@@ -306,7 +306,7 @@ private constructor(
             }
             else -> reopen(op)
           }
-        is Control -> if (op.superseded) Reopened.Unknown else resend(op, session)
+        is Control -> if (op.superseded || op.lostItsCard) Reopened.Unknown else resend(op, session)
         is StoredUnreadable -> Reopened.Unknown
       }
     }
@@ -747,18 +747,15 @@ private constructor(
   private fun restoreControl(row: StoredOperation): Control? {
     if (!row.isControl || row.unreadable != null) return null
     val command = CommandWire.readControl(row.payload, row.commandId)?.takeIf { it.thread == row.thread } ?: return null
-    val shown =
-      when (val blob = row.shown) {
-        null -> if (command is ControlCommand.Respond || command is ControlCommand.Answer || command is ControlCommand.Dismiss) return null else null
-        else -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() ?: return null
-      }
+    val shown = row.shown?.let { blob -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() }
     val mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0
     val phase =
       when (val status = row.status) {
         ReceiptStatus.Saved -> ReceiptStatus.NotSent
         else -> status
       }
-    return Control(row.id, command, row.commandId, row.payload, shown, NO_SESSION, phase, row.attempts, mayHaveLeft, row.gen)
+    val decidesOnACard = command is ControlCommand.Respond || command is ControlCommand.Answer || command is ControlCommand.Dismiss
+    return Control(row.id, command, row.commandId, row.payload, shown, NO_SESSION, phase, row.attempts, mayHaveLeft, row.gen, lostItsCard = decidesOnACard && shown == null)
   }
 
   private fun publish() {

@@ -1,6 +1,9 @@
 package dev.deepu.fast.core.outbox
 
 import dev.deepu.fast.core.engine.ConnectFailure
+import dev.deepu.fast.core.engine.blob.ThreadBlob
+import dev.deepu.fast.core.engine.blob.Out
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.MessageId
@@ -523,7 +526,7 @@ class OutboxTest {
   }
 
   @Test
-  fun aStoredDecisionThatCannotBeReadBackIsNeverSentAndCanOnlyBeDiscarded() = runTest {
+  fun aStoredDecisionWithoutItsCardIsNeverSentAgainAndIsDiscardedOnlyOnceProvenUnsent() = runTest {
     for (attempts in listOf(0, 1)) {
       val first = rig()
       val id = (first.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
@@ -535,9 +538,9 @@ class OutboxTest {
       CommandLedger(host)
       val rig = rig(storage)
       val linked = link(host, rig)
-      withTimeout(60_000) { rig.outbox.receipts.first { (it[id]?.status as? ReceiptStatus.Held)?.reason == HoldReason.Unreadable } }
-      assertEquals(OperationKind.UnreadableControl, rig.outbox.receipts.value[id]?.kind)
-      assertEquals(Reopened.Unknown, rig.outbox.confirm(id, rig.outbox.receipts.value.getValue(id).thread).await(), "nothing records what the user saw when deciding")
+      settle()
+      assertEquals(OperationKind.Control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), null), rig.outbox.receipts.value[id]?.kind)
+      assertEquals(if (attempts == 0) ReceiptStatus.NotSent else ReceiptStatus.Uncertain, rig.outbox.status(id))
       assertFalse(rig.outbox.tap(id))
       testScheduler.advanceTimeBy(10_000)
       runCurrent()
@@ -545,10 +548,35 @@ class OutboxTest {
       linked.cancel()
       rig.outbox.close()
       val restarted = rig(storage)
-      assertEquals(HoldReason.Unreadable, (restarted.outbox.status(id) as? ReceiptStatus.Held)?.reason)
-      assertTrue(restarted.outbox.discard(restarted.outbox.seen(id)).await())
-      assertEquals(emptyList(), storage.user.operations(env))
+      assertEquals(attempts == 0, restarted.outbox.discard(restarted.outbox.seen(id)).await(), "only a decision that never left can be dropped")
+      assertEquals(attempts == 0, storage.user.operations(env).isEmpty())
+      restarted.outbox.close()
     }
+  }
+
+  @Test
+  fun aDecisionWhoseCardWasStoredByThePreviousVersionKeepsItsRequestAndWhatItMayHaveDone() = runTest {
+    val first = rig()
+    val id = (first.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
+    settle()
+    first.outbox.close()
+    val previousCard = Out(256, ModelBlobs.SHOWN_FORMAT - 1).also { ThreadBlob.shown(it, shownQ1) }.w.toBlob().toByteArray().joinToString("") { "%02x".format(it) }
+    withConnection(first.temp!!.paths.user) { it.execSQL("UPDATE outbox SET shown = X'$previousCard', attempts = 1 WHERE op = '${id.value}'") }
+    val host = FakeHost(backgroundScope)
+    CommandLedger(host)
+    val rig = rig(first.storage)
+    val receipt = rig.outbox.receipts.value.getValue(id)
+    assertEquals(OperationKind.Control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), null), receipt.kind, "the command still names its request")
+    assertTrue(assertNotNull(Operations.describe(receipt, null)).mayHaveLanded, "it was sent once and no reply came")
+    link(host, rig)
+    settle()
+    val conflicting = rig.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null), shownQ1, SESSION).await()
+    assertEquals(ControlResult.Duplicate(id), conflicting, "another choice on the same request waits for what the first one did")
+    assertFalse(rig.outbox.tap(id), "nothing records the card the user decided on, so it is never sent again")
+    assertFalse(rig.outbox.discard(rig.outbox.seen(id)).await(), "it may have reached the host")
+    testScheduler.advanceTimeBy(10_000)
+    runCurrent()
+    assertEquals(emptyList(), dispatches(host))
   }
 
   @Test
