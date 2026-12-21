@@ -262,7 +262,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         return
       }
     }
-    val warm = scope.launch { guarded { platform.vault.warm() } }
+    val warm =
+      scope.launch {
+        launch { guarded { platform.vault.warm() } }
+        launch { guarded { platform.proofKeys.warm() } }
+      }
     warmed.store(warm)
     val storesJob = SupervisorJob(job)
     val storesScope = CoroutineScope(scope.coroutineContext + storesJob)

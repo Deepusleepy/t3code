@@ -1,6 +1,12 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.lane.wire.DirectEndpoint
+import dev.deepu.fast.core.lane.wire.HostCapabilities
 import dev.deepu.fast.core.lane.wire.HostConfig
+import dev.deepu.fast.core.lane.wire.HostEnvironment
+import dev.deepu.fast.core.lane.wire.HostProvider
+import dev.deepu.fast.core.lane.wire.HostSettings
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
@@ -137,12 +143,134 @@ private constructor(
 
     internal fun serverInfo(configJson: String): ServerInfo = readServerInfo(JsonReader(configJson))
 
-    /** Reads the reply twice in place: once for the engine, once for host facts. Facts that cannot be read never cost the engine its session. */
+    /** Reads server info and host facts in a single pass. If facts cannot be read, falls back to reading server info alone so facts never cost the engine its session. */
     internal fun readConfig(r: JsonReader): ServerInfo {
       r.peek()
       val start = r.pos
-      val info = readServerInfo(r)
-      info.config = runCatching { HostConfig.read(JsonReader(r.text, start, r.pos)) }
+      return try {
+        readConfigSinglePass(r)
+      } catch (failure: RuntimeException) {
+        r.pos = start
+        readServerInfo(r).also { it.config = Result.failure(failure) }
+      }
+    }
+
+    private fun readConfigSinglePass(r: JsonReader): ServerInfo {
+      if (!r.isObject()) throw WireFault("server config is not an object")
+      var hasEnvironment = false
+      var envId: String? = null
+      var label: String? = null
+      var build: String? = null
+      var migration: Int? = null
+      var threadMarker = false
+      var shellMarker = false
+      var ackWindow: Int? = null
+      var capabilities: HostCapabilities? = null
+      var providers: List<HostProvider>? = null
+      var settings: HostSettings? = null
+      var homeDirectory: String? = null
+      var scratchWorkspaceRoot: String? = null
+      var directEndpoints: List<DirectEndpoint> = emptyList()
+      r.beginObject()
+      while (true) {
+        val key = r.nextKey(SingleConfigKeys)
+        if (key == JsonReader.END) break
+        when (key) {
+          SingleConfigKeys.environment -> {
+            if (!r.isObject()) throw WireFault("server config without environment")
+            hasEnvironment = true
+            r.beginObject()
+            while (true) {
+              val ek = r.nextKey(SingleEnvKeys)
+              if (ek == JsonReader.END) break
+              when (ek) {
+                SingleEnvKeys.environmentId -> envId = r.readString()
+                SingleEnvKeys.label -> label = r.readString()
+                SingleEnvKeys.serverVersion -> build = r.readString()
+                SingleEnvKeys.databaseMigration -> migration = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
+                SingleEnvKeys.capabilities -> {
+                  if (!r.isObject()) throw WireFault("expected object")
+                  var accessTokenRenewal: Boolean? = null
+                  var attachmentUploads: Boolean? = null
+                  var worktreeLaunchWithoutBaseRef: Boolean? = null
+                  var threadSettlement: Boolean? = null
+                  var threadSnooze: Boolean? = null
+                  var threadForceStop: Boolean? = null
+                  r.beginObject()
+                  while (true) {
+                    val ck = r.nextKey(SingleCapKeys)
+                    if (ck == JsonReader.END) break
+                    when (ck) {
+                      SingleCapKeys.wsAckWindow -> ackWindow = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
+                      SingleCapKeys.accessTokenRenewal -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
+                      SingleCapKeys.attachmentUploads -> attachmentUploads = if (r.readNull()) null else r.readBoolean()
+                      SingleCapKeys.worktreeLaunchWithoutBaseRef -> worktreeLaunchWithoutBaseRef = if (r.readNull()) null else r.readBoolean()
+                      SingleCapKeys.threadSettlement -> threadSettlement = if (r.readNull()) null else r.readBoolean()
+                      SingleCapKeys.threadSnooze -> threadSnooze = if (r.readNull()) null else r.readBoolean()
+                      SingleCapKeys.threadForceStop -> threadForceStop = if (r.readNull()) null else r.readBoolean()
+                      else -> r.skipValue()
+                    }
+                  }
+                  capabilities =
+                    HostCapabilities(
+                      accessTokenRenewal = accessTokenRenewal,
+                      attachmentUploads = attachmentUploads,
+                      worktreeLaunchWithoutBaseRef = worktreeLaunchWithoutBaseRef,
+                      threadSettlement = threadSettlement,
+                      threadSnooze = threadSnooze,
+                      threadForceStop = threadForceStop,
+                    )
+                }
+                else -> r.skipValue()
+              }
+            }
+          }
+          SingleConfigKeys.threadResumeCompletionMarker -> threadMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
+          SingleConfigKeys.shellResumeCompletionMarker -> shellMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
+          SingleConfigKeys.providers -> {
+            val list = ArrayList<HostProvider>(8)
+            r.beginArray()
+            while (r.nextElement()) if (r.isObject()) list.add(HostProvider.read(r)) else r.skipValue()
+            providers = list
+          }
+          SingleConfigKeys.settings -> settings = HostSettings.read(r)
+          SingleConfigKeys.homeDirectory -> homeDirectory = if (r.readNull()) null else r.readString()
+          SingleConfigKeys.scratchWorkspaceRoot -> scratchWorkspaceRoot = if (r.readNull()) null else r.readString()
+          SingleConfigKeys.directEndpoints -> {
+            if (r.readNull()) {
+              directEndpoints = emptyList()
+            } else {
+              val list = ArrayList<DirectEndpoint>(4)
+              r.beginArray()
+              while (r.nextElement()) if (r.isObject()) list.add(DirectEndpoint.read(r)) else r.skipValue()
+              directEndpoints = list
+            }
+          }
+          else -> r.skipValue()
+        }
+      }
+      if (!hasEnvironment) throw WireFault("server config without environment")
+      val version = build ?: throw WireFault("server config without a version")
+      val info = ServerInfo(version, migration, threadMarker, shellMarker, ackWindow)
+      info.environmentId = envId
+      info.config =
+        runCatching {
+          val hostEnv =
+            HostEnvironment(
+              environmentId = EnvironmentId(envId ?: r.fail("missing HostEnvironment.environmentId")),
+              label = label ?: r.fail("missing HostEnvironment.label"),
+              serverVersion = version,
+              capabilities = capabilities ?: r.fail("missing HostEnvironment.capabilities"),
+            )
+          HostConfig(
+            environment = hostEnv,
+            providers = providers ?: r.fail("missing HostConfig.providers"),
+            settings = settings ?: r.fail("missing HostConfig.settings"),
+            homeDirectory = homeDirectory,
+            scratchWorkspaceRoot = scratchWorkspaceRoot,
+            directEndpoints = directEndpoints,
+          )
+        }
       return info
     }
 
@@ -456,6 +584,35 @@ private object ServerEnvKeys : KeyTable("environment") {
 
 private object ServerCapKeys : KeyTable("capabilities") {
   val wsAckWindow = key("wsAckWindow")
+}
+
+private object SingleConfigKeys : KeyTable("serverConfig") {
+  val environment = key("environment")
+  val threadResumeCompletionMarker = key("threadResumeCompletionMarker")
+  val shellResumeCompletionMarker = key("shellResumeCompletionMarker")
+  val providers = key("providers")
+  val settings = key("settings")
+  val homeDirectory = key("homeDirectory")
+  val scratchWorkspaceRoot = key("scratchWorkspaceRoot")
+  val directEndpoints = key("directEndpoints")
+}
+
+private object SingleEnvKeys : KeyTable("environment") {
+  val environmentId = key("environmentId")
+  val label = key("label")
+  val serverVersion = key("serverVersion")
+  val databaseMigration = key("databaseMigration")
+  val capabilities = key("capabilities")
+}
+
+private object SingleCapKeys : KeyTable("capabilities") {
+  val wsAckWindow = key("wsAckWindow")
+  val accessTokenRenewal = key("accessTokenRenewal")
+  val attachmentUploads = key("attachmentUploads")
+  val worktreeLaunchWithoutBaseRef = key("worktreeLaunchWithoutBaseRef")
+  val threadSettlement = key("threadSettlement")
+  val threadSnooze = key("threadSnooze")
+  val threadForceStop = key("threadForceStop")
 }
 
 private const val FORBIDDEN = "EnvironmentAuthorizationError"

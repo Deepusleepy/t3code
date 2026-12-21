@@ -106,7 +106,7 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
   )
 }
 
-private fun projectsOf(projects: RecordMap<Project>?): List<ProjectFacts> {
+internal fun projectsOf(projects: RecordMap<Project>?): List<ProjectFacts> {
   if (projects == null || projects.isEmpty) return emptyList()
   val held = ArrayList<Project>(projects.size)
   projects.forEach(held::add)

@@ -6,6 +6,7 @@ import dev.deepu.fast.core.wire.JsonWriter
 import kotlin.io.encoding.Base64
 
 interface ProofKeys {
+  suspend fun warm() = Unit
   suspend fun create(alias: String): ProofKey
   suspend fun load(alias: String): ProofKey?
   suspend fun delete(alias: String)

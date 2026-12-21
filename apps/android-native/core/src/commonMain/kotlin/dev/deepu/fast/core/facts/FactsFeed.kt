@@ -1,6 +1,8 @@
 package dev.deepu.fast.core.facts
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.engine.ServerInfo
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.ShellView
@@ -34,9 +36,12 @@ internal class FactsFeed(
   private val save: suspend (String) -> Unit,
   private val onError: (Throwable) -> Unit,
 ) {
-  private class Known(val config: HostConfig, val live: Boolean)
+  private class Known(val config: HostConfig, val base: HostFacts, val live: Boolean)
+
+  private class Last(val known: Known, val projects: RecordMap<Project>?)
 
   private val known = AtomicReference<Known?>(null)
+  private val last = AtomicReference<Last?>(null)
 
   /** Publishes [storedText] at once, so the facts are there before this returns. */
   fun start(scope: CoroutineScope, storedText: String?): Job {
@@ -51,7 +56,12 @@ internal class FactsFeed(
   /** Publishes again from the shell as it is now. */
   fun publish() {
     val current = known.load() ?: return
-    published.update { all -> all + (environment to current.config.facts(environment, shell.value.state?.projects, current.live)) }
+    val projects = shell.value.state?.projects
+    val prior = last.load()
+    if (prior != null && prior.known === current && prior.projects === projects) return
+    last.store(Last(current, projects))
+    val next = if (projects == null || projects.isEmpty) current.base else current.base.copy(projects = projectsOf(projects))
+    published.update { all -> all + (environment to next) }
   }
 
   private fun restore(text: String) {
@@ -62,8 +72,8 @@ internal class FactsFeed(
         onError(failure)
         return
       }
-    known.compareAndSet(null, Known(config, live = false))
-    publish()
+    val entry = Known(config, config.facts(environment, null, live = false), live = false)
+    if (known.compareAndSet(null, entry)) publish()
   }
 
   private suspend fun heard(session: SessionPort) {
@@ -76,9 +86,16 @@ internal class FactsFeed(
         return
       }
     val config = info.config?.getOrElse { onError(it); null } ?: return
-    val before = known.exchange(Known(config, live = true))
+    val before = known.load()
+    val nextBase =
+      if (before != null && before.config == config) {
+        if (before.live) before.base else before.base.copy(live = true)
+      } else {
+        config.facts(environment, null, live = true)
+      }
+    val prev = known.exchange(Known(config, nextBase, live = true))
     publish()
-    if (before?.config == config) return
+    if (prev?.config == config) return
     try {
       save(StringBuilder(2048).also(config::write).toString())
     } catch (cancelled: CancellationException) {
