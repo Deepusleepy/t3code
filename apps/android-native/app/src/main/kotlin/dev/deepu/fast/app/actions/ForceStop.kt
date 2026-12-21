@@ -3,6 +3,7 @@ package dev.deepu.fast.app.actions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionPhase
@@ -21,9 +22,14 @@ fun forceStopOffer(core: T3Core, ref: ThreadRef, stop: StopControl?): ForceStopO
   val last = actions.actions.lastOrNull { it.ref == ref && it.command is ThreadCommand.ForceStop }
   val sending = last?.phase == ActionPhase.Sending
   val canAsk = stop?.unresponsive == true && !sending && facts[ref.environmentId]?.abilities?.forceStop == true
-  return ForceStopOffer(
-    note = last?.let(ActionWords::line),
-    ask = if (canAsk) ({ core.perform(ref, ThreadCommand.ForceStop(stop.run)) }) else null,
-    dismiss = if (last != null && !sending) ({ core.dismissAction(last.id) }) else null,
-  )
+  val note = last?.let(ActionWords::line)
+  val run = stop?.run
+  val dismissable = last?.id?.takeIf { !sending }
+  return remember(core, ref, note, canAsk, run, dismissable) {
+    ForceStopOffer(
+      note = note,
+      ask = if (canAsk) ({ core.perform(ref, ThreadCommand.ForceStop(run)) }) else null,
+      dismiss = dismissable?.let { id -> { core.dismissAction(id) } },
+    )
+  }
 }
