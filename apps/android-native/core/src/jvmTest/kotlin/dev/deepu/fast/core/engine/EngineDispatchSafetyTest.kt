@@ -78,6 +78,24 @@ class EngineDispatchSafetyTest {
   }
 
   @Test
+  fun aSendOnASocketThatWentSilentReconnectsWithinSecondsAndLandsOnce() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    rig.host.faults.drop { it.connection == 0 }
+    rig.pass(6_000)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    rig.pass(3_000)
+    assertEquals(2, rig.host.connections.size, "an action on a silent socket finds out within seconds")
+    rig.pass(5_000)
+    assertEquals(ReceiptStatus.Accepted, rig.status(steer))
+    assertEquals(1, rig.ledger.committed.size)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aSteerThatMayHaveLandedStaysUnconfirmedUnderItsOneCommandIdThroughARestartAndATap() = runTest {
     val (rig, _, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
     assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
