@@ -429,15 +429,18 @@ class SeededT3Server(
   }
 
   private fun serverConfig(): JsonObject {
-    val environment = linkedMapOf<String, JsonElement>(
+    val environment = mapOf<String, JsonElement>(
       "environmentId" to JsonPrimitive(environmentId),
+      "label" to JsonPrimitive("Bench host"),
       "serverVersion" to JsonPrimitive(serverVersion),
       "databaseMigration" to JsonPrimitive(databaseMigration),
+      "capabilities" to JsonObject(advertisedAckWindow?.let { mapOf("wsAckWindow" to JsonPrimitive(it)) } ?: emptyMap()),
     )
-    advertisedAckWindow?.let { environment["capabilities"] = JsonObject(mapOf("wsAckWindow" to JsonPrimitive(it))) }
     return JsonObject(
       mapOf(
         "environment" to JsonObject(environment),
+        "providers" to JsonArray(emptyList()),
+        "settings" to JsonObject(emptyMap()),
         "threadResumeCompletionMarker" to JsonPrimitive(true),
         "shellResumeCompletionMarker" to JsonPrimitive(true),
       )
