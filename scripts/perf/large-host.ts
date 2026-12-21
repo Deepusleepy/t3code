@@ -11,6 +11,7 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import { CommandId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
@@ -118,9 +119,11 @@ async function create(baseDir: string, scale: number) {
   );
 }
 
-interface ShownMessage {
+export interface HostMessage {
   readonly id: string;
   readonly length: number;
+  /** A finished turn folds its steps away and leaves its prompt and its last reply. */
+  readonly stands: boolean;
 }
 
 class Host {
@@ -209,13 +212,32 @@ class Host {
     );
   }
 
-  messages(threadId: string, count = 40): ShownMessage[] {
-    const rows = this.db
-      .prepare(
-        "SELECT message_id AS id, json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
-      )
-      .all(threadId, count) as Array<{ id: string; text: string }>;
-    return rows.toReversed().map((row) => ({ id: row.id, length: row.text.length }));
+  messages(threadId: string, count = 120): HostMessage[] {
+    const rows = (
+      this.db
+        .prepare(
+          `SELECT message.message_id AS id, message.role, message.run_id AS runId, run.status AS runStatus, length(json_extract(message.payload_json, '$.text')) AS length
+           FROM orchestration_v2_projection_messages message LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = message.run_id
+           WHERE message.thread_id = ? ORDER BY message.created_at DESC, message.rowid DESC LIMIT ?`,
+        )
+        .all(threadId, count) as Array<{
+        id: string;
+        role: string;
+        runId: string | null;
+        runStatus: string | null;
+        length: number;
+      }>
+    ).toReversed();
+    const lastReply = new Map(
+      rows.flatMap((row) => (row.role === "assistant" ? [[row.runId, row.id]] : [])),
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      length: row.length,
+      stands:
+        row.role === "user" ||
+        (row.runStatus === "completed" && lastReply.get(row.runId) === row.id),
+    }));
   }
 
   threads() {
@@ -244,6 +266,15 @@ class Host {
           .get(threadId) as { n: number }
       ).n,
     );
+  }
+
+  async rename(threadId: string, title: string) {
+    await this.dispatch.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(crypto.randomUUID()),
+      threadId: ThreadId.make(threadId),
+      title,
+    });
   }
 
   async settled(threadIds: ReadonlyArray<string>, timeoutMs = 120_000) {
@@ -292,10 +323,14 @@ async function serve(baseDir: string, port: number, slowPort: number, controlPor
     const steps = Math.max(1, Math.round((events - others.length * 20) / EVENTS_PER_STEP));
     await say(LARGE_THREADS.agent, ` [[eval:steps:${steps}:4000:0]]`);
     await main.settled([...others, LARGE_THREADS.agent]);
+    const renamed = others.at(-1) ?? LARGE_THREADS.agent;
+    const title = `Changed ${sent}`;
+    await main.rename(renamed, title);
     return {
       events: main.sequence() - from,
       threads: others.length + 1,
       changed: [LARGE_THREADS.agent, ...others],
+      renamed: { id: renamed, title },
     };
   };
   const hostNamed = (name: string | null) => (name === "slow" ? slow : main);

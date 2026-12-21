@@ -300,6 +300,8 @@ export async function connect(baseDir: string, port: number) {
         initialMessage: { text: prompt, attachments: [] },
       }),
     );
+  const dispatch = (command: Parameters<(typeof client)["orchestration.dispatchCommand"]>[0]) =>
+    Effect.runPromise(client["orchestration.dispatchCommand"](command));
   const send = (threadId: string, text: string) =>
     Effect.runPromise(
       client["orchestration.dispatchCommand"]({
@@ -324,7 +326,7 @@ export async function connect(baseDir: string, port: number) {
       await sleep(500);
     }
   };
-  return { origin, headers, environmentId, projection, launch, send, settledWith, scope };
+  return { origin, headers, environmentId, projection, launch, dispatch, send, settledWith, scope };
 }
 
 async function seed(baseDir: string, port: number) {

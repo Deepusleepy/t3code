@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 
 import { buildDexMetadataForApk, inspectApkProfile } from "./apk-profile.ts";
 import { perfApp } from "./apps.ts";
+import { frameSummary, parseFramestats, parseGfxinfo, type FrameRow } from "./frames.ts";
 import { ScrcpyRecorder, pushServer, type ScrcpyOptions } from "./scrcpy.ts";
 import { analyzeRecording, type VisualResult } from "./visual.ts";
 
@@ -312,92 +313,9 @@ function pssKb(): number | null {
   return pssDetail()?.totalKb ?? null;
 }
 
-interface FrameRow {
-  readonly intendedVsync: number;
-  readonly totalMs: number;
-  readonly uiMs: number;
-  readonly gpuMs: number | null;
-}
-function readFramestats(into: Map<number, FrameRow>) {
-  const text = shell(`dumpsys gfxinfo ${app.pkg} framestats`);
-  let header: string[] | null = null;
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("Flags,")) {
-      header = trimmed.split(",");
-      continue;
-    }
-    if (!header || !/^\d/.test(trimmed)) continue;
-    const cells = trimmed.split(",");
-    const get = (name: string) => Number(cells[header!.indexOf(name)]);
-    if (get("Flags") !== 0) continue;
-    const intended = get("IntendedVsync");
-    const completed = get("FrameCompleted");
-    const gpu = get("GpuCompleted");
-    if (!(completed > intended)) continue;
-    into.set(intended, {
-      intendedVsync: intended,
-      totalMs: (completed - intended) / 1e6,
-      uiMs: (get("SyncQueued") - get("HandleInputStart")) / 1e6,
-      gpuMs: gpu > 0 ? (gpu - get("IssueDrawCommandsStart")) / 1e6 : null,
-    });
-  }
-}
-function gfxAggregate() {
-  const text = shell(`dumpsys gfxinfo ${app.pkg}`);
-  const number = (pattern: RegExp) => {
-    const value = pattern.exec(text)?.[1];
-    return value === undefined ? null : Number(value);
-  };
-  const histogram = (name: string) => {
-    const line = new RegExp(`^${name}:(.*)$`, "m").exec(text)?.[1] ?? "";
-    return [...line.matchAll(/(\d+)ms=(\d+)/g)].map(
-      (match) => [Number(match[1]), Number(match[2])] as const,
-    );
-  };
-  const frames = histogram("HISTOGRAM");
-  const over = (limitMs: number) =>
-    frames.filter(([bucket]) => bucket > limitMs).reduce((sum, [, count]) => sum + count, 0);
-  return {
-    totalFrames: number(/Total frames rendered:\s*(\d+)/),
-    jankyFrames: number(/Janky frames:\s*(\d+)/),
-    p50: number(/50th percentile:\s*(\d+)ms/),
-    p90: number(/90th percentile:\s*(\d+)ms/),
-    p99: number(/99th percentile:\s*(\d+)ms/),
-    gpuP50: number(/50th gpu percentile:\s*(\d+)ms/),
-    gpuP90: number(/90th gpu percentile:\s*(\d+)ms/),
-    gpuP99: number(/99th gpu percentile:\s*(\d+)ms/),
-    slowUiThread: number(/Number Slow UI thread:\s*(\d+)/),
-    slowIssueDraw: number(/Number Slow issue draw commands:\s*(\d+)/),
-    deadlineMissed: number(/Number Frame deadline missed:\s*(\d+)/),
-    framesOver8ms: over(8),
-    framesOver16ms: over(16),
-  };
-}
-const pct = (sorted: number[], p: number) =>
-  sorted.length
-    ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))]!
-    : null;
-function frameSummary(rows: FrameRow[]) {
-  const total = rows.map((row) => row.totalMs).sort((a, b) => a - b);
-  const ui = rows.map((row) => row.uiMs).sort((a, b) => a - b);
-  const gpu = rows.flatMap((row) => (row.gpuMs === null ? [] : [row.gpuMs])).sort((a, b) => a - b);
-  return {
-    frames: rows.length,
-    totalP50: pct(total, 50),
-    totalP90: pct(total, 90),
-    totalP99: pct(total, 99),
-    uiP50: pct(ui, 50),
-    uiP90: pct(ui, 90),
-    uiP99: pct(ui, 99),
-    gpuP50: pct(gpu, 50),
-    gpuP90: pct(gpu, 90),
-    gpuP99: pct(gpu, 99),
-    over8_3ms: total.filter((value) => value > 8.33).length,
-    over16_7ms: total.filter((value) => value > 16.67).length,
-    uiOver8_3ms: ui.filter((value) => value > 8.33).length,
-  };
-}
+const readFramestats = (into: Map<number, FrameRow>) =>
+  parseFramestats(shell(`dumpsys gfxinfo ${app.pkg} framestats`), into);
+const gfxAggregate = () => parseGfxinfo(shell(`dumpsys gfxinfo ${app.pkg}`));
 
 const [screenW, screenH] = (() => {
   const size = /(\d+)x(\d+)/.exec(shell("wm size").split("\n").at(-2) ?? shell("wm size"));
@@ -586,6 +504,7 @@ function prepareDevice() {
   const hideErrors = shell("settings get global hide_error_dialogs").trim();
   const peak = shell("settings get system peak_refresh_rate").trim();
   const min = shell("settings get system min_refresh_rate").trim();
+  const stayOn = shell("settings get global stay_on_while_plugged_in").trim();
   const restoreSetting = (name: string, value: string) =>
     value === "null"
       ? shell(`settings delete system ${name}`)
@@ -609,7 +528,7 @@ function prepareDevice() {
       hideErrors === "null"
         ? shell("settings delete global hide_error_dialogs")
         : shell(`settings put global hide_error_dialogs ${hideErrors}`),
-    () => shell("svc power stayon false"),
+    () => shell(`settings put global stay_on_while_plugged_in ${stayOn}`),
   );
   shell("settings put system screen_off_timeout 2147483647");
   shell("svc power stayon true");

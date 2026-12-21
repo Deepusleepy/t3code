@@ -65,6 +65,36 @@ Before the run, on the phone:
 
 Plug the phone in over USB and accept the debugging prompt. The script picks the first non-emulator device (`PERF_SERIAL` overrides), skips apps whose APK is missing, and prints the table at the end. It never uninstalls a package that a store installed (that would delete its data); set `PERF_REPLACE_INSTALLED=1` to allow it. Settings it changes for the run (screen timeout, stay awake, error dialogs) are restored afterwards.
 
+## The phone hour
+
+```sh
+export PERF_SERVER_REPO=/path/to/an/upstream/checkout
+node scripts/perf/large-host.ts create --base-dir /path/large
+node scripts/perf/phone-hour.ts --serial <serial> --out /path/out --large-dir /path/large --small-dir /path/small \
+  --apk native-bench.apk --user-apk native-user.apk --scrcpy-server /path/scrcpy-server
+node scripts/perf/phone-hour-report.ts --dir /path/out --earlier /path/to/an/earlier/results.md
+node scripts/perf/large-host.ts remove --base-dir /path/large
+```
+
+About 30 unattended minutes for the native app, against a large host made of invented threads (`large-fixture.ts`, `large-host.ts`). `--rehearsal` shortens every wait and repetition for an emulator, `--only a,b` runs the cases whose names start with those words.
+
+- **Time to current** runs from the tap or the return (the app's `touch_down` mark or the system's START line) to the first drawn frame that is marked current and holds everything the host's database held at that moment. The last screen is compared with the database again once the host is quiet; a missing, shortened, unknown or misplaced message fails the case whatever its time. It covers a chat's newest 8 standing messages: prompts and final replies. Folded tool steps are not compared here; the JVM bench compares every row.
+- **Host to screen** runs from the moment the server stored a step to the frame that drew it. Both clocks are compared over one open adb shell and the report says how far apart they can be.
+- **An hour or a day of work** is that much work, written while the app is away for seconds. Only `return_1min` and `return_5min` really wait.
+- The network is USB (`adb reverse`). `network_changed` turns Wi-Fi off and on, which the app sees, and kills the open connection.
+- The build needs the bench marks (`-PbenchBuild=true`). A shipping build has none, and only `as_installed` measures one.
+- **Settings** are written to `settings-before.json` before they change and put back at the end. If the Mac or the cable goes away, a watchdog on the phone puts them back after two minutes. When the phone returns the run goes on with the case it lost; the same command resumes a stopped run.
+- It replaces only `dev.deepu.fast`. No screen is recorded except in the `comparable` cases, which show invented threads with notifications silenced, and those videos are deleted.
+
+What a prompt can ask of `fake-fx.ts`:
+
+| Marker                                | Reply                                                                       |
+| ------------------------------------- | --------------------------------------------------------------------------- |
+| `[[eval:work]]`                       | Four tool calls, then a short reply                                         |
+| `[[eval:md:<bytes>:<ms>:<chars>]]`    | Long markdown, streamed `chars` at a time every `ms`                        |
+| `[[eval:rich:<kind>]]`                | One of `RICH_REPLIES`: long text, long code, a wide table                   |
+| `[[eval:steps:<count>:<bytes>:<ms>]]` | `count` numbered steps, each a sentence and a tool call that prints `bytes` |
+
 ## Add an app
 
 Add one entry to `PERF_APPS` in `apps.ts`, then put its name in `PERF_APPS`:
