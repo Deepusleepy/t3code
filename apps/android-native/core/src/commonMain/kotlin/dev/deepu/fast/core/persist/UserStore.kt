@@ -266,7 +266,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
     val (registrations, facts) = sql.startupRegistrations()
     val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
-    val operations = readStartupOperations(registrations)
+    val operations = HashMap<EnvironmentId, List<StoredOperation>>(registrations.size * 2)
+    if (registrations.isNotEmpty()) {
+      for (reg in registrations) operations[reg.owner.env] = emptyList()
+      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op ->
+        val held = operations[op.env]
+        val list = if (held is ArrayList<StoredOperation>) held else ArrayList<StoredOperation>(4).also { operations[op.env] = it }
+        list.add(op)
+      }
+    }
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
       floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
@@ -291,18 +299,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
     registered.store(regs)
     return regs to (facts ?: emptyMap())
-  }
-
-  private fun readStartupOperations(registrations: List<Registration>): Map<EnvironmentId, List<StoredOperation>> {
-    if (registrations.isEmpty()) return emptyMap()
-    val operations = HashMap<EnvironmentId, List<StoredOperation>>(registrations.size * 2)
-    for (reg in registrations) operations[reg.owner.env] = emptyList()
-    sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op ->
-      val held = operations[op.env]
-      val list = if (held is ArrayList<StoredOperation>) held else ArrayList<StoredOperation>(4).also { operations[op.env] = it }
-      list.add(op)
-    }
-    return operations
   }
 
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }

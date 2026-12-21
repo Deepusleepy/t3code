@@ -88,6 +88,22 @@ class NewThreadTest {
   }
 
   @Test
+  fun startShowsTheFirstMessageImmediatelyBeforeSubscribeThreadAnswers() = runTest {
+    val rig = paired()
+    rig.host.faults.delay(5_000) { it.tag == "Chunk" && it.text.contains("\"kind\":\"snapshot\"") && it.text.contains("Launch zero-rtt test") }
+    val handle = rig.core.newThread()
+    handle.edit("Launch zero-rtt test")
+    handle.start()
+    val started = rig.until(handle) { it.phase is LaunchPhase.Started }.phase
+    val ref = assertIs<LaunchPhase.Started>(started).ref
+    val thread = rig.core.thread(ref)
+    assertTrue(thread.model.value.rows.any { it is UserMessageRow && it.text == "Launch zero-rtt test" })
+    thread.close()
+    rig.pass(6_000)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun startMakesOneThreadWhoseFirstMessageShowsAndLeavesAFreshDraft() = runTest {
     val rig = paired()
     val handle = rig.core.newThread()

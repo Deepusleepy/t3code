@@ -143,7 +143,6 @@ private constructor(
 
     internal fun serverInfo(configJson: String): ServerInfo = readServerInfo(JsonReader(configJson))
 
-    /** Reads server info and host facts in a single pass. If facts cannot be read, falls back to reading server info alone so facts never cost the engine its session. */
     internal fun readConfig(r: JsonReader): ServerInfo {
       r.peek()
       val start = r.pos

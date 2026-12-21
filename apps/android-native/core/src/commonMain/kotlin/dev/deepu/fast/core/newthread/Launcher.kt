@@ -6,16 +6,22 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.KeyTable
+import dev.deepu.fast.core.wire.ThreadStreamCodec
+import dev.deepu.fast.core.wire.readMembers
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -52,6 +58,7 @@ internal class Launcher(
   private val newId: () -> String,
   private val saveDelayMs: Long,
   private val onError: (Throwable) -> Unit,
+  private val seedLaunch: (EnvironmentId, ThreadId, ThreadState) -> Unit = { _, _, _ -> },
 ) {
   class State(val draft: Draft, val phase: LaunchPhase)
 
@@ -184,11 +191,12 @@ internal class Launcher(
           write(locked)
           built
         }
-    val outcome = lane.call(PlainRpcs.launchThread, launch)
+    val outcome = lane.call(LAUNCH_WITH_PROJECTION, launch)
     if (outcome !is Outcome.Offline && outcome !is Outcome.NotPermitted) mayHaveLeft = true
     val current = states.value.draft
     when (outcome) {
       is Outcome.Ok -> {
+        outcome.value.projection?.let { seedLaunch(env, outcome.value.threadId, it) }
         val next = fresh(current).copy(revision = current.revision + 1, environment = env, project = ProjectPick.Existing(launch.projectId), text = "", sent = null)
         states.value = State(next, LaunchPhase.Started(ThreadRef(env, outcome.value.threadId)))
         write(next)
@@ -277,6 +285,52 @@ internal class Launcher(
       messageId = messageId.value,
       sent = sent?.let { StringBuilder(512).also(it::write).toString() },
     )
+
+  private class LaunchedReply(val threadId: ThreadId, val projection: ThreadState?)
+
+  private object LaunchedKeys : KeyTable("LaunchedReply") {
+    val threadId = key("threadId")
+    val resumed = key("resumed")
+    val sequence = key("sequence")
+    val projection = key("projection")
+  }
+
+  private companion object {
+    val LAUNCH_WITH_PROJECTION =
+      Rpc(PlainRpcs.launchThread.tag, LaunchThread::write) { r ->
+        var threadId: ThreadId? = null
+        var resumed: Boolean? = null
+        var sequence: Long? = null
+        var projStart = -1
+        var projEnd = -1
+        r.readMembers(LaunchedKeys) { key ->
+          when (key) {
+            LaunchedKeys.threadId -> threadId = ThreadId(r.readString())
+            LaunchedKeys.resumed -> resumed = r.readBoolean()
+            LaunchedKeys.sequence -> sequence = if (r.readNull()) null else r.readLong()
+            LaunchedKeys.projection -> {
+              if (r.isObject()) {
+                projStart = r.pos
+                r.skipValue()
+                projEnd = r.pos
+              } else {
+                r.skipValue()
+              }
+            }
+            else -> r.skipValue()
+          }
+        }
+        val id = threadId ?: r.fail("missing Launched.threadId")
+        resumed ?: r.fail("missing Launched.resumed")
+        val projection =
+          if (projStart >= 0 && projEnd > projStart) {
+            runCatching { ThreadStreamCodec(id).decodeProjection(r.text, projStart, projEnd, sequence?.let(::Seq) ?: Seq.None) }.getOrNull()
+          } else {
+            null
+          }
+        LaunchedReply(id, projection)
+      }
+  }
 }
 
 @OptIn(ExperimentalAtomicApi::class)
