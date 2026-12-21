@@ -236,6 +236,28 @@ class NewThreadTest {
   }
 
   @Test
+  fun aTapWhileTheDraftsImagesAreReadStartsNothingOnceTheDraftChangesOrTheScreenCloses() = runTest {
+    val rig = paired()
+    val changed = rig.core.newThread()
+    changed.edit("Ship it")
+    changed.start()
+    changed.edit("Ship it tomorrow")
+    rig.pass(2_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), changed.model.value.phase)
+    changed.close()
+    rig.restart()
+    rig.pass()
+
+    val left = rig.core.newThread()
+    left.start()
+    left.close()
+    rig.pass(2_000)
+    val back = rig.core.newThread()
+    assertEquals(LaunchPhase.Editing to "Ship it tomorrow", back.model.value.let { it.phase to it.text })
+    assertTrue(rig.launches().isEmpty())
+  }
+
+  @Test
   fun whileTheHostIsOfflineStartIsBlockedAndNothingLeaves() = runTest {
     val rig = paired()
     rig.host.refuseUpgrades = 503

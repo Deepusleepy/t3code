@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 
 /**
@@ -258,7 +259,7 @@ class FakeWorld(
     synchronized(this) {
       val world = threads[command.string("threadId")] ?: return
       when (command.string("type")) {
-        "message.dispatch" -> reply(world, command.string("messageId") ?: return, command.string("text").orEmpty(), attachments.claim(world.id, command["attachments"]))
+        "message.dispatch" -> dispatch(world, command, command.string("messageId") ?: return, command.string("text").orEmpty(), attachments.claim(world.id, command["attachments"]))
         "run.interrupt" -> interrupt(world)
         "prepared-run.retry" -> prepare(world, command.string("runId") ?: return, error = null)
         "runtime-request.respond" -> answered(world, command.string("requestId") ?: return)
@@ -290,18 +291,63 @@ class FakeWorld(
     }
   }
 
+  /** Upstream's delivery of one message: a turn of its own when idle, else queued when the user asked for that, else to the running agent. */
+  private fun dispatch(world: World, command: JsonObject, userMessage: String, prompt: String, images: JsonArray) {
+    val active = world.activeRun
+    when {
+      active == null -> reply(world, userMessage, prompt, images)
+      (command["dispatchMode"] as? JsonObject)?.string("type") == "queue_after_active" -> {
+        enqueue(world, userMessage, prompt, images, world.runs.count { it.string("status") == "queued" }, held = false)
+        shellChanged(world)
+      }
+      else -> steer(world, active, userMessage, prompt, images, "steer")
+    }
+  }
+
   private fun reply(world: World, userMessage: String, prompt: String, images: JsonArray = EMPTY) {
     world.reply?.cancel()
     val turn = world.runs.size + 1
     val at = now()
     val run = "${world.id}-run-$turn"
-    val assistant = "${world.id}-am-$turn"
-    val item = "${world.id}-ai-$turn"
-    val ordinal = world.items.size + 2L
-    world.activeRun = run
     record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, userMessage, null))
     record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at, images))
-    record(world, "turn-item.updated", userItem("${world.id}-ui-$turn", world.id, run, userMessage, prompt, ordinal - 1, at, images))
+    answer(world, turn, run, userMessage, prompt, images, "turn_start", at)
+  }
+
+  private fun enqueue(world: World, userMessage: String, prompt: String, images: JsonArray, position: Int, held: Boolean, author: JsonObject = JsonObject(emptyMap())): String {
+    val turn = world.runs.size + 1
+    val at = now()
+    val run = "${world.id}-run-$turn"
+    val queued = mapOf("startedAt" to JsonNull, "queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(held))
+    record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + queued))
+    record(world, "message.updated", JsonObject(message(userMessage, world.id, run, "user", prompt, false, at, images) + author))
+    return run
+  }
+
+  private fun steer(world: World, run: String, userMessage: String, prompt: String, images: JsonArray, intent: String) {
+    val at = now()
+    record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at, images))
+    record(world, "turn-item.updated", userItem("${world.id}-ui-$userMessage", world.id, run, userMessage, prompt, world.items.size + 1L, at, images, intent))
+    shellChanged(world)
+  }
+
+  private fun startQueued(world: World) {
+    val next = world.runs.filter { it.string("status") == "queued" && (it["queueHeld"] as? JsonPrimitive)?.booleanOrNull != true }.minByOrNull { (it["queuePosition"] as JsonPrimitive).longOrNull ?: 0L } ?: return
+    val at = now()
+    val run = next.string("id")!!
+    val message = world.messages.single { it.string("id") == next.string("userMessageId") }
+    record(world, "run.updated", JsonObject(next + mapOf("status" to str("running"), "queuePosition" to JsonNull, "startedAt" to str(at))))
+    answer(world, (next["ordinal"] as JsonPrimitive).longOrNull!!.toInt(), run, message.string("id")!!, message.string("text").orEmpty(), message["attachments"] as JsonArray, "queued_turn", at)
+  }
+
+  private fun answer(world: World, turn: Int, run: String, userMessage: String, prompt: String, images: JsonArray, intent: String, at: String) {
+    val assistant = "${world.id}-am-$turn"
+    val item = "${world.id}-ai-$turn"
+    val waiting = world.items.firstOrNull { it.string("messageId") == userMessage }
+    val asked = userItem(waiting?.string("id") ?: "${world.id}-ui-$turn", world.id, run, userMessage, prompt, (waiting?.get("ordinal") as? JsonPrimitive)?.longOrNull ?: (world.items.size + 1L), at, images, intent)
+    val ordinal = world.items.size + if (waiting == null) 2L else 1L
+    world.activeRun = run
+    record(world, "turn-item.updated", asked)
     record(world, "message.updated", message(assistant, world.id, run, "assistant", "", true, at))
     record(world, "turn-item.updated", assistantItem(item, world.id, run, assistant, "", ordinal, at, streaming = true))
     shellChanged(world)
@@ -410,17 +456,51 @@ class FakeWorld(
   fun queue(threadId: String, texts: List<String>, paused: Boolean, author: JsonObject = JsonObject(emptyMap())) =
     synchronized(this) {
       val world = threads.getValue(threadId)
-      for ((position, text) in texts.withIndex()) {
-        val turn = world.runs.size + 1
-        val at = now()
-        val run = "${world.id}-run-$turn"
-        val userMessage = "${world.id}-um-$turn"
-        val queued = mapOf("startedAt" to JsonNull, "queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(paused))
-        record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + queued))
-        record(world, "message.updated", JsonObject(message(userMessage, world.id, run, "user", text, false, at) + author))
-      }
+      for ((position, text) in texts.withIndex()) enqueue(world, "${world.id}-um-${world.runs.size + 1}", text, EMPTY, position, paused, author)
       shellChanged(world)
     }
+
+  /** Another device edits the images of the queued [messageId] on [threadId], as `queued-run.edit` does: the message keeps its id, each image that stays keeps its own, and the time of the edit shows. */
+  fun editImages(threadId: String, messageId: String, edit: (List<JsonElement>) -> List<JsonElement>) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      queuedRun(world, messageId)
+      val message = world.messages.single { it.string("id") == messageId }
+      val edited = mapOf("attachments" to JsonArray(edit(message.getValue("attachments") as JsonArray)), "updatedAt" to JsonPrimitive(now()))
+      record(world, "message.updated", JsonObject(message + edited))
+      world.items.firstOrNull { it.string("messageId") == messageId }?.let { record(world, "turn-item.updated", JsonObject(it + edited)) }
+    }
+
+  /** Another device sends the queued [messageId] on to the running agent. The host writes the message anew, so an earlier edit no longer shows in its times. */
+  fun promote(threadId: String, messageId: String) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val message = world.messages.single { it.string("id") == messageId }
+      record(world, "run.updated", JsonObject(queuedRun(world, messageId) + mapOf("status" to str("cancelled"), "queuePosition" to JsonNull, "completedAt" to str(now()))))
+      steer(world, world.activeRun!!, messageId, message.string("text").orEmpty(), message["attachments"] as JsonArray, "promoted_queued_to_steer")
+    }
+
+  /** The host puts back the steer [messageId], which the agent never read: it is written anew and waits in the queue. */
+  fun putBack(threadId: String, messageId: String) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val message = world.messages.single { it.string("id") == messageId }
+      val item = world.items.single { it.string("messageId") == messageId && it.string("inputIntent") == "steer" }
+      val run = enqueue(world, messageId, message.string("text").orEmpty(), message["attachments"] as JsonArray, position = 0, held = false)
+      val waits = mapOf("runId" to str(run), "inputIntent" to str("queued_turn"), "status" to str("pending"), "startedAt" to JsonNull, "completedAt" to JsonNull, "updatedAt" to str(now()))
+      record(world, "turn-item.updated", JsonObject(item + waits))
+      shellChanged(world)
+    }
+
+  /** The running agent on [threadId] ends its turn, and the first queued message that is not held starts the next. */
+  fun complete(threadId: String) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      end(world, "completed")
+      startQueued(world)
+    }
+
+  private fun queuedRun(world: World, messageId: String): JsonObject = world.runs.single { it.string("userMessageId") == messageId && it.string("status") == "queued" }
 
   /** Snapshots leave out the card of [requestId] while its request stays pending, as from a host that has not sent the card yet. */
   fun withholdCard(requestId: String) = synchronized(this) { withheldCards += requestId }
@@ -459,13 +539,13 @@ class FakeWorld(
     shellChanged(world)
   }
 
-  private fun interrupt(world: World) {
-    val run = world.activeRun ?: return
+  private fun interrupt(world: World) = end(world, "interrupted")
+
+  private fun end(world: World, status: String) {
+    val run = world.runs.firstOrNull { it.string("id") == world.activeRun } ?: return
     world.reply?.cancel()
     world.reply = null
-    val turn = world.runs.size
-    val at = now()
-    record(world, "run.updated", run(run, world.id, turn.toLong(), "interrupted", at, "${world.id}-um-$turn", at))
+    record(world, "run.updated", JsonObject(run + mapOf("status" to str(status), "completedAt" to str(now()))))
     world.activeRun = null
     shellChanged(world)
   }
@@ -480,6 +560,7 @@ class FakeWorld(
     world.lastText = text
     world.reply = null
     shellChanged(world)
+    startQueued(world)
   }
 
   private fun record(world: World, type: String, payload: JsonObject) {
@@ -749,13 +830,13 @@ class FakeWorld(
           ),
       )
 
-    private fun userItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String, attachments: JsonArray = EMPTY) =
+    private fun userItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String, attachments: JsonArray = EMPTY, intent: String = "turn_start") =
       obj(
         "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to str("pth-$thread"),
         "providerTurnId" to str("pturn-$run"), "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal),
         "status" to str("completed"), "title" to JsonNull, "startedAt" to str(at), "completedAt" to str(at), "updatedAt" to str(at),
         "createdBy" to str("user"), "creationSource" to str("mobile"), "type" to str("user_message"), "messageId" to str(message),
-        "text" to str(text), "attachments" to attachments, "inputIntent" to str("turn_start"),
+        "text" to str(text), "attachments" to attachments, "inputIntent" to str(intent),
       )
 
     private fun setupErrorItem(id: String, thread: String, run: String, message: String, status: String, ordinal: Long, at: String) =

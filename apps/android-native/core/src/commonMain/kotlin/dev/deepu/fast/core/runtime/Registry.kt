@@ -287,6 +287,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return true
   }
 
+  override suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef) {
+    val images = stores.load()?.images ?: return
+    guarded { images.unreadable(environment, ref) }
+  }
+
   private fun originOf(env: EnvironmentId): String? {
     val host = hosts.value.byEnv[env] ?: return null
     val routes = host.routes?.model?.value
@@ -381,7 +386,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     stores.store(
       Stores(storage, drafts, feed, storesJob, images, { FileService(::port, ::originOf, platform.blobs, storesScope, platform.dispatchers.registry, platform.elapsedMs) }) {
         Launcher(
-          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim -> storage.user.saveLaunchDraft(draft, claim) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim, clears -> storage.user.saveLaunchDraft(draft, claim, clears) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
           platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
@@ -591,6 +596,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           for (host in hosts.value.byEnv.values) {
             host.engine?.close()
             if (threadActions.isInitialized()) threadActions.value.forget(host.env)
+            guarded { held.images.forget(host.env) }
           }
           answers.clear()
           swap(emptyMap())

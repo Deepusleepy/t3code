@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.attach.LocalImage
@@ -338,12 +339,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
 
   /** True once [draft] is what is stored. A late save of an older revision changes nothing and is false; one revision is only ever one draft. */
-  /** Saves [draft] unless a newer one is stored, and moves the images [claim] names to their message in the same commit. */
-  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, claim: LaunchClaim? = null): Boolean =
+  /**
+   * Saves [draft] unless a newer one is stored, and moves the images [claim] names to their message in the same commit. When it
+   * [clears] the draft before it, every image still waiting in that draft or kept for the next one goes in that commit too.
+   */
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, claim: LaunchClaim? = null, clears: Boolean = false): Boolean =
     onStore {
       transaction {
         val stored = storeLaunchDraft(draft)
         if (claim != null) claimLaunch(claim)
+        if (clears) exec("DELETE FROM images WHERE kind = $LAUNCH")
         stored
       }
     }
@@ -615,19 +620,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  /** Deletes every image of [slot] and returns them, so their files can go too. */
-  internal suspend fun dropImages(slot: ImageSlot): List<LocalImage> =
-    onStore {
-      transaction {
-        val (kind, env, key) = slot.columns()
-        val dropped = query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key, row = ::image)
-        exec("DELETE FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key)
-        dropped
-      }
-    }
+  /**
+   * This device's own copy of [ref], or null when nothing proves which of its images that is. The proof is the host's id, or
+   * the place the image had in the message while the message is as it was sent; that place then records the host's id.
+   */
+  internal suspend fun sentImage(env: EnvironmentId, ref: ImageRef): LocalImage? = onStore { sent(env, ref) }
 
-  internal suspend fun sentImage(env: EnvironmentId, messageId: String, index: Int): LocalImage? =
-    onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND ord = ?", env.value, messageId, index, row = ::image) }
+  /** Drops what [sentImage] gives and returns it, unless its message still waits in the outbox and may need its bytes. */
+  internal suspend fun dropSentImage(env: EnvironmentId, ref: ImageRef): LocalImage? =
+    onStore { transaction { sent(env, ref)?.takeIf { update("DELETE FROM images WHERE id = ? AND $NOT_WAITING", it.id) > 0 } } }
 
   internal suspend fun image(id: String): LocalImage? = onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE id = ?", id, row = ::image) }
 
@@ -639,7 +640,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     onStore {
       transaction {
         val settled =
-          query("SELECT id, size FROM images WHERE kind = $SENT AND NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.env = images.env AND outbox.message_id = images.key) ORDER BY created_at DESC, ord DESC") { it.getText(0) to it.getLong(1) }
+          query("SELECT id, size FROM images WHERE kind = $SENT AND $NOT_WAITING ORDER BY created_at DESC, ord DESC") { it.getText(0) to it.getLong(1) }
         var kept = 0L
         for ((id, size) in settled) {
           kept += size
@@ -656,6 +657,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registered.store(null)
       sql.close()
     }
+
+  private fun Sql.sent(env: EnvironmentId, ref: ImageRef): LocalImage? {
+    queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND upload_id = ?", env.value, ref.messageId, ref.attachmentId, row = ::image)?.let { return it }
+    val place = ref.sentAs ?: return null
+    val (image, uploadId) =
+      queryOne("SELECT $IMAGE_COLUMNS, upload_id FROM images WHERE kind = $SENT AND env = ? AND key = ? AND ord = ? AND mime = ? AND size = ?", env.value, ref.messageId, place, ref.mimeType, ref.sizeBytes) { image(it) to it.text(8) } ?: return null
+    if (uploadId != null && !ImageRules.isProvisional(uploadId)) return null
+    if (uploadId != null && !ImageRules.isProvisional(ref.attachmentId)) exec("UPDATE images SET upload_id = ? WHERE id = ? AND $NOT_WAITING", ref.attachmentId, image.id)
+    return image
+  }
 
   private fun Sql.withheld(id: OperationId, reason: OverReason) = exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value)
 
@@ -758,6 +769,8 @@ private const val LAUNCH = 1
 private const val SENT = 2
 private const val KEPT_KEY = "kept"
 private const val IMAGE_COLUMNS = "id, name, mime, size, width, height, path, thumb"
+
+private const val NOT_WAITING = "NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.env = images.env AND outbox.message_id = images.key)"
 
 private fun ImageSlot.columns(): Triple<Int, String?, String> =
   when (this) {

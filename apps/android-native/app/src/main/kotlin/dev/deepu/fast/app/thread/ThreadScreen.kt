@@ -374,6 +374,7 @@ private fun BottomPanels(
         images = images,
         onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
         onRemoveImage = handle::detach,
+        onRetryImages = handle::retryImages,
         takesImages = attachments,
         takesMessages = family.takesMessages,
       )

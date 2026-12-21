@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Every workspace's files as this device last saw them. Folders and files are fetched only when a screen or a finger asks, kept
@@ -86,7 +88,7 @@ internal class FileService(
 
   fun open(workspace: Workspace): WorkspaceFiles = Handle(workspace, shelf(Place(workspace.environment, workspace.root)))
 
-  /** Forgets everything of [env]. Its downloads go with the images fetched from it. */
+  /** Forgets everything of [env]. Its downloads go with the images fetched from it, and one still under way deletes itself. */
   fun forget(env: EnvironmentId) = shelves.update { all -> all.filterKeys { it.env != env } }
 
   /** Lets go of every file no screen shows, and with [folders] of every folder too. */
@@ -276,9 +278,13 @@ internal class FileService(
     private suspend fun whole(path: String, start: FileContent.Text, held: FileContent.Text?): FileContent.Text? {
       val asset = (assetUrl(path, ATTACHMENT) as? Answer.Got)?.value ?: return null
       if (held != null && !held.partial && asset.fileRevision != null && held.revision == asset.fileRevision) return held
-      val file = (download(asset, "${cachePrefix(path)}text", WHOLE_FILE_BYTES) as? Answer.Got)?.value ?: return null
-      val bytes = blobs.read(file)
-      blobs.delete(file)
+      val file = (download(asset, WHOLE_FILE_BYTES) as? Answer.Got)?.value ?: return null
+      val bytes =
+        try {
+          blobs.read(file)
+        } finally {
+          withContext(NonCancellable) { blobs.delete(file) }
+        }
       val text = bytes?.let(::textOf) ?: return null
       return FileContent.Text(SourceText(text), bytes.size.toLong(), partial = false, start.outside, asset.fileRevision)
     }
@@ -292,19 +298,27 @@ internal class FileService(
       val name = cachePrefix(path) + ImageService.safe(asset.fileRevision ?: asset.relativeUrl.hashCode().toString())
       val outside = !FileLinks.isInside(path)
       blobs.cached(name)?.let { return Answer.Got(FileContent.Picture(it, outside)) }
-      return when (val file = download(asset, name, PICTURE_BYTES)) {
+      return when (val file = download(asset, PICTURE_BYTES)) {
         is Answer.Not -> file
-        is Answer.Got -> Answer.Got(FileContent.Picture(file.value, outside))
+        is Answer.Got -> withContext(NonCancellable) { kept(file.value, name)?.let { Answer.Got(FileContent.Picture(it, outside)) } ?: Answer.Not(FileProblem.Failed) }
       }
+    }
+
+    /** Where the picture at [file] is now, or null when it could not be kept or its host was forgotten meanwhile. */
+    private suspend fun kept(file: String, name: String): String? {
+      val picture = blobs.keep(file, name) ?: return null
+      if (shelves.value[Place(env, workspace.root)] === shelf) return picture
+      blobs.delete(picture)
+      return null
     }
 
     private suspend fun assetUrl(path: String, disposition: String?): Answer<AssetUrl> =
       ask({ call(PlainRpcs.hostFileUrl, HostFileUrlQuery(HostFileResource(MEDIA_FILE, workspace.thread, FileLinks.absolute(workspace.root, path), disposition))) }) { it }
 
-    private suspend fun download(asset: AssetUrl, name: String, maxBytes: Long): Answer<String> {
+    private suspend fun download(asset: AssetUrl, maxBytes: Long): Answer<String> {
       val base = origin(env) ?: return Answer.Not(FileProblem.Offline)
       return try {
-        blobs.download(base + asset.relativeUrl, name, maxBytes)?.let { Answer.Got(it) } ?: Answer.Not(FileProblem.Unshowable)
+        blobs.download(base + asset.relativeUrl, maxBytes)?.let { Answer.Got(it) } ?: Answer.Not(FileProblem.Unshowable)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
