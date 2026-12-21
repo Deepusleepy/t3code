@@ -53,6 +53,22 @@ object Words {
         }
       }
       is FeedLabel.Files -> label.path + more(label.more)
+      is FeedLabel.FileChanged ->
+        when (label.state) {
+          CallState.Running -> (if (label.created) "Creating " else "Editing ") + label.path
+          CallState.Ran -> (if (label.created) "Created " else "Edited ") + label.path
+          CallState.Failed -> (if (label.created) "Failed to create " else "Failed to edit ") + label.path
+          CallState.Declined -> "Declined · ${label.path}"
+          CallState.Stopped -> "Stopped · ${label.path}"
+        }
+      is FeedLabel.Described ->
+        when (label.state) {
+          CallState.Running -> "Running · ${label.text}"
+          CallState.Ran -> label.text
+          CallState.Failed -> "Failed · ${label.text}"
+          CallState.Declined -> "Declined · ${label.text}"
+          CallState.Stopped -> "Stopped · ${label.text}"
+        }
       is FeedLabel.Changed -> if (label.files > 1) "Changed ${label.files} files" else "Changed ${label.file}"
       is FeedLabel.SwitchedTo -> "Switched to ${label.model}"
       is FeedLabel.Compaction ->

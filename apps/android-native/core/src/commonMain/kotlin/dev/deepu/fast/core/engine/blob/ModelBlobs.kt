@@ -27,7 +27,7 @@ import dev.deepu.fast.core.persist.BlobReader
 
 /** The cache's blob codecs. Any change to a layout here bumps [FORMAT], and every older blob then reads as a miss. */
 object ModelBlobs {
-  const val FORMAT = 2
+  const val FORMAT = 3
 
   val thread: BlobCodec<ThreadState> =
     object : BlobCodec<ThreadState> {

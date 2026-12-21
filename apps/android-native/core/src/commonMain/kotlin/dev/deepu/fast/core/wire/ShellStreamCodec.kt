@@ -121,7 +121,7 @@ internal object ShellThreadKeys : KeyTable("thread") {
   init {
     skip(
       "activeOrderAt", "activeProviderThreadId", "activityRunStatus", "autoSettleDisabledAt", "branchPullRequest", "createdBy",
-      "creationSource", "delegatedFrom", "forkedFrom", "goal", "handoff", "hasActionableProposedPlan", "historyOrigin", "issues",
+      "creationSource", "delegatedFrom", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
       "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested", "latestUserAuthoredMessageAt",
       "limitRecovery", "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "pullRequests", "runningSubagentCount",
       "snoozedAt", "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
@@ -161,6 +161,10 @@ internal object BackgroundTaskKeys : KeyTable("backgroundTask") {
 internal object GroupKeys : KeyTable("group") {
   val id = required("id")
   val name = required("name")
+
+  init {
+    skip("icon")
+  }
 }
 
 internal object ProjectKeys : KeyTable("project") {
@@ -574,7 +578,7 @@ class ShellStreamCodec {
         interactionMode = interactionMode,
         branch = branch,
         worktreePath = worktreePath,
-        lineage = lineage?.rootedAt(threadId) ?: Lineage(null, null, threadId),
+        lineage = lineage?.rootedAt(threadId) ?: Lineage(null, threadId, listed = true),
         latestRunId = latestRunId,
         activeRunId = activeRunId,
         status = status,

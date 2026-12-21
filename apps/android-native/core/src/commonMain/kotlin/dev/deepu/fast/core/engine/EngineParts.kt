@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadState
@@ -125,6 +126,7 @@ internal class EngineParts(
   val dispatchers: EngineDispatchers,
   val storage: Storage,
   val fills: FillPort,
+  val grant: Grant,
   val toEngine: (EngineMessage) -> Unit,
 ) {
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)

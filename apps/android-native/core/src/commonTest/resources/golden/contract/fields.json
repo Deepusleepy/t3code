@@ -16,6 +16,7 @@
     "offset",
     "projection",
     "sequence",
+    "snapshotHash",
     "snapshotSequence",
     "target",
     "turnItemsOmitLocalVisible",
@@ -118,6 +119,7 @@
     "relationshipToParent",
     "rootThreadId",
     "sideChat",
+    "sideChatContextThreadId",
     "workflowStep"
   ],
   "run": [
@@ -179,6 +181,7 @@
     "id",
     "idleCompaction",
     "linkedSender",
+    "mediaSizes",
     "nodeId",
     "notification",
     "role",
@@ -356,6 +359,7 @@
     "deferredWork",
     "delivery",
     "id",
+    "mediaSizes",
     "messageId",
     "nativeItemRef",
     "nodeId",
@@ -410,6 +414,7 @@
     "completedAt",
     "completionWake",
     "deferredWork",
+    "description",
     "exitCode",
     "id",
     "input",
@@ -550,6 +555,7 @@
     "newStr",
     "nodeId",
     "oldStr",
+    "operation",
     "ordinal",
     "parentItemId",
     "providerThreadId",
@@ -1096,6 +1102,7 @@
   "itemOptions": [
     "decision",
     "label",
+    "scope",
     "warning"
   ],
   "itemChanges": [
@@ -1124,6 +1131,7 @@
   "itemSource": [
     "childThreadId",
     "kind",
+    "launchedThreadId",
     "nodeId",
     "otherPullRequests",
     "providerThreadId",
@@ -1205,6 +1213,7 @@
     "goal",
     "group",
     "handoff",
+    "handoffBlocked",
     "hasActionableProposedPlan",
     "historyOrigin",
     "id",
@@ -1289,6 +1298,7 @@
     "taskId"
   ],
   "group": [
+    "icon",
     "id",
     "name"
   ],
@@ -1519,6 +1529,19 @@
   ],
   "responseModes": [
     "message"
+  ],
+  "relationships": [
+    "fork",
+    "subagent"
+  ],
+  "fileOperations": [
+    "create",
+    "delete",
+    "edit",
+    "move"
+  ],
+  "approvalScopes": [
+    "project"
   ],
   "messageRoles": [
     "assistant",

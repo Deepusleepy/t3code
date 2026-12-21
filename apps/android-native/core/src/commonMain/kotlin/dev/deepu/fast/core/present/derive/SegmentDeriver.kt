@@ -788,7 +788,7 @@ internal class SegmentDeriver(
           } else {
             latest.liveSummary(true)
           }
-        single != null && single.toolLike && single.action != WorkAction.Edit -> single.singleCallLabel()
+        single != null && single.toolLike && (single.action != WorkAction.Edit || single.fileLabel != null) -> single.singleCallLabel()
         single != null && !single.toolLike -> single.summary
         else -> ToolGroupSummary.summarize(activities)
       }

@@ -36,7 +36,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       val id = summary.id.value
       val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
       val snoozedUntil = summary.snoozedUntil.msOrNull()
-      if (snoozedUntil != null && snoozedUntil > nowMs && (flip == null || snoozedUntil < flip!!)) flip = snoozedUntil
+      if (snoozedUntil != null && snoozedUntil > nowMs && !isIndefiniteSnooze(snoozedUntil) && (flip == null || snoozedUntil < flip!!)) flip = snoozedUntil
       val woke = snoozedUntil != null && snoozedUntil <= nowMs
       val isUnsent = id in unsent
       val prior = held[id]
@@ -151,7 +151,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     private val APPROVAL_KINDS = setOf(RequestKind.Command, RequestKind.FileRead, RequestKind.FileChange, RequestKind.McpElicitation, RequestKind.Permission)
 
     fun isListed(thread: ThreadSummary): Boolean =
-      thread.archivedAt.epochMs == Timestamp.ABSENT && thread.deletedAt.epochMs == Timestamp.ABSENT && thread.lineage.relationship != "subagent"
+      thread.archivedAt.epochMs == Timestamp.ABSENT && thread.deletedAt.epochMs == Timestamp.ABSENT && thread.lineage.listed
 
     fun status(thread: ThreadSummary, nowMs: Long): RowStatus {
       val kind = thread.pendingRequest?.kind

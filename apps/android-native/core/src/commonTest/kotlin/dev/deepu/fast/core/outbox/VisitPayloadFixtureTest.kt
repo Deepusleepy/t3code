@@ -2,14 +2,15 @@ package dev.deepu.fast.core.outbox
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.isoInstant
+import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.testing.Golden
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class VisitPayloadFixtureTest {
   @Test
-  fun theVisitBuilderWritesTheCapturedFixture() {
+  fun theVisitBuilderWritesTheContractEncoding() {
     val built = CommandWire.visit("cmd-visit-1", ThreadId("t-visit"), isoInstant(1_797_321_600_000))
-    assertEquals(Golden.text("commands/thread.visit-old-builder").trim(), built)
+    assertEquals(Golden.json("commands/thread.visit-opened"), WireJson.parseToJsonElement(built))
   }
 }

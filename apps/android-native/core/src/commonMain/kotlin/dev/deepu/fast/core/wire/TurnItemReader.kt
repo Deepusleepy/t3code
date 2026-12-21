@@ -10,6 +10,7 @@ import dev.deepu.fast.core.domain.AssistantPhase
 import dev.deepu.fast.core.domain.Attachment
 import dev.deepu.fast.core.domain.CheckpointFile
 import dev.deepu.fast.core.domain.DeferredWork
+import dev.deepu.fast.core.domain.FileAction
 import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.FileTotals
 import dev.deepu.fast.core.domain.InputIntent
@@ -108,6 +109,10 @@ internal object AssistantMessageFields : ItemFields("assistant_message") {
   val phase = key("phase")
   val delivery = key("delivery")
   val attachments = key("attachments")
+
+  init {
+    skip("mediaSizes")
+  }
 }
 
 internal object ReasoningFields : ItemFields("reasoning") {
@@ -143,6 +148,7 @@ internal object FileChangeFields : ItemFields("file_change") {
   val additions = key("additions")
   val deletions = key("deletions")
   val changes = key("changes")
+  val operation = key("operation")
 
   init {
     skip("diffStr", "newStr", "oldStr")
@@ -151,6 +157,7 @@ internal object FileChangeFields : ItemFields("file_change") {
 
 internal object CommandExecutionFields : ItemFields("command_execution") {
   val input = required("input")
+  val description = key("description")
   val exitCode = key("exitCode")
   val outputIndicatesFailure = key("outputIndicatesFailure")
   val outputOmitted = key("outputOmitted")
@@ -393,13 +400,16 @@ internal object ApprovalOptionKeys : KeyTable("approvalOption") {
   val decision = required("decision")
   val label = required("label")
   val warning = key("warning")
+  val scope = key("scope")
 }
 
 internal object ChangeKeys : KeyTable("change") {
   val path = required("path")
+  val operation = required("operation")
+  val oldPath = key("oldPath")
 
   init {
-    skip("fileType", "mimeType", "oldPath", "operation")
+    skip("fileType", "mimeType")
   }
 }
 
@@ -426,7 +436,7 @@ internal object SourceKeys : KeyTable("source") {
 
   init {
     skip(
-      "childThreadId", "nodeId", "otherPullRequests", "providerThreadId", "providerTurnId", "pullRequest", "runId", "taskIds",
+      "childThreadId", "launchedThreadId", "nodeId", "otherPullRequests", "providerThreadId", "providerTurnId", "pullRequest", "runId", "taskIds",
       "threadId", "type", "work",
     )
   }
@@ -446,6 +456,14 @@ internal object ItemTokens {
   val asyncDelivery = Tokens(false, "async" to true).ignoring("file")
   val messageResponse = Tokens(false, "message" to true)
   val declined = Tokens(false, "declined" to true)
+  val fileAction = Tokens<FileAction?>(null, "create" to FileAction.Create, "edit" to FileAction.Edit).ignoring("delete", "move")
+  val changeAction =
+    Tokens<FileAction?>(
+      null,
+      "add" to FileAction.Create, "added" to FileAction.Create, "create" to FileAction.Create,
+      "modify" to FileAction.Edit, "modified" to FileAction.Edit, "update" to FileAction.Edit, "edit" to FileAction.Edit,
+    )
+  val projectScope = Tokens(false, "project" to true)
 }
 
 private object ItemTypeKey : KeyTable("item") {
@@ -762,33 +780,39 @@ internal class TurnItemReader(private val records: RecordReader) {
     var fileName = ""
     var additions: Int? = null
     var deletions: Int? = null
-    var paths: List<String> = emptyList()
+    var operation: FileAction? = null
+    var changes = Changes.NONE
     readVariant(FileChangeFields) { key ->
       when (key) {
         FileChangeFields.fileName -> fileName = r.readString()
         FileChangeFields.additions -> additions = if (r.readNull()) null else r.readIndex()
         FileChangeFields.deletions -> deletions = if (r.readNull()) null else r.readIndex()
-        FileChangeFields.changes -> paths = if (r.readNull()) emptyList() else changePaths()
+        FileChangeFields.changes -> if (!r.readNull()) changes = changes()
+        FileChangeFields.operation -> operation = ItemTokens.fileAction.readOrNull(r)
       }
     }
-    return TurnItem.FileChange(header.build(), fileName, additions, deletions, paths.ifEmpty { if (fileName.isEmpty()) emptyList() else listOf(fileName) }, Detail.ClippedIdle)
+    val paths = changes.paths.ifEmpty { if (fileName.isEmpty()) emptyList() else listOf(fileName) }
+    val action = if (changes.paths.isEmpty()) operation else changes.single
+    return TurnItem.FileChange(header.build(), fileName, additions, deletions, paths, action, Detail.ClippedIdle)
   }
 
   private fun commandExecution(): TurnItem {
     val r = reader
     var input = ""
+    var description: String? = null
     var exitCode: Int? = null
     var outputIndicatesFailure = false
     var outputOmitted = false
     readVariant(CommandExecutionFields) { key ->
       when (key) {
         CommandExecutionFields.input -> input = r.readString()
+        CommandExecutionFields.description -> description = r.readStringOrNull()?.trim()?.ifEmpty { null }
         CommandExecutionFields.exitCode -> exitCode = if (r.readNull()) null else r.readInt()
         CommandExecutionFields.outputIndicatesFailure -> outputIndicatesFailure = !r.readNull() && r.readBoolean()
         CommandExecutionFields.outputOmitted -> outputOmitted = !r.readNull() && r.readBoolean()
       }
     }
-    return TurnItem.CommandExecution(header.build(), input, exitCode, outputIndicatesFailure, clipped(outputOmitted))
+    return TurnItem.CommandExecution(header.build(), input, description, exitCode, outputIndicatesFailure, clipped(outputOmitted))
   }
 
   private fun fileSearch(): TurnItem {
@@ -1099,26 +1123,47 @@ internal class TurnItemReader(private val records: RecordReader) {
       var decision = ""
       var label: String? = null
       var warning: String? = null
+      var projectScope = false
       r.readMembers(ApprovalOptionKeys) { key ->
         when (key) {
           ApprovalOptionKeys.decision -> decision = records.pooled()
           ApprovalOptionKeys.label -> label = r.readStringOrNull()?.trim()?.ifEmpty { null }
           ApprovalOptionKeys.warning -> warning = r.readStringOrNull()?.trim()?.ifEmpty { null }
+          ApprovalOptionKeys.scope -> projectScope = ItemTokens.projectScope.readOrNull(r) == true
         }
       }
-      out.add(ApprovalOption(decision, label, warning))
+      out.add(ApprovalOption(decision, label, warning, projectScope))
     }
     return out
   }
 
-  private fun changePaths(): List<String> {
+  private class Changes(val paths: List<String>, val single: FileAction?) {
+    companion object {
+      val NONE = Changes(emptyList(), null)
+    }
+  }
+
+  private fun changes(): Changes {
     val r = reader
     r.beginArray()
-    var out: ArrayList<String>? = null
+    var paths: ArrayList<String>? = null
+    var single: FileAction? = null
     while (r.nextElement()) {
-      r.readMembers(ChangeKeys) { (out ?: ArrayList<String>().also { out = it }).add(r.readString()) }
+      var path = ""
+      var oldPath: String? = null
+      var action: FileAction? = null
+      r.readMembers(ChangeKeys) { key ->
+        when (key) {
+          ChangeKeys.path -> path = r.readString()
+          ChangeKeys.operation -> action = ItemTokens.changeAction.readFrom(r)
+          ChangeKeys.oldPath -> oldPath = r.readStringOrNull()
+        }
+      }
+      single = if (action == FileAction.Edit && oldPath != null && oldPath != path) null else action
+      (paths ?: ArrayList<String>().also { paths = it }).add(path)
     }
-    return out ?: emptyList()
+    val out = paths ?: return Changes.NONE
+    return Changes(out, single.takeIf { out.size == 1 })
   }
 
   private fun sourceKind(): String? {

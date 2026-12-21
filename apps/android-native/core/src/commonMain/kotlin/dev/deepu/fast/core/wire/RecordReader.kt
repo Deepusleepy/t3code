@@ -98,6 +98,7 @@ internal object WireTokens {
   val settledOverride = Tokens(SettledOverride.Unknown, "active" to SettledOverride.Active, "settled" to SettledOverride.Settled)
   val image = Tokens(false, "image" to true).ignoring("file")
   val notLoaded = Tokens(false, "not_loaded" to true).ignoring("active", "archived", "closed", "error", "idle")
+  val subagent = Tokens(false, "subagent" to true).ignoring("fork")
 }
 
 internal enum class CapabilityType {
@@ -151,9 +152,11 @@ internal object LineageKeys : KeyTable("lineage") {
   val parentThreadId = required("parentThreadId")
   val relationshipToParent = required("relationshipToParent")
   val rootThreadId = required("rootThreadId")
+  val sideChat = key("sideChat")
+  val workflowStep = key("workflowStep")
 
   init {
-    skip("sideChat", "workflowStep")
+    skip("sideChatContextThreadId")
   }
 }
 
@@ -161,9 +164,14 @@ internal object CompactLineageKeys : KeyTable("lineage") {
   val parentThreadId = key("parentThreadId")
   val relationshipToParent = key("relationshipToParent")
   val rootThreadId = key("rootThreadId")
+  val sideChat = key("sideChat")
+  val workflowStep = key("workflowStep")
 
   init {
-    check(parentThreadId == LineageKeys.parentThreadId && relationshipToParent == LineageKeys.relationshipToParent && rootThreadId == LineageKeys.rootThreadId)
+    check(
+      parentThreadId == LineageKeys.parentThreadId && relationshipToParent == LineageKeys.relationshipToParent && rootThreadId == LineageKeys.rootThreadId &&
+        sideChat == LineageKeys.sideChat && workflowStep == LineageKeys.workflowStep
+    )
   }
 }
 
@@ -216,7 +224,7 @@ internal object MessageKeys : KeyTable("message") {
   init {
     skip(
       "context", "createdBy", "creationSource", "delegatedCompletion", "followsThreadSelection", "idleCompaction", "linkedSender",
-      "nodeId", "notification", "scheduledTaskId", "senderThreadId", "workflowScript",
+      "mediaSizes", "nodeId", "notification", "scheduledTaskId", "senderThreadId", "workflowScript",
     )
   }
 }
@@ -329,8 +337,8 @@ internal object ProviderThreadKeys : KeyTable("providerThread") {
   }
 }
 
-internal class LineageRead(private val parent: ThreadId?, private val relationship: String?, private val root: ThreadId?) {
-  fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, relationship, root ?: self ?: throw WireFault("missing lineage.rootThreadId"))
+internal class LineageRead(private val parent: ThreadId?, private val root: ThreadId?, private val listed: Boolean) {
+  fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, root ?: self ?: throw WireFault("missing lineage.rootThreadId"), listed)
 }
 
 internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
@@ -449,16 +457,17 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
 
   fun lineage(keys: KeyTable, resolve: () -> String?): LineageRead {
     var parent: String? = null
-    var relationship: String? = null
     var root: String? = null
+    var listed = true
     reader.readMembers(keys) { key ->
       when (key) {
         LineageKeys.parentThreadId -> parent = resolve()
-        LineageKeys.relationshipToParent -> relationship = pooledOrNull()
+        LineageKeys.relationshipToParent -> if (WireTokens.subagent.readOrNull(reader) == true) listed = false
         LineageKeys.rootThreadId -> root = resolve()
+        LineageKeys.sideChat, LineageKeys.workflowStep -> if (!reader.readNull() && reader.readBoolean()) listed = false
       }
     }
-    return LineageRead(parent?.let(::ThreadId), relationship, root?.let(::ThreadId))
+    return LineageRead(parent?.let(::ThreadId), root?.let(::ThreadId), listed)
   }
 
   fun run(): Run {

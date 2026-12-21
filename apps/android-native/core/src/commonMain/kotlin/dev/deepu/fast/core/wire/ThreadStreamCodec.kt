@@ -52,6 +52,10 @@ internal object ThreadItemKeys : KeyTable("thread stream value") {
   val updatedAt = key("updatedAt")
   val mirrorUpdatedAt = key("mirrorUpdatedAt")
   val done = key("done")
+
+  init {
+    skip("snapshotHash")
+  }
 }
 
 internal object ThreadItemKinds : KeyTable() {

@@ -2,6 +2,8 @@ package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Grant
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.ControlOutcome
 import dev.deepu.fast.core.outbox.AnswerValue
@@ -11,6 +13,7 @@ import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.ShownCard
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.AnsweredPrompt
 import dev.deepu.fast.core.present.ApprovalCard
@@ -194,5 +197,31 @@ class RequestCardsTest {
         if ((item["id"] as JsonPrimitive).content == itemId) JsonObject(item + (key to JsonPrimitive(value))) else item
       }
     return JsonObject(root + ("retained" to JsonArray(retained)))
+  }
+
+  @Test
+  fun aProjectWideApprovalIsOfferedOnlyToACredentialThatMayChangeSettingsAndStaysInTheDecisionsIdentity() {
+    val state =
+      TypedFeed.inline(
+        """
+        {"runs": [{"id": "r1", "ordinal": 1, "status": "waiting", "startedAt": 0}],
+         "items": [{"id": "i1", "runId": "r1", "type": "approval_request", "status": "waiting", "requestId": "rq1", "requestKind": "permission", "prompt": "Use the T3 tools?",
+           "options": [{"decision": "accept", "label": "Allow"}, {"decision": "acceptAlways", "label": "Always allow in this project", "scope": "project"}, {"decision": "decline", "label": "Deny"}]}],
+         "runtimeRequests": [{"id": "rq1", "kind": "permission", "status": "pending", "responseCapability": {"type": "live", "providerSessionId": "ps1"}, "createdAt": 1}]}
+        """,
+      )
+    fun offered(scopes: List<String>?): List<String?> {
+      val grant = Grant().also { grant -> scopes?.let(grant::learn) }
+      return assertIs<ApprovalCard>(RequestCards(grant).derive(state, true) { null }.single()).choices.map { it.label }
+    }
+    val all = listOf("Allow", "Always allow in this project", "Deny")
+    assertEquals(listOf("Allow", "Deny"), offered(listOf("orchestration:read", "orchestration:operate")))
+    assertEquals(all, offered(listOf("orchestration:read", "orchestration:operate", "settings:write")))
+    assertEquals(all, offered(emptyList()))
+    assertEquals(all, offered(null))
+
+    val shown = RequestShown.of(state, RuntimeRequestId("rq1"))!!
+    assertEquals(listOf(false, true, false), (shown.card as ShownCard.Approval).options!!.map { it.projectScope })
+    assertEquals(shown, ModelBlobs.shown.decode(ModelBlobs.shown.encode(shown)))
   }
 }

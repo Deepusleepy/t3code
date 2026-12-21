@@ -122,7 +122,7 @@ class ModelBlobsTest {
         interactionMode = InteractionMode.Plan,
         branch = "fix/list",
         worktreePath = "/work/app-wt",
-        lineage = Lineage(ThreadId("t0"), "fork", ThreadId("t-root")),
+        lineage = Lineage(ThreadId("t0"), ThreadId("t-root"), listed = true),
         latestRunId = RunId("r2"),
         activeRunId = RunId("r3"),
         status = RunStatus.Waiting,

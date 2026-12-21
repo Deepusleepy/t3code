@@ -2,6 +2,7 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Run
 import dev.deepu.fast.core.domain.DeltaTarget
@@ -38,7 +39,7 @@ internal sealed interface PresentStep {
   data object Unchanged : PresentStep
 }
 
-internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPatches: Int = 2, private val inlineOpenBlockChars: Int = 4_096) {
+internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPatches: Int = 2, private val inlineOpenBlockChars: Int = 4_096, grant: Grant = Grant()) {
   private sealed interface ItemSlot {
     class Row(val index: Int) : ItemSlot
 
@@ -48,7 +49,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   private var deriver = FeedDeriver()
-  private val cards = RequestCards()
+  private val cards = RequestCards(grant)
   val window = MarkdownWindow()
   private var rows: ChunkedList<FeedRow> = ChunkedList.empty()
   private var index = HashMap<String, Int>()
