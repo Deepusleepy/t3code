@@ -141,7 +141,6 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
           workspace = model.workspace,
           enabled = enabled,
           note = note,
-          failed = model.phase is LaunchPhase.Failed,
           handle = handle,
           modifier = Modifier.weight(1f).fillMaxWidth(),
         )
@@ -215,8 +214,7 @@ private fun NewThreadPickers(
   workspaces: List<WorkspaceMode>,
   workspace: WorkspaceMode,
   enabled: Boolean,
-  note: String?,
-  failed: Boolean,
+  note: Note?,
   handle: NewThreadHandle,
   modifier: Modifier,
 ) {
@@ -253,7 +251,7 @@ private fun NewThreadPickers(
         }
       }
     }
-    if (note != null) Txt(note, theme.type.footnote, if (failed) colors.dangerForeground else colors.foregroundMuted)
+    if (note != null) Txt(note.text, theme.type.footnote, if (note.failed) colors.dangerForeground else colors.foregroundMuted)
   }
 }
 
@@ -294,22 +292,37 @@ private fun runtimeLabel(mode: RuntimeMode): String =
     RuntimeMode.FullAccess, RuntimeMode.Unknown -> "Full access"
   }
 
-private fun noteOf(model: NewThreadModel): String? {
-  when (val phase = model.phase) {
-    is LaunchPhase.Failed ->
-      return when (phase.reason) {
-        LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
-        LaunchFailure.Changed -> "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
-        LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
-        LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
-        LaunchFailure.Refused -> (phase.message ?: "The host refused to start the thread.") + " Try again sends the same request."
-        LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
-        LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
-      }
-    LaunchPhase.Starting, is LaunchPhase.Started -> return null
-    LaunchPhase.Editing -> Unit
+internal data class Note(val text: String, val failed: Boolean)
+
+internal fun noteOf(model: NewThreadModel): Note? {
+  val failure =
+    when (val phase = model.phase) {
+      is LaunchPhase.Failed -> phase
+      LaunchPhase.Starting, is LaunchPhase.Started -> return null
+      LaunchPhase.Editing -> null
+    }
+  val blocker = blockerText(model)
+  return when {
+    failure != null && (model.locked || blocker == null) -> Note(failureText(failure), failed = true)
+    blocker != null -> Note(blocker, failed = false)
+    !model.factsLive && model.providers.isNotEmpty() -> Note("Models as the host last listed them.", failed = false)
+    else -> null
   }
-  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it in model.blockers } ?: return if (model.factsLive || model.providers.isEmpty()) null else "Models as the host last listed them."
+}
+
+private fun failureText(failure: LaunchPhase.Failed): String =
+  when (failure.reason) {
+    LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
+    LaunchFailure.Changed -> "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
+    LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
+    LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
+    LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Try again sends the same request."
+    LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
+    LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
+  }
+
+private fun blockerText(model: NewThreadModel): String? {
+  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it in model.blockers } ?: return null
   return when (blocker) {
     StartBlocker.NoHost -> if (model.hosts.isEmpty()) "Pair a host to start threads." else "Pick a host for this thread."
     StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
