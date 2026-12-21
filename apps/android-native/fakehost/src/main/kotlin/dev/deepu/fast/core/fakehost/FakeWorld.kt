@@ -110,7 +110,26 @@ class FakeWorld(
 
   private fun config(): JsonObject =
     obj(
-      "environment" to obj("environmentId" to str(environment), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31)),
+      "environment" to
+        obj(
+          "environmentId" to str(environment), "label" to str(label), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31),
+          "capabilities" to obj("threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(true)),
+        ),
+      "homeDirectory" to str("/Users/fake"),
+      "providers" to
+        JsonArray(
+          listOf(
+            provider("codex", "codex", "Codex", enabled = true, models = listOf(model("gpt-5.4", "GPT-5.4", isDefault = true), model("gpt-5.3", "GPT-5.3", isDefault = false))),
+            provider("claude", "claudeAgent", "Claude", enabled = false, models = listOf(model("opus", "Opus", isDefault = false))),
+          )
+        ),
+      "settings" to
+        obj(
+          "defaultModelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
+          "defaultRuntimeMode" to str("full-access"),
+          "defaultThreadEnvMode" to str("local"),
+        ),
+      "directEndpoints" to JsonArray(listOf(obj("kind" to str("lan"), "httpBaseUrl" to str(ORIGIN)))),
       "threadResumeCompletionMarker" to JsonPrimitive(true),
       "shellResumeCompletionMarker" to JsonPrimitive(true),
     )
@@ -441,6 +460,15 @@ class FakeWorld(
     private fun time(offsetMs: Long): String = Instant.ofEpochMilli(BASE_MS + offsetMs).toString()
 
     private fun str(value: String) = JsonPrimitive(value)
+
+    private fun provider(instanceId: String, driver: String, name: String, enabled: Boolean, models: List<JsonObject>) =
+      obj(
+        "instanceId" to str(instanceId), "driver" to str(driver), "displayName" to str(name), "enabled" to JsonPrimitive(enabled), "installed" to JsonPrimitive(true),
+        "status" to str(if (enabled) "ready" else "disabled"), "models" to JsonArray(models), "supportedRuntimeModes" to JsonArray(listOf(str("full-access"), str("approval-required"))),
+      )
+
+    private fun model(slug: String, name: String, isDefault: Boolean) =
+      obj("slug" to str(slug), "name" to str(name), "isCustom" to JsonPrimitive(false), "isDefault" to JsonPrimitive(isDefault))
 
     private fun obj(vararg fields: Pair<String, JsonElement>) = JsonObject(linkedMapOf(*fields))
 
