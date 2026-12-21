@@ -14,12 +14,19 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
 
 @Immutable
 class Glyph(private val pathData: String, val filled: Boolean = false) {
-  val path: Path by lazy(LazyThreadSafetyMode.NONE) { PathParser().parsePathString(pathData).toPath() }
+  val path: Path by lazy(LazyThreadSafetyMode.NONE) { parseSvgPath(pathData) }
 }
 
 object Glyphs {
@@ -64,6 +71,7 @@ object Glyphs {
     Glyph(
       "M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0 M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"
     )
+  val Archive = Glyph("M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2 M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-10 M10 12h4")
   val Pencil = Glyph("M4 20h4l10.5 -10.5a2.83 2.83 0 1 0 -4 -4l-10.5 10.5v4 M13.5 6.5l4 4")
   val Globe =
     Glyph(
@@ -110,4 +118,253 @@ fun Icon(glyph: Glyph, tint: Color, size: Dp, modifier: Modifier = Modifier, str
       }
     }
   )
+}
+
+internal fun parseSvgPath(d: String): Path {
+  val path = Path()
+  val len = d.length
+  var pos = 0
+  var cx = 0f
+  var cy = 0f
+  var sx = 0f
+  var sy = 0f
+  var cmd = '\u0000'
+
+  fun skipSep() {
+    while (pos < len) {
+      val c = d[pos]
+      if (c == ' ' || c == ',' || c == '\t' || c == '\n' || c == '\r') pos++ else break
+    }
+  }
+
+  fun nextFloat(): Float {
+    skipSep()
+    var neg = false
+    if (pos < len) {
+      when (d[pos]) {
+        '-' -> {
+          neg = true
+          pos++
+        }
+        '+' -> pos++
+      }
+    }
+    val start = pos
+    var value = 0.0
+    while (pos < len) {
+      val c = d[pos]
+      if (c in '0'..'9') {
+        value = value * 10.0 + (c - '0')
+        pos++
+      } else break
+    }
+    if (pos < len && d[pos] == '.') {
+      pos++
+      var scale = 0.1
+      while (pos < len) {
+        val c = d[pos]
+        if (c in '0'..'9') {
+          value += (c - '0') * scale
+          scale *= 0.1
+          pos++
+        } else break
+      }
+    }
+    require(pos > start && (d[start] != '.' || pos > start + 1)) { "Expected SVG coordinate at $start" }
+    return (if (neg) -value else value).toFloat()
+  }
+
+  fun nextFlag(): Boolean {
+    skipSep()
+    require(pos < len && (d[pos] == '0' || d[pos] == '1')) { "Expected SVG flag at $pos" }
+    return d[pos++] == '1'
+  }
+
+  while (true) {
+    skipSep()
+    if (pos >= len) break
+    val start = pos
+    val peek = d[pos]
+    if (peek in 'A'..'Z' || peek in 'a'..'z') {
+      cmd = peek
+      pos++
+    }
+    when (cmd) {
+      'Z', 'z' -> {
+        path.close()
+        cmd = '\u0000'
+        cx = sx
+        cy = sy
+      }
+      'M' -> {
+        cx = nextFloat()
+        cy = nextFloat()
+        sx = cx
+        sy = cy
+        path.moveTo(cx, cy)
+        cmd = 'L'
+      }
+      'm' -> {
+        cx += nextFloat()
+        cy += nextFloat()
+        sx = cx
+        sy = cy
+        path.moveTo(cx, cy)
+        cmd = 'l'
+      }
+      'L' -> {
+        cx = nextFloat()
+        cy = nextFloat()
+        path.lineTo(cx, cy)
+      }
+      'l' -> {
+        cx += nextFloat()
+        cy += nextFloat()
+        path.lineTo(cx, cy)
+      }
+      'H' -> {
+        cx = nextFloat()
+        path.lineTo(cx, cy)
+      }
+      'h' -> {
+        cx += nextFloat()
+        path.lineTo(cx, cy)
+      }
+      'V' -> {
+        cy = nextFloat()
+        path.lineTo(cx, cy)
+      }
+      'v' -> {
+        cy += nextFloat()
+        path.lineTo(cx, cy)
+      }
+      'C' -> {
+        val x1 = nextFloat()
+        val y1 = nextFloat()
+        val x2 = nextFloat()
+        val y2 = nextFloat()
+        cx = nextFloat()
+        cy = nextFloat()
+        path.cubicTo(x1, y1, x2, y2, cx, cy)
+      }
+      'c' -> {
+        val x1 = cx + nextFloat()
+        val y1 = cy + nextFloat()
+        val x2 = cx + nextFloat()
+        val y2 = cy + nextFloat()
+        cx += nextFloat()
+        cy += nextFloat()
+        path.cubicTo(x1, y1, x2, y2, cx, cy)
+      }
+      'A', 'a' -> {
+        val rx = nextFloat()
+        val ry = nextFloat()
+        val rot = nextFloat()
+        val largeArc = nextFlag()
+        val sweep = nextFlag()
+        var tx = nextFloat()
+        var ty = nextFloat()
+        if (cmd == 'a') {
+          tx += cx
+          ty += cy
+        }
+        drawSvgArc(path, cx.toDouble(), cy.toDouble(), tx.toDouble(), ty.toDouble(), rx.toDouble(), ry.toDouble(), rot.toDouble(), largeArc, sweep)
+        cx = tx
+        cy = ty
+      }
+      else -> throw IllegalArgumentException("Unsupported SVG command '$peek' at $start")
+    }
+  }
+  return path
+}
+
+private fun drawSvgArc(
+  path: Path,
+  x0: Double,
+  y0: Double,
+  x1: Double,
+  y1: Double,
+  rawRx: Double,
+  rawRy: Double,
+  thetaDeg: Double,
+  isMoreThanHalf: Boolean,
+  isPositiveArc: Boolean,
+) {
+  if (rawRx == 0.0 || rawRy == 0.0 || (x0 == x1 && y0 == y1)) {
+    path.lineTo(x1.toFloat(), y1.toFloat())
+    return
+  }
+  val rx = abs(rawRx)
+  val ry = abs(rawRy)
+  val thetaD = thetaDeg * (PI / 180.0)
+  val cosTheta = cos(thetaD)
+  val sinTheta = sin(thetaD)
+  val x0p = (x0 * cosTheta + y0 * sinTheta) / rx
+  val y0p = (-x0 * sinTheta + y0 * cosTheta) / ry
+  val x1p = (x1 * cosTheta + y1 * sinTheta) / rx
+  val y1p = (-x1 * sinTheta + y1 * cosTheta) / ry
+  val dx = x0p - x1p
+  val dy = y0p - y1p
+  val xm = (x0p + x1p) * 0.5
+  val ym = (y0p + y1p) * 0.5
+  val dsq = dx * dx + dy * dy
+  if (dsq == 0.0) return
+  val disc = 1.0 / dsq - 0.25
+  if (disc < 0.0) {
+    val adjust = sqrt(dsq) / 1.99999
+    drawSvgArc(path, x0, y0, x1, y1, rx * adjust, ry * adjust, thetaDeg, isMoreThanHalf, isPositiveArc)
+    return
+  }
+  val s = sqrt(disc)
+  val sdx = s * dx
+  val sdy = s * dy
+  var cx: Double
+  var cy: Double
+  if (isMoreThanHalf == isPositiveArc) {
+    cx = xm - sdy
+    cy = ym + sdx
+  } else {
+    cx = xm + sdy
+    cy = ym - sdx
+  }
+  val eta0 = atan2(y0p - cy, x0p - cx)
+  val eta1 = atan2(y1p - cy, x1p - cx)
+  var sweep = eta1 - eta0
+  if (isPositiveArc != (sweep >= 0.0)) {
+    if (sweep > 0.0) sweep -= 2.0 * PI else sweep += 2.0 * PI
+  }
+  cx *= rx
+  cy *= ry
+  val tcx = cx
+  cx = cx * cosTheta - cy * sinTheta
+  cy = tcx * sinTheta + cy * cosTheta
+
+  val numSegments = maxOf(1, ceil(abs(sweep * 4.0 / PI)).toInt())
+  var etaCur = eta0
+  var e1x = -rx * cosTheta * sin(etaCur) - ry * sinTheta * cos(etaCur)
+  var e1y = -rx * sinTheta * sin(etaCur) + ry * cosTheta * cos(etaCur)
+  val anglePerSegment = sweep / numSegments
+  var ep1x = x0
+  var ep1y = y0
+  for (i in 0 until numSegments) {
+    val eta2 = etaCur + anglePerSegment
+    val sinEta2 = sin(eta2)
+    val cosEta2 = cos(eta2)
+    val ep2x = cx + rx * cosTheta * cosEta2 - ry * sinTheta * sinEta2
+    val ep2y = cy + rx * sinTheta * cosEta2 + ry * cosTheta * sinEta2
+    val e2x = -rx * cosTheta * sinEta2 - ry * sinTheta * cosEta2
+    val e2y = -rx * sinTheta * sinEta2 + ry * cosTheta * cosEta2
+    val tanDiff2 = tan((eta2 - etaCur) * 0.5)
+    val alpha = sin(eta2 - etaCur) * (sqrt(4.0 + 3.0 * tanDiff2 * tanDiff2) - 1.0) / 3.0
+    val q1x = ep1x + alpha * e1x
+    val q1y = ep1y + alpha * e1y
+    val q2x = ep2x - alpha * e2x
+    val q2y = ep2y - alpha * e2y
+    path.cubicTo(q1x.toFloat(), q1y.toFloat(), q2x.toFloat(), q2y.toFloat(), ep2x.toFloat(), ep2y.toFloat())
+    etaCur = eta2
+    ep1x = ep2x
+    ep1y = ep2y
+    e1x = e2x
+    e1y = e2y
+  }
 }

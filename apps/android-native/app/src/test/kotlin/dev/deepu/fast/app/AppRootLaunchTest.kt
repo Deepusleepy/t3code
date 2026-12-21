@@ -302,6 +302,24 @@ class AppRootLaunchTest {
     assertEquals(false, shows("Pairing…"))
   }
 
+  @Test
+  fun textSharedFromAnotherAppStartsOneThreadThatOpensShowingIt() {
+    val core = readyCore()
+    pair(core)
+    runBlocking { withTimeout(WAIT_MS) { core.facts.first { facts -> facts.values.any { it.providers.isNotEmpty() } } } }
+    val pairings = Pairings(core, scope)
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, shared = SHARED))) } }
+    compose.waitUntil(WAIT_MS) { shows("New thread") && shows(SHARED) }
+
+    compose.onNode(hasText("Start")).performClick()
+    compose.waitUntil(WAIT_MS) { !shows("New thread") && shows(SHARED) }
+    assertEquals(1, world.launched.size)
+    val opened = core.thread(ThreadRef(core.environments.value.single().id, ThreadId(world.launched.values.single())))
+    val rows = runBlocking { withTimeout(WAIT_MS) { opened.model.first { it.rows.isNotEmpty() } }.rows }
+    opened.close()
+    assertEquals(listOf(SHARED), rows.filterIsInstance<UserMessageRow>().map { it.text })
+  }
+
   private fun readyCore(http: HttpTransport = host): T3Core {
     val dir = File(compose.activity.filesDir, "launch").apply { deleteRecursively() }
     val core = T3Core(corePlatform(dir, InMemoryVault(), host, http, scope))
@@ -320,6 +338,7 @@ class AppRootLaunchTest {
 
   private companion object {
     const val THREAD = "thread-3"
+    const val SHARED = "Summarize the release notes I just shared"
     const val HOST_NOT_PAIRED = "Host not paired"
     const val PAIR_PROMPT = "Paste a pairing link"
     const val WAIT_MS = 15_000L

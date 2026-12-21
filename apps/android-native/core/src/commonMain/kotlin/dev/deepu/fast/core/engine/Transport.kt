@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.outbox.CommandPort
+import dev.deepu.fast.core.wire.JsonReader
 import kotlinx.coroutines.Deferred
 
 /** Why a host ended a stream with a failure. */
@@ -50,7 +51,7 @@ data class SessionLoss(val reason: String)
  * request ids, acknowledgement windows and pings.
  */
 interface SessionPort {
-  /** Asked once per socket. No subscribe waits for the answer. */
+  /** Asked once per socket. Saved routes must match the paired environment before use. */
   val info: Deferred<ServerInfo>
 
   val ended: Deferred<SessionLoss>
@@ -59,6 +60,14 @@ interface SessionPort {
 
   /** Puts the subscribe on the wire before it returns. [payload] is the request's JSON object as text. */
   fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle
+
+  /**
+   * One request and its one reply. [payload] is the request's JSON object as text; [read] reads the
+   * success value on the socket's reader. Throws what the session throws: [dev.deepu.fast.core.net.RequestNotSent]
+   * when nothing left, [dev.deepu.fast.core.net.ConnectionLost] or [dev.deepu.fast.core.net.ReplyTimeout] when no
+   * answer came, [dev.deepu.fast.core.net.RpcFailed] when the host answered with a failure.
+   */
+  suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T
 
   /** True when the host answered anything within [timeoutMs] of an app-level ping. */
   suspend fun probe(timeoutMs: Long): Boolean
@@ -71,6 +80,7 @@ interface SessionPort {
 
 enum class ConnectFailureKind {
   Unreachable,
+  RouteRefused,
 
   /** The host refused the grant. Only pairing again can help. */
   Unauthorized,
@@ -79,6 +89,10 @@ enum class ConnectFailureKind {
 class ConnectFailure(val kind: ConnectFailureKind, cause: Throwable? = null) : Exception("connect failed: $kind", cause)
 
 fun interface SessionConnector {
+  val unauthorized: Deferred<*>? get() = null
+
+  fun networkChanged() = Unit
+
   /**
    * Opens a socket for the engine's grant. [ackWindow] is how many chunks per acknowledgement the
    * host last said it supports, or 1 when it never said. Throws [ConnectFailure].

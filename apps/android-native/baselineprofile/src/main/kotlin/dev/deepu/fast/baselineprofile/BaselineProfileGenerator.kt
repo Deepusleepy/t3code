@@ -99,6 +99,23 @@ class BaselineProfileGenerator {
         check(device.wait(Until.gone(By.desc("Stop")), 30_000)) { "Fake stream did not complete" }
         Thread.sleep(500)
       }
+
+      killProcess()
+      startActivityAndWait()
+      check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
+      device.findObject(By.text("New thread")).click()
+      check(device.wait(Until.hasObject(By.text("What should the agent do?")), 10_000)) { "New thread did not open" }
+      Thread.sleep(500)
+      device.pressBack()
+      check(device.wait(Until.hasObject(By.text("Settings")), 10_000)) { "Back did not reach HomeScreen" }
+      device.findObject(By.text("Settings")).click()
+      check(device.wait(Until.hasObject(By.text("Hosts")), 10_000)) { "Settings did not open" }
+      Thread.sleep(500)
+      checkNotNull(device.findObject(By.textContains(" · "))) { "No host row in Settings" }.click()
+      check(device.wait(Until.hasObject(By.text("Addresses")), 10_000)) { "Host screen did not open" }
+      Thread.sleep(500)
+      device.pressBack()
+      device.pressBack()
     }
   }
 

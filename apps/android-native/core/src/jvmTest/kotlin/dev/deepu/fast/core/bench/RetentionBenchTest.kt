@@ -4,6 +4,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.fakehost.FakeHost
@@ -94,6 +95,7 @@ class RetentionBenchTest {
     val dispatcher = StandardTestDispatcher(testScheduler)
     val errors = ArrayList<Throwable>()
     var ids = 0
+    val vault = MemoryVault()
     val core =
       T3Core(
         CorePlatform(
@@ -101,7 +103,8 @@ class RetentionBenchTest {
           paths = temp.paths,
           files = JvmDatabaseFiles,
           fileExists = { File(it).exists() },
-          vault = MemoryVault(),
+          vault = vault,
+          proofKeys = SealedProofKeys(vault),
           sockets = router,
           http = router,
           scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job])),

@@ -14,6 +14,9 @@ class WarmHandles(private val core: T3Core) : RememberObserver {
 
   private var held: Held? = null
 
+  val hasHeld: Boolean
+    get() = held != null
+
   fun touchDown(ref: ThreadRef) {
     core.prefetch(ref)
   }
@@ -33,6 +36,8 @@ class WarmHandles(private val core: T3Core) : RememberObserver {
   fun cancel(press: Press) {
     if (held?.press === press) clear()
   }
+
+  fun held(ref: ThreadRef): ThreadHandle? = held?.handle?.takeIf { it.ref == ref }
 
   fun take(ref: ThreadRef): ThreadHandle? = held?.handle?.takeIf { it.ref == ref }?.also { held = null }
 

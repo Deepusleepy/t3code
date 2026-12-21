@@ -32,9 +32,13 @@ data class HttpRequest(
   val headers: List<Pair<String, String>> = emptyList(),
   val body: String? = null,
   val contentType: String? = null,
-)
+) {
+  override fun toString() = "HttpRequest($method)"
+}
 
-data class HttpResponse(val code: Int, val body: String)
+data class HttpResponse(val code: Int, val body: String) {
+  override fun toString() = "HttpResponse($code)"
+}
 
 fun interface HttpTransport {
   suspend fun execute(request: HttpRequest): HttpResponse

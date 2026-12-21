@@ -3,12 +3,16 @@ package dev.deepu.fast.core.runtime
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.ProofKeys
+import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.engine.CountedDispatcher
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.engine.HeldDispatcher
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.Draft
@@ -41,6 +45,9 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val temp = TempStorage()
   val world = FakeWorld(host, test.backgroundScope)
   val vault = MemoryVault()
+  var proofKeys: ProofKeys = SealedProofKeys(vault)
+  var http: HttpTransport = host
+  var sockets: WireSocketFactory = host
   var files: DatabaseFiles = JvmDatabaseFiles
   val driver = CountingDriver()
   val errors = ArrayList<Throwable>()
@@ -64,8 +71,9 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       files = files,
       fileExists = { File(it).exists() },
       vault = vault,
-      sockets = host,
-      http = host,
+      proofKeys = proofKeys,
+      sockets = sockets,
+      http = http,
       scope = scope,
       dispatchers = CoreDispatchers(EngineDispatchers(turns, owners, decode), StorageDispatchers(disk, disk, disk), registry),
       nowMs = { test.testScheduler.currentTime + wallAheadMs },

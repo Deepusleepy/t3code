@@ -18,8 +18,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.deepu.fast.app.actions.ActionBar
+import dev.deepu.fast.app.actions.ActionNotes
+import dev.deepu.fast.app.actions.RowMenu
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -28,18 +35,17 @@ import dev.deepu.fast.app.ui.NavTab
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.thread.MutableSetHolder
-import dev.deepu.fast.app.thread.stringSetSaver
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
+import dev.deepu.fast.app.ui.LocalHostLabels
+import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.ShelfHeader
@@ -47,6 +53,7 @@ import dev.deepu.fast.app.ui.ShowMoreFooter
 import dev.deepu.fast.app.ui.ThreadCardRow
 import dev.deepu.fast.app.ui.ThreadSlimRow
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
@@ -120,84 +127,119 @@ fun HomeScreen(
   onOpen: (ThreadRef) -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
+  onOpenArchived: () -> Unit,
+  onNewThread: () -> Unit,
+  onSettings: () -> Unit,
 ) {
   val theme = Fast.theme
-  val list by core.threads.collectAsStateWithLifecycle()
-  val environments by core.environments.collectAsStateWithLifecycle()
+  val list by core.threads.collectAsState()
+  val actions by core.actions.collectAsState()
+  var notes by remember(core) { mutableStateOf<ActionNotes?>(null) }
+  var menu by remember { mutableStateOf<ThreadRef?>(null) }
+  val openMenu: (ThreadRef) -> Unit = remember { { ref -> menu = ref } }
+  val environments by core.environments.collectAsState()
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
+  val currentSettings by rememberUpdatedState(onSettings)
+  val hostLabels = remember(environments) {
+    if (environments.none { it.label != it.hostLabel }) emptyMap() else environments.associate { it.id to it.label }
+  }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
-  ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
-    Box(Modifier.fillMaxSize()) {
-      Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-        AppBar(
-          title = "Fast",
-          subtitle = linkSubtitle(environments),
-          subtitleAccent = false,
-          onBack = null,
-        ) {
-          IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-          if (items.isEmpty()) {
-            HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
-          } else {
-            LazyColumn(
-              state = listState,
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
-            ) {
-              item(key = TOP_SPACER_KEY, contentType = TYPE_TOP) { Spacer(Modifier.height(theme.space.listTop)) }
-              items(
-                items.size,
-                key = { items[it].key },
-                contentType = { index ->
+  CompositionLocalProvider(LocalHostLabels provides hostLabels) {
+    ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
+      Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+          AppBar(
+            title = "Fast",
+            subtitle = linkSubtitle(environments),
+            subtitleAccent = false,
+            onBack = null,
+          ) {
+            if (environments.isNotEmpty()) IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
+            IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
+          }
+          Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+            if (items.isEmpty()) {
+              HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
+            } else {
+              LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
+              ) {
+                item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
+                items(
+                  items.size,
+                  key = { items[it].key },
+                  contentType = { index ->
+                    when (val item = items[index]) {
+                      is HomeItem.Divider -> TYPE_DIVIDER
+                      is HomeItem.Thread -> if (item.slim) TYPE_SLIM else TYPE_CARD
+                      is HomeItem.Shelf -> TYPE_SHELF
+                      is HomeItem.ShowMore -> TYPE_MORE
+                    }
+                  },
+                ) { index ->
                   when (val item = items[index]) {
-                    is HomeItem.Divider -> TYPE_DIVIDER
-                    is HomeItem.Thread -> if (item.slim) TYPE_SLIM else TYPE_CARD
-                    is HomeItem.Shelf -> TYPE_SHELF
-                    is HomeItem.ShowMore -> TYPE_MORE
+                    is HomeItem.Divider -> DividerHeader(item.label)
+                    is HomeItem.Thread -> {
+                      if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
+                      else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
+                    }
+                    is HomeItem.Shelf ->
+                      ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
+                    is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
                   }
-                },
-              ) { index ->
-                when (val item = items[index]) {
-                  is HomeItem.Divider -> DividerHeader(item.label)
-                  is HomeItem.Thread -> {
-                    if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread)
-                    else ThreadCardRow(item.row, warm = warm, onOpen = openThread)
-                  }
-                  is HomeItem.Shelf ->
-                    ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
-                  is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
                 }
               }
             }
+            if (actions.actions.isNotEmpty() || notes?.issued != null) {
+              val activeNotes = notes ?: remember(core) { ActionNotes(core) }
+              ActionBar(
+                core,
+                activeNotes,
+                Modifier.align(Alignment.BottomCenter).padding(start = theme.space.gutter, end = theme.space.gutter, bottom = theme.size.fabHeight + theme.space.gutter * 2),
+              )
+            }
+            if (environments.isNotEmpty()) {
+              NewThreadFab(
+                onClick = onNewThread,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
+              )
+            }
           }
           if (environments.isNotEmpty()) {
-            NewThreadFab(
-              onClick = { onOpenUnsupported("New thread") },
-              modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
+            BottomNav(
+              remember {
+                listOf(
+                  NavTab("Chats", Glyphs.Message) {},
+                  NavTab("Pulls", Glyphs.PullRequest) { currentOpenUnsupported("Pull requests") },
+                  NavTab("Usage", Glyphs.Usage) { currentOpenUnsupported("Usage") },
+                  NavTab("Settings", Glyphs.Settings) { currentSettings() },
+                )
+              },
+              selected = 0,
             )
+          } else {
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
           }
         }
-        if (environments.isNotEmpty()) {
-          BottomNav(
-            remember {
-              listOf(
-                NavTab("Chats", Glyphs.Message) {},
-                NavTab("Pulls", Glyphs.PullRequest) { currentOpenUnsupported("Pull requests") },
-                NavTab("Usage", Glyphs.Usage) { currentOpenUnsupported("Usage") },
-                NavTab("Settings", Glyphs.Settings) { currentOpenUnsupported("Settings") },
-              )
+        val shown = menu?.let { ref -> list.rows.firstOrNull { it.ref == ref } }
+        if (shown != null) {
+          RowMenu(
+            shown,
+            archived = false,
+            onPick = { command ->
+              val activeNotes = notes ?: ActionNotes(core).also { notes = it }
+              activeNotes.perform(shown.ref, command, shown.title)
+              menu = null
             },
-            selected = 0,
+            onClose = { menu = null },
           )
-        } else {
-          Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
         }
       }
     }
@@ -258,10 +300,10 @@ private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {
   }
 }
 
-private const val TOP_SPACER_KEY = "home-top"
-private const val TYPE_TOP = 0
 private const val TYPE_DIVIDER = 1
 private const val TYPE_CARD = 2
 private const val TYPE_SLIM = 3
 private const val TYPE_SHELF = 4
 private const val TYPE_MORE = 5
+private const val TYPE_TOP_SCROLL_ANCHOR = 6
+private const val TOP_SCROLL_ANCHOR_KEY = "top-scroll-anchor"

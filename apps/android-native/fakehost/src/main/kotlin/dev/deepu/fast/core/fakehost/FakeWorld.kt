@@ -32,7 +32,8 @@ class FakeWorld(
 ) {
   val pairingLink = "$origin/pair#token=$CODE"
 
-  private class World(val id: String, val projectId: String, val title: String) {
+  private class World(val id: String, val projectId: String, var title: String) {
+    var archivedAt: String? = null
     val runs = ArrayList<JsonObject>()
     val messages = ArrayList<JsonObject>()
     val items = ArrayList<JsonObject>()
@@ -53,8 +54,13 @@ class FakeWorld(
   private val shellLog = ArrayList<Pair<Long, String>>()
   private val withheldCards = HashSet<String>()
   private var sequence = 0L
+  private var issued = 0
   private var clock = 0L
   val ledger: CommandLedger
+  private val launches = HashMap<String, String>()
+
+  /** Answers `orchestration.launchThread` in place of the host when it returns a reply. */
+  @Volatile var launchScript: ((ClientRequest) -> Reply?)? = null
 
   /** The name discovery gives the host. A pairing after a change stores the new one. */
   @Volatile var label: String = LABEL
@@ -69,11 +75,57 @@ class FakeWorld(
     host.onCall(CONFIG) { Reply.Success(config()) }
     host.onStream(SHELL) { stream -> subscribeShell(stream) }
     host.onStream(THREAD) { stream -> subscribeThread(stream) }
+    host.onCall(ARCHIVED) { Reply.Success(archivedSnapshot()) }
+    host.onCall(FORCE_STOP) { request -> forceStop(request.payload.string("threadId")) }
     ledger = CommandLedger(host) { request -> command(request.payload); null }
+    ledger.stamp = { synchronized(this) { sequence } }
+    host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
   }
+
+  /** Threads launched so far, by the command id that made each. A repeat of a command id made none. */
+  val launched: Map<String, String>
+    get() = synchronized(this) { LinkedHashMap(launches) }
+
+  private fun launchThread(input: JsonObject): Reply =
+    synchronized(this) {
+      val commandId = input.string("commandId")!!
+      launches[commandId]?.let { return@synchronized launchReply(it, resumed = true) }
+      val threadId = input.string("threadId") ?: "thread-${threads.size + 1}"
+      if (threadId in threads) {
+        return@synchronized Reply.Fail(
+          obj(
+            "_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(commandId), "projectId" to str(input.string("projectId")!!),
+            "message" to str("Thread $threadId already exists."), "threadIdTaken" to JsonPrimitive(true),
+          )
+        )
+      }
+      val world = World(threadId, input.string("projectId")!!, input.string("title")!!)
+      world.sequence = ++sequence
+      world.base = world.sequence
+      world.updatedAt = now()
+      threads[threadId] = world
+      launches[commandId] = threadId
+      val message = input["initialMessage"] as? JsonObject
+      if (message != null) reply(world, message.string("messageId") ?: "$threadId-um-1", message.string("text").orEmpty()) else shellChanged(world)
+      launchReply(threadId, resumed = false)
+    }
+
+  private fun launchReply(threadId: String, resumed: Boolean): Reply =
+    Reply.Success(
+      obj(
+        "threadId" to str(threadId),
+        "projection" to (threads[threadId]?.let(::projection) ?: obj()),
+        "resumed" to JsonPrimitive(resumed),
+        "sequence" to JsonPrimitive(sequence),
+      )
+    )
 
   val threadIds: List<String>
     get() = synchronized(this) { threads.keys.toList() }
+
+  /** The host's latest event sequence; an accepted command answers with it. */
+  val sequenceNow: Long
+    get() = synchronized(this) { sequence }
 
   fun itemCount(threadId: String): Int = synchronized(this) { threads.getValue(threadId).items.size }
 
@@ -101,16 +153,37 @@ class FakeWorld(
   private fun http(request: HttpRequest): HttpResponse =
     when {
       request.method == "GET" && request.url.endsWith("/.well-known/t3/environment") ->
-        HttpResponse(200, """{"environmentId":"$environment","label":"$label","serverVersion":"0.9.0","orchestrationProtocolVersion":2,"capabilities":{}}""")
+        HttpResponse(200, """{"environmentId":"$environment","label":"$label","serverVersion":"0.9.0","orchestrationProtocolVersion":2,"capabilities":{"accessTokenRenewal":true}}""")
       request.method == "POST" && request.url.endsWith("/oauth/token") ->
-        if ("subject_token=$CODE" in request.body.orEmpty()) HttpResponse(200, """{"access_token":"fake-access-token","token_type":"Bearer","expires_in":31536000,"scope":"orchestration"}""")
-        else HttpResponse(401, """{"error":"invalid_grant"}""")
+        if (request.headers.none { it.first == "DPoP" }) HttpResponse(401, "")
+        else if ("subject_token=$CODE" in request.body.orEmpty() || "subject_token=fake-" in request.body.orEmpty()) {
+          HttpResponse(200, """{"access_token":"fake-${++issued}","token_type":"DPoP","expires_in":3600,"scope":"orchestration"}""")
+        } else HttpResponse(401, """{"error":"invalid_grant"}""")
       else -> HttpResponse(404, "")
     }
 
   private fun config(): JsonObject =
     obj(
-      "environment" to obj("environmentId" to str(environment), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31)),
+      "environment" to
+        obj(
+          "environmentId" to str(environment), "label" to str(label), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31),
+          "capabilities" to obj("threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(true)),
+        ),
+      "homeDirectory" to str("/Users/fake"),
+      "providers" to
+        JsonArray(
+          listOf(
+            provider("codex", "codex", "Codex", enabled = true, models = listOf(model("gpt-5.4", "GPT-5.4", isDefault = true), model("gpt-5.3", "GPT-5.3", isDefault = false))),
+            provider("claude", "claudeAgent", "Claude", enabled = false, models = listOf(model("opus", "Opus", isDefault = false))),
+          )
+        ),
+      "settings" to
+        obj(
+          "defaultModelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
+          "defaultRuntimeMode" to str("full-access"),
+          "defaultThreadEnvMode" to str("local"),
+        ),
+      "directEndpoints" to JsonArray(listOf(obj("kind" to str("lan"), "httpBaseUrl" to str(ORIGIN)))),
       "threadResumeCompletionMarker" to JsonPrimitive(true),
       "shellResumeCompletionMarker" to JsonPrimitive(true),
     )
@@ -126,7 +199,7 @@ class FakeWorld(
       } else {
         val touched = LinkedHashMap<String, Long>()
         for ((at, id) in shellLog) if (at > after) touched[id] = at
-        for ((id, at) in touched) values += threadUpdated(threads.getValue(id), at)
+        for ((id, at) in touched) values += threads[id]?.let { threadUpdated(it, at) } ?: threadRemoved(id, at)
       }
       values += HostWire.shellSynchronized(sequence)
       stream.emit(values)
@@ -160,6 +233,26 @@ class FakeWorld(
         "thread.visit" -> {
           world.lastVisitedAt = command.string("visitedAt") ?: world.lastVisitedAt
           shellChanged(world)
+        }
+        "thread.archive" -> {
+          world.archivedAt = now()
+          shellChanged(world)
+        }
+        "thread.unarchive" -> {
+          world.archivedAt = null
+          shellChanged(world)
+        }
+        "thread.metadata.update" -> {
+          world.title = command.string("title") ?: world.title
+          shellChanged(world)
+        }
+        "thread.delete" -> {
+          threads.remove(world.id)
+          world.reply?.cancel()
+          val sequence = ++sequence
+          shellLog += sequence to world.id
+          shellStreams.removeAll { !it.open }
+          for (stream in shellStreams) stream.emit(listOf(threadRemoved(world.id, sequence)))
         }
       }
     }
@@ -341,13 +434,33 @@ class FakeWorld(
     obj(
       "schemaVersion" to JsonPrimitive(2),
       "snapshotSequence" to JsonPrimitive(sequence),
-      "threads" to JsonArray(threads.values.map(::shellThread)),
+      "threads" to JsonArray(threads.values.filter { it.archivedAt == null }.map(::shellThread)),
       "archivedThreads" to JsonArray(emptyList()),
       "projects" to JsonArray(listOf(project("project-app", "Android app"), project("project-site", "Marketing site"))),
     )
 
   private fun threadUpdated(world: World, at: Long): JsonObject =
-    obj("kind" to str("thread.updated"), "sequence" to JsonPrimitive(at), "location" to str("active"), "thread" to shellThread(world))
+    obj("kind" to str("thread.updated"), "sequence" to JsonPrimitive(at), "location" to str(if (world.archivedAt == null) "active" else "archive"), "thread" to shellThread(world))
+
+  private fun threadRemoved(id: String, at: Long): JsonObject =
+    obj("kind" to str("thread.removed"), "sequence" to JsonPrimitive(at), "location" to str("active"), "threadId" to str(id))
+
+  private fun archivedSnapshot(): JsonObject =
+    synchronized(this) {
+      obj(
+        "schemaVersion" to JsonPrimitive(2),
+        "snapshotSequence" to JsonPrimitive(sequence),
+        "projects" to JsonArray(listOf(project("project-app", "Android app"), project("project-site", "Marketing site"))),
+        "threads" to JsonArray(threads.values.filter { it.archivedAt != null }.map(::shellThread)),
+      )
+    }
+
+  private fun forceStop(threadId: String?): Reply =
+    synchronized(this) {
+      val world = threads[threadId] ?: return Reply.Fail(obj("_tag" to str("OrchestrationV2ForceStopThreadError"), "threadId" to str(threadId.orEmpty())))
+      interrupt(world)
+      Reply.Success(obj("outcome" to str("killed"), "sharedWithThreadIds" to EMPTY))
+    }
 
   private fun shellThread(world: World): JsonObject {
     val running = world.activeRun != null
@@ -372,14 +485,14 @@ class FakeWorld(
       "latestUserMessageAt" to str(world.updatedAt), "latestUserAuthoredMessageAt" to str(world.updatedAt),
       "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(emptyList()), "providerInstanceHistory" to JsonArray(emptyList()),
       "goal" to JsonNull, "itemCount" to JsonPrimitive(world.items.size), "visibleItemCount" to JsonPrimitive(world.items.size),
-      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledOverride" to JsonNull, "settledAt" to JsonNull,
+      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to (world.archivedAt?.let(::str) ?: JsonNull), "settledOverride" to JsonNull, "settledAt" to JsonNull,
       "unsettledAt" to JsonNull, "snoozedUntil" to JsonNull, "snoozedAt" to JsonNull, "limitRecovery" to JsonNull, "pinnedAt" to JsonNull,
       "autoSettleDisabledAt" to JsonNull, "pinOrderKey" to JsonNull, "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull),
       "opens" to JsonNull, "titleRegeneration" to JsonNull, "lastTitleRegeneration" to JsonNull, "deletedAt" to JsonNull,
     )
   }
 
-  private fun snapshot(world: World): JsonObject {
+  private fun projection(world: World): JsonObject {
     val items = world.items.filter { it.string("requestId") !in withheldCards }
     val visible = items.mapIndexed { index, item ->
       obj("position" to JsonPrimitive(index), "visibility" to str("local"), "sourceThreadId" to str(world.id), "sourceItemId" to item.getValue("id"), "item" to item)
@@ -393,19 +506,20 @@ class FakeWorld(
         "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
         "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
       )
-    val projection =
-      obj(
-        "thread" to thread, "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
-        "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
-        "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(items),
-        "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
-        "visibleTurnItems" to JsonArray(visible), "updatedAt" to str(world.updatedAt),
-      )
     return obj(
-      "kind" to str("snapshot"), "snapshotSequence" to JsonPrimitive(world.sequence), "projection" to projection,
-      "historyCursor" to JsonNull, "hasMoreHistory" to JsonPrimitive(false), "latestLocalTurnOrdinal" to JsonPrimitive(world.items.size.toLong()),
+      "thread" to thread, "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
+      "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
+      "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(items),
+      "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
+      "visibleTurnItems" to JsonArray(visible), "updatedAt" to str(world.updatedAt),
     )
   }
+
+  private fun snapshot(world: World): JsonObject =
+    obj(
+      "kind" to str("snapshot"), "snapshotSequence" to JsonPrimitive(world.sequence), "projection" to projection(world),
+      "historyCursor" to JsonNull, "hasMoreHistory" to JsonPrimitive(false), "latestLocalTurnOrdinal" to JsonPrimitive(world.items.size.toLong()),
+    )
 
   private fun now(): String = time(LIVE_OFFSET_MS + ++clock * 1_000)
 
@@ -422,8 +536,11 @@ class FakeWorld(
     val TITLES = listOf("Long thread: sync audit", "Fix scroll jump", "Retry failed sends", "Keep drafts", "Approval card layout", "Cold start profile")
 
     private const val CONFIG = "server.getConfig"
+    const val LAUNCH = "orchestration.launchThread"
     private const val SHELL = "orchestration.subscribeShell"
     private const val THREAD = "orchestration.subscribeThread"
+    private const val ARCHIVED = "orchestration.getArchivedShellSnapshot"
+    private const val FORCE_STOP = "orchestration.forceStopThread"
     private const val TOKEN_CHARS = 11
     private const val TOKEN_DELAY_MS = 30L
     private const val BASE_MS = 1_765_780_000_000L
@@ -456,6 +573,15 @@ class FakeWorld(
     private fun time(offsetMs: Long): String = Instant.ofEpochMilli(BASE_MS + offsetMs).toString()
 
     private fun str(value: String) = JsonPrimitive(value)
+
+    private fun provider(instanceId: String, driver: String, name: String, enabled: Boolean, models: List<JsonObject>) =
+      obj(
+        "instanceId" to str(instanceId), "driver" to str(driver), "displayName" to str(name), "enabled" to JsonPrimitive(enabled), "installed" to JsonPrimitive(true),
+        "status" to str(if (enabled) "ready" else "disabled"), "models" to JsonArray(models), "supportedRuntimeModes" to JsonArray(listOf(str("full-access"), str("approval-required"))),
+      )
+
+    private fun model(slug: String, name: String, isDefault: Boolean) =
+      obj("slug" to str(slug), "name" to str(name), "isCustom" to JsonPrimitive(false), "isDefault" to JsonPrimitive(isDefault))
 
     private fun obj(vararg fields: Pair<String, JsonElement>) = JsonObject(linkedMapOf(*fields))
 

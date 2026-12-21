@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.ThreadManifest
@@ -47,6 +48,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -290,6 +292,7 @@ private constructor(
   private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
+  private val live = MutableStateFlow<SessionPort?>(null)
   private var epoch = NO_EPOCH
   private var info: ServerInfo? = null
   private var probing: SessionPort? = null
@@ -317,9 +320,18 @@ private constructor(
   val link: StateFlow<LinkState>
     get() = wire.state
 
+  /** The socket the engine is on, for requests outside the sync engine. Null between sessions. */
+  internal val sessions: StateFlow<SessionPort?>
+    get() = live
+
+  /** Asks the link to connect now instead of after its backoff. */
+  internal fun hurry() = wire.hurry()
+
   /** This host's thread list, with a row for every unsent message even where the list has no thread. */
   val list: StateFlow<ThreadListModel>
     get() = shellOwner.list
+
+  internal fun rowPatches(read: () -> List<RowPatch>) = shellOwner.rowPatches(read)
 
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>
@@ -358,6 +370,15 @@ private constructor(
     val current = prefetched.load() ?: return
     if (thread != null && current.thread != thread) return
     if (prefetched.compareAndSet(current, null)) current.cancel()
+  }
+
+  internal fun seedPaint(thread: ThreadId, state: ThreadState) {
+    if (shutdown.load() != null || state.meta.id != thread) return
+    val current = threads.load() ?: return
+    if (thread in current || thread in forbidden.load()) return
+    val slot = PrefetchedPaint(thread)
+    slot.completePrepared(preparePaint(thread, state, slot.modelOwner))
+    prefetched.exchange(slot)?.cancel()
   }
 
   private fun takePrefetch(thread: ThreadId): PrefetchedPaint? {
@@ -835,6 +856,7 @@ private constructor(
   private fun sessionUp(opened: SessionPort) {
     epoch++
     session = opened
+    live.value = opened
     info = null
     opened.setBackground(!inFront)
     outbox.connect(opened.commands, epoch)
@@ -860,6 +882,7 @@ private constructor(
   private fun sessionDown(closed: SessionPort) {
     if (session !== closed) return
     session = null
+    live.value = null
     info = null
     outbox.disconnect()
     shellOwner.sessionLost(epoch)

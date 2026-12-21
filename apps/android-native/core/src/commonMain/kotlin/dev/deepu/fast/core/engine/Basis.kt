@@ -4,6 +4,7 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.OptInSupport
+import dev.deepu.fast.core.lane.wire.HostConfig
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.jvm.JvmInline
@@ -68,7 +69,11 @@ class FormLedger(private val faultsBeforeDisable: Int = 2) {
 }
 
 /** What a host says about itself, asked once per socket. */
-data class ServerInfo(val build: String, val migration: Int?, val threadMarker: Boolean, val shellMarker: Boolean, val ackWindow: Int?)
+data class ServerInfo(val build: String, val migration: Int?, val threadMarker: Boolean, val shellMarker: Boolean, val ackWindow: Int?) {
+  /** The same reply read for host facts, or why it could not be. Set once, before the info is published. */
+  internal var config: Result<HostConfig>? = null
+  internal var environmentId: String? = null
+}
 
 /**
  * Everything a stored or resident state depends on besides its cursor. [receivedAtMs] is the local

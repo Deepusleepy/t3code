@@ -1,0 +1,454 @@
+package dev.deepu.fast.core.newthread
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.RecordMap
+import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.engine.Freshness
+import dev.deepu.fast.core.engine.LinkState
+import dev.deepu.fast.core.engine.ServerInfo
+import dev.deepu.fast.core.engine.SessionLoss
+import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.ShellView
+import dev.deepu.fast.core.engine.StreamHandle
+import dev.deepu.fast.core.engine.StreamSink
+import dev.deepu.fast.core.engine.ViewSource
+import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.facts.facts
+import dev.deepu.fast.core.lane.HostPort
+import dev.deepu.fast.core.lane.wire.HostConfig
+import dev.deepu.fast.core.lane.wire.InteractionMode as WireInteractionMode
+import dev.deepu.fast.core.lane.wire.LaunchThread
+import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
+import dev.deepu.fast.core.lane.wire.WorkspaceKind
+import dev.deepu.fast.core.net.ExitResult
+import dev.deepu.fast.core.net.FailureCause
+import dev.deepu.fast.core.net.ReplyTimeout
+import dev.deepu.fast.core.net.RpcFailed
+import dev.deepu.fast.core.outbox.CommandPort
+import dev.deepu.fast.core.persist.StoredLaunchDraft
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.wire.JsonReader
+import java.io.IOException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LauncherTest {
+  private val a = EnvironmentId("host-a")
+  private val b = EnvironmentId("host-b")
+
+  private class Calls(val tag: String, val payload: String)
+
+  private class Host(val id: EnvironmentId) : SessionPort {
+    val calls = ArrayList<Calls>()
+    var scratch: suspend () -> String = { """{"projectId":"p-scratch-${id.value}"}""" }
+    var launched: suspend (String) -> String = { payload -> """{"threadId":"${LaunchThread.read(JsonReader(payload)).threadId!!.value}","resumed":false}""" }
+
+    override val info: Deferred<ServerInfo> = CompletableDeferred()
+    override val ended: Deferred<SessionLoss> = CompletableDeferred()
+    override val commands: CommandPort = CommandPort { error("unused") }
+
+    override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle = error("unused")
+
+    override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T {
+      calls += Calls(tag, payload)
+      val reply =
+        when (tag) {
+          "projects.ensureScratch" -> scratch()
+          "orchestration.launchThread" -> launched(payload)
+          else -> error("unexpected $tag")
+        }
+      return read(JsonReader(reply))
+    }
+
+    override suspend fun probe(timeoutMs: Long): Boolean = true
+
+    override fun close() = Unit
+
+    fun launches(): List<LaunchThread> = calls.filter { it.tag == "orchestration.launchThread" }.map { LaunchThread.read(JsonReader(it.payload)) }
+  }
+
+  private class Disk {
+    var stored: StoredLaunchDraft? = null
+    var failing = false
+    val saved = ArrayList<StoredLaunchDraft>()
+
+    fun save(draft: StoredLaunchDraft): Boolean {
+      if (failing) throw IOException("disk full")
+      val held = stored
+      if (held != null && draft.revision < held.revision) return false
+      stored = draft
+      saved += draft
+      return true
+    }
+  }
+
+  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null) {
+    val ports = links.keys.associateWith { Host(it) }
+    val sessions = ports.mapValues { MutableStateFlow<SessionPort?>(it.value) }
+    val hosts = MutableStateFlow(links.map { (id, link) -> EnvironmentModel(id, id.value, "http://${id.value}", link) })
+    val facts = MutableStateFlow(links.keys.associateWith(::factsOf))
+    private val shells = shell?.let { MutableStateFlow(ShellView(1, it, ViewSource.Live, Freshness.Current)) }
+    val disk = Disk().also { it.stored = stored }
+    val errors = ArrayList<Throwable>()
+    private var ids = 0
+    val launcher =
+      Launcher(
+        test.backgroundScope, stored, links.keys, { draft -> disk.save(draft) },
+        { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
+        hosts, facts, { shells }, { "id-${++ids}" }, 400, errors::add,
+      )
+
+    fun facts(change: (HostFacts) -> HostFacts) {
+      facts.value = facts.value.mapValues { change(it.value) }
+    }
+
+    fun link(id: EnvironmentId, link: LinkStatus) {
+      hosts.value = hosts.value.map { if (it.id == id) it.copy(link = link) else it }
+    }
+
+    fun pass(ms: Long = 100) {
+      test.advanceTimeBy(ms)
+      test.runCurrent()
+    }
+  }
+
+  private fun factsOf(id: EnvironmentId): HostFacts = HostConfig.read(JsonReader(Golden.text("plain/HostConfig"))).facts(id, null, live = true)
+
+  private val repo = ProjectId("p-repo")
+
+  private val repoShell =
+    ShellState(RecordMap.empty<Project>().put(repo.value, Project(repo, "App", "/work/app", RawJson("{}"), Timestamp(1), Timestamp(1))), RecordMap.empty(), null, emptyMap(), Seq.None)
+
+  private fun startAsShown(handle: NewThreadHandle, seen: NewThreadModel, text: String) = handle.start(seen, text)
+
+  private fun NewThreadHandle.start() = start(model.value, model.value.text)
+
+  private fun refusal(): Nothing =
+    throw RpcFailed("orchestration.launchThread", ExitResult.Failure(listOf(FailureCause.Fail("OrchestrationV2ThreadLaunchError", null, """{"_tag":"OrchestrationV2ThreadLaunchError","message":"No."}"""))))
+
+  @Test
+  fun aDraftStaysOnTheHostItWasWrittenForWhenAnotherHostComesOnline() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Offline, b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    assertEquals(b, handle.model.value.host)
+    handle.edit("Ship the release")
+    rig.pass()
+    rig.link(a, LinkStatus.Online)
+    rig.pass()
+    assertEquals(b, handle.model.value.host)
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(emptyList(), rig.ports.getValue(a).calls.map { it.tag })
+    assertEquals(listOf("Ship the release"), rig.ports.getValue(b).launches().map { it.initialMessage?.text })
+  }
+
+  @Test
+  fun startLaunchesWhereTheScreenDrewItAndNothingWhenThePicksMovedAfterTheDraw() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Offline, b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    handle.receive("Shared from another app")
+    val seen = handle.model.value
+    assertEquals(b, seen.host)
+    rig.link(a, LinkStatus.Online)
+    startAsShown(handle, seen, "Shared from another app")
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(1, rig.ports.getValue(b).launches().size)
+    assertTrue(rig.ports.getValue(a).calls.isEmpty())
+    val next = rig.launcher.open()
+    next.edit("Second thread")
+    rig.pass()
+    val drawn = next.model.value
+    assertEquals(b, drawn.host)
+    rig.launcher.open().pickHost(a)
+    startAsShown(next, drawn, "Second thread")
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), next.model.value.phase)
+    assertEquals(a, next.model.value.host)
+    assertTrue(rig.ports.getValue(a).calls.isEmpty())
+    assertEquals(1, rig.ports.getValue(b).launches().size)
+  }
+
+  @Test
+  fun aLockedRetryGoesOnlyToItsOwnHostAndIsNotPossibleWithoutIt() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
+    rig.ports.getValue(a).launched = { refusal() }
+    val handle = rig.launcher.open()
+    handle.edit("Only for host A")
+    handle.start()
+    rig.pass()
+    assertTrue(handle.model.value.locked)
+    assertEquals(LaunchFailure.Refused, (handle.model.value.phase as LaunchPhase.Failed).reason)
+    rig.hosts.value = rig.hosts.value.filter { it.id != a }
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertTrue(rig.ports.getValue(b).calls.isEmpty())
+    assertEquals(null, handle.model.value.host)
+    assertTrue(StartBlocker.NoHost in handle.model.value.blockers)
+    rig.launcher.hostGone(a)
+    rig.pass()
+    assertFalse(handle.model.value.locked)
+    assertEquals("Only for host A", handle.model.value.text)
+    assertEquals(b, handle.model.value.host)
+  }
+
+  @Test
+  fun aLaunchThatCannotBeSavedFirstIsNeverSentAndTheTextStays() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    rig.disk.failing = true
+    val handle = rig.launcher.open()
+    handle.edit("Write the migration")
+    rig.pass(1_000)
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.NotSaved, null), handle.model.value.phase)
+    assertFalse(handle.model.value.locked)
+    assertEquals("Write the migration", handle.model.value.text)
+    assertTrue(rig.ports.getValue(a).launches().isEmpty())
+    rig.disk.failing = false
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(1, rig.ports.getValue(a).launches().size)
+    val sent = rig.ports.getValue(a).launches().single()
+    assertEquals(listOf(sent), rig.disk.saved.mapNotNull { draft -> draft.sent?.let { LaunchThread.read(JsonReader(it)) } })
+  }
+
+  @Test
+  fun forgettingTheHostWhileScratchIsMadeEndsTheAttemptAndALateReplyChangesNothing() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val made = CompletableDeferred<String>()
+    rig.ports.getValue(a).scratch = { made.await() }
+    val handle = rig.launcher.open()
+    handle.pickProject(ProjectPick.Scratch)
+    handle.edit("Try an idea")
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Starting, handle.model.value.phase)
+    rig.launcher.hostGone(a)
+    rig.pass()
+    assertEquals(LaunchPhase.Editing, handle.model.value.phase)
+    assertEquals("Try an idea", handle.model.value.text)
+    made.complete("""{"projectId":"p-scratch"}""")
+    rig.pass()
+    assertEquals(LaunchPhase.Editing, handle.model.value.phase)
+    assertFalse(handle.model.value.locked)
+    assertTrue(rig.ports.getValue(a).launches().isEmpty())
+    handle.edit("Try an idea, again")
+    rig.pass()
+    assertEquals("Try an idea, again", handle.model.value.text)
+  }
+
+  @Test
+  fun forgettingTheHostWhileItsLaunchIsOutIgnoresTheLateAnswer() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val answered = CompletableDeferred<Unit>()
+    val port = rig.ports.getValue(a)
+    val normal = port.launched
+    port.launched = { payload -> answered.await().let { normal(payload) } }
+    val handle = rig.launcher.open()
+    handle.edit("Refactor the store")
+    handle.start()
+    rig.pass()
+    assertEquals(1, port.launches().size)
+    assertTrue(handle.model.value.locked)
+    val stored = assertNotNull(rig.launcher.hostGone(a))
+    rig.disk.save(stored)
+    assertNull(stored.sent)
+    assertNull(stored.environment)
+    answered.complete(Unit)
+    rig.pass(1_000)
+    assertEquals(LaunchPhase.Editing, handle.model.value.phase)
+    assertFalse(handle.model.value.locked)
+    assertEquals("Refactor the store", handle.model.value.text)
+    assertNull(rig.disk.stored?.sent)
+    assertNull(rig.disk.stored?.environment)
+  }
+
+  @Test
+  fun textSharedWhileALaunchIsLockedWaitsForTheNextThreadAndIsNeverSentWithIt() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val port = rig.ports.getValue(a)
+    port.launched = { refusal() }
+    val handle = rig.launcher.open()
+    handle.edit("First thread")
+    handle.start()
+    rig.pass()
+    assertTrue(handle.model.value.locked)
+    handle.receive("Shared later")
+    rig.pass()
+    assertEquals("First thread", handle.model.value.text)
+    assertEquals("Shared later", handle.model.value.kept)
+    port.launched = { payload -> """{"threadId":"${LaunchThread.read(JsonReader(payload)).threadId!!.value}","resumed":false}""" }
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(listOf("First thread", "First thread"), port.launches().map { it.initialMessage?.text })
+    assertEquals("Shared later", rig.launcher.open().model.value.text)
+  }
+
+  @Test
+  fun textWrittenBeforeTheHostsDefaultsLoadLaunchesWithThoseDefaults() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val port = rig.ports.getValue(a)
+    val loaded = rig.facts.value.mapValues { (_, facts) -> facts.copy(defaults = facts.defaults.copy(runtimeMode = RuntimeMode.ApprovalRequired, worktree = true)) }
+    rig.facts.value = emptyMap()
+    val handle = rig.launcher.open()
+    rig.pass()
+    handle.receive("Shared from the browser")
+    handle.edit(handle.model.value.text)
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    rig.facts.value = loaded
+    rig.pass()
+    assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.runtime)
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    handle.start()
+    rig.pass()
+    val launch = port.launches().single()
+    assertEquals(WorkspaceKind.Worktree, launch.workspaceStrategy.type)
+    assertEquals(WireRuntimeMode.ApprovalRequired, launch.runtimeMode)
+  }
+
+  @Test
+  fun aPinnedWorktreeTheHostStoppedOfferingBlocksStartUntilTheUserPicksAWorkspace() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val port = rig.ports.getValue(a)
+    val first = rig.launcher.open()
+    rig.pass()
+    first.pickProject(ProjectPick.Existing(repo))
+    first.pickWorkspace(WorkspaceMode.NewWorktree)
+    first.edit("Refactor in a worktree")
+    first.close()
+    rig.pass(1_000)
+    rig.facts { it.copy(abilities = it.abilities.copy(worktreeWithoutBaseRef = false)) }
+    val handle = rig.launcher.open()
+    rig.pass()
+    val seen = handle.model.value
+    startAsShown(handle, seen, "Refactor in a worktree")
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    assertTrue(StartBlocker.WorkspaceUnsupported in handle.model.value.blockers)
+    handle.pickWorkspace(WorkspaceMode.Local)
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Refactor in a worktree")
+    rig.pass()
+    assertEquals(listOf(WorkspaceKind.Root), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aWorktreeThatLosesSupportBetweenRenderAndTapSendsNothing() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    rig.pass()
+    handle.pickProject(ProjectPick.Existing(repo))
+    handle.pickWorkspace(WorkspaceMode.NewWorktree)
+    handle.edit("Refactor in a worktree")
+    rig.pass()
+    val seen = handle.model.value
+    assertEquals(WorkspaceMode.NewWorktree, seen.workspace)
+    assertTrue(seen.canStart)
+    rig.facts { it.copy(abilities = it.abilities.copy(worktreeWithoutBaseRef = false)) }
+    startAsShown(handle, seen, "Refactor in a worktree")
+    rig.pass()
+    assertTrue(rig.ports.getValue(a).launches().isEmpty())
+    assertTrue(StartBlocker.WorkspaceUnsupported in handle.model.value.blockers)
+  }
+
+  @Test
+  fun aPinnedAccessTheModelStoppedOfferingIsNeverWidened() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    handle.pickRuntime(RuntimeMode.ApprovalRequired)
+    handle.edit("Ask before editing")
+    rig.pass()
+    rig.facts { facts -> facts.copy(providers = facts.providers.map { it.copy(runtimeModes = listOf(RuntimeMode.FullAccess)) }) }
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Ask before editing")
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.runtime)
+    assertTrue(StartBlocker.RuntimeUnsupported in handle.model.value.blockers)
+    handle.pickRuntime(RuntimeMode.FullAccess)
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Ask before editing")
+    rig.pass()
+    assertEquals(listOf(WireRuntimeMode.FullAccess), port.launches().map { it.runtimeMode })
+  }
+
+  @Test
+  fun aPinnedPlanFirstTheModelStoppedOfferingIsNeverDropped() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    handle.pickPlan(true)
+    handle.edit("Plan the migration")
+    rig.pass()
+    rig.facts { facts -> facts.copy(providers = facts.providers.map { it.copy(offersPlanMode = false) }) }
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Plan the migration")
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    assertTrue(handle.model.value.plan)
+    assertTrue(StartBlocker.PlanUnsupported in handle.model.value.blockers)
+    handle.pickPlan(false)
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Plan the migration")
+    rig.pass()
+    assertEquals(listOf(WireInteractionMode.Default), port.launches().map { it.interactionMode })
+  }
+
+  @Test
+  fun aLostReplyStaysUnconfirmedWhenTheRetryCannotReachTheHost() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val port = rig.ports.getValue(a)
+    val answer = port.launched
+    port.launched = { throw ReplyTimeout("orchestration.launchThread") }
+    val handle = rig.launcher.open()
+    handle.edit("Ship it once")
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, null), handle.model.value.phase)
+    rig.sessions.getValue(a).value = null
+    rig.link(a, LinkStatus.Connecting)
+    handle.start()
+    rig.pass(11_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, null), handle.model.value.phase)
+    assertTrue(handle.model.value.locked)
+    rig.sessions.getValue(a).value = port
+    rig.link(a, LinkStatus.Online)
+    port.launched = answer
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(1, port.launches().map { it.commandId }.toSet().size)
+  }
+}

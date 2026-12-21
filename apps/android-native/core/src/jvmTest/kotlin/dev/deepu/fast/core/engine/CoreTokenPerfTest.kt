@@ -138,7 +138,7 @@ class CoreTokenPerfTest {
               owner = owner,
               storage = storage,
               cacheFeed = CacheFeed(storage.cacheEvents, scope + dispatchers.getValue("engine")),
-              connector = WireConnector(host, Origin("http", "host", null), { _, _ -> emptyList() }, scope + dispatchers.getValue("engine"), now, Liveness()),
+              connector = WireConnector(host, Origin("http", "host", null), null, scope + dispatchers.getValue("engine"), now, Liveness()),
               fills = { _, _, _ -> throw FillFailed("no history in this test") },
               scope = scope,
               dispatchers = EngineDispatchers(dispatchers.getValue("engine"), dispatchers.getValue("owners"), dispatchers.getValue("decode")),

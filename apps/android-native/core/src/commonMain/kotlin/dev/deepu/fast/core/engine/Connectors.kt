@@ -3,6 +3,8 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.ORCHESTRATION_PROTOCOL
 import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.auth.WrongHost
 import dev.deepu.fast.core.auth.webSocketUrl
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpTransport
@@ -11,22 +13,26 @@ import dev.deepu.fast.core.net.WireSocketFactory
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 
-/** Opens the engine's sessions on a real socket. [headers] signs one request for the URL it is given. */
-class WireConnector(
+internal class WireConnector(
   private val factory: WireSocketFactory,
   private val origin: Origin,
-  private val headers: suspend (method: String, url: String) -> List<Pair<String, String>>,
+  private val authority: SessionAuthority.Verified?,
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
   private val liveness: Liveness = Liveness(),
 ) : SessionConnector {
+  override val unauthorized get() = authority?.unauthorized
+
   override suspend fun connect(ackWindow: Int): SessionPort {
     val window = ackWindow.coerceIn(1, WireSession.MAX_ACK_WINDOW)
     val url = if (window > 1) webSocketUrl(origin) + "&ackWindow=$window" else webSocketUrl(origin)
     try {
-      return WireSession.open(factory, url, headers("GET", url), scope, nowMs, liveness, window)
+      suspend fun open(target: String, headers: List<Pair<String, String>>) = WireSession.open(factory, target, headers, scope, nowMs, liveness, window)
+      return authority?.upgrade(url, ::open) ?: open(url, emptyList())
     } catch (cancelled: CancellationException) {
       throw cancelled
+    } catch (wrong: WrongHost) {
+      throw wrong
     } catch (failure: ConnectFailure) {
       throw failure
     } catch (failure: Exception) {
@@ -39,13 +45,12 @@ class WireConnector(
 class HttpFillPort(
   private val http: HttpTransport,
   private val origin: Origin,
-  private val headers: suspend (method: String, url: String) -> List<Pair<String, String>>,
 ) : FillPort {
   override suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String {
     val url = origin.value + SubscribeWire.historyPath(thread, cursor, optIns)
     val response =
       try {
-        http.execute(HttpRequest("GET", url, headers("GET", url) + (SubscribeWire.PROTOCOL_HEADER to ORCHESTRATION_PROTOCOL.toString())))
+        http.execute(HttpRequest("GET", url, listOf(SubscribeWire.PROTOCOL_HEADER to ORCHESTRATION_PROTOCOL.toString())))
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {

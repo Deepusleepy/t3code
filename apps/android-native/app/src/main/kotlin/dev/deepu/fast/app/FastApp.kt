@@ -5,30 +5,35 @@ import android.content.ComponentCallbacks2
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class FastApp : Application() {
+  internal val firstFrame = CompletableDeferred<Unit>()
   lateinit var core: T3Core
     private set
 
   lateinit var activities: StartedActivities
     private set
 
-  lateinit var pairings: Pairings
-    private set
+  val pairings: Pairings by lazy(LazyThreadSafetyMode.NONE) {
+    Pairings(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+  }
 
-  private var network: NetworkMonitor? = null
+  @Volatile private var network: NetworkMonitor? = null
 
   override fun onCreate() {
     super.onCreate()
     val core = CoreFactory.create(this)
     this.core = core
-    pairings = Pairings(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     activities = StartedActivities(core::lifecycle).also(::registerActivityLifecycleCallbacks)
-    core.start()
-    if (BuildConfig.DEFAULT_CLIENT == "real") network = NetworkMonitor.install(this, core::network)
+    core.start(firstFrame)
+    if (BuildConfig.DEFAULT_CLIENT == "real") {
+      CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { network = NetworkMonitor.install(this@FastApp, core::network) }
+    }
   }
 
   override fun onTrimMemory(level: Int) {

@@ -29,6 +29,9 @@ data class Registration(
   val descriptor: String,
   val credential: CredentialRef,
   val addedAtMs: Long,
+  val routes: List<String> = listOf(origin),
+  val preferred: String = origin,
+  val nickname: String? = null,
 )
 
 /** [text] is null once a send at [revision] cleared it. [sent] is the newest revision that became a submission. */
@@ -42,6 +45,30 @@ internal class UserStartup(
   val registrations: List<Registration>,
   val staged: List<CredentialRef>,
   val operations: Map<EnvironmentId, List<StoredOperation>>,
+  val facts: Map<EnvironmentId, String>,
+  val launchDraft: StoredLaunchDraft?,
+)
+
+/**
+ * The one new-thread draft of this device. A choice is null where the user picked nothing, so the
+ * host's defaults apply. [sent] is the launch exactly as it may have left this device; while it is
+ * set, a retry sends that text again with the same ids. A save lands only above the stored [revision].
+ */
+data class StoredLaunchDraft(
+  val revision: Long,
+  val environment: String?,
+  val project: String?,
+  val scratch: Boolean,
+  val instanceId: String?,
+  val model: String?,
+  val runtime: String?,
+  val plan: Boolean?,
+  val workspace: String?,
+  val text: String,
+  val threadId: String,
+  val commandId: String,
+  val messageId: String,
+  val sent: String?,
 )
 
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
@@ -145,9 +172,25 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "ALTER TABLE outbox ADD COLUMN shown BLOB",
           ),
         ),
+        Migration(4, listOf("ALTER TABLE registrations ADD COLUMN facts TEXT")),
+        Migration(
+          5,
+          listOf(
+            "ALTER TABLE registrations ADD COLUMN routes TEXT",
+            "ALTER TABLE registrations ADD COLUMN preferred TEXT",
+          ),
+        ),
+        Migration(
+          6,
+          listOf(
+            "CREATE TABLE launch_draft(slot INTEGER PRIMARY KEY CHECK (slot = 1), revision INTEGER NOT NULL, env TEXT, project TEXT, scratch INTEGER NOT NULL, instance TEXT, model TEXT, runtime TEXT, plan INTEGER, workspace TEXT, text TEXT NOT NULL, thread TEXT NOT NULL, command TEXT NOT NULL, message TEXT NOT NULL, sent TEXT)"
+          ),
+        ),
+        Migration(7, listOf("ALTER TABLE registrations ADD COLUMN nickname TEXT")),
       )
 
     private const val NEXT_GEN = "next_gen"
+    private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown"
@@ -221,12 +264,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
-    val registrations = sql.registeredHosts()
+    val (registrations, facts) = sql.startupRegistrations()
     val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
-    val operations = HashMap<EnvironmentId, MutableList<StoredOperation>>(registrations.size * 2)
+    val operations = HashMap<EnvironmentId, List<StoredOperation>>(registrations.size * 2)
     if (registrations.isNotEmpty()) {
-      for (reg in registrations) operations[reg.owner.env] = ArrayList()
-      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op -> operations.getOrPut(op.env) { ArrayList() }.add(op) }
+      for (reg in registrations) operations[reg.owner.env] = emptyList()
+      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op ->
+        val held = operations[op.env]
+        val list = if (held is ArrayList<StoredOperation>) held else ArrayList<StoredOperation>(4).also { operations[op.env] = it }
+        list.add(op)
+      }
     }
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
@@ -234,11 +281,52 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registrations = registrations,
       staged = staged,
       operations = operations,
+      facts = facts,
+      launchDraft = sql.queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft),
     )
   }
 
+  private fun Sql.startupRegistrations(): Pair<List<Registration>, Map<EnvironmentId, String>> {
+    val regs = ArrayList<Registration>()
+    var facts: HashMap<EnvironmentId, String>? = null
+    query("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname, facts FROM registrations ORDER BY added_at, env") { row ->
+      val reg = registration(row)
+      regs.add(reg)
+      if (!row.isNull(10)) {
+        val map = facts ?: HashMap<EnvironmentId, String>().also { facts = it }
+        map[reg.owner.env] = row.getText(10)
+      }
+    }
+    registered.store(regs)
+    return regs to (facts ?: emptyMap())
+  }
+
+  internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
+
+  /** True once [draft] is what is stored. A late save of an older revision changes nothing and is false; one revision is only ever one draft. */
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft): Boolean = onStore { storeLaunchDraft(draft) }
+
+  /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
+  suspend fun facts(env: EnvironmentId): String? = onStore { queryOne("SELECT facts FROM registrations WHERE env = ?", env.value) { it.text(0) } }
+
+  /** Stores [facts] for [owner] only while it is still the environment's registration. */
+  suspend fun saveFacts(owner: Owner, facts: String): Boolean = onStore { update("UPDATE registrations SET facts = ? WHERE env = ? AND gen = ?", facts, owner.env.value, owner.gen) > 0 }
+
   suspend fun registration(env: EnvironmentId): Registration? =
     registered.load()?.firstOrNull { it.owner.env == env } ?: onStore { registeredHosts().firstOrNull { it.owner.env == env } }
+
+  internal suspend fun saveRoutes(owner: Owner, routes: List<String>, preferred: String) {
+    require(preferred in routes && routes.none { '\n' in it })
+    changingRegistrations {
+      if (update("UPDATE registrations SET routes = ?, preferred = ? WHERE env = ? AND gen = ?", routes.joinToString("\n"), preferred, owner.env.value, owner.gen) != 1) {
+        throw GrantRevoked(owner)
+      }
+    }
+  }
+
+  internal suspend fun saveNickname(env: EnvironmentId, nickname: String?) {
+    changingRegistrations { exec("UPDATE registrations SET nickname = ? WHERE env = ?", nickname, env.value) }
+  }
 
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
@@ -248,12 +336,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         val previous = registrationOf(env)
         val gen = allocateGen()
         exec(
-          "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential",
+          "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential, routes = NULL, preferred = NULL",
           env.value, gen, label, origin, descriptor, credential.key, nowMs,
         )
         exec("DELETE FROM orphan_credentials WHERE credential = ?", credential.key)
         if (previous != null && previous.credential != credential) exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", previous.credential.key)
-        Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs)
+        Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs, nickname = previous?.nickname)
       }
     }
 
@@ -261,10 +349,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
-  internal suspend fun forget(env: EnvironmentId): Long =
+  /** Forgets [env]'s registration, drafts and outbox at once, storing [launch] in place of a launch draft that was on it. */
+  internal suspend fun forget(env: EnvironmentId, launch: StoredLaunchDraft? = null): Long =
     changingRegistrations {
       transaction {
         val registration = registrationOf(env)
+        if (launch != null) storeLaunchDraft(launch)
         exec("DELETE FROM registrations WHERE env = ?", env.value)
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
@@ -420,7 +510,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
 
   private fun Sql.allRegistrations(): List<Registration> =
-    query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration)
+    query("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname FROM registrations ORDER BY added_at, env", row = ::registration)
 
   private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
 
@@ -433,12 +523,42 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   private fun Sql.registrationOf(env: EnvironmentId): Registration? =
-    queryOne("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations WHERE env = ?", env.value, row = ::registration)
+    queryOne("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname FROM registrations WHERE env = ?", env.value, row = ::registration)
 
   private fun Sql.operationOf(id: OperationId): StoredOperation? = queryOne("SELECT $OPERATION_COLUMNS FROM outbox WHERE op = ?", id.value, row = ::operation)
 
+  private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft): Boolean =
+    update(
+      "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent WHERE excluded.revision >= launch_draft.revision",
+      draft.revision, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace,
+      draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent,
+    ) > 0
+
+  private fun launchDraft(row: SQLiteStatement) =
+    StoredLaunchDraft(
+      revision = row.getLong(0),
+      environment = row.text(1),
+      project = row.text(2),
+      scratch = row.getLong(3) != 0L,
+      instanceId = row.text(4),
+      model = row.text(5),
+      runtime = row.text(6),
+      plan = row.long(7)?.let { it != 0L },
+      workspace = row.text(8),
+      text = row.getText(9),
+      threadId = row.getText(10),
+      commandId = row.getText(11),
+      messageId = row.getText(12),
+      sent = row.text(13),
+    )
+
   private fun registration(row: SQLiteStatement) =
-    Registration(Owner(EnvironmentId(row.getText(0)), row.getLong(1)), row.getText(2), row.getText(3), row.getText(4), CredentialRef(row.getText(5)), row.getLong(6))
+    Registration(
+      Owner(EnvironmentId(row.getText(0)), row.getLong(1)), row.getText(2), row.getText(3), row.getText(4), CredentialRef(row.getText(5)), row.getLong(6),
+      if (row.isNull(7)) listOf(row.getText(3)) else row.getText(7).split('\n'),
+      if (row.isNull(8)) row.getText(3) else row.getText(8),
+      if (row.isNull(9)) null else row.getText(9),
+    )
 
   private fun operation(row: SQLiteStatement): StoredOperation {
     val id = OperationId(row.getText(0))

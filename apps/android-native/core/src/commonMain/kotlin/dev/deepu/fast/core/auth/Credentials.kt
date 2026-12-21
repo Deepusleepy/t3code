@@ -22,9 +22,7 @@ data class Credential(
   val scopes: List<String>,
   val expiresAtEpochMs: Long,
 ) {
-  fun isExpired(nowEpochMs: Long): Boolean = nowEpochMs >= expiresAtEpochMs
-
-  override fun toString(): String = "Credential(${environmentId.value}, $origin, ${binding}, expires=$expiresAtEpochMs)"
+  override fun toString(): String = "Credential(${environmentId.value}, $origin, expires=$expiresAtEpochMs)"
 
   companion object {
     fun encodeJson(credential: Credential): String = buildString(256) { appendCredential(credential) }
@@ -136,17 +134,4 @@ private object CredentialKeys : KeyTable("credential") {
 private object BindingKeys : KeyTable("binding") {
   val type = required("type")
   val keyAlias = key("keyAlias")
-}
-
-/** Produces the auth headers for one request. A DPoP signer slots in here without changing callers. */
-fun interface RequestAuthorizer {
-  fun headers(credential: Credential, method: String, url: String): List<Pair<String, String>>
-}
-
-object BearerAuthorizer : RequestAuthorizer {
-  override fun headers(credential: Credential, method: String, url: String): List<Pair<String, String>> =
-    when (credential.binding) {
-      TokenBinding.Bearer -> listOf("Authorization" to "Bearer ${credential.accessToken}")
-      is TokenBinding.Dpop -> throw UnsupportedOperationException("DPoP signing is not available yet")
-    }
 }

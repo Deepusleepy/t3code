@@ -2,27 +2,41 @@ package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.auth.BearerAuthorizer
+import dev.deepu.fast.core.actions.ActionHost
+import dev.deepu.fast.core.actions.ActionId
+import dev.deepu.fast.core.actions.ActionsModel
+import dev.deepu.fast.core.actions.ArchivedHandle
+import dev.deepu.fast.core.actions.ArchivedState
+import dev.deepu.fast.core.actions.ClosedArchived
+import dev.deepu.fast.core.actions.LiveArchived
+import dev.deepu.fast.core.actions.ThreadActions
+import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.auth.Credential
-import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.auth.PairedVault
 import dev.deepu.fast.core.auth.PairingFailed
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
-import dev.deepu.fast.core.auth.TokenBinding
+import dev.deepu.fast.core.auth.Proofs
+import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.engine.CacheFeed
-import dev.deepu.fast.core.engine.ConnectFailure
-import dev.deepu.fast.core.engine.ConnectFailureKind
 import dev.deepu.fast.core.engine.EngineConfig
 import dev.deepu.fast.core.engine.EnvironmentEngine
-import dev.deepu.fast.core.engine.HttpFillPort
+import dev.deepu.fast.core.engine.HostRoutes
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.engine.WireConnector
+import dev.deepu.fast.core.facts.FactsFeed
+import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.lane.HostPort
+import dev.deepu.fast.core.newthread.EndedNewThread
+import dev.deepu.fast.core.newthread.Launcher
+import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -31,17 +45,20 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.ThreadStatus
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,11 +66,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
+internal class Host(
+  val env: EnvironmentId,
+  val label: String,
+  val origin: String,
+  val engine: EnvironmentEngine?,
+  val auth: SessionAuthority? = null,
+  val routes: HostRoutes? = null,
+  val nickname: MutableStateFlow<String?> = MutableStateFlow(null),
+) {
+  var feeding: Job? = null
+  val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
+  @Volatile var savedNickname: String? = nickname.value
+}
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
 class StreamFaultError internal constructor(val environment: EnvironmentId, val stream: StreamKey, val fault: StreamFault) : Exception("${environment.value} $stream: $fault")
@@ -65,27 +95,50 @@ internal class Hosts(val generation: Long, val byEnv: Map<EnvironmentId, Host>)
 
 @OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class Registry(private val platform: CorePlatform) : T3Core {
-  private class Stores(val storage: Storage, val drafts: Drafts, val feed: CacheFeed, val job: CompletableJob)
+  private class Stores(
+    val storage: Storage,
+    val drafts: Drafts,
+    val feed: CacheFeed,
+    val job: CompletableJob,
+    makeLauncher: () -> Launcher,
+  ) {
+    private val heldLauncher = lazy(LazyThreadSafetyMode.SYNCHRONIZED, makeLauncher)
+
+    val launcher: Launcher
+      get() = heldLauncher.value
+
+    fun launcherOrNull(): Launcher? = if (heldLauncher.isInitialized()) heldLauncher.value else null
+  }
 
   private val job = SupervisorJob(platform.scope.coroutineContext[Job])
   private val scope = CoroutineScope(platform.scope.coroutineContext + job + platform.dispatchers.registry)
   private val lifecycleLock = Mutex()
+  private val names = Mutex()
   private val started = AtomicBoolean(false)
   private var observing = false
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
   private val networkAvailable = AtomicBoolean(true)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
-  private val http = EnvironmentHttp(platform.http)
+  private val vault = PairedVault(platform.vault, platform.proofKeys)
+  private val http by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { EnvironmentHttp(platform.http) }
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
   private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
+  private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
+  private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
+  private val threadActions = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ThreadActions(scope, ::actionHost, platform.newId, actionsState) }
 
   override val startup: StateFlow<Startup> = startups.asStateFlow()
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
   override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
+  override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = factsByEnv.asStateFlow()
+  override val actions: StateFlow<ActionsModel> = actionsState.asStateFlow()
+
+  /** [env]'s plain lane, or null while it has no engine. */
+  internal fun port(env: EnvironmentId): HostPort? = hosts.value.byEnv[env]?.port
 
   internal val engines: List<EnvironmentEngine>
     get() = hosts.value.byEnv.values.mapNotNull { it.engine }
@@ -97,8 +150,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.launch { hosts.flatMapLatest(::linked).collect { (generation, list) -> if (generation == hosts.value.generation) models.value = list } }
   }
 
-  override fun start() {
-    if (started.compareAndSet(false, true)) scope.launch { lifecycleLock.withLock { boot() } }
+  override fun start(firstFrame: Deferred<Unit>?) {
+    if (started.compareAndSet(false, true)) scope.launch { lifecycleLock.withLock { boot(firstFrame) } }
   }
 
   override fun lifecycle(event: AppLifecycle) {
@@ -112,7 +165,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       if (next === now || latch.compareAndSet(now, next)) break
     }
     for (host in hosts.value.byEnv.values) host.engine?.lifecycleChanged()
-    if (event == AppLifecycle.Background) stores.load()?.drafts?.flushAll()
+    if (event == AppLifecycle.Background) stores.load()?.let { held ->
+      held.drafts.flushAll()
+      held.launcherOrNull()?.flush()
+    }
   }
 
   override fun network(event: NetworkEvent) {
@@ -122,6 +178,29 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun trimMemory(pressure: MemoryPressure) {
     for (host in hosts.value.byEnv.values) host.engine?.trimMemory(pressure)
+  }
+
+  override fun host(environment: EnvironmentId): HostHandle? = hosts.value.byEnv[environment]?.routes
+
+  override fun rename(environment: EnvironmentId, nickname: String?) {
+    val host = hosts.value.byEnv[environment] ?: return
+    val name = nickname?.let(::nicknameOf)
+    if (host.nickname.value == name) return
+    host.nickname.value = name
+    scope.launch {
+      names.withLock {
+        val wanted = host.nickname.value
+        if (wanted == host.savedNickname) return@withLock
+        val storage = stores.load()?.storage
+        val saved =
+          storage != null &&
+            guarded {
+              storage.user.saveNickname(environment, wanted)
+              true
+            } == true
+        if (saved) host.savedNickname = wanted else host.nickname.compareAndSet(wanted, host.savedNickname)
+      }
+    }
   }
 
   override fun thread(ref: ThreadRef): ThreadHandle {
@@ -137,6 +216,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
   }
 
+  override fun newThread(): NewThreadHandle {
+    if (startups.value !is Startup.Ready) return EndedNewThread()
+    return stores.load()?.launcher?.open() ?: EndedNewThread()
+  }
+
   override fun prefetch(ref: ThreadRef) {
     if (startups.value !is Startup.Ready) return
     hosts.value.byEnv[ref.environmentId]?.engine?.prefetch(ref.threadId)
@@ -144,6 +228,25 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun cancelPrefetch(ref: ThreadRef) {
     hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
+  }
+
+  override fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? = threadActions.value.perform(ref, command)
+
+  override fun retryAction(id: ActionId) = threadActions.value.retry(id)
+
+  override fun dismissAction(id: ActionId) = threadActions.value.dismiss(id)
+
+  override fun archived(environment: EnvironmentId): ArchivedHandle {
+    if (startups.value !is Startup.Ready) return ClosedArchived(ArchivedState.Loading)
+    val host = hosts.value.byEnv[environment] ?: return ClosedArchived(ArchivedState.Failed)
+    val port = host.port ?: return ClosedArchived(ArchivedState.Failed)
+    return LiveArchived(environment, host.label, port, threadActions.value, scope, platform.nowMs)
+  }
+
+  private fun actionHost(env: EnvironmentId): ActionHost? {
+    if (startups.value !is Startup.Ready) return null
+    val host = hosts.value.byEnv[env] ?: return null
+    return ActionHost(host.port ?: return null, host.engine ?: return null) { facts.value[env]?.abilities?.forceStop == true }
   }
 
   override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
@@ -160,7 +263,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.async { lifecycleLock.withLock { if (startups.value == Startup.Failed(StartupFailure.StorageUnopenable)) boot() } }.await()
   }
 
-  private suspend fun boot() {
+  private suspend fun boot(firstFrame: Deferred<Unit>? = null) {
     startups.value = Startup.Loading
     if (Storage.resetUnfinished(platform.paths, platform.fileExists)) {
       try {
@@ -173,13 +276,16 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         return
       }
     }
-    val warm = scope.launch { guarded { platform.vault.warm() } }
+    val warm = scope.launch {
+      guarded { platform.vault.warm() }
+      guarded { platform.proofKeys.warm() }
+    }
     warmed.store(warm)
     val storesJob = SupervisorJob(job)
     val storesScope = CoroutineScope(scope.coroutineContext + storesJob)
     val storage =
       try {
-        Storage.open(platform.driver, platform.paths, platform.files, platform.vault, platform.dispatchers.storage, storesScope, platform.newId)
+        Storage.open(platform.driver, platform.paths, platform.files, vault, platform.dispatchers.storage, storesScope, platform.newId)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Throwable) {
@@ -189,18 +295,27 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         return
       }
     val readAtOpen = storage.takeOperationsReadAtOpen()
-    val registrations =
+    val factsAtOpen = storage.takeFactsReadAtOpen()
+    val read =
       try {
         storage.user.registrations()
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Throwable) {
         platform.onError(failure)
-        emptyList()
+        null
       }
+    val registrations = read.orEmpty()
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
-    stores.store(Stores(storage, drafts, feed, storesJob))
+    stores.store(
+      Stores(storage, drafts, feed, storesJob) {
+        Launcher(
+          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft -> storage.user.saveLaunchDraft(draft) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+          platform.newId, platform.bounds.draftSaveMs, platform.onError,
+        ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
+      }
+    )
     val installed =
       when (registrations.size) {
         0 -> emptyList()
@@ -210,29 +325,40 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
-    for (host in installed) host.engine?.let(::begin)
     startups.value = Startup.Ready
     startObserving()
+    for (host in installed) begin(host, storage, factsAtOpen, firstFrame)
     storesScope.launch {
       warm.join()
       guarded { storage.releaseAbandoned() }
     }
   }
 
-  private suspend fun install(registration: Registration, storage: Storage, feed: CacheFeed, readAtOpen: List<StoredOperation>? = null): Host {
+  private suspend fun install(
+    registration: Registration,
+    storage: Storage,
+    feed: CacheFeed,
+    readAtOpen: List<StoredOperation>? = null,
+  ): Host {
     val env = registration.owner.env
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
       val grant = Grant()
-      val headers = credentials(registration, origin, grant)
+      val auth = SessionAuthority(platform, registration, origin, grant) {
+        warmed.load()?.join()
+      }
+      val routes = HostRoutes(registration, auth, storage.user, platform, scope) {
+        val active = hosts.value.byEnv[env]?.engine
+        if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged()
+      }
       val engine =
         EnvironmentEngine.open(
           EngineConfig(
             owner = registration.owner,
             storage = storage,
             cacheFeed = feed,
-            connector = WireConnector(platform.sockets, origin, headers, scope, platform.elapsedMs),
-            fills = HttpFillPort(platform.http, origin, headers),
+            connector = routes,
+            fills = routes,
             scope = scope,
             dispatchers = platform.dispatchers.engine,
             nowMs = platform.nowMs,
@@ -249,31 +375,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             network = networkAvailable::load,
           )
         )
-      Host(env, registration.label, registration.origin, engine)
+      Host(env, registration.label, registration.origin, engine, auth, routes, MutableStateFlow(registration.nickname))
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Throwable) {
       platform.onError(failure)
-      Host(env, registration.label, registration.origin, null)
+      Host(env, registration.label, registration.origin, null, nickname = MutableStateFlow(registration.nickname))
     }
-  }
-
-  private fun credentials(registration: Registration, origin: Origin, grant: Grant): suspend (String, String) -> List<Pair<String, String>> = { method, url ->
-    warmed.load()?.join()
-    val secret =
-      try {
-        platform.vault.read(registration.credential)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        throw ConnectFailure(ConnectFailureKind.Unreachable, failure)
-      }
-    val credential = secret?.let { runCatching { Credential.decodeJson(it) }.getOrNull() }
-    if (credential == null || credential.binding != TokenBinding.Bearer || credential.isExpired(platform.nowMs()) || credential.environmentId != registration.owner.env) {
-      throw ConnectFailure(ConnectFailureKind.Unauthorized)
-    }
-    grant.learn(credential.scopes)
-    BearerAuthorizer.headers(credential, method, url)
   }
 
   private suspend fun paired(link: String): PairResult {
@@ -284,38 +392,46 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         is PairingParse.Invalid -> return PairResult.Failed(PairFailure.InvalidLink, parsed.reason)
       }
     val descriptor: EnvironmentDescriptor
-    val credential: Credential
     try {
       descriptor = http.discover(target.origin)
-      credential = http.exchangeBearer(target, descriptor, platform.nowMs())
+      if (!descriptor.capability("accessTokenRenewal")) {
+        return PairResult.Failed(PairFailure.ProtocolMismatch, "Update the host to support renewable sessions")
+      }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: PairingFailed) {
       return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
     } catch (failure: Exception) {
-      return PairResult.Failed(PairFailure.Unknown, failure.message ?: failure.toString())
+      return PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
     }
-    val env = credential.environmentId
-    held.drafts.flush(env)
+    val env = EnvironmentId(descriptor.environmentId)
     var done = false
     try {
       val registration =
         held.storage.register(
           env, descriptor.label, target.origin.value, EnvironmentDescriptor.encodeJson(descriptor),
-          Credential.encodeJson(credential), platform.nowMs(),
-        )
+          platform.nowMs(),
+        ) { ref ->
+          val proofs = Proofs(platform.proofKeys.create(ref.key), platform.nowMs, platform.newId)
+          val credential = http.pair(target, env, ref.key, proofs, platform.nowMs)
+          held.drafts.flush(env)
+          Credential.encodeJson(credential)
+        }
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
+      if (threadActions.isInitialized()) threadActions.value.forget(env)
       swap(hosts.value.byEnv + (env to host))
-      host.engine?.let(::begin)
+      begin(host, held.storage)
       held.drafts.hostChanged(env)
       done = true
       return PairResult.Paired(env)
     } catch (cancelled: CancellationException) {
       throw cancelled
+    } catch (failure: PairingFailed) {
+      return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
     } catch (failure: Exception) {
       platform.onError(failure)
-      return PairResult.Failed(PairFailure.Unknown, failure.message ?: failure.toString())
+      return PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
     } finally {
       if (!done) restore(env, held)
     }
@@ -331,21 +447,38 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val host = install(registration, held.storage, held.feed)
     held.drafts.open(env)
     swap(hosts.value.byEnv + (env to host))
-    host.engine?.let(::begin)
+    begin(host, held.storage)
     held.drafts.hostChanged(env)
   }
 
-  private fun begin(engine: EnvironmentEngine) {
+  private fun begin(
+    host: Host,
+    storage: Storage,
+    factsAtOpen: Map<EnvironmentId, String>? = null,
+    firstFrame: Deferred<Unit>? = null,
+  ) {
+    val engine = host.engine ?: return
     engine.networkKnown()
     engine.lifecycleChanged()
+    fun feed(text: String?) = FactsFeed(host.env, engine.sessions, engine.shell, factsByEnv, text, { storage.user.saveFacts(engine.owner, it) }, platform.onError)
+    val restored = factsAtOpen?.let { feed(it[host.env]) }
+    host.feeding = scope.launch {
+      firstFrame?.await()
+      val facts = restored ?: feed(guarded { storage.user.facts(host.env) })
+      facts.collect()
+    }
   }
 
   private suspend fun forgotten(env: EnvironmentId) {
     val held = stores.load() ?: return
     for (slot in held.drafts.close(env)) slot.end()
+    val launch =
+      held.launcherOrNull()?.hostGone(env)
+        ?: if (held.storage.launchDraftAtOpen?.environment == env.value) held.launcher.hostGone(env) else null
     hosts.value.byEnv[env]?.engine?.close()
+    if (threadActions.isInitialized()) threadActions.value.forget(env)
     swap(hosts.value.byEnv - env)
-    held.storage.forgetHost(env)
+    held.storage.forgetHost(env, launch)
   }
 
   private suspend fun wiped() {
@@ -356,7 +489,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       } else {
         try {
           for (slot in held.drafts.closeAll()) slot.end()
-          for (host in hosts.value.byEnv.values) host.engine?.close()
+          for (host in hosts.value.byEnv.values) {
+            host.engine?.close()
+            if (threadActions.isInitialized()) threadActions.value.forget(host.env)
+          }
           swap(emptyMap())
           held.storage.fullReset(platform.fileExists, platform.onError)
         } finally {
@@ -373,13 +509,16 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     boot()
   }
 
-  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, platform.vault, platform.onError)
+  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.onError)
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
-  private fun swap(byEnv: Map<EnvironmentId, Host>) {
+  private suspend fun swap(byEnv: Map<EnvironmentId, Host>) {
+    val before = hosts.value.byEnv
     val next = Hosts(hosts.value.generation + 1, byEnv)
+    for (old in before.values) if (byEnv[old.env] !== old) old.feeding?.cancelAndJoin()
     hosts.value = next
+    if (before.isNotEmpty()) factsByEnv.update { all -> all.filterKeys { byEnv[it] === before[it] } }
     publish(merge(byEnv.values.mapNotNull { it.engine?.list?.value?.rows }))
     models.value = byEnv.values.map { model(it, it.engine?.link?.value) }
   }
@@ -392,9 +531,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
     val all = next.byEnv.values.toList()
-    val engines = all.mapNotNull { it.engine }
-    if (engines.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
-    return combine(engines.map { it.link }) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
+    val changes = all.flatMap { listOfNotNull(it.engine?.link, it.routes?.model, it.nickname) }
+    if (changes.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
+    return combine(changes) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
   }
 
   private fun publish(rows: List<ThreadListRow>) {
@@ -425,17 +564,24 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         else -> each.flatten().sortedWith(ORDER)
       }
 
-    fun model(host: Host, link: LinkState?): EnvironmentModel =
-      EnvironmentModel(
-        host.env, host.label, host.origin,
-        when (link) {
-          null -> LinkStatus.Failed
-          LinkState.Connecting -> LinkStatus.Connecting
-          LinkState.Online -> LinkStatus.Online
-          is LinkState.Offline -> LinkStatus.Offline
-          LinkState.Unauthorized -> LinkStatus.NeedsPairing
-        },
-      )
+    fun model(host: Host, link: LinkState?): EnvironmentModel {
+      val session = host.auth?.session ?: SessionModel.Renewing
+      val routes = host.routes?.model?.value
+      val status = when {
+        session is SessionModel.SignedOut || link == LinkState.Unauthorized -> LinkStatus.NeedsPairing
+        link == LinkState.Connecting -> LinkStatus.Connecting
+        link == LinkState.Online -> if (routes?.activeOrigin != null) LinkStatus.Online else LinkStatus.Connecting
+        link is LinkState.Offline -> LinkStatus.Offline
+        else -> LinkStatus.Failed
+      }
+      val origin = routes?.activeOrigin ?: routes?.routes?.firstOrNull()?.origin ?: host.origin
+      return EnvironmentModel(host.env, host.nickname.value ?: host.label, origin, status, session, hostLabel = host.label)
+    }
+
+    fun nicknameOf(raw: String): String? = raw.replace(WHITESPACE, " ").trim().take(NICKNAME_MAX).trim().ifEmpty { null }
+
+    private val WHITESPACE = Regex("\\s+")
+    private const val NICKNAME_MAX = 64
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)
   }

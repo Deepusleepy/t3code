@@ -22,9 +22,11 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -38,8 +40,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
@@ -50,6 +52,8 @@ import dev.deepu.fast.app.ui.ApprovalCardView
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.IconButton
+import dev.deepu.fast.app.ui.LocalIs24Hour
+import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.OperationLine
 import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.PressFade
@@ -57,6 +61,9 @@ import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
+import dev.deepu.fast.app.ui.stringSetSaver
+import dev.deepu.fast.app.actions.ForceStopOffer
+import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.countComposition
 import dev.deepu.fast.core.RuntimeRequestId
@@ -76,16 +83,6 @@ import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
 import kotlinx.coroutines.flow.first
 
-val stringSetSaver = listSaver<MutableSetHolder, String>({ it.value.toList() }, { MutableSetHolder(it.toSet()) })
-
-class MutableSetHolder(initial: Set<String>) {
-  var value by mutableStateOf(initial)
-
-  fun toggle(key: String) {
-    value = if (key in value) value - key else value + key
-  }
-}
-
 @Composable
 fun ThreadScreen(
   core: T3Core,
@@ -100,7 +97,7 @@ fun ThreadScreen(
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
   val field = open.field
-  val model by handle.model.collectAsStateWithLifecycle()
+  val model by handle.model.collectAsState()
   val expanded = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val foldToggled = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val transcript = rememberTranscriptHandle()
@@ -126,27 +123,31 @@ fun ThreadScreen(
       )
     }
   val theme = Fast.theme
-  ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
-    Box(Modifier.fillMaxSize()) {
-      Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-        AppBar(
-          title = model.header.title,
-          subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
-          subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
-          onBack = onBack,
-        ) {
-          IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
-          IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
-          IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
+  val context = LocalContext.current
+  val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
+  CompositionLocalProvider(LocalIs24Hour provides is24Hour) {
+    ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
+      Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+          AppBar(
+            title = model.header.title,
+            subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
+            subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
+            onBack = onBack,
+          ) {
+            IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
+            IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
+            IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
+          }
+          Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+            if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
+            Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
+            ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+          }
+          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript)
         }
-        Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-          if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
-          Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
-          ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
-        }
-        BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, handle, field, open.claims, transcript)
+        PresentedMark(handle, model, fronts)
       }
-      PresentedMark(handle, model, fronts)
     }
   }
 }
@@ -190,6 +191,7 @@ private fun BottomPanels(
   queue: QueueModel,
   composer: ComposerModel,
   stop: StopControl?,
+  forceStop: ForceStopOffer,
   handle: ThreadHandle,
   field: TextFieldState,
   claims: IntState,
@@ -253,6 +255,7 @@ private fun BottomPanels(
         claims = claims,
         composer = composer,
         stop = stop,
+        forceStop = forceStop,
         onSend = {
           transcript.followNextAppend()
           handle.send(field.text.toString(), composer)?.let { field.clearText() }

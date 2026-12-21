@@ -1,0 +1,143 @@
+package dev.deepu.fast.core.newthread
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.facts.ProviderFacts
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * The app's one new-thread draft. Nothing throws and nothing suspends; outcomes are data in [model].
+ * Every handle shows the same draft. Its first [model] is built from this device's record of the host
+ * list and threads; the host's models and defaults join it once they load, and Start waits for them.
+ *
+ * Once the user writes, the host and project the screen shows are held: another host coming online or
+ * projects reordering never moves the text. Model, access, Plan first and workspace are the user's picks
+ * or else the host's current defaults. A pick the host stops offering is never swapped for another; it
+ * blocks Start until the user picks again. [start] launches only what the screen drew; if anything moved
+ * after that, nothing is sent and the phase says so.
+ *
+ * [start] launches the thread with ids the draft minted once. From the moment a launch may have left
+ * the device until the host answers, the draft is [NewThreadModel.locked]: picks and [edit] change
+ * nothing, and [start] sends the same launch again to the same host, which recognizes it, so a lost
+ * reply never makes two threads. [editAgain] unlocks it with new ids for a different launch. The
+ * launch is stored on this device before it is sent; when that fails nothing is sent.
+ */
+interface NewThreadHandle {
+  val model: StateFlow<NewThreadModel>
+
+  fun pickHost(environment: EnvironmentId)
+
+  fun pickProject(pick: ProjectPick)
+
+  fun pickModel(pick: ModelPick)
+
+  fun pickRuntime(mode: RuntimeMode)
+
+  fun pickPlan(on: Boolean)
+
+  fun pickWorkspace(mode: WorkspaceMode)
+
+  /** The field's text, saved as the draft. */
+  fun edit(text: String)
+
+  /** Adds text another app shared after the draft's text. While a launch is locked or starting it is kept in [NewThreadModel.kept] instead and never sent with it. */
+  fun receive(shared: String)
+
+  /**
+   * The Start tap. [seen] is the model the screen drew and [text] the field's text, read together at the tap. [text] becomes
+   * the draft's text; the launch goes out only while [seen] can start and shows exactly where it would go.
+   */
+  fun start(seen: NewThreadModel, text: String)
+
+  /** Leaves a locked launch behind: new ids, the same text and picks, editable again. A thread the earlier launch made on the host stays there. */
+  fun editAgain()
+
+  /** Throws the text away and starts over with new ids. Picks stay. Nothing happens while starting. */
+  fun discard()
+
+  /** Idempotent. After it every method is a no-op. */
+  fun close()
+}
+
+data class NewThreadModel(
+  val hosts: List<EnvironmentModel>,
+  val host: EnvironmentId?,
+  /** Most recently active first. */
+  val projects: List<ProjectChoice>,
+  val project: ProjectPick?,
+  /** What the host said it offers, from this device's last record of it. Unusable ones carry the host's reason. */
+  val providers: List<ProviderFacts>,
+  val model: ModelPick?,
+  val runtimes: List<RuntimeMode>,
+  val runtime: RuntimeMode,
+  val canPlan: Boolean,
+  val plan: Boolean,
+  val workspaces: List<WorkspaceMode>,
+  val workspace: WorkspaceMode,
+  /** The stored draft text. A field takes it when it opens; it does not need to follow it after. */
+  val text: String,
+  /** Text that arrived while the launch is locked or starting. It becomes the next draft's text, or joins [text] on [NewThreadHandle.editAgain]. */
+  val kept: String,
+  val locked: Boolean,
+  val phase: LaunchPhase,
+  /** Why [start] would do nothing right now. Empty when it would launch. */
+  val blockers: Set<StartBlocker>,
+  /** False while the providers are this device's record and the host has not confirmed them in this run. */
+  val factsLive: Boolean,
+) {
+  val canStart: Boolean
+    get() = blockers.isEmpty() && phase != LaunchPhase.Starting
+}
+
+data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?)
+
+sealed interface ProjectPick {
+  data class Existing(val id: ProjectId) : ProjectPick
+
+  /** The host's scratch project: a folder of its own, made on first use. */
+  data object Scratch : ProjectPick
+}
+
+data class ModelPick(val instanceId: String, val model: String)
+
+enum class WorkspaceMode { Local, NewWorktree }
+
+enum class StartBlocker { NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported, EmptyMessage }
+
+sealed interface LaunchPhase {
+  data object Editing : LaunchPhase
+
+  data object Starting : LaunchPhase
+
+  /** The host made the thread with the first message. The draft is already a fresh one. */
+  data class Started(val ref: ThreadRef) : LaunchPhase
+
+  /** [message] is the host's own words when it gave any. */
+  data class Failed(val reason: LaunchFailure, val message: String?) : LaunchPhase
+}
+
+enum class LaunchFailure {
+  /** Nothing left this device. */
+  Offline,
+
+  /** The host, project or another choice changed after the screen showed it. Nothing was sent. */
+  Changed,
+
+  /** This device could not store the launch before sending it, so nothing was sent. */
+  NotSaved,
+
+  /** This device's grant may not start threads. */
+  NotPermitted,
+
+  /** The host answered no. It may have made part of the thread; trying again finishes or repeats the same launch. */
+  Refused,
+
+  /** It left and no answer came, or the app stopped while it was out. Trying again sends the same launch. */
+  Unconfirmed,
+
+  /** The host answered with something this build cannot read. It may have made the thread. */
+  Unreadable,
+}

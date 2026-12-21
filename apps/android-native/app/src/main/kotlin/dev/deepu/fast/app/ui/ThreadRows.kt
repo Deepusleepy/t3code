@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -14,9 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import dev.deepu.fast.app.theme.Fast
@@ -26,6 +28,7 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.PerfMarks
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
@@ -33,6 +36,8 @@ import dev.deepu.fast.core.present.ThreadListSection
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class StatusLook(val glyph: Glyph, val label: String, val color: Color, val timed: Boolean)
+
+val LocalHostLabels = staticCompositionLocalOf<Map<EnvironmentId, String>> { emptyMap() }
 
 fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
   when (this) {
@@ -55,8 +60,10 @@ private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatu
 
 const val WARM_AFTER_MS = 30L
 
-fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit): Modifier =
-  pointerInput(ref, warm, onOpen) {
+const val PENDING_ALPHA = 0.55f
+
+fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null): Modifier =
+  pointerInput(ref, warm, onOpen, onLongPress) {
     detectTapGestures(
       onPress = {
         PerfMarks.touchDown(ref)
@@ -72,6 +79,14 @@ fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) 
           warm.cancelTouch(ref)
         }
       },
+      onLongPress =
+        onLongPress?.let { menu ->
+          {
+            warm.clear()
+            warm.cancelTouch(ref)
+            menu(ref)
+          }
+        },
       onTap = { onOpen(ref) },
     )
   }
@@ -82,7 +97,7 @@ fun ThreadListRow.displayTitle(): String = title ?: previewText ?: "Unconfirmed 
 fun ProjectBadge(title: String, modifier: Modifier = Modifier, bg: Color = Fast.colors.groupedCard, fg: Color = Fast.colors.foregroundMuted) {
   val theme = Fast.theme
   Box(
-    modifier.size(theme.size.projectIcon).clip(CircleShape).background(bg),
+    modifier.size(theme.size.projectIcon).background(bg, CircleShape),
     contentAlignment = Alignment.Center,
   ) {
     Txt(
@@ -118,7 +133,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
 }
 
 @Composable
-fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit) {
+fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -132,61 +147,62 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
       else -> colors.foreground
     }
   val tertiaryColor = if (busy) colors.busyForegroundTertiary else colors.foregroundTertiary
-  Box(
+  Column(
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, warm, onOpen)
+      .openGesture(row.ref, warm, onOpen, onLongPress)
+      .then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier)
       .padding(horizontal = space.rowPadH, vertical = space.rowPadV)
   ) {
-    Column {
-      Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(space.iconTextGap)) {
-        ProjectBadge(
-          row.projectTitle,
-          Modifier.padding(top = space.unit / 2),
-          bg = if (busy) colors.busyProjectBg else colors.groupedCard,
-          fg = if (busy) colors.busyForegroundMuted else colors.foregroundMuted,
-        )
-        Txt(
-          row.displayTitle(),
-          if (recede) type.body else type.bodyMedium,
-          titleColor,
-          Modifier.weight(1f),
-          maxLines = 2,
-        )
-        Row(
-          Modifier.heightIn(min = theme.size.projectIcon + space.unit),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(space.unit * 1.5f),
-        ) {
-          if (row.pinned) Icon(Glyphs.Pin, if (busy) colors.busyIconMuted else colors.iconMuted, theme.size.iconTiny)
-          StatusSlot(row, busy)
-        }
-      }
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(space.iconTextGap)) {
+      ProjectBadge(
+        row.projectTitle,
+        Modifier.padding(top = space.unit / 2),
+        bg = if (busy) colors.busyProjectBg else colors.groupedCard,
+        fg = if (busy) colors.busyForegroundMuted else colors.foregroundMuted,
+      )
+      Txt(
+        row.displayTitle(),
+        if (recede) type.body else type.bodyMedium,
+        titleColor,
+        Modifier.weight(1f),
+        maxLines = 2,
+      )
       Row(
-        Modifier
-          .padding(top = space.rowLineGap, start = theme.size.projectIcon + space.iconTextGap)
-          .heightIn(min = theme.size.iconStatus + space.unit),
+        Modifier.heightIn(min = theme.size.projectIcon + space.unit),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(space.unit * 1.5f),
       ) {
-        val error = row.errorText
-        if (error != null && (row.status == RowStatus.Failed || row.status == RowStatus.Limited)) {
-          Txt(
-            error,
-            type.label,
-            if (row.status == RowStatus.Failed) colors.dangerForeground else colors.warningForeground,
-            Modifier.weight(1f),
-            maxLines = 1,
-          )
-        } else {
-          val env = row.environmentLabel
-          if (env != null) Txt(env, type.label, tertiaryColor, maxLines = 1)
-          Box(Modifier.weight(1f))
-          val provider = row.providerLabel
-          if (provider != null) {
-            Txt(provider, type.label, tertiaryColor, Modifier.widthIn(max = theme.size.providerLabelMax), maxLines = 1)
-          }
+        if (row.pinned) Icon(Glyphs.Pin, if (busy) colors.busyIconMuted else colors.iconMuted, theme.size.iconTiny)
+        StatusSlot(row, busy)
+      }
+    }
+    Row(
+      Modifier
+        .fillMaxWidth()
+        .padding(top = space.rowLineGap, start = theme.size.projectIcon + space.iconTextGap)
+        .heightIn(min = theme.size.iconStatus + space.unit),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(space.unit * 1.5f),
+    ) {
+      val error = row.errorText
+      if (error != null && (row.status == RowStatus.Failed || row.status == RowStatus.Limited)) {
+        Txt(
+          error,
+          type.label,
+          if (row.status == RowStatus.Failed) colors.dangerForeground else colors.warningForeground,
+          Modifier.weight(1f),
+          maxLines = 1,
+        )
+      } else {
+        val labels = LocalHostLabels.current
+        val env = if (labels.isEmpty()) row.environmentLabel else labels[row.ref.environmentId] ?: row.environmentLabel
+        if (env != null) Txt(env, type.label, tertiaryColor, Modifier.weight(1f), maxLines = 1)
+        else Spacer(Modifier.weight(1f))
+        val provider = row.providerLabel
+        if (provider != null) {
+          Txt(provider, type.label, tertiaryColor, Modifier.widthIn(max = theme.size.providerLabelMax), maxLines = 1)
         }
       }
     }
@@ -194,7 +210,7 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
 }
 
 @Composable
-fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit) {
+fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -203,7 +219,8 @@ fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, warm, onOpen)
+      .openGesture(row.ref, warm, onOpen, onLongPress)
+      .then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier)
       .heightIn(min = theme.size.slimRowMinHeight)
       .padding(horizontal = space.rowPadH, vertical = space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,

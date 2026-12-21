@@ -1,5 +1,6 @@
 package dev.deepu.fast.app
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
@@ -28,23 +29,27 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.newthread.NewThreadScreen
+import dev.deepu.fast.app.newthread.SharedText
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.settings.HostScreen
+import dev.deepu.fast.app.settings.LicensesScreen
+import dev.deepu.fast.app.settings.SettingsScreen
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.unsupported.UnsupportedScreen
 import dev.deepu.fast.core.EnvironmentId
@@ -55,7 +60,6 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
@@ -80,7 +84,10 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   val warm = remember(core) { WarmHandles(core) }
   val initial = remember { launches.value }
   val startThread = remember { if (initial.pairingUrl == null) AwaitedThread.of(initial)?.destination(core.environments.value) else null }
-  var handled by rememberSaveable { mutableLongStateOf(if (startThread != null) initial.seq else NO_LAUNCH_HANDLED) }
+  val initialHandled = remember {
+    if (startThread != null || (initial.pairingUrl == null && initial.shared == null && AwaitedThread.of(initial) == null)) initial.seq else NO_LAUNCH_HANDLED
+  }
+  var handled by rememberSaveable { mutableLongStateOf(initialHandled) }
   val stack =
     rememberSaveable(saver = BackStack.Saver) {
       val base = if (core.environments.value.isEmpty()) Route.Pair("0") else Route.Home("0")
@@ -89,6 +96,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
     }
   var pendingSend by rememberSaveable(saver = PendingSend.Saver) { mutableStateOf(startThread?.let { PendingSend.of(it, initial.autoSend) }) }
   var awaited by rememberSaveable(saver = AwaitedThread.Saver) { mutableStateOf(null) }
+  var newThreadAfterPair by rememberSaveable { mutableStateOf(false) }
+  val shares = remember { SharedText() }
+  val intakeContext = LocalContext.current
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make -> stack.replaceAll(make).forEach(holder::removeState) }
   val openThread: (ThreadRef) -> Unit = { ref ->
@@ -102,20 +112,44 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
     replaceAll { id -> Route.Home(id) }
     openThread(thread)
   }
-  LaunchedEffect(stack.top.id) { warm.clear() }
-  LaunchedEffect(Unit) {
-    snapshotFlow { stack.routes.singleOrNull() is Route.Pair }
-      .combine(core.environments) { lonePair, environments -> lonePair && environments.isNotEmpty() }
-      .collect { paired -> if (paired) replaceAll { id -> Route.Home(id) } }
+  if (warm.hasHeld) LaunchedEffect(stack.top.id) { warm.clear() }
+  if (stack.routes.size == 1 && stack.top is Route.Pair) {
+    LaunchedEffect(Unit) {
+      core.environments.first { it.isNotEmpty() }
+      if (stack.routes.size == 1 && stack.top is Route.Pair) {
+        replaceAll { id -> Route.Home(id) }
+        if (newThreadAfterPair) {
+          newThreadAfterPair = false
+          stack.push { id -> Route.NewThread(id) }
+        }
+      }
+    }
   }
   LaunchedEffect(Unit) {
     launches.collect { request ->
       if (request.seq <= handled) return@collect
       handled = request.seq
       val pairingUrl = request.pairingUrl
+      val shared = request.shared
       if (pairingUrl != null) {
         if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
         else stack.push { id -> Route.Pair(id, pairingUrl) }
+      } else if (shared != null) {
+        if (request.sharedCut) Toast.makeText(intakeContext, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
+        if (stack.top is Route.NewThread) {
+          shares.offer(shared)
+        } else {
+          core.newThread().apply {
+            receive(shared)
+            close()
+          }
+          if (core.environments.value.isNotEmpty()) {
+            stack.push { id -> Route.NewThread(id) }
+          } else {
+            newThreadAfterPair = true
+            if (stack.top !is Route.Pair) stack.push { id -> Route.Pair(id) }
+          }
+        }
       } else {
         val link = AwaitedThread.of(request) ?: return@collect
         val thread = link.destination(core.environments.value)
@@ -124,15 +158,17 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       }
     }
   }
-  LaunchedEffect(awaited) {
-    val request = awaited ?: return@LaunchedEffect
-    val thread =
-      request.destination(core.environments.value)
-        ?: if (request.waitsForPairing) withTimeoutOrNull(PAIRING_WAIT_MS) { core.environments.mapNotNull(request::destination).first() } else null
-    if (awaited !== request) return@LaunchedEffect
-    awaited = null
-    if (thread == null) stack.push { id -> Route.HostNotPaired(id) }
-    else openLink(thread, request.autoSend)
+  val pendingAwaited = awaited
+  if (pendingAwaited != null) {
+    LaunchedEffect(pendingAwaited) {
+      val thread =
+        pendingAwaited.destination(core.environments.value)
+          ?: if (pendingAwaited.waitsForPairing) withTimeoutOrNull(PAIRING_WAIT_MS) { core.environments.mapNotNull(pendingAwaited::destination).first() } else null
+      if (awaited !== pendingAwaited) return@LaunchedEffect
+      awaited = null
+      if (thread == null) stack.push { id -> Route.HostNotPaired(id) }
+      else openLink(thread, pendingAwaited.autoSend)
+    }
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val pop: () -> Unit = {
@@ -141,9 +177,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
-  val context = LocalContext.current
-  val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
-  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors, LocalIs24Hour provides is24Hour) {
+  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
     val route = stack.top
     holder.SaveableStateProvider(route.id) {
       when (route) {
@@ -152,7 +186,15 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             pairings,
             initialLink = route.link,
             pairImmediately = BuildConfig.LAUNCH_AUTOMATION && route.link != null,
-            onPaired = { if (stack.top == route) replaceAll { id -> Route.Home(id) } },
+            onPaired = {
+              if (stack.top == route) {
+                replaceAll { id -> Route.Home(id) }
+                if (newThreadAfterPair) {
+                  newThreadAfterPair = false
+                  stack.push { id -> Route.NewThread(id) }
+                }
+              }
+            },
             onBack = if (stack.routes.size > 1) pop else null,
           )
         is Route.Home ->
@@ -163,6 +205,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onOpen = openThread,
             onOpenUnsupported = openUnsupported,
             onPair = { stack.push { id -> Route.Pair(id) } },
+            onOpenArchived = { stack.push { id -> Route.Archived(id) } },
+            onNewThread = { stack.push { id -> Route.NewThread(id) } },
+            onSettings = { stack.push { id -> Route.Settings(id) } },
           )
         is Route.Thread ->
           ThreadScreen(
@@ -175,8 +220,40 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onBack = pop,
             onOpenUnsupported = openUnsupported,
           )
+        is Route.NewThread ->
+          NewThreadScreen(
+            core,
+            warm,
+            route,
+            shares,
+            onBack = pop,
+            onStarted = { ref ->
+              if (stack.top == route) {
+                pop()
+                openThread(ref)
+              }
+            },
+          )
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
         is Route.HostNotPaired -> HostNotPairedScreen(onBack = pop)
+        is Route.Archived -> ArchivedScreen(core, onBack = pop)
+        is Route.Settings ->
+          SettingsScreen(
+            core,
+            onBack = pop,
+            onOpenHost = { environment -> stack.push { id -> Route.Host(id, environment) } },
+            onPair = { stack.push { id -> Route.Pair(id) } },
+            onLicenses = { stack.push { id -> Route.Licenses(id) } },
+          )
+        is Route.Host ->
+          HostScreen(
+            core,
+            route.environment,
+            onBack = pop,
+            onPair = { stack.push { id -> Route.Pair(id) } },
+            onForgotten = { if (stack.top == route) pop() },
+          )
+        is Route.Licenses -> LicensesScreen(onBack = pop)
       }
     }
   }

@@ -99,6 +99,8 @@ private constructor(
   val cacheEvents: CacheEventStream,
   abandoned: List<CredentialRef>,
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
+  startupFacts: Map<EnvironmentId, String>,
+  startupLaunchDraft: StoredLaunchDraft?,
 ) {
   companion object {
     /**
@@ -150,7 +152,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.launchDraft)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -201,11 +203,17 @@ private constructor(
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
   private val abandoned = AtomicReference(abandoned)
   private val startupOperations = AtomicReference(startupOperations)
+  private val startupFacts = AtomicReference(startupFacts)
 
   /** Revisions for every cache change of this process. */
   val cacheRevisions = CacheRevisions()
 
   internal fun takeOperationsReadAtOpen(): Map<EnvironmentId, List<StoredOperation>> = startupOperations.exchange(emptyMap())
+
+  internal fun takeFactsReadAtOpen(): Map<EnvironmentId, String> = startupFacts.exchange(emptyMap())
+
+  /** The launch draft as user.db held it at open. */
+  internal val launchDraftAtOpen: StoredLaunchDraft? = startupLaunchDraft
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at
@@ -241,11 +249,26 @@ private constructor(
    * crash abandoned are all cleaned up after the switch commits.
    */
   suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, secret: String, nowMs: Long): Registration =
+    register(env, label, origin, descriptor, nowMs) { secret }
+
+  internal suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, nowMs: Long, prepare: suspend (CredentialRef) -> String): Registration =
     lifecycle.withLock {
-      revoke(env)
       val ref = CredentialRef(newCredentialKey())
       user.stageCredential(ref)
-      vault.write(ref, secret)
+      try {
+        vault.write(ref, prepare(ref))
+      } catch (failure: Throwable) {
+        withContext(NonCancellable) {
+          try {
+            vault.delete(ref)
+            user.unstage(ref)
+          } catch (cleanup: Exception) {
+            failure.addSuppressed(cleanup)
+          }
+        }
+        throw failure
+      }
+      revoke(env)
       val registration = user.commitRegistration(env, label, origin, descriptor, ref, nowMs)
       cache.retire(env, registration.owner.gen)
       releaseOrphans()
@@ -253,14 +276,15 @@ private constructor(
     }
 
   /**
-   * Forgets one host: its registration, drafts, outbox, cache and secret. Throws when its cache rows
+   * Forgets one host: its registration, drafts, outbox, cache and secret. [launch] replaces a launch draft
+   * that was on the host in the same transaction as the registration. Throws when its cache rows
    * could not be deleted; they already read as gone and are deleted with the next write or at the
    * next open, and calling this again retries at once.
    */
-  suspend fun forgetHost(env: EnvironmentId) =
+  suspend fun forgetHost(env: EnvironmentId, launch: StoredLaunchDraft? = null) =
     lifecycle.withLock {
       revoke(env)
-      val cleared = cache.retire(env, belowGen = user.forget(env))
+      val cleared = cache.retire(env, belowGen = user.forget(env, launch))
       releaseOrphans()
       cleared.await()
     }

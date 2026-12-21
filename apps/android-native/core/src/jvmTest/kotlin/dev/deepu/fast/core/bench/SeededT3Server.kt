@@ -897,11 +897,11 @@ class SeededT3Server(
     when {
       method == "GET" && path == "/.well-known/t3/environment" -> {
         val json =
-          """{"environmentId":"$environmentId","label":"Bench Host","serverVersion":"0.1.17","orchestrationProtocolVersion":2,"capabilities":{"shellThreadFamilies":true,"shellOlderSettled":true,"socketAckWindow":4}}"""
+          """{"environmentId":"$environmentId","label":"Bench Host","serverVersion":"0.1.17","orchestrationProtocolVersion":2,"capabilities":{"accessTokenRenewal":true,"shellThreadFamilies":true,"shellOlderSettled":true,"socketAckWindow":4}}"""
         writeHttpResponse(output, 200, json, acceptGzip)
       }
       method == "POST" && path == "/oauth/token" -> {
-        val json = """{"access_token":"BENCH_TOKEN","token_type":"Bearer","expires_in":86400,"scope":"orchestration:read orchestration:write"}"""
+        val json = """{"access_token":"BENCH_TOKEN","token_type":"DPoP","expires_in":3600,"scope":"orchestration:read orchestration:write"}"""
         writeHttpResponse(output, 200, json, acceptGzip)
       }
       method == "GET" && path.startsWith("/api/orchestration/threads/") && path.endsWith("/history") -> {

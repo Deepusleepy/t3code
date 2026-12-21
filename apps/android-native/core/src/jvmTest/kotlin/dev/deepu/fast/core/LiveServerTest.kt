@@ -1,6 +1,12 @@
 package dev.deepu.fast.core
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import dev.deepu.fast.core.auth.AccessTokenResult
+import dev.deepu.fast.core.auth.Proofs
+import dev.deepu.fast.core.auth.SealedProofKeys
+import dev.deepu.fast.core.auth.unpadded
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.OkHttpTransport
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireListener
@@ -21,6 +27,7 @@ import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreDispatchers
 import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
@@ -40,6 +47,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -106,7 +114,7 @@ class LiveServerTest {
   @AfterTest
   fun tearDown() {
     env?.descendants()?.forEach(spawned::add)
-    runCatching { control("POST", "/quit") }
+    if (env != null) runCatching { control("POST", "/quit") }
     env?.let { process ->
       if (!process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) process.destroy()
     }
@@ -178,8 +186,9 @@ class LiveServerTest {
 
   private fun ThreadModel.lastAssistant(): AssistantMessageRow? = rows.filterIsInstance<AssistantMessageRow>().lastOrNull()
 
-  private fun core(sockets: WireSocketFactory, transport: OkHttpTransport): T3Core {
+  private fun core(sockets: WireSocketFactory, transport: HttpTransport): T3Core {
     val dir = Files.createTempDirectory(baseDir.toPath(), "core").toFile()
+    val vault = MemoryVault()
     val core =
       T3Core(
         CorePlatform(
@@ -187,7 +196,8 @@ class LiveServerTest {
           paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
           files = JvmDatabaseFiles,
           fileExists = { File(it).exists() },
-          vault = MemoryVault(),
+          vault = vault,
+          proofKeys = SealedProofKeys(vault),
           sockets = sockets,
           http = transport,
           scope = scope,
@@ -201,6 +211,100 @@ class LiveServerTest {
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
     return core
+  }
+
+  @Test
+  fun deviceBoundSessionRenewsAndUpgradesAgainstUpstream() = runBlocking {
+    val origin = "http://127.0.0.1:$port"
+    val transport = OkHttpTransport()
+    fun cli(vararg args: String) =
+      ProcessBuilder("node", File(checkout, "apps/server/src/bin.ts").path, *args, "--base-dir", baseDir.path)
+        .directory(baseDir)
+        .redirectError(ProcessBuilder.Redirect.DISCARD)
+        .apply {
+          environment()["T3CODE_HOME"] = baseDir.path
+          environment()["T3CODE_TELEMETRY_ENABLED"] = "false"
+        }
+
+    val server = cli("serve", "--host", "127.0.0.1", "--port", "$port").redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+    try {
+      withTimeout(90_000) {
+        while (true) {
+          check(server.isAlive) { "Upstream server exited before discovery" }
+          val code = runCatching { transport.execute(HttpRequest("GET", "$origin/.well-known/t3/environment")).code }.getOrNull()
+          if (code == 200) break
+          delay(200)
+        }
+      }
+      val issue = cli("auth", "pairing", "create", "--base-url", origin, "--json").start()
+      val link = try {
+        check(issue.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) && issue.exitValue() == 0)
+        (WireJson.parseToJsonElement(issue.inputStream.bufferedReader().readText()) as JsonObject).string("pairUrl")!!
+      } finally {
+        if (issue.isAlive) issue.destroy()
+      }
+      val exchanges = java.util.concurrent.atomic.AtomicInteger()
+      val renewed = CompletableDeferred<String>()
+      val http = HttpTransport { request ->
+        val response = transport.execute(request)
+        if (request.url.endsWith("/oauth/token")) {
+          assertEquals(200, response.code)
+          val result = AccessTokenResult.decodeJson(response.body)
+          assertEquals("DPoP", result.tokenType)
+          assertTrue(result.expiresInSeconds in 3500..3600)
+          if (exchanges.incrementAndGet() == 1) {
+            return@HttpTransport response.copy(body = response.body.replace(Regex(""""expires_in"\s*:\s*\d+"""), """"expires_in":1"""))
+          }
+          renewed.complete(result.accessToken)
+        }
+        response
+      }
+      val stripHeaders = AtomicBoolean(false)
+      val ticketed = CompletableDeferred<Unit>()
+      val sockets = KillableSockets(WireSocketFactory { url, headers, listener ->
+        if ("wsTicket=" in url) ticketed.complete(Unit)
+        transport.open(url, if (stripHeaders.get()) emptyList() else headers, listener)
+      })
+      val client = core(sockets, http)
+      client.startup.await("ready") { it is Startup.Ready }
+      assertIs<PairResult.Paired>(client.pair(link))
+      client.environments.await("header upgrade") { it.singleOrNull()?.link == LinkStatus.Online }
+      assertEquals(2, exchanges.get())
+      assertEquals(1, sockets.opened.get())
+      report.appendLine("Paired, renewed, and opened with a single header upgrade.")
+      val otherDevice = SealedProofKeys(MemoryVault())
+      val otherProofs = Proofs(otherDevice.create("other"), System::currentTimeMillis) { UUID.randomUUID().toString() }
+      val ticketUrl = "$origin/api/auth/websocket-ticket/rpc"
+      val token = renewed.await()
+      val hash = unpadded.encode(otherDevice.sha256(token.encodeToByteArray()))
+      val headers = listOf("Authorization" to "DPoP $token", "DPoP" to otherProofs.sign("POST", ticketUrl, hash))
+      assertEquals(401, transport.execute(HttpRequest("POST", ticketUrl, headers)).code)
+      report.appendLine("Upstream rejected a ticket request signed by another device.")
+      stripHeaders.set(true)
+      sockets.kill()
+      withTimeout(15_000) { ticketed.await() }
+      client.environments.await("ticket upgrade") { it.singleOrNull()?.link == LinkStatus.Online }
+      assertEquals(3, sockets.opened.get())
+      assertEquals(2, exchanges.get())
+      report.appendLine("Stripped upgrade headers and reconnected with a proof-bound RPC ticket.")
+      stripHeaders.set(false)
+      val route = checkNotNull(client.host(client.environments.value.single().id))
+      val alternate = "http://localhost:$port"
+      route.addRoute(alternate)
+      route.model.await("verified alternate") { it.routes.any { row -> row.origin == alternate } }
+      route.removeRoute(origin)
+      client.environments.await("alternate header upgrade") { it.singleOrNull()?.let { host -> host.origin == alternate && host.link == LinkStatus.Online } == true }
+      assertEquals(4, sockets.opened.get())
+      assertEquals(2, exchanges.get())
+      report.appendLine("Switched to a verified second origin with one header upgrade and no new exchange.")
+      client.reset()
+    } finally {
+      server.descendants().forEach(spawned::add)
+      server.destroy()
+      check(server.waitFor(15, java.util.concurrent.TimeUnit.SECONDS))
+      transport.client.dispatcher.executorService.shutdown()
+      transport.evictIdleConnections()
+    }
   }
 
   @Test

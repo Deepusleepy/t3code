@@ -1,0 +1,386 @@
+package dev.deepu.fast.core.newthread
+
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.facts.ProviderFacts
+import dev.deepu.fast.core.lane.wire.CreationSource
+import dev.deepu.fast.core.lane.wire.InteractionMode as WireInteractionMode
+import dev.deepu.fast.core.lane.wire.LaunchMessage
+import dev.deepu.fast.core.lane.wire.LaunchThread
+import dev.deepu.fast.core.lane.wire.LaunchWorkspace
+import dev.deepu.fast.core.lane.wire.ModelPick as WireModelPick
+import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
+import dev.deepu.fast.core.lane.wire.WorkspaceKind
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.LinkStatus
+import kotlin.concurrent.Volatile
+
+/** The draft as the user left it. A null choice follows the defaults. [sent] is the launch as it may have left this device. */
+internal data class Draft(
+  val revision: Long,
+  val environment: EnvironmentId?,
+  val project: ProjectPick?,
+  val model: ModelPick?,
+  val runtime: RuntimeMode?,
+  val plan: Boolean?,
+  val workspace: WorkspaceMode?,
+  val text: String,
+  val threadId: ThreadId,
+  val commandId: String,
+  val messageId: MessageId,
+  val sent: LaunchThread?,
+)
+
+/** One host's projects ordered by their latest thread, and the latest thread of each, read once per shell. */
+internal class ShellIndex(
+  val projects: List<Project>,
+  private val latestByProject: Map<String, ThreadSummary>,
+  val latest: ThreadSummary?,
+  private val repoProjects: Set<String>,
+) {
+  fun latestIn(project: ProjectId): ThreadSummary? = latestByProject[project.value]
+
+  fun isRepository(project: ProjectId): Boolean = project.value in repoProjects
+
+  @Volatile private var held: Pair<String?, List<ProjectChoice>>? = null
+
+  /** The project choices, the same list for as long as the shell and [scratchRoot] stay the same. */
+  fun choices(scratchRoot: String?): List<ProjectChoice> = held?.takeIf { it.first == scratchRoot }?.second ?: choicesOf(scratchRoot).also { held = scratchRoot to it }
+
+  private fun choicesOf(scratchRoot: String?): List<ProjectChoice> {
+    val out = ArrayList<ProjectChoice>(projects.size + 1)
+    var hasScratch = false
+    for (project in projects) {
+      hasScratch = hasScratch || (scratchRoot != null && project.workspaceRoot.startsWith(scratchRoot))
+      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot)
+    }
+    if (!hasScratch && scratchRoot != null) out += ProjectChoice(ProjectPick.Scratch, "Scratch", null)
+    return out
+  }
+
+  companion object {
+    val Empty = ShellIndex(emptyList(), emptyMap(), null, emptySet())
+
+    fun of(shell: ShellState): ShellIndex {
+      val projectCount = shell.projects.size
+      val latestByProject = HashMap<String, ThreadSummary>((projectCount * 4 / 3 + 2).coerceAtLeast(16))
+      var latest: ThreadSummary? = null
+      var latestMs = Long.MIN_VALUE
+      shell.threads.forEach { thread ->
+        if (thread.archivedAt.isPresent || thread.deletedAt.isPresent) return@forEach
+        val pid = thread.projectId.value
+        val updatedMs = thread.updatedAt.epochMs
+        val held = latestByProject[pid]
+        if (held == null || updatedMs > held.updatedAt.epochMs) latestByProject[pid] = thread
+        if (latest == null || updatedMs > latestMs) {
+          latest = thread
+          latestMs = updatedMs
+        }
+      }
+      if (projectCount == 0) return ShellIndex(emptyList(), latestByProject, latest, emptySet())
+      val projects = arrayOfNulls<Project>(projectCount)
+      val times = LongArray(projectCount)
+      var repos: HashSet<String>? = null
+      var i = 0
+      shell.projects.forEach { project ->
+        projects[i] = project
+        val pid = project.id.value
+        val threadMs = latestByProject[pid]?.updatedAt?.epochMs ?: Long.MIN_VALUE
+        times[i] = maxOf(threadMs, project.updatedAt.epochMs)
+        if (project.repositoryIdentity != null) {
+          val set = repos ?: HashSet<String>(projectCount).also { repos = it }
+          set.add(pid)
+        }
+        i++
+      }
+      sortDescending(projects, times, 0, i - 1)
+      val ordered = ArrayList<Project>(i)
+      for (k in 0 until i) ordered.add(projects[k]!!)
+      return ShellIndex(ordered, latestByProject, latest, repos ?: emptySet())
+    }
+
+    private fun sortDescending(projects: Array<Project?>, times: LongArray, lo: Int, hi: Int) {
+      if (hi - lo <= 16) {
+        for (i in lo + 1..hi) {
+          val keyTime = times[i]
+          val keyProject = projects[i]
+          var j = i - 1
+          while (j >= lo && times[j] < keyTime) {
+            times[j + 1] = times[j]
+            projects[j + 1] = projects[j]
+            j--
+          }
+          times[j + 1] = keyTime
+          projects[j + 1] = keyProject
+        }
+        return
+      }
+      val mid = (lo + hi) ushr 1
+      val pivot = times[mid]
+      var left = lo
+      var right = hi
+      while (left <= right) {
+        while (times[left] > pivot) left++
+        while (times[right] < pivot) right--
+        if (left <= right) {
+          val t = times[left]
+          times[left] = times[right]
+          times[right] = t
+          val p = projects[left]
+          projects[left] = projects[right]
+          projects[right] = p
+          left++
+          right--
+        }
+      }
+      if (lo < right) sortDescending(projects, times, lo, right)
+      if (left < hi) sortDescending(projects, times, left, hi)
+    }
+  }
+}
+
+/** What a launch would send, resolved from the draft and the defaults. Null fields are blockers. */
+internal class Resolved(
+  val host: EnvironmentModel?,
+  val project: ProjectPick?,
+  val model: ModelPick?,
+  val runtime: RuntimeMode,
+  val plan: Boolean,
+  val workspace: WorkspaceMode,
+  val choices: List<ProjectChoice>,
+  val provider: ProviderFacts?,
+  val runtimes: List<RuntimeMode>,
+  val workspaces: List<WorkspaceMode>,
+  /** Choices the user holds that the host no longer offers. They are never swapped for another; Start waits for a new pick. */
+  val unsupported: Set<StartBlocker>,
+)
+
+internal object NewThreadPresenter {
+  private val ALL_RUNTIMES = listOf(RuntimeMode.ApprovalRequired, RuntimeMode.AutoAcceptEdits, RuntimeMode.Auto, RuntimeMode.FullAccess)
+  private val LOCAL_ONLY = listOf(WorkspaceMode.Local)
+  private val LOCAL_AND_WORKTREE = listOf(WorkspaceMode.Local, WorkspaceMode.NewWorktree)
+  private val EMPTY_MESSAGE_ONLY = setOf(StartBlocker.EmptyMessage)
+  private const val TITLE_LIMIT = 50
+
+  /** The draft's host. A held host that is gone is no host; only a draft that holds none follows the first online host. */
+  fun hostOf(draft: Draft, hosts: List<EnvironmentModel>): EnvironmentModel? {
+    val picked = draft.environment ?: return hosts.firstOrNull { it.link == LinkStatus.Online } ?: hosts.firstOrNull()
+    return hosts.firstOrNull { it.id == picked }
+  }
+
+  /**
+   * The draft as Start or a keystroke leaves it: [text], and once it is not blank the host and project [seen] showed, held
+   * so the text stays where it was written. How it runs stays the user's picks or the host's current defaults.
+   */
+  fun edited(draft: Draft, seen: NewThreadModel, text: String): Draft {
+    if (text.isBlank()) return draft.copy(text = text)
+    val host = seen.host ?: return draft.copy(text = text)
+    if (draft.environment != null && draft.environment != host) return draft.copy(text = text)
+    return draft.copy(environment = host, project = draft.project ?: seen.project, text = text)
+  }
+
+  /** True when [seen] shows exactly the destination [resolved] would launch to. */
+  fun shows(seen: NewThreadModel, resolved: Resolved): Boolean =
+    seen.host == resolved.host?.id &&
+      seen.project == resolved.project &&
+      seen.model == resolved.model &&
+      seen.runtime == resolved.runtime &&
+      seen.plan == resolved.plan &&
+      seen.workspace == resolved.workspace
+
+  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?): NewThreadModel {
+    val resolved = resolve(draft, hosts, facts, index)
+    val providers = facts?.providers.orEmpty()
+    val sent = draft.sent
+    val text = sent?.initialMessage?.text ?: draft.text
+    return NewThreadModel(
+      hosts = hosts,
+      host = resolved.host?.id,
+      projects = resolved.choices,
+      project = resolved.project,
+      providers = providers,
+      model = resolved.model,
+      runtimes = resolved.runtimes,
+      runtime = resolved.runtime,
+      canPlan = resolved.provider?.offersPlanMode == true,
+      plan = resolved.plan,
+      workspaces = resolved.workspaces,
+      workspace = resolved.workspace,
+      text = text,
+      kept = if (sent != null) Launcher.join(draft.text, incoming) else incoming,
+      locked = sent != null,
+      phase = phase,
+      blockers = blockers(resolved, if (sent != null) sent.initialMessage?.text.orEmpty() else draft.text),
+      factsLive = facts?.live == true,
+    )
+  }
+
+  fun canStart(resolved: Resolved, text: String, phase: LaunchPhase): Boolean =
+    phase != LaunchPhase.Starting && blockers(resolved, text).isEmpty()
+
+  fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?): Resolved {
+    val host = hostOf(draft, hosts)
+    val projectChoices = choices(index, facts)
+    val providers = facts?.providers.orEmpty()
+    val sent = draft.sent
+    if (sent != null) {
+      val model = ModelPick(sent.modelSelection.instanceId.orEmpty(), sent.modelSelection.model)
+      val provider = providers.firstOrNull { it.instanceId == model.instanceId }
+      val project = ProjectPick.Existing(sent.projectId)
+      return Resolved(
+        host = host,
+        project = project,
+        model = model,
+        runtime = runtimeOf(sent.runtimeMode),
+        plan = sent.interactionMode == WireInteractionMode.Plan,
+        workspace = if (sent.workspaceStrategy.type == WorkspaceKind.Worktree) WorkspaceMode.NewWorktree else WorkspaceMode.Local,
+        choices = projectChoices,
+        provider = provider,
+        runtimes = runtimesOf(provider),
+        workspaces = workspacesOf(project, facts, index),
+        unsupported = emptySet(),
+      )
+    }
+    val project = projectOf(draft.project, projectChoices, facts?.scratchRoot)
+    val recent = (project as? ProjectPick.Existing)?.let { index?.latestIn(it.id) }
+    val model = modelOf(draft.model, providers, recent, index?.latest, facts)
+    val provider = if (model != null) providers.firstOrNull { it.instanceId == model.instanceId } else null
+    val runtimes = runtimesOf(provider)
+    val runtime =
+      draft.runtime
+        ?: recent?.runtimeMode?.takeIf { it in runtimes }
+        ?: facts?.defaults?.runtimeMode?.takeIf { it in runtimes }
+        ?: RuntimeMode.FullAccess.takeIf { it in runtimes }
+        ?: runtimes.first()
+    val workspaces = workspacesOf(project, facts, index)
+    val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { facts?.defaults?.worktree == true && it in workspaces } ?: WorkspaceMode.Local
+    val plan = draft.plan == true
+    val unsupported = unsupportedOf(runtime in runtimes, !plan || provider == null || provider.offersPlanMode, workspace in workspaces)
+    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, provider, runtimes, workspaces, unsupported)
+  }
+
+  private fun unsupportedOf(runtime: Boolean, plan: Boolean, workspace: Boolean): Set<StartBlocker> {
+    if (runtime && plan && workspace) return emptySet()
+    val out = HashSet<StartBlocker>(4)
+    if (!runtime) out += StartBlocker.RuntimeUnsupported
+    if (!plan) out += StartBlocker.PlanUnsupported
+    if (!workspace) out += StartBlocker.WorkspaceUnsupported
+    return out
+  }
+
+  /** The launch a tap sends now into [projectId], or null while there is no model or no text. */
+  fun launchOf(draft: Draft, resolved: Resolved, projectId: ProjectId): LaunchThread? {
+    val model = resolved.model ?: return null
+    val text = draft.text.trim()
+    if (text.isEmpty()) return null
+    return LaunchThread(
+      commandId = draft.commandId,
+      projectId = projectId,
+      title = titleOf(text),
+      modelSelection = WireModelPick(model = model.model, instanceId = model.instanceId),
+      runtimeMode = wireRuntime(resolved.runtime),
+      interactionMode = if (resolved.plan) WireInteractionMode.Plan else WireInteractionMode.Default,
+      workspaceStrategy = LaunchWorkspace(if (resolved.workspace == WorkspaceMode.NewWorktree) WorkspaceKind.Worktree else WorkspaceKind.Root),
+      creationSource = CreationSource.Mobile,
+      threadId = draft.threadId,
+      generateTitle = true,
+      initialMessage = LaunchMessage(text = text, attachments = "[]", messageId = draft.messageId),
+    )
+  }
+
+  fun titleOf(text: String): String {
+    val line = text.trim().split(WHITESPACE).joinToString(" ")
+    if (line.length <= TITLE_LIMIT) return line
+    var end = TITLE_LIMIT
+    if (line[end - 1].isHighSurrogate()) end--
+    return line.substring(0, end).trimEnd() + "..."
+  }
+
+  private val WHITESPACE = Regex("\\s+")
+
+  private fun choices(index: ShellIndex?, facts: HostFacts?): List<ProjectChoice> = (index ?: ShellIndex.Empty).choices(facts?.scratchRoot)
+
+  private fun projectOf(picked: ProjectPick?, choices: List<ProjectChoice>, scratchRoot: String?): ProjectPick? {
+    if (picked == null) return choices.firstOrNull()?.pick
+    if (choices.any { it.pick == picked }) return picked
+    if (picked != ProjectPick.Scratch || scratchRoot == null) return null
+    return choices.firstOrNull { it.path?.startsWith(scratchRoot) == true }?.pick
+  }
+
+  private fun modelOf(picked: ModelPick?, providers: List<ProviderFacts>, recent: ThreadSummary?, latest: ThreadSummary?, facts: HostFacts?): ModelPick? {
+    fun usable(instanceId: String?, model: String?): ModelPick? {
+      if (instanceId == null || model == null) return null
+      val provider = providers.firstOrNull { it.instanceId == instanceId && it.usable } ?: return null
+      return if (provider.models.any { it.slug == model }) ModelPick(instanceId, model) else null
+    }
+    if (picked != null) return usable(picked.instanceId, picked.model)
+    return usable(recent?.providerInstanceId, recent?.model)
+      ?: usable(facts?.defaults?.instanceId, facts?.defaults?.model)
+      ?: usable(latest?.providerInstanceId, latest?.model)
+      ?: providers.firstOrNull { it.usable && it.models.isNotEmpty() }?.let { provider -> ModelPick(provider.instanceId, (provider.models.firstOrNull { it.isDefault } ?: provider.models.first()).slug) }
+  }
+
+  private fun runtimesOf(provider: ProviderFacts?): List<RuntimeMode> {
+    val modes = provider?.runtimeModes
+    if (modes == null || modes.isEmpty()) return ALL_RUNTIMES
+    var hasUnknown = false
+    for (mode in modes) {
+      if (mode == RuntimeMode.Unknown) {
+        hasUnknown = true
+        break
+      }
+    }
+    if (!hasUnknown) return modes
+    return modes.filter { it != RuntimeMode.Unknown }.ifEmpty { ALL_RUNTIMES }
+  }
+
+  private fun workspacesOf(project: ProjectPick?, facts: HostFacts?, index: ShellIndex?): List<WorkspaceMode> {
+    val existing = project as? ProjectPick.Existing ?: return LOCAL_ONLY
+    val isRepository = index?.isRepository(existing.id) == true
+    return if (isRepository && facts?.abilities?.worktreeWithoutBaseRef == true) LOCAL_AND_WORKTREE else LOCAL_ONLY
+  }
+
+  private fun blockers(resolved: Resolved, text: String): Set<StartBlocker> {
+    val hostBlocker =
+      when (resolved.host?.link) {
+        null -> StartBlocker.NoHost
+        LinkStatus.Offline, LinkStatus.Failed -> StartBlocker.HostOffline
+        LinkStatus.NeedsPairing -> StartBlocker.NeedsPairing
+        LinkStatus.Connecting, LinkStatus.Online -> null
+      }
+    val noProject = resolved.project == null
+    val noModel = resolved.model == null
+    val emptyMessage = text.isBlank()
+    if (hostBlocker == null && !noProject && !noModel && resolved.unsupported.isEmpty()) return if (emptyMessage) EMPTY_MESSAGE_ONLY else emptySet()
+    val out = HashSet<StartBlocker>(resolved.unsupported)
+    if (hostBlocker != null) out += hostBlocker
+    if (noProject) out += StartBlocker.NoProject
+    if (noModel) out += StartBlocker.NoModel
+    if (emptyMessage) out += StartBlocker.EmptyMessage
+    return out
+  }
+
+  fun runtimeOf(mode: WireRuntimeMode): RuntimeMode =
+    when (mode) {
+      WireRuntimeMode.ApprovalRequired -> RuntimeMode.ApprovalRequired
+      WireRuntimeMode.AutoAcceptEdits -> RuntimeMode.AutoAcceptEdits
+      WireRuntimeMode.Auto -> RuntimeMode.Auto
+      WireRuntimeMode.FullAccess -> RuntimeMode.FullAccess
+      WireRuntimeMode.Unknown -> RuntimeMode.Unknown
+    }
+
+  private fun wireRuntime(mode: RuntimeMode): WireRuntimeMode =
+    when (mode) {
+      RuntimeMode.ApprovalRequired -> WireRuntimeMode.ApprovalRequired
+      RuntimeMode.AutoAcceptEdits -> WireRuntimeMode.AutoAcceptEdits
+      RuntimeMode.Auto -> WireRuntimeMode.Auto
+      RuntimeMode.FullAccess, RuntimeMode.Unknown -> WireRuntimeMode.FullAccess
+    }
+}

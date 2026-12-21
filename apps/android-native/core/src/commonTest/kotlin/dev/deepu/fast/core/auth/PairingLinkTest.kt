@@ -10,6 +10,17 @@ class PairingLinkTest {
   private fun ok(input: String) = (PairingLinks.parse(input) as PairingParse.Ok).target
 
   @Test
+  fun hostedLinksSpendTheCodeOnlyAtTheNamedBackend() {
+    val hosted = "https://app.t3.codes/pair?host=https%3A%2F%2Fdesk.example%3A8443&label=Desk#token=A%2BB"
+    val expected = PairingTarget(Origin("https", "desk.example", 8443), "A+B")
+    assertEquals(expected, ok(hosted))
+    assertEquals(expected, ok("t3code://pair?pairingUrl=" + PairingLinks.formEncode(hosted)))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair#token=PAIR"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair?host=#token=PAIR"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair?host=file:///tmp#token=PAIR"))
+  }
+
+  @Test
   fun directLinks() {
     assertEquals(PairingTarget(Origin("http", "192.168.1.20", 3773), "PAIR"), ok("http://192.168.1.20:3773/pair#token=PAIR"))
     assertEquals(PairingTarget(Origin("https", "dev.example.test", null), "PAIR"), ok("  https://dev.example.test/#token=PAIR \n"))
@@ -40,20 +51,8 @@ class PairingLinkTest {
   }
 
   @Test
-  fun bearerFormMatchesTheContractEncoding() {
-    val expected = Golden.json("auth/token-exchange-form").string("form")
-    val ours =
-      listOf(
-          "grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange",
-          "subject_token" to "PAIR",
-          "subject_token_type" to "urn:t3:params:oauth:token-type:environment-bootstrap",
-          "requested_token_type" to "urn:ietf:params:oauth:token-type:access_token",
-          "client_label" to "Android",
-          "client_device_type" to "mobile",
-          "client_os" to "android",
-        )
-        .joinToString("&") { (k, v) -> PairingLinks.formEncode(k) + "=" + PairingLinks.formEncode(v) }
-    assertEquals(expected, ours)
+  fun pairingFormMatchesTheContractEncoding() {
+    assertEquals(Golden.json("auth/token-exchange-form").string("form"), tokenForm("PAIR", pairing = true))
   }
 
   @Test

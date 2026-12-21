@@ -3,10 +3,17 @@ package dev.deepu.fast.core.runtime
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ActionId
+import dev.deepu.fast.core.actions.ActionsModel
+import dev.deepu.fast.core.actions.ArchivedHandle
+import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
+import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
@@ -15,6 +22,7 @@ import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.ThreadListModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 
 /** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
@@ -23,8 +31,33 @@ interface T3Core {
   val environments: StateFlow<List<EnvironmentModel>>
   val threads: StateFlow<ThreadListModel>
 
-  /** Idempotent. Returns at once; the work runs on the core's own scope. */
-  fun start()
+  /** What each paired host offers, from this device's last record of it until its session says otherwise. Stored facts load after the first frame, even offline. */
+  val facts: StateFlow<Map<EnvironmentId, HostFacts>>
+
+  /** Thread actions in flight, failed, or with a result to read. */
+  val actions: StateFlow<ActionsModel>
+
+  /**
+   * Main-safe, never suspends, never throws. The list shows the result on its next frame, marked
+   * pending until the host accepts; a refusal puts the row back and the action says why. Null when
+   * the host is not open or the command would change nothing.
+   */
+  fun perform(ref: ThreadRef, command: ThreadCommand): ActionId?
+
+  /** Sends a failed action again under the same command id, so the host never applies it twice. */
+  fun retryAction(id: ActionId)
+
+  /** Forgets a failed action or a result the user has read. An action still sending stays. */
+  fun dismissAction(id: ActionId)
+
+  /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
+  fun archived(environment: EnvironmentId): ArchivedHandle
+
+  /** The app's one new-thread draft. Main-safe and never suspends. Its model updates as host facts arrive. Before Ready it is an ended handle. */
+  fun newThread(): NewThreadHandle
+
+  /** Returns at once. The first call starts the core. Stored host facts wait for [firstFrame] when supplied. */
+  fun start(firstFrame: Deferred<Unit>? = null)
 
   fun lifecycle(event: AppLifecycle)
 
@@ -38,6 +71,14 @@ interface T3Core {
    * handle opened before it (see [ThreadHandle]).
    */
   fun thread(ref: ThreadRef): ThreadHandle
+
+  fun host(environment: EnvironmentId): HostHandle?
+
+  /**
+   * Main-safe, returns at once. Names [environment] on this device only; [EnvironmentModel.label]
+   * shows it right away and it outlives pairing again. Null or blank goes back to the host's own label.
+   */
+  fun rename(environment: EnvironmentId, nickname: String?)
 
   fun prefetch(ref: ThreadRef)
 
@@ -77,7 +118,22 @@ enum class StartupFailure {
   ResetIncomplete,
 }
 
-data class EnvironmentModel(val id: EnvironmentId, val label: String, val origin: String, val link: LinkStatus)
+/** [label] is this device's nickname for the host when it has one, else [hostLabel], what the host called itself when paired. */
+data class EnvironmentModel(
+  val id: EnvironmentId,
+  val label: String,
+  val origin: String,
+  val link: LinkStatus,
+  val session: SessionModel = SessionModel.Renewing,
+  val hostLabel: String = label,
+)
+
+sealed interface SessionModel {
+  data object Renewing : SessionModel
+  data class SignedOut(val why: SignOutReason) : SessionModel
+}
+
+enum class SignOutReason { LegacyBearer, Expired, Revoked, KeyLost, Refused, ClockSkew }
 
 enum class LinkStatus { Connecting, Online, Offline, NeedsPairing, Failed }
 
@@ -102,6 +158,7 @@ class CorePlatform(
   val files: DatabaseFiles,
   val fileExists: (String) -> Boolean,
   val vault: SecretVault,
+  val proofKeys: ProofKeys,
   val sockets: WireSocketFactory,
   val http: HttpTransport,
   val scope: CoroutineScope,
@@ -114,3 +171,5 @@ class CorePlatform(
 )
 
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)
+
+

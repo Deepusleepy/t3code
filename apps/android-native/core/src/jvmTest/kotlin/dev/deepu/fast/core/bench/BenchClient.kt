@@ -2,6 +2,7 @@ package dev.deepu.fast.core.bench
 
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.net.OkHttpTransport
@@ -70,6 +71,7 @@ internal class BenchClient(
         files = JvmDatabaseFiles,
         fileExists = { File(it).exists() },
         vault = vault,
+        proofKeys = SealedProofKeys(vault),
         sockets = transport,
         http = transport,
         scope = scope,
@@ -116,6 +118,10 @@ internal class BenchClient(
     core.start()
     core.startup.await("ready") { it is Startup.Ready }
     core.threads.await("first paint") { it.rows.isNotEmpty() }
+  }
+
+  suspend fun awaitOnline() {
+    core.environments.await("socket online") { it.singleOrNull()?.link == LinkStatus.Online }
   }
 
   suspend fun awaitLive() {

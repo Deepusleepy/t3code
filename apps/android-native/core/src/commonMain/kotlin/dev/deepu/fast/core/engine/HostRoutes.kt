@@ -1,0 +1,280 @@
+package dev.deepu.fast.core.engine
+
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Downgrade
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.auth.WrongHost
+import dev.deepu.fast.core.auth.kind
+import dev.deepu.fast.core.auth.routeAddress
+import dev.deepu.fast.core.persist.Registration
+import dev.deepu.fast.core.persist.UserStore
+import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.HostHandle
+import dev.deepu.fast.core.runtime.HostModel
+import dev.deepu.fast.core.runtime.HostRoute
+import dev.deepu.fast.core.runtime.RouteEdit
+import dev.deepu.fast.core.runtime.RouteKind
+import dev.deepu.fast.core.runtime.RouteState
+import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+
+@OptIn(ExperimentalAtomicApi::class)
+internal class HostRoutes(
+  registration: Registration,
+  private val auth: SessionAuthority,
+  private val store: UserStore,
+  private val platform: CorePlatform,
+  private val scope: CoroutineScope,
+  private val wake: () -> Unit,
+) : HostHandle, SessionConnector, FillPort {
+  private val owner = registration.owner
+  private fun canonical(address: String) =
+    if (address.any { it.code > 127 }) requireNotNull(Origin.parse(address)).value else address
+  private val paired = canonical(registration.origin)
+  private fun row(origin: Origin) = HostRoute(origin.value, origin.kind, origin.value == paired)
+  private val state = MutableStateFlow(HostModel(registration.routes.map { row(requireNotNull(routeAddress(it))) }, null))
+  private val writes = Mutex()
+  @Volatile private var preferred = canonical(registration.preferred)
+  override val model = state.asStateFlow()
+  override val unauthorized get() = auth.unauthorized
+
+  private class Attempt(val job: Job) {
+    val winner = AtomicReference<Won?>(null)
+    @Volatile var fills: FillPort? = null
+  }
+
+  private val current = AtomicReference<Attempt?>(null)
+
+  override fun networkChanged() {
+    val old = current.exchange(null) ?: return
+    old.job.cancel()
+    old.winner.load()?.session?.close()
+    inactive()
+  }
+
+  override fun reconnect() = wake()
+
+  private fun inactive() {
+    state.update { model ->
+      if (model.activeOrigin == null) model
+      else model.copy(activeOrigin = null, routes = model.routes.map { if (it.state == RouteState.Active) it.copy(state = RouteState.Standby) else it })
+    }
+  }
+
+  override fun addRoute(address: String) = edit {
+    val origin = routeAddress(address) ?: return@edit RouteEdit.InvalidAddress
+    if (state.value.routes.any { it.origin == origin.value }) return@edit RouteEdit.Duplicate
+    try {
+      withTimeoutOrNull(5000) { auth.verify(origin) } ?: return@edit RouteEdit.Unreachable
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: WrongHost) {
+      return@edit RouteEdit.WrongHost
+    } catch (_: Downgrade) {
+      return@edit RouteEdit.WouldDowngrade
+    } catch (_: Exception) {
+      return@edit RouteEdit.Unreachable
+    }
+    writes.withLock {
+      val next = state.value.routes.map { it.origin } + origin.value
+      store.saveRoutes(owner, next, preferred)
+      state.update { it.copy(routes = it.routes + row(origin)) }
+    }
+    if (state.value.activeOrigin == null) reconnect()
+    RouteEdit.Added
+  }
+
+  override fun removeRoute(origin: String) = edit {
+    writes.withLock {
+      val routes = state.value.routes.map { it.origin }
+      if (origin !in routes) return@edit RouteEdit.Missing
+      if (routes.size == 1) return@edit RouteEdit.LastRoute
+      val next = routes - origin
+      val winner = if (preferred == origin) next.first() else preferred
+      store.saveRoutes(owner, next, winner)
+      preferred = winner
+      state.update { model -> model.copy(routes = model.routes.filterNot { it.origin == origin }) }
+    }
+    if (state.value.activeOrigin == null || state.value.activeOrigin == origin) reconnect()
+    RouteEdit.Removed
+  }
+
+  private fun edit(block: suspend () -> RouteEdit) {
+    while (true) {
+      val old = state.value
+      if (old.edit == RouteEdit.Checking) return
+      if (state.compareAndSet(old, old.copy(edit = RouteEdit.Checking))) break
+    }
+    scope.launch {
+      val result = try {
+        block()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        platform.onError(failure)
+        RouteEdit.StorageFailed
+      }
+      state.update { it.copy(edit = result) }
+    }
+  }
+
+  override suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String {
+    val fills = current.load()?.fills ?: throw FillFailed("No verified route")
+    return fills.history(thread, cursor, optIns)
+  }
+
+  override suspend fun connect(ackWindow: Int): SessionPort {
+    try {
+      return coroutineScope { open(Attempt(coroutineContext.job), ackWindow) }
+    } catch (cancelled: CancellationException) {
+      currentCoroutineContext().ensureActive()
+      throw ConnectFailure(ConnectFailureKind.Unreachable)
+    }
+  }
+
+  private suspend fun open(attempt: Attempt, ackWindow: Int): SessionPort {
+    current.store(attempt)
+    try {
+      val first = preferred
+      val saved = state.value.routes
+      if (saved.size == 1) {
+        dial(attempt, saved.single(), false, ackWindow)
+      } else {
+        race(attempt, if (saved.first().origin == first) saved else saved.sortedBy { it.origin != first }, ackWindow)
+      }
+      val won = attempt.winner.load() ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+      currentCoroutineContext().ensureActive()
+      if (current.load() !== attempt || won.session.ended.isCompleted) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      attempt.fills = HttpFillPort(won.verified, won.origin)
+      mark(won.origin.value, RouteState.Active)
+      won.session.ended.invokeOnCompletion {
+        if (current.compareAndSet(attempt, null)) inactive()
+      }
+      remember(won.origin.value)
+      return won.session
+    } catch (failure: Throwable) {
+      current.compareAndSet(attempt, null)
+      attempt.winner.load()?.session?.close()
+      throw failure
+    }
+  }
+
+  private class Won(val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort)
+
+  private suspend fun race(attempt: Attempt, routes: List<HostRoute>, ackWindow: Int) = coroutineScope {
+    val ready = CompletableDeferred<Unit>()
+    val refused = AtomicBoolean(false)
+    val launcher = launch {
+      coroutineScope {
+        for ((index, route) in routes.withIndex()) {
+          if (ready.isCompleted) break
+          val job = launch {
+            try {
+              if (dial(attempt, route, true, ackWindow)) ready.complete(Unit)
+            } catch (failure: ConnectFailure) {
+              if (failure.kind != ConnectFailureKind.RouteRefused) throw failure
+              refused.store(true)
+            }
+          }
+          if (index < routes.lastIndex) {
+            val headStart = if (route.kind == RouteKind.Lan) LAN_HEAD_START_MS else OTHER_HEAD_START_MS
+            withTimeoutOrNull(headStart) { job.join() }
+          }
+        }
+      }
+      if (refused.load() && attempt.winner.load() == null && current.load() === attempt) auth.grantRefused()
+      ready.complete(Unit)
+    }
+    ready.await()
+    launcher.cancel()
+  }
+
+  private suspend fun dial(attempt: Attempt, route: HostRoute, alternatives: Boolean, ackWindow: Int): Boolean {
+    val origin = requireNotNull(routeAddress(route.origin))
+    var pending: SessionPort? = null
+    val failed =
+      try {
+        val won = withTimeoutOrNull(CONNECT_MS) {
+          val verified = auth.route(origin, alternatives) {
+            val winner = attempt.winner.load()
+            current.load() === attempt && (winner == null || winner.origin == origin) && state.value.routes.any { it.origin == route.origin }
+          }
+          val session = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs).connect(ackWindow)
+          pending = session
+          Won(origin, verified, session)
+        }
+        if (won != null) {
+          if (won.session.ended.isCompleted || !attempt.winner.compareAndSet(null, won)) return false
+          pending = null
+          return true
+        }
+        RouteState.Unreachable
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: WrongHost) {
+        RouteState.WrongHost
+      } catch (_: Downgrade) {
+        RouteState.Blocked
+      } catch (failure: ConnectFailure) {
+        if (failure.kind != ConnectFailureKind.Unreachable) throw failure
+        RouteState.Unreachable
+      } catch (_: Exception) {
+        RouteState.Unreachable
+      } finally {
+        pending?.close()
+      }
+    mark(route.origin, failed)
+    return false
+  }
+
+  private companion object {
+    const val CONNECT_MS = 15_000L
+    const val LAN_HEAD_START_MS = 120L
+    const val OTHER_HEAD_START_MS = 250L
+  }
+
+  private fun mark(origin: String, status: RouteState) {
+    state.update { model ->
+      model.copy(
+        routes = model.routes.map { if (it.origin == origin) it.copy(state = status) else it },
+        activeOrigin = if (status == RouteState.Active) origin else model.activeOrigin,
+      )
+    }
+  }
+
+  private fun remember(origin: String) {
+    if (preferred == origin) return
+    scope.launch {
+      writes.withLock {
+        val routes = state.value.routes.map { it.origin }
+        if (origin !in routes) return@withLock
+        preferred = origin
+        try {
+          store.saveRoutes(owner, routes, origin)
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          platform.onError(failure)
+        }
+      }
+    }
+  }
+}

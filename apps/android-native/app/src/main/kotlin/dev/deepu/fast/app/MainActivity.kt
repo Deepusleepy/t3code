@@ -18,18 +18,33 @@ data class LaunchRequest(
   val fakeThreadId: String? = null,
   val autoSend: String? = null,
   val pairingUrl: String? = null,
+  val shared: String? = null,
+  /** True when [shared] was cut to [SHARE_LIMIT] characters. */
+  val sharedCut: Boolean = false,
 ) {
   companion object {
     const val EXTRA_OPEN_THREAD = "open"
     const val EXTRA_AUTO_SEND = "autosend"
     const val SCHEME = "deepufast"
+    const val PAIRING_SCHEME = "t3code"
+
+    /** Shared text past this many characters is cut at intake, so one share never outgrows a draft or a message. */
+    const val SHARE_LIMIT = 50_000
 
     fun from(intent: Intent?, seq: Long): LaunchRequest {
       val base =
         if (BuildConfig.LAUNCH_AUTOMATION) {
           LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
         } else LaunchRequest(seq)
-      val uri = intent?.data?.takeIf { it.scheme == SCHEME } ?: return base
+      if (intent?.action == Intent.ACTION_SEND) {
+        val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))?.takeIf { it.isNotBlank() } ?: return base
+        if (text.length <= SHARE_LIMIT) return base.copy(shared = text.toString())
+        val end = if (Character.isHighSurrogate(text[SHARE_LIMIT - 1])) SHARE_LIMIT - 1 else SHARE_LIMIT
+        return base.copy(shared = text.subSequence(0, end).toString(), sharedCut = true)
+      }
+      val uri = intent?.data ?: return base
+      if (uri.scheme == PAIRING_SCHEME) return if (uri.host == "pair") base.copy(pairingUrl = uri.getQueryParameter("pairingUrl")) else base
+      if (uri.scheme != SCHEME) return base
       val segments = uri.pathSegments
       return when (uri.host) {
         "connections" -> base.copy(pairingUrl = uri.getQueryParameter("pairingUrl"))
@@ -52,6 +67,11 @@ class MainActivity : ComponentActivity() {
     launches.value =
       if (savedInstanceState == null) LaunchRequest.from(intent, 1) else LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
     setContent { FastThemeProvider { FastAppRoot(app.core, app.pairings, app.activities.fronts, launches) } }
+  }
+
+  override fun reportFullyDrawn() {
+    super.reportFullyDrawn()
+    window.decorView.post { (application as FastApp).firstFrame.complete(Unit) }
   }
 
   override fun onSaveInstanceState(outState: Bundle) {
