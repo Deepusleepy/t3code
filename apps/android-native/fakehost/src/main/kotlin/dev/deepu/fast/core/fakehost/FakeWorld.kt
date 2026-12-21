@@ -55,6 +55,10 @@ class FakeWorld(
   private var sequence = 0L
   private var clock = 0L
   val ledger: CommandLedger
+  private val launches = HashMap<String, String>()
+
+  /** Answers `orchestration.launchThread` in place of the host when it returns a reply. */
+  @Volatile var launchScript: ((ClientRequest) -> Reply?)? = null
 
   /** The name discovery gives the host. A pairing after a change stores the new one. */
   @Volatile var label: String = LABEL
@@ -70,7 +74,39 @@ class FakeWorld(
     host.onStream(SHELL) { stream -> subscribeShell(stream) }
     host.onStream(THREAD) { stream -> subscribeThread(stream) }
     ledger = CommandLedger(host) { request -> command(request.payload); null }
+    host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
   }
+
+  /** Threads launched so far, by the command id that made each. A repeat of a command id made none. */
+  val launched: Map<String, String>
+    get() = synchronized(this) { LinkedHashMap(launches) }
+
+  private fun launchThread(input: JsonObject): Reply =
+    synchronized(this) {
+      val commandId = input.string("commandId")!!
+      launches[commandId]?.let { return@synchronized launchReply(it, resumed = true) }
+      val threadId = input.string("threadId") ?: "thread-${threads.size + 1}"
+      if (threadId in threads) {
+        return@synchronized Reply.Fail(
+          obj(
+            "_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(commandId), "projectId" to str(input.string("projectId")!!),
+            "message" to str("Thread $threadId already exists."), "threadIdTaken" to JsonPrimitive(true),
+          )
+        )
+      }
+      val world = World(threadId, input.string("projectId")!!, input.string("title")!!)
+      world.sequence = ++sequence
+      world.base = world.sequence
+      world.updatedAt = now()
+      threads[threadId] = world
+      launches[commandId] = threadId
+      val message = input["initialMessage"] as? JsonObject
+      if (message != null) reply(world, message.string("messageId") ?: "$threadId-um-1", message.string("text").orEmpty()) else shellChanged(world)
+      launchReply(threadId, resumed = false)
+    }
+
+  private fun launchReply(threadId: String, resumed: Boolean): Reply =
+    Reply.Success(obj("threadId" to str(threadId), "projection" to obj(), "resumed" to JsonPrimitive(resumed), "sequence" to JsonPrimitive(sequence)))
 
   val threadIds: List<String>
     get() = synchronized(this) { threads.keys.toList() }
@@ -426,6 +462,7 @@ class FakeWorld(
     val TITLES = listOf("Long thread: sync audit", "Fix scroll jump", "Retry failed sends", "Keep drafts", "Approval card layout", "Cold start profile")
 
     private const val CONFIG = "server.getConfig"
+    const val LAUNCH = "orchestration.launchThread"
     private const val SHELL = "orchestration.subscribeShell"
     private const val THREAD = "orchestration.subscribeThread"
     private const val TOKEN_CHARS = 11

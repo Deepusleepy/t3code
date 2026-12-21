@@ -8,6 +8,8 @@ import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.newthread.EndedNewThread
+import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
@@ -29,6 +31,9 @@ interface T3Core {
   /** What each paired host offers, from this device's last record of it until its session says otherwise. Present before any socket opens. */
   val facts: StateFlow<Map<EnvironmentId, HostFacts>>
     get() = NO_FACTS
+
+  /** The app's one new-thread draft. Main-safe and never suspends; its first model comes from this device's data. Before Ready it is an ended handle. */
+  fun newThread(): NewThreadHandle = EndedNewThread()
 
   /** Idempotent. Returns at once; the work runs on the core's own scope. */
   fun start()
