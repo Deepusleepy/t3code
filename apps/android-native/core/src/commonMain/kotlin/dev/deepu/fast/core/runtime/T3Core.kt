@@ -93,6 +93,12 @@ interface T3Core {
 
   fun cancelPrefetch(ref: ThreadRef)
 
+  /** How many rows the Settled shelf currently wants to show, or 0 while collapsed. */
+  fun settledDemand(visibleCount: Int) = Unit
+
+  /** Retries any failed older-settled page fetch. */
+  fun retryOlderSettled() = Unit
+
   suspend fun pair(link: String): PairResult
 
   suspend fun forget(environment: EnvironmentId)

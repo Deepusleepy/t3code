@@ -26,8 +26,10 @@ import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.engine.CacheFeed
 import dev.deepu.fast.core.engine.ConfigMemory
+import dev.deepu.fast.core.engine.DemandStateFlow
 import dev.deepu.fast.core.engine.EngineConfig
 import dev.deepu.fast.core.engine.EnvironmentEngine
 import dev.deepu.fast.core.engine.HostRoutes
@@ -45,9 +47,10 @@ import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.present.HostListOutput
+import dev.deepu.fast.core.present.MultiHostMerger
 import dev.deepu.fast.core.present.Revisions
 import dev.deepu.fast.core.present.ThreadListModel
-import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.ThreadStatus
 import kotlin.concurrent.Volatile
@@ -135,7 +138,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
-  private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
+  private val lists = MutableStateFlow(ThreadListModel.empty(Revisions.next()))
+  private val listObserved = AtomicBoolean(false)
+  private val observedEngines = AtomicReference<Set<EnvironmentEngine>>(emptySet())
+  private val mergeJob = AtomicReference<Job?>(null)
+  private val mergerRef = AtomicReference<MultiHostMerger?>(MultiHostMerger())
+  private val requestedPages = HashMap<EnvironmentId, Int>()
+  private val requestedFrontier = HashMap<EnvironmentId, SettledCursor>()
+  @Volatile private var settledVisibleCount = 0
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
   private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
   private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
@@ -143,7 +153,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override val startup: StateFlow<Startup> = startups.asStateFlow()
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
-  override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
+  override val threads: StateFlow<ThreadListModel> =
+    DemandStateFlow(
+      inner = lists,
+      onDemand = ::onListDemand,
+      onRead = ::catchUpMergedList,
+    )
   override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = factsByEnv.asStateFlow()
   override val actions: StateFlow<ActionsModel> = actionsState.asStateFlow()
 
@@ -156,8 +171,75 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private fun startObserving() {
     if (observing) return
     observing = true
-    scope.launch { hosts.flatMapLatest(::merged).collect { (generation, rows) -> if (generation == hosts.value.generation) publish(rows) } }
+    if (listObserved.load()) startMergeCollector()
     scope.launch { hosts.flatMapLatest(::linked).collect { (generation, list) -> if (generation == hosts.value.generation) models.value = list } }
+  }
+
+  private fun onListDemand(active: Boolean) {
+    listObserved.store(active)
+    reconcileEngineObservers()
+    if (active) {
+      catchUpMergedList()
+      if (observing) startMergeCollector()
+    } else {
+      mergeJob.exchange(null)?.cancel()
+    }
+  }
+
+  private fun startMergeCollector() {
+    val next = scope.launch { hosts.flatMapLatest(::merged).collect { (generation, model) -> if (generation == hosts.value.generation) publish(model) } }
+    val prev = mergeJob.exchange(next)
+    prev?.cancel()
+    if (!listObserved.load() && mergeJob.compareAndSet(next, null)) next.cancel()
+  }
+
+  private fun reconcileEngineObservers() {
+    while (true) {
+      val prev = observedEngines.load()
+      val want = if (listObserved.load()) hosts.value.byEnv.values.mapNotNull { it.engine }.toSet() else emptySet()
+      if (prev == want) return
+      if (observedEngines.compareAndSet(prev, want)) {
+        for (engine in want) if (engine !in prev) engine.addListObserver()
+        for (engine in prev) if (engine !in want) engine.removeListObserver()
+        return
+      }
+    }
+  }
+
+  private fun catchUpMergedList() {
+    val byEnv = hosts.value.byEnv
+    val pairs = ArrayList<Pair<EnvironmentId, HostListOutput>>(byEnv.size)
+    for (host in byEnv.values) {
+      val engine = host.engine ?: continue
+      pairs.add(host.env to engine.currentHostList())
+    }
+    val model = mergeAndGrow(pairs, byEnv)
+    publish(model)
+  }
+
+  override fun settledDemand(visibleCount: Int) {
+    val wanted = visibleCount.coerceAtLeast(0)
+    settledVisibleCount = wanted
+    val byEnv = hosts.value.byEnv
+    if (wanted == 0) {
+      withMerger {
+        requestedPages.clear()
+        requestedFrontier.clear()
+      }
+      for (host in byEnv.values) host.engine?.wantedOlderSettledPages(0)
+      return
+    }
+    val pairs = ArrayList<Pair<EnvironmentId, HostListOutput>>(byEnv.size)
+    for (host in byEnv.values) {
+      val engine = host.engine ?: continue
+      pairs.add(host.env to engine.currentHostList())
+    }
+    val model = mergeAndGrow(pairs, byEnv)
+    publish(model)
+  }
+
+  override fun retryOlderSettled() {
+    for (host in hosts.value.byEnv.values) host.engine?.retryOlderSettled()
   }
 
   override fun start(firstFrame: Deferred<Unit>?) {
@@ -567,15 +649,72 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val next = Hosts(hosts.value.generation + 1, byEnv)
     for (old in before.values) if (byEnv[old.env] !== old) old.feeding?.cancelAndJoin()
     hosts.value = next
+    reconcileEngineObservers()
+    withMerger { merger ->
+      merger.reset()
+      val iterator = requestedPages.keys.iterator()
+      while (iterator.hasNext()) {
+        val id = iterator.next()
+        if (id !in byEnv) {
+          iterator.remove()
+          requestedFrontier.remove(id)
+        }
+      }
+    }
     if (before.isNotEmpty()) factsByEnv.update { all -> all.filterKeys { byEnv[it] === before[it] } }
-    publish(merge(byEnv.values.mapNotNull { it.engine?.list?.value?.rows }))
+    if (listObserved.load()) catchUpMergedList()
     models.value = byEnv.values.map { model(it, it.engine?.link?.value) }
   }
 
-  private fun merged(next: Hosts): Flow<Pair<Long, List<ThreadListRow>>> {
-    val engines = next.byEnv.values.mapNotNull { it.engine }
-    if (engines.isEmpty()) return flowOf(next.generation to emptyList())
-    return combine(engines.map { it.list }) { each -> next.generation to merge(each.map { it.rows }) }
+  private fun merged(next: Hosts): Flow<Pair<Long, ThreadListModel>> {
+    val active = next.byEnv.values.mapNotNull { host -> host.engine?.let { host.env to it } }
+    if (active.isEmpty()) return flowOf(next.generation to ThreadListModel.empty(Revisions.next()))
+    return combine(active.map { it.second.hostList }) { each ->
+      val pairs = ArrayList<Pair<EnvironmentId, HostListOutput>>(each.size)
+      for (i in each.indices) pairs.add(active[i].first to each[i])
+      next.generation to mergeAndGrow(pairs, next.byEnv)
+    }
+  }
+
+  private fun mergeAndGrow(pairs: List<Pair<EnvironmentId, HostListOutput>>, byEnv: Map<EnvironmentId, Host>): ThreadListModel {
+    val outputs = ArrayList<HostListOutput>(pairs.size)
+    for (i in pairs.indices) outputs.add(pairs[i].second)
+    var toGrow: ArrayList<Pair<EnvironmentEngine, Int>>? = null
+    val model =
+      withMerger { merger ->
+        val merged = merger.merge(outputs)
+        val wanted = settledVisibleCount
+        val frontier = merger.lastFrontier
+        if (wanted > 0 && merger.listedSettledCount < wanted && frontier != null) {
+          for (i in pairs.indices) {
+            val (env, out) = pairs[i]
+            if (out.olderSettledFrontier == frontier && !out.olderSettledLoading && !out.olderSettledFailed && requestedFrontier[env] != frontier) {
+              val engine = byEnv[env]?.engine ?: continue
+              val nextPages = (requestedPages[env] ?: 0) + 1
+              requestedPages[env] = nextPages
+              requestedFrontier[env] = frontier
+              val list = toGrow ?: ArrayList<Pair<EnvironmentEngine, Int>>(2).also { toGrow = it }
+              list.add(engine to nextPages)
+            }
+          }
+        }
+        merged
+      }
+    toGrow?.forEach { (engine, pages) -> engine.wantedOlderSettledPages(pages) }
+    return model
+  }
+
+  private inline fun <R> withMerger(block: (MultiHostMerger) -> R): R {
+    while (true) {
+      val merger = mergerRef.exchange(null)
+      if (merger != null) {
+        try {
+          return block(merger)
+        } finally {
+          mergerRef.store(merger)
+        }
+      }
+    }
   }
 
   private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
@@ -585,10 +724,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return combine(changes) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
   }
 
-  private fun publish(rows: List<ThreadListRow>) {
-    val current = lists.value.rows
-    if (rows === current || rows == current) return
-    lists.value = ThreadListModel(Revisions.next(), rows)
+  private fun publish(model: ThreadListModel) {
+    val current = lists.value
+    if (model === current || (model.anyTicking == current.anyTicking && model.olderSettled == current.olderSettled && model.sections.sameContentAs(current.sections))) return
+    lists.value = model
   }
 
   private fun ended(ref: ThreadRef, status: ThreadStatus): ThreadHandle = EndedHandle(ref, ThreadPresenter.unbound(status))
@@ -604,15 +743,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
 
   private companion object {
-    val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
-
-    fun merge(each: List<List<ThreadListRow>>): List<ThreadListRow> =
-      when (each.size) {
-        0 -> emptyList()
-        1 -> each[0]
-        else -> each.flatten().sortedWith(ORDER)
-      }
-
     fun model(host: Host, link: LinkState?): EnvironmentModel {
       val session = host.auth?.session ?: SessionModel.Renewing
       val routes = host.routes?.model?.value

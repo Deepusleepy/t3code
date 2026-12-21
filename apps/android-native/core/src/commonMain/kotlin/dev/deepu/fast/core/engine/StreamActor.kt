@@ -63,6 +63,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   private class HeldAttach(val session: SessionPort, val epoch: Long, var info: ServerInfo?, val durable: Seq?)
 
   private var session: SessionPort? = null
+  protected val activeSession: SessionPort?
+    get() = session
   private var sessionEpoch = Subscription.NO_SESSION
   private var heldAttach: HeldAttach? = null
   private var lane: DecodeLane<V>? = null

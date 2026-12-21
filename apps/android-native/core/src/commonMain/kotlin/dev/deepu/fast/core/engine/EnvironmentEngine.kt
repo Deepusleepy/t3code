@@ -5,6 +5,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.outbox.CommandWire
@@ -22,6 +23,7 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.HostListOutput
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.persist.Storage
@@ -333,6 +335,21 @@ private constructor(
   /** This host's thread list, with a row for every unsent message even where the list has no thread. */
   val list: StateFlow<ThreadListModel>
     get() = shellOwner.list
+
+  internal val hostList: StateFlow<HostListOutput>
+    get() = shellOwner.hostList
+
+  internal fun addListObserver() = shellOwner.addListObserver()
+
+  internal fun removeListObserver() = shellOwner.removeListObserver()
+
+  internal fun currentHostList(): HostListOutput = shellOwner.currentHostList()
+
+  internal fun wantedOlderSettledPages(pages: Int) = shellOwner.wantedOlderPages(pages)
+
+  internal fun retryOlderSettled() = shellOwner.retryOlderSettled()
+
+  internal fun threadSummary(thread: ThreadId): ThreadSummary? = shellOwner.threadSummary(thread)
 
   internal fun rowPatches(read: () -> List<RowPatch>) = shellOwner.rowPatches(read)
 
