@@ -26,6 +26,7 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -149,7 +150,7 @@ class WarmHandlesTest {
     override val threads: StateFlow<ThreadListModel>
       get() = error("not read")
 
-    override fun start() = Unit
+    override fun start(firstFrame: Deferred<Unit>?) = Unit
 
     override fun lifecycle(event: AppLifecycle) = Unit
 

@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.ThreadListModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 
 /** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
@@ -30,7 +31,7 @@ interface T3Core {
   val environments: StateFlow<List<EnvironmentModel>>
   val threads: StateFlow<ThreadListModel>
 
-  /** What each paired host offers, from this device's last record of it until its session says otherwise. Present before any socket opens. */
+  /** What each paired host offers, from this device's last record of it until its session says otherwise. Stored facts load after the first frame, even offline. */
   val facts: StateFlow<Map<EnvironmentId, HostFacts>>
 
   /** Thread actions in flight, failed, or with a result to read. */
@@ -52,11 +53,11 @@ interface T3Core {
   /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
   fun archived(environment: EnvironmentId): ArchivedHandle
 
-  /** The app's one new-thread draft. Main-safe and never suspends; its first model comes from this device's data. Before Ready it is an ended handle. */
+  /** The app's one new-thread draft. Main-safe and never suspends. Its model updates as host facts arrive. Before Ready it is an ended handle. */
   fun newThread(): NewThreadHandle
 
-  /** Idempotent. Returns at once; the work runs on the core's own scope. */
-  fun start()
+  /** Returns at once. The first call starts the core. Stored host facts wait for [firstFrame] when supplied. */
+  fun start(firstFrame: Deferred<Unit>? = null)
 
   fun lifecycle(event: AppLifecycle)
 

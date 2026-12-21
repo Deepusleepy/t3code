@@ -52,13 +52,14 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,10 +78,9 @@ internal class Host(
   val engine: EnvironmentEngine?,
   val auth: SessionAuthority? = null,
   val routes: HostRoutes? = null,
-  val facts: FactsFeed? = null,
-  val feeding: Job? = null,
   val nickname: MutableStateFlow<String?> = MutableStateFlow(null),
 ) {
+  var feeding: Job? = null
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
 }
@@ -110,28 +110,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     fun launcherOrNull(): Launcher? = if (heldLauncher.isInitialized()) heldLauncher.value else null
   }
 
-  private class LazyFactsFlow(
-    private val backing: StateFlow<Map<EnvironmentId, HostFacts>>,
-    private val materialize: () -> Unit,
-  ) : StateFlow<Map<EnvironmentId, HostFacts>> {
-    override val value: Map<EnvironmentId, HostFacts>
-      get() {
-        materialize()
-        return backing.value
-      }
-
-    override val replayCache: List<Map<EnvironmentId, HostFacts>>
-      get() {
-        materialize()
-        return backing.replayCache
-      }
-
-    override suspend fun collect(collector: FlowCollector<Map<EnvironmentId, HostFacts>>): Nothing {
-      materialize()
-      backing.collect(collector)
-    }
-  }
-
   private val job = SupervisorJob(platform.scope.coroutineContext[Job])
   private val scope = CoroutineScope(platform.scope.coroutineContext + job + platform.dispatchers.registry)
   private val lifecycleLock = Mutex()
@@ -156,12 +134,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override val startup: StateFlow<Startup> = startups.asStateFlow()
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
   override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
-  override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = LazyFactsFlow(factsByEnv, ::materializeFacts)
+  override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = factsByEnv.asStateFlow()
   override val actions: StateFlow<ActionsModel> = actionsState.asStateFlow()
-
-  private fun materializeFacts() {
-    for (host in hosts.value.byEnv.values) host.facts?.materialize()
-  }
 
   /** [env]'s plain lane, or null while it has no engine. */
   internal fun port(env: EnvironmentId): HostPort? = hosts.value.byEnv[env]?.port
@@ -176,8 +150,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.launch { hosts.flatMapLatest(::linked).collect { (generation, list) -> if (generation == hosts.value.generation) models.value = list } }
   }
 
-  override fun start() {
-    if (started.compareAndSet(false, true)) scope.launch { lifecycleLock.withLock { boot() } }
+  override fun start(firstFrame: Deferred<Unit>?) {
+    if (started.compareAndSet(false, true)) scope.launch { lifecycleLock.withLock { boot(firstFrame) } }
   }
 
   override fun lifecycle(event: AppLifecycle) {
@@ -289,7 +263,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.async { lifecycleLock.withLock { if (startups.value == Startup.Failed(StartupFailure.StorageUnopenable)) boot() } }.await()
   }
 
-  private suspend fun boot() {
+  private suspend fun boot(firstFrame: Deferred<Unit>? = null) {
     startups.value = Startup.Loading
     if (Storage.resetUnfinished(platform.paths, platform.fileExists)) {
       try {
@@ -345,15 +319,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val installed =
       when (registrations.size) {
         0 -> emptyList()
-        1 -> listOf(install(registrations[0], storage, feed, readAtOpen[registrations[0].owner.env], factsAtOpen[registrations[0].owner.env], factsKnown = true))
-        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen[registration.owner.env], factsAtOpen[registration.owner.env], factsKnown = true) } }.awaitAll()
+        1 -> listOf(install(registrations[0], storage, feed, readAtOpen[registrations[0].owner.env]))
+        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen[registration.owner.env]) } }.awaitAll()
       }
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
     startups.value = Startup.Ready
     startObserving()
-    for (host in installed) host.engine?.let(::begin)
+    for (host in installed) begin(host, storage, factsAtOpen, firstFrame)
     storesScope.launch {
       warm.join()
       guarded { storage.releaseAbandoned() }
@@ -365,8 +339,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     storage: Storage,
     feed: CacheFeed,
     readAtOpen: List<StoredOperation>? = null,
-    factsAtOpen: String? = null,
-    factsKnown: Boolean = false,
   ): Host {
     val env = registration.owner.env
     return try {
@@ -403,8 +375,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             network = networkAvailable::load,
           )
         )
-      val facts = FactsFeed(env, engine.sessions, engine.shell, factsByEnv, { storage.user.facts(env) }, { storage.user.saveFacts(registration.owner, it) }, platform.onError)
-      Host(env, registration.label, registration.origin, engine, auth, routes, facts, facts.start(scope, factsAtOpen, factsKnown), MutableStateFlow(registration.nickname))
+      Host(env, registration.label, registration.origin, engine, auth, routes, MutableStateFlow(registration.nickname))
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Throwable) {
@@ -450,7 +421,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       held.drafts.open(env)
       if (threadActions.isInitialized()) threadActions.value.forget(env)
       swap(hosts.value.byEnv + (env to host))
-      host.engine?.let(::begin)
+      begin(host, held.storage)
       held.drafts.hostChanged(env)
       done = true
       return PairResult.Paired(env)
@@ -476,13 +447,26 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val host = install(registration, held.storage, held.feed)
     held.drafts.open(env)
     swap(hosts.value.byEnv + (env to host))
-    host.engine?.let(::begin)
+    begin(host, held.storage)
     held.drafts.hostChanged(env)
   }
 
-  private fun begin(engine: EnvironmentEngine) {
+  private fun begin(
+    host: Host,
+    storage: Storage,
+    factsAtOpen: Map<EnvironmentId, String>? = null,
+    firstFrame: Deferred<Unit>? = null,
+  ) {
+    val engine = host.engine ?: return
     engine.networkKnown()
     engine.lifecycleChanged()
+    fun feed(text: String?) = FactsFeed(host.env, engine.sessions, engine.shell, factsByEnv, text, { storage.user.saveFacts(engine.owner, it) }, platform.onError)
+    val restored = factsAtOpen?.let { feed(it[host.env]) }
+    host.feeding = scope.launch {
+      firstFrame?.await()
+      val facts = restored ?: feed(guarded { storage.user.facts(host.env) })
+      facts.collect()
+    }
   }
 
   private suspend fun forgotten(env: EnvironmentId) {
@@ -529,12 +513,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
-  private fun swap(byEnv: Map<EnvironmentId, Host>) {
+  private suspend fun swap(byEnv: Map<EnvironmentId, Host>) {
     val before = hosts.value.byEnv
     val next = Hosts(hosts.value.generation + 1, byEnv)
+    for (old in before.values) if (byEnv[old.env] !== old) old.feeding?.cancelAndJoin()
     hosts.value = next
-    for (old in before.values) if (byEnv[old.env] !== old) old.feeding?.cancel()
-    factsByEnv.update { all -> if (all.keys.all(byEnv::containsKey)) all else all.filterKeys(byEnv::containsKey) }
+    if (before.isNotEmpty()) factsByEnv.update { all -> all.filterKeys { byEnv[it] === before[it] } }
     publish(merge(byEnv.values.mapNotNull { it.engine?.list?.value?.rows }))
     models.value = byEnv.values.map { model(it, it.engine?.link?.value) }
   }

@@ -17,14 +17,12 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -68,7 +66,7 @@ class HostFactsTest {
   }
 
   @Test
-  fun afterARestartTheFactsAreThereAtReadyBeforeAnySocketOpens() = runTest {
+  fun offlineFactsLoadAfterTheFirstFrameAndUpdateAnAlreadyOpenPicker() = runTest {
     val rig = CoreRig(this)
     rig.start()
     rig.pair()
@@ -78,17 +76,21 @@ class HostFactsTest {
     rig.host.refuseUpgrades = 503
     val core = T3Core(rig.platform(CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))))
     rig.core = core
-    var atReady: HostFacts? = null
-    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-      core.startup.first { it is Startup.Ready }
-      atReady = core.facts.value[env]
-    }
-    core.start()
+    val firstFrame = CompletableDeferred<Unit>()
+    core.start(firstFrame)
     rig.settle()
     assertIs<Startup.Ready>(core.startup.value)
-    val cold = assertNotNull(atReady)
+    assertNull(rig.facts())
+    val handle = core.newThread()
+    handle.receive("Shared before the first draw")
+    firstFrame.complete(Unit)
+    rig.settle()
+    val cold = assertNotNull(rig.facts())
     assertFalse(cold.live)
     assertEquals(before.copy(live = false), cold)
+    assertEquals("Shared before the first draw", handle.model.value.text)
+    assertEquals("gpt-5.4", handle.model.value.model?.model)
+    handle.close()
     assertTrue(rig.host.connections.none { it.open })
     rig.host.refuseUpgrades = null
     rig.pass(30_000)
