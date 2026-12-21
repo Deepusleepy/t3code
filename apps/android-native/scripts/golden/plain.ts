@@ -6,6 +6,7 @@ import * as NodeURL from "node:url";
 type Module = Record<string, any>;
 const fromContractsPackage = (specifier: string): Promise<Module> => import(specifier);
 const Schema = await fromContractsPackage("effect/Schema");
+const { isStreamSchema } = await fromContractsPackage("effect/rpc/RpcSchema");
 const { WsRpcGroup } = await fromContractsPackage("./src/rpc.ts");
 type Codec = any;
 
@@ -50,7 +51,8 @@ function fail(message: string): never {
 
 function schemaOf(rpc: string, side: "payload" | "success"): Codec {
   const found: any = WsRpcGroup.requests.get(rpc) ?? fail("unknown rpc " + rpc);
-  return side === "payload" ? found.payloadSchema : found.successSchema;
+  if (side === "payload") return found.payloadSchema;
+  return isStreamSchema(found.successSchema) ? found.successSchema.success : found.successSchema;
 }
 
 function variants(doc: any, node: any): any[] {

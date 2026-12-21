@@ -131,8 +131,8 @@ private class RunGroup(val key: String, val runless: Boolean, val startBoundary:
 
 private class Fold(val key: String, val runKey: String, val kind: FoldKind, val startMs: Long?, val endMs: Long?, val hidden: Set<String>)
 
-private const val WORKSPACE_PREPARATION_INPUT = "Preparing workspace"
-private const val WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed"
+internal const val WORKSPACE_PREPARATION_INPUT = "Preparing workspace"
+internal const val WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed"
 
 internal class SegmentDeriver(
   private val slots: List<Slot>,

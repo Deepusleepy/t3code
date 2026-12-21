@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -89,6 +90,26 @@ class ThreadActionsUiTest {
     assertEquals(listOf("thread.archive", "thread.unarchive", "thread.archive", "thread.unarchive", "thread.metadata.update"), committed())
   }
 
+  @Test
+  fun aFailedSetupSaysWhichStepFailedAndRetryRunsTheSameMessageAgain() {
+    val core = pairedCore()
+    val thread = core.threads.value.rows.first { it.title == TITLE }.ref.threadId.value
+    host.onStream("subscribeWorktreeSetup") { it.emit(Json.parseToJsonElement(FAILED_SETUP)) }
+    world.failSetup(thread, "Couldn't fetch main")
+    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.waitUntil(WAIT_MS) { shows(TITLE) }
+    compose.onNode(hasText(TITLE)).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Worktree setup failed") && shows("Fetch base branch") && shows("network unreachable") }
+    compose.onNode(hasText("Worktree not made", substring = true)).performClick()
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Project: /", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+
+    compose.onNode(hasText("Retry")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Setting up worktree…") }
+    assertEquals(false, shows("Retry") || shows("network unreachable"))
+    val sent = synchronized(world) { world.ledger.committed.values.single { it.string("type") == "prepared-run.retry" } }
+    assertEquals(thread, sent.string("threadId"))
+  }
+
   private fun menuOn(title: String) {
     compose.onNode(hasText(title)).performTouchInput { longClick() }
     compose.waitUntil(WAIT_MS) { shows("Delete…") }
@@ -118,5 +139,9 @@ class ThreadActionsUiTest {
     const val TITLE = "Fix scroll jump"
     const val RENAMED = "Scroll fix, take two"
     const val WAIT_MS = 15_000L
+    const val FAILED_SETUP =
+      """{"threadId":"t","phase":"failed","startedAt":"2026-12-15T08:00:00.000Z","endedAt":"2026-12-15T08:00:02.000Z","branch":null,"baseRef":"main",
+      "worktreePath":null,"setupScript":null,"stages":[{"id":"fetch","status":"failed","startedAt":null,"endedAt":null,"percent":null,
+      "detail":"network unreachable","tail":[]}],"error":null,"sequence":3}"""
   }
 }

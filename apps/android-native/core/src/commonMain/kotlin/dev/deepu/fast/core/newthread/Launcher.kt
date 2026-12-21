@@ -53,7 +53,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal class FileRead(val root: String, val screen: Int, val sessionEnd: Job, val worktree: Boolean)
+internal enum class FileAnswer {
+  Reading, Local, Worktree, Failed;
+
+  val settled: Boolean
+    get() = this == Local || this == Worktree
+}
+
+internal class FileRead(val root: String, val visit: Int, val sessionEnd: Job, val answer: FileAnswer)
 
 /**
  * Holds the app's one launch draft, saves it, and launches it. The draft's ids are minted once and
@@ -86,7 +93,9 @@ internal class Launcher(
   private val dirty = Channel<Unit>(Channel.CONFLATED)
 
   private val files = MutableStateFlow<Map<EnvironmentId, Map<ProjectId, FileRead>>>(emptyMap())
-  @Volatile private var screens = 0
+
+  /** Counts what makes a project's t3.json worth reading again: the draft opening, and the user picking a project whose read failed. */
+  private val visits = MutableStateFlow(0)
   @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
 
   /** A started launch whose images the store has not moved to its first message yet. Every save carries it until one lands. */
@@ -118,7 +127,7 @@ internal class Launcher(
   private fun isOpen(state: State): Boolean = state.phase != LaunchPhase.Starting && state.draft.sent == null
 
   fun open(): NewThreadHandle {
-    screens++
+    visits.update { it + 1 }
     while (true) {
       val now = states.value
       val settled = now.phase is LaunchPhase.Started || (now.phase is LaunchPhase.Failed && now.draft.sent == null)
@@ -137,17 +146,16 @@ internal class Launcher(
   private fun filesOf(environment: EnvironmentId?): Map<ProjectId, FileRead> = environment?.let { files.value[it] }.orEmpty()
 
   private fun CoroutineScope.readFile(file: FileRequest) {
-    val (environment, project, root, session) = file
+    val (environment, project, root, session, visit) = file
     val lane = port(environment) ?: return
-    val screen = screens
     val request: FileRead
     while (true) {
       val all = files.value
       val held = all[environment].orEmpty()
       val previous = held[project]?.takeIf { it.root == root }
-      if (previous?.screen == screen && previous.sessionEnd === session.ended) return
-      if (session.ended.isCompleted || lane.sessions.value !== session || screen != screens) return
-      val next = FileRead(root, screen, session.ended, previous?.worktree == true)
+      if (previous?.visit == visit && previous.sessionEnd === session.ended) return
+      if (session.ended.isCompleted || lane.sessions.value !== session || visit != visits.value) return
+      val next = FileRead(root, visit, session.ended, previous?.answer?.takeIf { it.settled } ?: FileAnswer.Reading)
       if (files.compareAndSet(all, all + (environment to (held + (project to next))))) {
         request = next
         break
@@ -155,20 +163,19 @@ internal class Launcher(
     }
     launch {
       val read = lane.callOn(session, PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
-      if (read is Outcome.Offline || read is Outcome.Unconfirmed) return@launch
-      val worktree = (read as? Outcome.Ok)?.value?.let(::worktreeOf) == true
-      if (worktree == request.worktree) return@launch
+      val answer = if (read is Outcome.Ok) workspaceAskedBy(read.value) else FileAnswer.Failed
+      if (answer == request.answer || (request.answer.settled && !answer.settled)) return@launch
       files.update { all ->
         val held = all[environment] ?: return@update all
-        if (held[project] !== request || screen != screens || lane.sessions.value !== session || session.ended.isCompleted) return@update all
-        all + (environment to (held + (project to FileRead(root, screen, session.ended, worktree))))
+        if (held[project] !== request || visit != visits.value || lane.sessions.value !== session || session.ended.isCompleted) return@update all
+        all + (environment to (held + (project to FileRead(root, visit, session.ended, answer))))
       }
     }
   }
 
   private class HostShell(val environment: EnvironmentId?, val state: ShellState?, val session: SessionPort?)
 
-  private data class FileRequest(val environment: EnvironmentId, val project: ProjectId, val root: String, val session: SessionPort)
+  private data class FileRequest(val environment: EnvironmentId, val project: ProjectId, val root: String, val session: SessionPort, val visit: Int)
 
   fun follow(target: MutableStateFlow<NewThreadModel>): Job =
     scope.launch {
@@ -180,8 +187,8 @@ internal class Launcher(
         combine(views ?: flowOf(null), sessions ?: flowOf(null)) { view, session -> HostShell(id, view?.state, session) }
       }.distinctUntilChanged { a, b -> a.environment == b.environment && a.state === b.state && a.session === b.session }
       val pictures = combine(images.tray, images.kept) { shown, kept -> shown to kept }
-      val extras = combine(files, pictures) { read, shown -> read to shown }
-      combine(states, hosts, facts, shells, extras) { now, all, known, held, (read, shown) ->
+      val extras = combine(files, visits, pictures, ::Triple)
+      combine(states, hosts, facts, shells, extras) { now, all, known, held, (read, visit, shown) ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
         if (host?.id != held.environment || states.value !== now) return@combine null
         val hostFacts = host?.let { known[it.id] }
@@ -191,11 +198,17 @@ internal class Launcher(
         target.value = model
         val project = resolved.project as? ProjectPick.Existing
         if (host == null || project == null || resolved.fileRoot == null || held.session == null) null
-        else FileRequest(host.id, project.id, resolved.fileRoot, held.session)
+        else FileRequest(host.id, project.id, resolved.fileRoot, held.session, visit)
       }.distinctUntilChanged().collect { request ->
         if (request != null) readFile(request)
       }
     }
+
+  /** Reads the t3.json of [pick] again when the last read of it failed. A good answer stands. */
+  fun readAgain(environment: EnvironmentId?, pick: ProjectPick) {
+    val project = (pick as? ProjectPick.Existing)?.id ?: return
+    if (filesOf(environment)[project]?.answer == FileAnswer.Failed) visits.update { it + 1 }
+  }
 
   fun holdingShownProject(draft: Draft): Draft {
     if (draft.text.isBlank() || draft.project != null) return draft
@@ -341,12 +354,27 @@ internal class Launcher(
     claim = made
     made?.let { images.sent(it, attempt.images) }
     val stored = write(next)
+    if (states.value.attempt !== attempt) return
+    when (val projection = reply.projection) {
+      is Projection.Read -> paintFirst(target, reply.threadId, projection.state)
+      is Projection.Unreadable -> onError(projection.failure)
+      null -> Unit
+    }
     val started =
       end(attempt) { now ->
         State(if (now.incoming == before.incoming) next else next.copy(text = joinWritten(now.draft.text, now.incoming)), LaunchPhase.Started(ThreadRef(target, reply.threadId)))
       } ?: return
     if (!stored || started.draft !== next) dirty.trySend(Unit)
-    reply.projection?.let { seedLaunch(target, reply.threadId, it) }
+  }
+
+  private fun paintFirst(target: EnvironmentId, thread: ThreadId, state: ThreadState) {
+    try {
+      seedLaunch(target, thread, state)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      onError(failure)
+    }
   }
 
   private fun claimOf(target: EnvironmentId, launch: LaunchThread): LaunchClaim? {
@@ -493,7 +521,13 @@ internal class Launcher(
       sent = sent?.let { StringBuilder(512).also(it::write).toString() },
     )
 
-  private class LaunchedReply(val threadId: ThreadId, val projection: ThreadState?)
+  private sealed interface Projection {
+    class Read(val state: ThreadState) : Projection
+
+    class Unreadable(val failure: RuntimeException) : Projection
+  }
+
+  private class LaunchedReply(val threadId: ThreadId, val projection: Projection?)
 
   private object LaunchedKeys : KeyTable("LaunchedReply") {
     val threadId = key("threadId")
@@ -531,7 +565,11 @@ internal class Launcher(
         resumed ?: r.fail("missing Launched.resumed")
         val projection =
           if (projStart >= 0 && projEnd > projStart) {
-            runCatching { ThreadStreamCodec(id).decodeProjection(r.text, projStart, projEnd, sequence?.let(::Seq) ?: Seq.None) }.getOrNull()
+            try {
+              Projection.Read(ThreadStreamCodec(id).decodeProjection(r.text, projStart, projEnd, sequence?.let(::Seq) ?: Seq.None))
+            } catch (failure: RuntimeException) {
+              Projection.Unreadable(failure)
+            }
           } else {
             null
           }
@@ -539,7 +577,7 @@ internal class Launcher(
       }
 
     /** The launch reply as this build reads it: the thread id, and the thread's first state when the host sent one. */
-    fun readLaunched(r: JsonReader): Pair<ThreadId, ThreadState?> = LAUNCH_WITH_PROJECTION.read(r).let { it.threadId to it.projection }
+    fun readLaunched(r: JsonReader): Pair<ThreadId, ThreadState?> = LAUNCH_WITH_PROJECTION.read(r).let { it.threadId to (it.projection as? Projection.Read)?.state }
   }
 }
 
@@ -560,7 +598,10 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else launcher.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null)) }
 
-  override fun pickProject(pick: ProjectPick) = change { it.copy(environment = models.value.host, project = pick) }
+  override fun pickProject(pick: ProjectPick) {
+    change { it.copy(environment = models.value.host, project = pick) }
+    if (open.load()) launcher.readAgain(models.value.host, pick)
+  }
 
   override fun pickModel(pick: ModelPick) = change { it.copy(environment = models.value.host, model = pick, lastModel = pick) }
 
@@ -622,7 +663,7 @@ internal class EndedNewThread : NewThreadHandle {
     MutableStateFlow(
       NewThreadModel(
         hosts = emptyList(), host = null, projects = emptyList(), project = null, providers = emptyList(), model = null, runtimes = emptyList(), runtime = RuntimeMode.FullAccess,
-        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", images = emptyList(), preparing = 0, takesImages = false, kept = "",
+        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, workspaceDefault = WorkspaceDefault.Settled, text = "", images = emptyList(), preparing = 0, takesImages = false, kept = "",
         keptImages = 0, locked = false,
         phase = LaunchPhase.Editing,
         blockers = setOf(StartBlocker.NoHost), factsLive = false,

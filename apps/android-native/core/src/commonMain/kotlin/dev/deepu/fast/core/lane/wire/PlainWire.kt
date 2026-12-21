@@ -26,6 +26,10 @@ internal object PlainRpcs {
   private object DeleteThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", DeleteThread::write, Dispatched::read) }
   val renameThread get() = RenameThreadRpc.rpc
   private object RenameThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", RenameThread::write, Dispatched::read) }
+  val worktreeSetup get() = WorktreeSetupRpc.rpc
+  private object WorktreeSetupRpc { val rpc = Rpc("subscribeWorktreeSetup", WorktreeSetupQuery::write, WorktreeSetup::read) }
+  val retryPreparedRun get() = RetryPreparedRunRpc.rpc
+  private object RetryPreparedRunRpc { val rpc = CommandRpc("orchestration.dispatchCommand", RetryPreparedRun::write, Dispatched::read) }
   val forceStopThread get() = ForceStopThreadRpc.rpc
   private object ForceStopThreadRpc { val rpc = Rpc("orchestration.forceStopThread", ForceStopThread::write, ForceStopped::read) }
   val launchThread get() = LaunchThreadRpc.rpc
@@ -341,6 +345,223 @@ internal data class ForceStopped(
     init {
       key("outcome")
       key("sharedWithThreadIds")
+    }
+  }
+}
+internal data class RetryPreparedRun(
+  val commandId: String,
+  val threadId: ThreadId,
+  val runId: RunId,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "prepared-run.retry")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("runId"); JsonWriter.quote(out, runId.value)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): RetryPreparedRun {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var runId: RunId? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> runId = RunId(r.readString())
+          else -> r.skipValue()
+        }
+      }
+      return RetryPreparedRun(
+        commandId = commandId ?: r.fail("missing RetryPreparedRun.commandId"),
+        threadId = threadId ?: r.fail("missing RetryPreparedRun.threadId"),
+        runId = runId ?: r.fail("missing RetryPreparedRun.runId"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("RetryPreparedRun") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("runId")
+    }
+  }
+}
+internal data class WorktreeSetupQuery(
+  val threadId: ThreadId,
+  val includeProjectCheck: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    if (includeProjectCheck != null) { out.key("includeProjectCheck"); out.append(includeProjectCheck) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): WorktreeSetupQuery {
+      var threadId: ThreadId? = null
+      var includeProjectCheck: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> includeProjectCheck = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return WorktreeSetupQuery(
+        threadId = threadId ?: r.fail("missing WorktreeSetupQuery.threadId"),
+        includeProjectCheck = includeProjectCheck,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("WorktreeSetupQuery") {
+    init {
+      key("threadId")
+      key("includeProjectCheck")
+    }
+  }
+}
+internal data class WorktreeScript(
+  val name: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("name"); JsonWriter.quote(out, name)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): WorktreeScript {
+      var name: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> name = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return WorktreeScript(
+        name = name ?: r.fail("missing WorktreeScript.name"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("WorktreeScript") {
+    init {
+      key("name")
+    }
+  }
+}
+internal data class WorktreeStage(
+  val id: WorktreeStageId,
+  val status: WorktreeStageStatus,
+  val tail: List<String>,
+  val percent: Long? = null,
+  val detail: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("id"); JsonWriter.quote(out, id.wire)
+    out.key("status"); JsonWriter.quote(out, status.wire)
+    out.key("tail"); out.writeList(tail) { JsonWriter.quote(out, it) }
+    out.key("percent"); if (percent == null) out.append("null") else out.append(percent)
+    out.key("detail"); if (detail == null) out.append("null") else JsonWriter.quote(out, detail)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): WorktreeStage {
+      var id: WorktreeStageId? = null
+      var status: WorktreeStageStatus? = null
+      var tail: List<String>? = null
+      var percent: Long? = null
+      var detail: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> id = WorktreeStageId.read(r)
+          1 -> status = WorktreeStageStatus.read(r)
+          2 -> tail = r.readList { if (r.readNull()) Unit else add(r.readString()) }
+          3 -> percent = if (r.readNull()) null else r.readLong()
+          4 -> detail = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return WorktreeStage(
+        id = id ?: r.fail("missing WorktreeStage.id"),
+        status = status ?: r.fail("missing WorktreeStage.status"),
+        tail = tail ?: r.fail("missing WorktreeStage.tail"),
+        percent = percent,
+        detail = detail,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("WorktreeStage") {
+    init {
+      key("id")
+      key("status")
+      key("tail")
+      key("percent")
+      key("detail")
+    }
+  }
+}
+internal data class WorktreeSetup(
+  val phase: WorktreePhase,
+  val stages: List<WorktreeStage>,
+  val startedAt: String,
+  val setupScript: WorktreeScript? = null,
+  val error: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("phase"); JsonWriter.quote(out, phase.wire)
+    out.key("stages"); out.writeList(stages) { it.write(out) }
+    out.key("startedAt"); JsonWriter.quote(out, startedAt)
+    out.key("setupScript"); if (setupScript == null) out.append("null") else setupScript.write(out)
+    out.key("error"); if (error == null) out.append("null") else JsonWriter.quote(out, error)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): WorktreeSetup {
+      var phase: WorktreePhase? = null
+      var stages: List<WorktreeStage>? = null
+      var startedAt: String? = null
+      var setupScript: WorktreeScript? = null
+      var error: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> phase = WorktreePhase.read(r)
+          1 -> stages = r.readList { if (r.isObject()) add(WorktreeStage.read(r)) else r.skipValue() }
+          2 -> startedAt = r.readString()
+          3 -> setupScript = if (r.readNull()) null else WorktreeScript.read(r)
+          4 -> error = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return WorktreeSetup(
+        phase = phase ?: r.fail("missing WorktreeSetup.phase"),
+        stages = stages ?: r.fail("missing WorktreeSetup.stages"),
+        startedAt = startedAt ?: r.fail("missing WorktreeSetup.startedAt"),
+        setupScript = setupScript,
+        error = error,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("WorktreeSetup") {
+    init {
+      key("phase")
+      key("stages")
+      key("startedAt")
+      key("setupScript")
+      key("error")
     }
   }
 }
@@ -1488,6 +1709,86 @@ internal enum class ForceStopOutcome(val wire: String) {
       key("released")
       key("releasing")
       key("shared")
+    }
+  }
+}
+
+internal enum class WorktreePhase(val wire: String) {
+  Running("running"),
+  Done("done"),
+  Failed("failed"),
+  Cancelled("cancelled"),
+  Unknown("");
+
+  companion object {
+    fun read(r: JsonReader): WorktreePhase {
+      val index = r.readToken(Tokens)
+      return if (index < 0) Unknown else entries[index]
+    }
+  }
+
+  private object Tokens : KeyTable("WorktreePhase") {
+    init {
+      key("running")
+      key("done")
+      key("failed")
+      key("cancelled")
+    }
+  }
+}
+
+internal enum class WorktreeStageId(val wire: String) {
+  CheckProject("check-project"),
+  Fetch("fetch"),
+  Checkout("checkout"),
+  Submodules("submodules"),
+  SetupScript("setup-script"),
+  Agent("agent"),
+  Unknown("");
+
+  companion object {
+    fun read(r: JsonReader): WorktreeStageId {
+      val index = r.readToken(Tokens)
+      return if (index < 0) Unknown else entries[index]
+    }
+  }
+
+  private object Tokens : KeyTable("WorktreeStageId") {
+    init {
+      key("check-project")
+      key("fetch")
+      key("checkout")
+      key("submodules")
+      key("setup-script")
+      key("agent")
+    }
+  }
+}
+
+internal enum class WorktreeStageStatus(val wire: String) {
+  Pending("pending"),
+  Running("running"),
+  Done("done"),
+  Skipped("skipped"),
+  Warning("warning"),
+  Failed("failed"),
+  Unknown("");
+
+  companion object {
+    fun read(r: JsonReader): WorktreeStageStatus {
+      val index = r.readToken(Tokens)
+      return if (index < 0) Unknown else entries[index]
+    }
+  }
+
+  private object Tokens : KeyTable("WorktreeStageStatus") {
+    init {
+      key("pending")
+      key("running")
+      key("done")
+      key("skipped")
+      key("warning")
+      key("failed")
     }
   }
 }
