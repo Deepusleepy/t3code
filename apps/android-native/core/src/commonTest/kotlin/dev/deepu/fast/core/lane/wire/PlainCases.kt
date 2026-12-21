@@ -2,6 +2,7 @@
 package dev.deepu.fast.core.lane.wire
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
@@ -27,4 +28,10 @@ internal val PLAIN_CASES: List<PlainCase<*>> =
     PlainCase("UploadSlot", UploadSlot::read, UploadSlot::write, UploadSlot(attachmentId = "pending-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11", relativeUrl = "/api/attachments/upload/eyJ2IjoxfQ.c2ln")),
     PlainCase("AttachmentUrlQuery", AttachmentUrlQuery::read, AttachmentUrlQuery::write, AttachmentUrlQuery(resource = AttachmentResource(tag = "attachment", attachmentId = "t1-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11"))),
     PlainCase("AssetUrl", AssetUrl::read, AssetUrl::write, AssetUrl(relativeUrl = "/api/assets/eyJ2IjoxfQ.c2ln/shot.jpg")),
+    PlainCase("TurnItemQuery", TurnItemQuery::read, TurnItemQuery::write, TurnItemQuery(threadId = ThreadId("t1"), itemId = ItemId("i1"), revision = "2026-12-15T08:00:00.000Z")),
+    PlainCase("TurnItemAnswer", TurnItemAnswer::read, TurnItemAnswer::write, TurnItemAnswer(item = "{\"id\":\"i1\",\"threadId\":\"t1\",\"runId\":\"r1\",\"nodeId\":\"n1\",\"providerThreadId\":null,\"providerTurnId\":null,\"nativeItemRef\":null,\"parentItemId\":null,\"ordinal\":1,\"status\":\"failed\",\"title\":null,\"startedAt\":\"2026-12-15T08:00:00.000Z\",\"completedAt\":\"2026-12-15T08:00:00.000Z\",\"updatedAt\":\"2026-12-15T08:00:00.000Z\",\"type\":\"command_execution\",\"input\":\"pnpm test\",\"output\":\"\\u001b[31mFAIL\\u001b[0m src/feed.test.ts\\r\\n  ✗ keeps the anchor\\n… output truncated for transport\",\"exitCode\":1}")),
+    PlainCase("CommandOutputQuery", CommandOutputQuery::read, CommandOutputQuery::write, CommandOutputQuery(threadId = ThreadId("t1"), itemId = ItemId("i1"))),
+    PlainCase("CommandOutputFrame", CommandOutputFrame::read, CommandOutputFrame::write, CommandOutputFrame(kind = "append", text = "\u001b[32m✓\u001b[0m 12 passed\r\n", truncated = true, running = true)),
+    PlainCase("WriteProjectFile", WriteProjectFile::read, WriteProjectFile::write, WriteProjectFile(cwd = "/work/app", relativePath = "plan.md", contents = "# Plan\n\n1. Fix the scroll jank\n")),
+    PlainCase("WrittenFile", WrittenFile::read, WrittenFile::write, WrittenFile(relativePath = "plan.md")),
   )

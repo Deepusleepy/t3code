@@ -35,6 +35,7 @@ import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.engine.WireConnector
+import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
@@ -76,6 +77,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+@OptIn(ExperimentalAtomicApi::class)
 internal class Host(
   val env: EnvironmentId,
   val label: String,
@@ -90,6 +92,13 @@ internal class Host(
   var feeding: Job? = null
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
+  private val files = AtomicReference<ThreadFiles?>(null)
+
+  fun files(make: () -> ThreadFiles): ThreadFiles {
+    files.load()?.let { return it }
+    val made = make()
+    return if (files.compareAndSet(null, made)) made else files.load()!!
+  }
 }
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
@@ -223,7 +232,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       bind.slot.unbind()
       return ended(ref, ThreadStatus.Unpaired)
     }
-    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images) { factsByEnv.value[ref.environmentId]?.abilities?.attachments == true }
+    val env = ref.environmentId
+    val files =
+      host.port?.let { port ->
+        host.files {
+          val bodies = ItemBodies(port, scope, platform.dispatchers.engine.decode, streams = { factsByEnv.value[env]?.abilities?.commandOutputStreaming == true })
+          ThreadFiles(bodies, port, scope, engine::workspaceOf) { engine.writesFiles }
+        }
+      }
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images, { factsByEnv.value[env]?.abilities?.attachments == true }, files)
   }
 
   override fun newThread(): NewThreadHandle {

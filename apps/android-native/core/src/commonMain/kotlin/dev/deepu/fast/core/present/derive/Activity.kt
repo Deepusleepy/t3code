@@ -2,6 +2,7 @@ package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.FileAction
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.NoticeLevel
@@ -10,6 +11,8 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.present.CallState
 import dev.deepu.fast.core.present.CompactionState
+import dev.deepu.fast.core.present.EvidenceKind
+import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedLabels
 import dev.deepu.fast.core.present.WorkAction
@@ -115,6 +118,17 @@ internal class Activity(
         )
         .also { settledCopy = it }
   }
+
+  private var evidenceComputed = false
+  private var cachedEvidence: EvidenceRef? = null
+  val evidence: EvidenceRef?
+    get() {
+      if (!evidenceComputed) {
+        cachedEvidence = evidenceOf(item)
+        evidenceComputed = true
+      }
+      return cachedEvidence
+    }
 
   private var cachedRowLabel: FeedLabel? = null
   val rowLabel: FeedLabel
@@ -494,6 +508,20 @@ internal object ActivityFactory {
         if (question != null) "$question\n$rendered" else rendered
       }
     return QuestionAnswerView(heading, answerText)
+  }
+}
+
+private fun evidenceOf(item: TurnItem): EvidenceRef? {
+  val header = item.header
+  val running = header.status.isActive || header.status == ItemStatus.Idle
+  val at = header.updatedAt.orElse(header.completedAt).orElse(header.startedAt).epochMs
+  return when (item) {
+    is TurnItem.CommandExecution -> EvidenceRef(EvidenceKind.Command, at, fetches = running || item.detail is Detail.Clipped, running = running)
+    is TurnItem.FileChange -> EvidenceRef(EvidenceKind.FileChange, at, fetches = true, running = running)
+    is TurnItem.FileSearch -> EvidenceRef(EvidenceKind.FileSearch, at, fetches = true, running = running)
+    is TurnItem.WebSearch -> EvidenceRef(EvidenceKind.WebSearch, at, fetches = true, running = running)
+    is TurnItem.DynamicTool -> EvidenceRef(EvidenceKind.Tool, at, fetches = true, running = running, local = item.input)
+    else -> null
   }
 }
 

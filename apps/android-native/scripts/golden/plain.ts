@@ -50,7 +50,9 @@ function fail(message: string): never {
 
 function schemaOf(rpc: string, side: "payload" | "success"): Codec {
   const found: any = WsRpcGroup.requests.get(rpc) ?? fail("unknown rpc " + rpc);
-  return side === "payload" ? found.payloadSchema : found.successSchema;
+  if (side === "payload") return found.payloadSchema;
+  const success = found.successSchema;
+  return "~effect/rpc/RpcSchema/StreamSchema" in success ? success.success : success;
 }
 
 function variants(doc: any, node: any): any[] {

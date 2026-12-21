@@ -17,7 +17,11 @@ class Grant {
   val remembersProjectApprovals: Boolean
     get() = scopes.let { it.isEmpty() || SETTINGS_WRITE in it }
 
+  val writesFiles: Boolean
+    get() = scopes.let { it.isEmpty() || FILESYSTEM_WRITE in it }
+
   private companion object {
     const val SETTINGS_WRITE = "settings:write"
+    const val FILESYSTEM_WRITE = "filesystem:write"
   }
 }

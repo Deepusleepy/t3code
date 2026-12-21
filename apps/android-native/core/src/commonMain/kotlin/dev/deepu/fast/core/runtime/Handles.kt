@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.runtime
 
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageService
@@ -11,6 +12,12 @@ import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
 import dev.deepu.fast.core.engine.ThreadLease
+import dev.deepu.fast.core.evidence.EvidenceHandle
+import dev.deepu.fast.core.evidence.ItemBodies
+import dev.deepu.fast.core.lane.HostPort
+import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.wire.PlainRpcs
+import dev.deepu.fast.core.lane.wire.WriteProjectFile
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
@@ -20,11 +27,14 @@ import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.derive.RequestCards
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +48,7 @@ internal class LiveHandle(
   private val newId: () -> String,
   private val pictures: ImageService? = null,
   private val takesImages: () -> Boolean = { false },
+  private val files: ThreadFiles? = null,
 ) : ThreadHandle {
   private val open = AtomicBoolean(true)
   private val slot = bind.slot
@@ -133,6 +144,22 @@ internal class LiveHandle(
     if (open.load()) lease.presented(model)
   }
 
+  override fun evidence(entry: WorkEntry): EvidenceHandle? {
+    val ref = entry.evidence ?: return null
+    if (!engineLive) return null
+    return files?.bodies?.open(this.ref.threadId, entry.itemId, ref)
+  }
+
+  override val savesFiles: Boolean
+    get() = engineLive && files?.workspace(ref.threadId) != null && files.writes()
+
+  override fun saveFile(relativePath: String, contents: String): Deferred<FileSave> {
+    val files = files
+    val cwd = files?.workspace(ref.threadId)
+    if (!engineLive || files == null || cwd == null || !files.writes()) return CompletableDeferred(FileSave.NotPermitted)
+    return files.save(cwd, relativePath, contents)
+  }
+
   override fun close() {
     if (!open.exchange(false)) return
     lease.release()
@@ -171,6 +198,26 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override fun presented(model: ThreadModel) = Unit
 
   override fun close() = Unit
+}
+
+/** What a live thread reaches on its host beyond its stream: item bodies on demand, and files in its workspace. */
+internal class ThreadFiles(
+  val bodies: ItemBodies,
+  private val port: HostPort,
+  private val scope: CoroutineScope,
+  val workspace: (ThreadId) -> String?,
+  val writes: () -> Boolean,
+) {
+  fun save(cwd: String, relativePath: String, contents: String): Deferred<FileSave> =
+    scope.async {
+      when (val outcome = port.call(PlainRpcs.writeProjectFile, WriteProjectFile(cwd, relativePath.trim(), contents))) {
+        is Outcome.Ok -> FileSave.Saved(outcome.value.relativePath)
+        is Outcome.Refused -> FileSave.Refused(outcome.message)
+        Outcome.Offline -> FileSave.Offline
+        Outcome.NotPermitted -> FileSave.NotPermitted
+        Outcome.Unconfirmed, is Outcome.Unreadable -> FileSave.Unconfirmed
+      }
+    }
 }
 
 private val NO_IMAGES: StateFlow<HeldImages> = MutableStateFlow(HeldImages.NONE).asStateFlow()

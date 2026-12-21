@@ -2,6 +2,7 @@
 package dev.deepu.fast.core.lane.wire
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
@@ -38,6 +39,10 @@ internal object PlainRpcs {
   private object AttachmentUrlRpc { val rpc = Rpc("assets.createUrl", AttachmentUrlQuery::write, AssetUrl::read) }
   val readProjectFile get() = ReadProjectFileRpc.rpc
   private object ReadProjectFileRpc { val rpc = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read) }
+  val writeProjectFile get() = WriteProjectFileRpc.rpc
+  private object WriteProjectFileRpc { val rpc = Rpc("projects.writeFile", WriteProjectFile::write, WrittenFile::read) }
+  val getTurnItem get() = GetTurnItemRpc.rpc
+  private object GetTurnItemRpc { val rpc = Rpc("orchestration.getTurnItem", TurnItemQuery::write, TurnItemAnswer::read) }
 }
 
 internal data class Dispatched(
@@ -735,6 +740,7 @@ internal data class HostCapabilities(
   val threadSettlement: Boolean? = null,
   val threadSnooze: Boolean? = null,
   val threadForceStop: Boolean? = null,
+  val commandOutputStreaming: Boolean? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -744,6 +750,7 @@ internal data class HostCapabilities(
     if (threadSettlement != null) { out.key("threadSettlement"); out.append(threadSettlement) }
     if (threadSnooze != null) { out.key("threadSnooze"); out.append(threadSnooze) }
     if (threadForceStop != null) { out.key("threadForceStop"); out.append(threadForceStop) }
+    if (commandOutputStreaming != null) { out.key("commandOutputStreaming"); out.append(commandOutputStreaming) }
     out.append('}')
   }
 
@@ -755,6 +762,7 @@ internal data class HostCapabilities(
       var threadSettlement: Boolean? = null
       var threadSnooze: Boolean? = null
       var threadForceStop: Boolean? = null
+      var commandOutputStreaming: Boolean? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
@@ -763,6 +771,7 @@ internal data class HostCapabilities(
           3 -> threadSettlement = if (r.readNull()) null else r.readBoolean()
           4 -> threadSnooze = if (r.readNull()) null else r.readBoolean()
           5 -> threadForceStop = if (r.readNull()) null else r.readBoolean()
+          6 -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
         }
       }
@@ -773,6 +782,7 @@ internal data class HostCapabilities(
         threadSettlement = threadSettlement,
         threadSnooze = threadSnooze,
         threadForceStop = threadForceStop,
+        commandOutputStreaming = commandOutputStreaming,
       )
     }
   }
@@ -785,6 +795,7 @@ internal data class HostCapabilities(
       key("threadSettlement")
       key("threadSnooze")
       key("threadForceStop")
+      key("commandOutputStreaming")
     }
   }
 }
@@ -1464,6 +1475,234 @@ internal data class AssetUrl(
   private object Keys : KeyTable("AssetUrl") {
     init {
       key("relativeUrl")
+    }
+  }
+}
+internal data class TurnItemQuery(
+  val threadId: ThreadId,
+  val itemId: ItemId,
+  val revision: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("itemId"); JsonWriter.quote(out, itemId.value)
+    if (revision != null) { out.key("revision"); JsonWriter.quote(out, revision) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): TurnItemQuery {
+      var threadId: ThreadId? = null
+      var itemId: ItemId? = null
+      var revision: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> itemId = ItemId(r.readString())
+          2 -> revision = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return TurnItemQuery(
+        threadId = threadId ?: r.fail("missing TurnItemQuery.threadId"),
+        itemId = itemId ?: r.fail("missing TurnItemQuery.itemId"),
+        revision = revision,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("TurnItemQuery") {
+    init {
+      key("threadId")
+      key("itemId")
+      key("revision")
+    }
+  }
+}
+internal data class TurnItemAnswer(
+  val item: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("item"); if (item == null) out.append("null") else out.append(item)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): TurnItemAnswer {
+      var item: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> item = if (r.readNull()) null else r.readRaw()
+          else -> r.skipValue()
+        }
+      }
+      return TurnItemAnswer(
+        item = item,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("TurnItemAnswer") {
+    init {
+      key("item")
+    }
+  }
+}
+internal data class CommandOutputQuery(
+  val threadId: ThreadId,
+  val itemId: ItemId,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("itemId"); JsonWriter.quote(out, itemId.value)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): CommandOutputQuery {
+      var threadId: ThreadId? = null
+      var itemId: ItemId? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> threadId = ThreadId(r.readString())
+          1 -> itemId = ItemId(r.readString())
+          else -> r.skipValue()
+        }
+      }
+      return CommandOutputQuery(
+        threadId = threadId ?: r.fail("missing CommandOutputQuery.threadId"),
+        itemId = itemId ?: r.fail("missing CommandOutputQuery.itemId"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("CommandOutputQuery") {
+    init {
+      key("threadId")
+      key("itemId")
+    }
+  }
+}
+internal data class CommandOutputFrame(
+  val kind: String,
+  val text: String,
+  val truncated: Boolean,
+  val running: Boolean,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("kind"); JsonWriter.quote(out, kind)
+    out.key("text"); JsonWriter.quote(out, text)
+    out.key("truncated"); out.append(truncated)
+    out.key("running"); out.append(running)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): CommandOutputFrame {
+      var kind: String? = null
+      var text: String? = null
+      var truncated: Boolean? = null
+      var running: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> kind = r.readString()
+          1 -> text = r.readString()
+          2 -> truncated = r.readBoolean()
+          3 -> running = r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return CommandOutputFrame(
+        kind = kind ?: r.fail("missing CommandOutputFrame.kind"),
+        text = text ?: r.fail("missing CommandOutputFrame.text"),
+        truncated = truncated ?: r.fail("missing CommandOutputFrame.truncated"),
+        running = running ?: r.fail("missing CommandOutputFrame.running"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("CommandOutputFrame") {
+    init {
+      key("kind")
+      key("text")
+      key("truncated")
+      key("running")
+    }
+  }
+}
+internal data class WriteProjectFile(
+  val cwd: String,
+  val relativePath: String,
+  val contents: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    out.key("relativePath"); JsonWriter.quote(out, relativePath)
+    out.key("contents"); JsonWriter.quote(out, contents)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): WriteProjectFile {
+      var cwd: String? = null
+      var relativePath: String? = null
+      var contents: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> cwd = r.readString()
+          1 -> relativePath = r.readString()
+          2 -> contents = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return WriteProjectFile(
+        cwd = cwd ?: r.fail("missing WriteProjectFile.cwd"),
+        relativePath = relativePath ?: r.fail("missing WriteProjectFile.relativePath"),
+        contents = contents ?: r.fail("missing WriteProjectFile.contents"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("WriteProjectFile") {
+    init {
+      key("cwd")
+      key("relativePath")
+      key("contents")
+    }
+  }
+}
+internal data class WrittenFile(
+  val relativePath: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("relativePath"); JsonWriter.quote(out, relativePath)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): WrittenFile {
+      var relativePath: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> relativePath = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return WrittenFile(
+        relativePath = relativePath ?: r.fail("missing WrittenFile.relativePath"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("WrittenFile") {
+    init {
+      key("relativePath")
     }
   }
 }

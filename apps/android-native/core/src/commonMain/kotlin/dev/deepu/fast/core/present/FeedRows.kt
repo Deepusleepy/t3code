@@ -3,7 +3,9 @@ package dev.deepu.fast.core.present
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.markdown.MdBlock
 
 /**
@@ -265,7 +267,25 @@ data class WorkEntry(
   val live: Boolean,
   val failed: Boolean,
   val exitCode: Int?,
+  /** What the entry can show when opened; null when its label says everything. */
+  val evidence: EvidenceRef? = null,
 )
+
+/**
+ * The body behind a work entry. [revision] changes whenever the body may have changed. [fetches]: the
+ * phone lacks the body and asks the host on open. [running]: the item is still producing output.
+ */
+data class EvidenceRef(val kind: EvidenceKind, internal val updatedAtMs: Long, val fetches: Boolean, val running: Boolean, internal val local: RawJson? = null) {
+  val revision: String
+    get() = if (running) LIVE else if (updatedAtMs < 0) SETTLED else isoInstant(updatedAtMs)
+
+  private companion object {
+    const val LIVE = "live"
+    const val SETTLED = "settled"
+  }
+}
+
+enum class EvidenceKind { Command, FileChange, FileSearch, WebSearch, Tool }
 
 enum class WorkKind { Command, Edit, Read, Search, Web, Agent, Tool, Warning, Alert, Message, Reasoning }
 
