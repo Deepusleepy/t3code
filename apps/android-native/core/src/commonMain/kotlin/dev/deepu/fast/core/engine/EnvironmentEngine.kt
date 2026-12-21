@@ -12,6 +12,7 @@ import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
+import dev.deepu.fast.core.outbox.Seen
 import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.Reopened
@@ -22,6 +23,7 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadFamily
@@ -341,6 +343,11 @@ private constructor(
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>
     get() = outbox.receipts
+
+  /** Drops [operation] as the user last saw it, whether or not its thread is open. Nothing happens once it went out again since. */
+  internal fun discard(operation: OperationModel) {
+    outbox.discard(Seen(operation.id, operation.attempt))
+  }
 
   /**
    * Makes [thread] resident and, when a session is up, puts its subscribe on the wire after one

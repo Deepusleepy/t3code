@@ -31,24 +31,12 @@ data class ThreadFamily(val parent: ParentLink?, val asking: List<AskingChild>, 
   }
 }
 
-internal class ChildAsks private constructor(private val threads: RecordMap<ThreadSummary>?, private val rolled: Map<String, Rolled>, private val anyAsks: Boolean) {
-  private enum class Rolled { Input, UserOnlyInput, Approval }
+internal class ChildAsks private constructor(private val threads: RecordMap<ThreadSummary>?, private val rolled: Map<String, Rolled>, private val askersBelow: Map<String, List<Asker>>) {
+  private enum class Rolled(val ask: ChildAsk) { Input(ChildAsk.Input), UserOnlyInput(ChildAsk.Input), Approval(ChildAsk.Approval) }
 
-  private val children: Map<String, List<ThreadSummary>> by lazy {
-    val byParent = HashMap<String, ArrayList<ThreadSummary>>()
-    threads?.forEach { thread ->
-      val parent = thread.lineage.parent ?: return@forEach
-      if (childKind(thread) != null && isPresent(thread)) byParent.getOrPut(parent.value, ::ArrayList).add(thread)
-    }
-    byParent
-  }
+  private class Asker(val thread: ThreadSummary, val kind: ChildKind, val request: Rolled)
 
-  fun of(thread: ThreadId): ChildAsk? =
-    when (rolled[thread.value]) {
-      null -> null
-      Rolled.Approval -> ChildAsk.Approval
-      Rolled.Input, Rolled.UserOnlyInput -> ChildAsk.Input
-    }
+  fun of(thread: ThreadId): ChildAsk? = rolled[thread.value]?.ask
 
   fun family(environment: EnvironmentId, thread: ThreadId): ThreadFamily {
     val held = threads ?: return ThreadFamily.None
@@ -59,66 +47,62 @@ internal class ChildAsks private constructor(private val threads: RecordMap<Thre
       if (parentId == null || parentKind == null) null
       else held[parentId.value]?.let { ParentLink(ThreadRef(environment, parentId), titleOf(it), parentKind) }
     val takesMessages = parentKind != ChildKind.Subagent || !self.createdByProvider
-    return ThreadFamily(parent, if (anyAsks) asking(environment, thread) else emptyList(), takesMessages)
-  }
-
-  private fun asking(environment: EnvironmentId, thread: ThreadId): List<AskingChild> {
-    val seen = hashSetOf(thread.value)
-    val pending = ArrayDeque<String>().apply { add(thread.value) }
-    var out: ArrayList<AskingChild>? = null
-    while (pending.isNotEmpty()) {
-      for (child in children[pending.removeFirst()].orEmpty()) {
-        if (!seen.add(child.id.value)) continue
-        pending.add(child.id.value)
-        if (!asksParent(child)) continue
-        val ask = if (requestOf(child) == Rolled.Approval) ChildAsk.Approval else ChildAsk.Input
-        (out ?: ArrayList<AskingChild>().also { out = it }).add(AskingChild(ThreadRef(environment, child.id), titleOf(child), childKind(child)!!, ask))
-      }
-    }
-    return out ?: emptyList()
+    val asking = askersBelow[thread.value]?.map { AskingChild(ThreadRef(environment, it.thread.id), titleOf(it.thread), it.kind, it.request.ask) }
+    return ThreadFamily(parent, asking.orEmpty(), takesMessages)
   }
 
   companion object {
-    val Empty = ChildAsks(null, emptyMap(), false)
+    val Empty = ChildAsks(null, emptyMap(), emptyMap())
 
     fun of(threads: RecordMap<ThreadSummary>?): ChildAsks {
       if (threads == null) return Empty
-      var any = false
-      threads.forEach { if (!any && isPresent(it) && asksParent(it)) any = true }
-      if (!any) return ChildAsks(threads, emptyMap(), false)
+      var found: ArrayList<Asker>? = null
+      threads.forEach { thread -> asker(thread)?.let { asker -> (found ?: ArrayList<Asker>().also { found = it }).add(asker) } }
+      val askers = found ?: return ChildAsks(threads, emptyMap(), emptyMap())
       val rolled = HashMap<String, Rolled>()
-      fun raise(id: String, request: Rolled) {
+      val below = HashMap<String, ArrayList<Asker>>()
+      for (asker in askers) {
+        climb(threads, asker.thread) { ancestor, _ -> below.getOrPut(ancestor, ::ArrayList).add(asker) }
+        raise(threads, asker, rolled)
+      }
+      return ChildAsks(threads, rolled, below)
+    }
+
+    private fun raise(threads: RecordMap<ThreadSummary>, asker: Asker, rolled: HashMap<String, Rolled>) {
+      val child = asker.thread
+      val request = asker.request
+      fun flag(id: String) {
         val held = rolled[id]
         if (held == null || request > held) rolled[id] = request
       }
-      fun flag(first: ThreadId?, request: Rolled, seen: HashSet<String>) {
-        var parentId = first
-        while (parentId != null && seen.add(parentId.value)) {
-          val parent = threads[parentId.value]
-          if (request == Rolled.Input && (parent == null || isLive(parent))) return
-          raise(parentId.value, request)
-          parentId = if (parent != null && childKind(parent) != null) parent.lineage.parent else null
-        }
+      if (asker.kind == ChildKind.SideChat) {
+        child.lineage.parent?.let { flag(it.value) }
+        return
       }
-      threads.forEach { child ->
-        if (!isPresent(child)) return@forEach
-        val parentId = child.lineage.parent
-        when (child.lineage.kind) {
-          LineageKind.SideChat -> {
-            val request = sideChatRequest(child)
-            if (parentId != null && request != null) raise(parentId.value, request)
-          }
-          LineageKind.Subagent -> {
-            val request = rolledUp(child, subagentRequest(child)) ?: return@forEach
-            val parent = parentId?.let { threads[it.value] }
-            val askedAt = child.pendingRequest?.createdAt
-            if (request == Rolled.Input && parent != null && askedAt != null && askedAt.isPresent && wakeIsPending(parent, askedAt)) return@forEach
-            flag(parentId, request, hashSetOf(child.id.value))
-          }
-          else -> Unit
-        }
+      val parent = child.lineage.parent?.let { threads[it.value] }
+      val askedAt = child.pendingRequest?.createdAt
+      if (request == Rolled.Input && parent != null && askedAt != null && askedAt.isPresent && wakeIsPending(parent, askedAt)) return
+      climb(threads, child) { ancestor, held ->
+        if (request == Rolled.Input && (held == null || isLive(held))) return
+        flag(ancestor)
       }
-      return ChildAsks(threads, rolled, true)
+    }
+
+    private inline fun climb(threads: RecordMap<ThreadSummary>, from: ThreadSummary, visit: (ancestor: String, held: ThreadSummary?) -> Unit) {
+      val seen = hashSetOf(from.id.value)
+      var next = from.lineage.parent
+      while (next != null && seen.add(next.value)) {
+        val held = threads[next.value]
+        visit(next.value, held)
+        next = if (held != null && isPresent(held) && childKind(held) != null) held.lineage.parent else null
+      }
+    }
+
+    private fun asker(thread: ThreadSummary): Asker? {
+      val kind = childKind(thread) ?: return null
+      if (!isPresent(thread)) return null
+      val request = (if (kind == ChildKind.Subagent) subagentRequest(thread) else sideChatRequest(thread)) ?: return null
+      return Asker(thread, kind, request)
     }
 
     private fun isPresent(thread: ThreadSummary): Boolean = !thread.archivedAt.isPresent && !thread.deletedAt.isPresent
@@ -145,20 +129,14 @@ internal class ChildAsks private constructor(private val threads: RecordMap<Thre
       }
 
     private fun subagentRequest(thread: ThreadSummary): Rolled? {
-      if (thread.lineage.kind != LineageKind.Subagent || thread.createdByProvider) return null
+      if (thread.createdByProvider) return null
       val asked = if (isLive(thread) || thread.pendingRequest?.userOnly == true) requestOf(thread) else null
-      return asked ?: if (thread.backgroundTaskNeedsUser) Rolled.Input else null
+      val request = asked ?: if (thread.backgroundTaskNeedsUser) Rolled.Input else null
+      return if (request == Rolled.Input && (thread.pendingRequest?.userOnly == true || thread.backgroundTaskNeedsUser)) Rolled.UserOnlyInput else request
     }
 
-    private fun sideChatRequest(thread: ThreadSummary): Rolled? {
-      if (thread.lineage.kind != LineageKind.SideChat) return null
-      return requestOf(thread) ?: if (thread.backgroundTaskNeedsUser) Rolled.Input else null
-    }
-
-    private fun asksParent(thread: ThreadSummary): Boolean = subagentRequest(thread) != null || sideChatRequest(thread) != null
-
-    private fun rolledUp(thread: ThreadSummary, request: Rolled?): Rolled? =
-      if (request == Rolled.Input && (thread.pendingRequest?.userOnly == true || thread.backgroundTaskNeedsUser)) Rolled.UserOnlyInput else request
+    private fun sideChatRequest(thread: ThreadSummary): Rolled? =
+      requestOf(thread) ?: if (thread.backgroundTaskNeedsUser) Rolled.Input else null
 
     private fun wakeIsPending(parent: ThreadSummary, askedAt: Timestamp): Boolean =
       parent.status == RunStatus.Queued ||

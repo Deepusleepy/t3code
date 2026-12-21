@@ -56,6 +56,7 @@ class FakeWorld(
   private val shellStreams = ArrayList<HostStream>()
   private val shellLog = ArrayList<Pair<Long, String>>()
   private val withheldCards = HashSet<String>()
+  private val settledUnseen = HashSet<String>()
   private var sequence = 0L
   private var issued = 0
   private var clock = 0L
@@ -84,7 +85,7 @@ class FakeWorld(
     host.onStream(THREAD) { stream -> subscribeThread(stream) }
     host.onCall(ARCHIVED) { Reply.Success(archivedSnapshot()) }
     host.onCall(FORCE_STOP) { request -> forceStop(request.payload.string("threadId")) }
-    ledger = CommandLedger(host) { request -> command(request.payload); null }
+    ledger = CommandLedger(host) { request -> refused(request) ?: null.also { command(request.payload) } }
     ledger.stamp = { synchronized(this) { sequence } }
     host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
     attachments.register(host)
@@ -386,6 +387,17 @@ class FakeWorld(
       shellChanged(world)
     }
 
+  /** Queues [text] on [threadId] as the host words it for the agent, written by [author]: the message fields that name its sender. */
+  fun queueFrom(threadId: String, text: String, author: JsonObject) =
+    synchronized(this) {
+      queue(threadId, listOf(text), paused = false)
+      val world = threads.getValue(threadId)
+      val run = world.runs.last().string("id")!!
+      val message = world.messages.last().string("id")!!
+      val item = userItem("${world.id}-qu-$run", world.id, run, message, text, world.items.size + 1L, now())
+      record(world, "turn-item.updated", JsonObject(item + mapOf("status" to str("pending"), "completedAt" to JsonNull, "inputIntent" to str("queued_turn")) + author))
+    }
+
   /** Snapshots leave out the card of [requestId] while its request stays pending, as from a host that has not sent the card yet. */
   fun withholdCard(requestId: String) = synchronized(this) { withheldCards += requestId }
 
@@ -399,6 +411,17 @@ class FakeWorld(
 
   /** The host settles [requestId] on its own, as when it is answered elsewhere. */
   fun resolve(threadId: String, requestId: String) = synchronized(this) { answered(threads.getValue(threadId), requestId) }
+
+  /** Another device answers [requestId], and clients hear of it only once one of them answers it too. The host refuses that answer. */
+  fun resolveUnseen(requestId: String) = synchronized(this) { settledUnseen += requestId }
+
+  private fun refused(request: ClientRequest): Reply.Fail? =
+    synchronized(this) {
+      val id = request.payload.string("requestId") ?: return null
+      if (!settledUnseen.remove(id)) return null
+      threads[request.payload.string("threadId")]?.let { answered(it, id) }
+      CommandLedger.refusal(request)
+    }
 
   private fun answered(world: World, id: String) {
     record(world, "runtime-request.updated", request(id, "resolved", now()))

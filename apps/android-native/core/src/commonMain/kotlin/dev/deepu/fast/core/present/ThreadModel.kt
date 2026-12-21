@@ -65,9 +65,9 @@ data class QueueModel internal constructor(val messages: List<QueuedMessage>, va
   }
 }
 
-/** One queued message. [cancel] is the live request to take it out of the queue. */
+/** One queued message in its writer's own words. [author] is null for the user's own. [cancel] is the live request to take it out of the queue. */
 @ConsistentCopyVisibility
-data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val held: Boolean, val cancel: OperationModel?)
+data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val author: MessageAuthor?, val held: Boolean, val cancel: OperationModel?)
 
 enum class SendOffer { Send, Queue, Unavailable }
 

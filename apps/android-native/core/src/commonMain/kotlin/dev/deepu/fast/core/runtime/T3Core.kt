@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
+import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ThreadListModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -74,6 +75,20 @@ interface T3Core {
    * handle opened before it (see [ThreadHandle]).
    */
   fun thread(ref: ThreadRef): ThreadHandle
+
+  /** Answers given on a parent's screen, each until it is settled or the user dismisses it. They outlive the screen, the card and the child. */
+  val childAnswers: StateFlow<List<ChildAnswer>>
+
+  /**
+   * Main-safe. Holds [child]'s requests open for [parent]'s screen without touching the child's draft. Null when the host is
+   * not open. [ChildRequests.close] it when the card goes.
+   */
+  fun childRequests(parent: ThreadRef, child: AskingChild): ChildRequests?
+
+  /** Applied only while the answer's operation says `canRetry`. */
+  fun retryAnswer(answer: ChildAnswer)
+
+  fun dismissAnswer(answer: ChildAnswer)
 
   fun host(environment: EnvironmentId): HostHandle?
 

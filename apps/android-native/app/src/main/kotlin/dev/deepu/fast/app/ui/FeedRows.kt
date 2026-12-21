@@ -368,7 +368,7 @@ fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) 
 }
 
 /** Who wrote a message the user did not, and the thread to open when this client can reach it. */
-class AuthorLine(val text: String, val open: ThreadRef?)
+data class AuthorLine(val text: String, val open: ThreadRef?)
 
 @Composable
 fun Subagent(row: SubagentRow, open: Modifier?) {

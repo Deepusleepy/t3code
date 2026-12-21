@@ -65,6 +65,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -296,6 +298,125 @@ class CardsPressTest {
   }
 
   @Test
+  fun everyCardSaysWhoseItIsWhenSubagentsAskToo() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-later" to "Run ls?"))
+    }
+    awaitNode(hasText("Approval from $CHILD_TITLE"))
+    onHost {
+      world.nest(EARLIER_CHILD, THREAD)
+      world.ask(EARLIER_CHILD, listOf("rq-earlier" to "Run ls?"))
+    }
+    awaitNode(hasText(EARLIER_CHILD_TITLE, substring = true))
+    compose.onNode(hasText("Approval from $CHILD_TITLE")).assertExists()
+
+    onHost { world.ask(THREAD, listOf("rq-own" to "Run ls?")) }
+    awaitNode(hasText("From this thread"))
+    awaitNode(hasText("Allow"))
+    compose.onNode(hasText("Approval from", substring = true)).assertDoesNotExist()
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+    onHost { world.resolve(THREAD, "rq-own") }
+
+    awaitNode(hasText("Approval from $CHILD_TITLE"))
+    awaitNode(hasText("Allow"))
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    compose.waitUntil(WAIT_MS) { count(RESPOND) == 2 }
+    assertEquals(listOf<String?>("rq-own", "rq-later"), responses().map { it.string("requestId") })
+  }
+
+  @Test
+  fun aDeclineAnotherDeviceBeatSaysSoInTheParentUntilDismissed() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-raced" to "Run ls?"))
+    }
+    awaitNode(hasText("Decline"))
+    onHost { world.resolveUnseen("rq-raced") }
+    compose.onNode(hasText("Decline")).performScrollTo().performClick()
+
+    val outcome = hasText("$CHILD_TITLE · Decision: Decline", substring = true)
+    awaitNode(outcome)
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+    reopenTheScreen()
+    compose.onNode(outcome).assertExists()
+    compose.onNode(hasText("Discard")).performScrollTo().performClick()
+    compose.waitForIdle()
+    compose.onNode(outcome).assertDoesNotExist()
+  }
+
+  @Test
+  fun aRequestReplacedUnderTheTapSaysTheTapDidNotCount() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-swapped" to "Run ls?"))
+    }
+    awaitNode(hasText("Decline"))
+    val tap = compose.onNode(hasText("Decline")).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+    onHost { world.ask(CHILD, listOf("rq-swapped" to "Run rm -rf build?")) }
+    awaitNode(hasText("Run rm -rf build?"))
+    compose.runOnUiThread { tap() }
+
+    awaitNode(hasText("$CHILD_TITLE · Decision: Decline", substring = true))
+    compose.onNode(hasText("Run rm -rf build?")).assertExists()
+    assertFalse(sent(RESPOND))
+  }
+
+  @Test
+  fun aQueuedMessageNamesWhoWroteItAndShowsTheirOwnWords() {
+    onHost {
+      world.ask(THREAD, listOf("rq-busy" to "Run ls?"))
+      world.queueFrom(THREAD, "Message from guest Sam, sent by the owner:\n\nPlease add tests", author("""{"context": {"guest": {"name": "Sam", "text": "Please add tests", "guestMessageId": "gm-1", "shareId": "s-1"}}}"""))
+      world.queueFrom(THREAD, "Rebase first", author("""{"createdBy": "agent", "creationSource": "mcp", "senderThreadId": "$CHILD"}"""))
+    }
+    awaitNode(hasText("Guest: Sam"))
+    compose.onNode(hasText("Please add tests")).assertExists()
+    compose.onNode(hasText("Message from guest", substring = true)).assertDoesNotExist()
+    compose.onNode(hasText("From $CHILD_TITLE")).assertExists()
+  }
+
+  @Test
+  fun aSubagentsApprovalSaysItWaitsForTheConnectionWhileOffline() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-offline" to "Run ls?"))
+    }
+    awaitNode(hasText("Allow"))
+    host.refuseUpgrades = UNAVAILABLE
+    host.killAll()
+    awaitNode(hasText("Offline. You can answer once it reconnects."))
+    compose.onNode(hasText("Allow")).assertDoesNotExist()
+    host.refuseUpgrades = null
+    awaitNode(hasText("Allow"))
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w720dp-h360dp-land")
+  fun aSubagentsApprovalStaysWithinReachUnderFullListsInLandscape() {
+    onHost { world.ask(THREAD, listOf("rq-old" to "Run ls?")) }
+    val stale = runBlocking { withTimeout(WAIT_MS) { screen.model.first { model -> model.requests.any { it.answerable } } } }.requests.filterIsInstance<ApprovalCard>().single().choices.first()
+    onHost { world.resolve(THREAD, "rq-old") }
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.requests.isEmpty() } } }
+    repeat(OPERATIONS) { screen.act(ThreadAction.Respond(stale)) }
+    onHost {
+      world.queue(THREAD, (1..QUEUED).map { "queued $it" }, paused = true)
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-reach" to "Run ls?"))
+    }
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.operations.size == OPERATIONS && it.queue.messages.size == QUEUED } } }
+    awaitNode(hasText("Allow"))
+
+    for (button in listOf(hasText("Allow"), hasText("Decline"))) {
+      compose.onNode(button).performScrollTo()
+      assertFullyShown(button)
+    }
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf<String?>("rq-reach"), responses().map { it.string("requestId") })
+  }
+
+  @Test
   fun aSubagentsQuestionIsOneTapAwayFromItsParent() {
     onHost {
       world.nest(CHILD, THREAD)
@@ -522,6 +643,8 @@ class CardsPressTest {
     assertEquals(node.size.height.toFloat(), node.boundsInWindow.height, 1f, "the whole of it is on screen")
   }
 
+  private fun author(fields: String) = Json.parseToJsonElement(fields) as JsonObject
+
   private fun answerCardA() {
     awaitNode(hasText("Card A"))
     compose.onNode(hasText("web")).performScrollTo().performClick()
@@ -578,6 +701,8 @@ class CardsPressTest {
     const val THREAD = "thread-3"
     const val CHILD = "thread-4"
     const val CHILD_TITLE = "Keep drafts"
+    const val EARLIER_CHILD = "thread-2"
+    const val EARLIER_CHILD_TITLE = "Fix scroll jump"
     const val RESPOND = "runtime-request.respond"
     const val INTERRUPT = "run.interrupt"
     const val CANCEL_QUEUED = "queued-run.cancel"

@@ -29,7 +29,9 @@ import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.derive.Activity
+import dev.deepu.fast.core.present.derive.Authored
 import dev.deepu.fast.core.present.derive.FeedDeriver
+import dev.deepu.fast.core.present.derive.MessageAuthors
 import dev.deepu.fast.core.present.derive.RequestCards
 import dev.deepu.fast.core.present.derive.RowFactory
 import dev.deepu.fast.core.present.derive.msOrNull
@@ -66,6 +68,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var summaryExecuting: Run? = null
   private var summaryHasActive = false
   private var summaryQueued: List<Run> = emptyList()
+  private var authoredItems: RecordMap<TurnItem>? = null
+  private var authoredRuns: List<Run> = emptyList()
+  private var authoredQueue: Map<String, Authored> = emptyMap()
   private var interruptItems: RecordMap<TurnItem>? = null
   private var interruptRun: RunId? = null
   private var interruptUnresponsive = false
@@ -935,13 +940,27 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val runs = summaryQueued
     if (runs.isEmpty()) return if (controls.resume == null) QueueModel.EMPTY else QueueModel(emptyList(), held = false, controls.resume)
     var held = false
+    val authored = authoredQueue(state.items, runs)
     val messages = ArrayList<QueuedMessage>(runs.size)
     for (run in runs) {
       held = held || run.queueHeld
-      val text = state.messages[run.userMessageId.value]?.text?.toString().orEmpty()
-      messages.add(QueuedMessage(run.id, run.userMessageId.value, text, run.queueHeld, controls.byQueuedRun[run.id.value]))
+      val id = run.userMessageId.value
+      val written = authored[id]
+      val text = written?.text ?: state.messages[id]?.text?.toString().orEmpty()
+      messages.add(QueuedMessage(run.id, id, text, written?.author, run.queueHeld, controls.byQueuedRun[run.id.value]))
     }
     return QueueModel(messages, held, controls.resume)
+  }
+
+  private fun authoredQueue(items: RecordMap<TurnItem>, runs: List<Run>): Map<String, Authored> {
+    if (items === authoredItems && runs === authoredRuns) return authoredQueue
+    val wanted = runs.mapTo(HashSet(runs.size)) { it.userMessageId.value }
+    val found = HashMap<String, Authored>()
+    items.forEach { if (it is TurnItem.UserMessage && it.messageId.value in wanted) found[it.messageId.value] = MessageAuthors.of(it) }
+    authoredItems = items
+    authoredRuns = runs
+    authoredQueue = found
+    return found
   }
 
   private fun header(state: ThreadState?, project: String?, family: ThreadFamily): ThreadHeader {

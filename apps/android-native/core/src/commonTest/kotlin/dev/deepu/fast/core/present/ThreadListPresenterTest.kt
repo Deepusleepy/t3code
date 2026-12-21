@@ -32,6 +32,7 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -199,6 +200,8 @@ class ThreadListPresenterTest {
 
   private fun JsonObject.field(key: String, value: String): JsonObject = JsonObject(this + (key to JsonPrimitive(value)))
 
+  private fun JsonObject.without(key: String): JsonObject = JsonObject(this + (key to JsonNull))
+
   private fun statuses(change: (id: String, thread: JsonObject) -> JsonObject): Map<String, RowStatus> =
     presenter().present(fromWire(change), emptyList(), now).associate { it.ref.threadId.value to it.status }
 
@@ -238,6 +241,29 @@ class ThreadListPresenterTest {
     assertEquals(listOf(child to ChildAsk.Approval), asks.family(env, ThreadId("t1")).asking.map { it.ref to it.ask })
     assertEquals(ThreadRef(env, ThreadId("t1")) to ChildKind.Subagent, asks.family(env, ThreadId("t2")).parent?.let { it.ref to it.kind })
     assertEquals(ThreadFamily.None, asks.family(env, ThreadId("t3")))
+  }
+
+  @Test
+  fun aRowAndItsScreenAgreeOnWhatIsAskedBelowAnArchivedSubagent() {
+    val asks =
+      ChildAsks.of(
+        fromWire { id, thread ->
+          when (id) {
+            "t2" -> thread.childOf("t3")
+            "t3" -> thread.childOf("t1").field("archivedAt", "2026-12-15T08:00:00.000Z").without("pendingRuntimeRequest")
+            else -> thread
+          }
+        }.threads
+      )
+    for (thread in listOf("t1", "t3")) assertEquals(asks.of(ThreadId(thread)), asks.family(env, ThreadId(thread)).asking.singleOrNull()?.ask, thread)
+    assertNull(asks.of(ThreadId("t1")))
+  }
+
+  @Test
+  fun aFinishedSubagentsOldApprovalIsNotOfferedWhenItsBackgroundTaskNeedsTheUser() {
+    val asks = ChildAsks.of(fromWire { id, thread -> if (id == "t2") thread.childOf("t1") else thread }.with("t2") { it.copy(status = RunStatus.Completed, activityLive = false, backgroundTaskNeedsUser = true) }.threads)
+    assertEquals(ChildAsk.Input, asks.of(ThreadId("t1")))
+    assertEquals(listOf(ChildAsk.Input), asks.family(env, ThreadId("t1")).asking.map { it.ask })
   }
 
   @Test

@@ -45,6 +45,7 @@ import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.Revisions
 import dev.deepu.fast.core.present.ThreadListModel
@@ -142,6 +143,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
   private val threadActions = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ThreadActions(scope, ::actionHost, platform.newId, actionsState) }
 
+  private val answers = ChildAnswers(scope, platform.newId) { env -> hosts.value.byEnv[env]?.engine?.takeIf { startups.value is Startup.Ready } }
+
   override val startup: StateFlow<Startup> = startups.asStateFlow()
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
   override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
@@ -226,6 +229,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images) { factsByEnv.value[ref.environmentId]?.abilities?.attachments == true }
   }
+
+  override val childAnswers: StateFlow<List<ChildAnswer>>
+    get() = answers.answers
+
+  override fun childRequests(parent: ThreadRef, child: AskingChild): ChildRequests? = answers.open(parent, child)
+
+  override fun retryAnswer(answer: ChildAnswer) = answers.retry(answer)
+
+  override fun dismissAnswer(answer: ChildAnswer) = answers.dismiss(answer)
 
   override fun newThread(): NewThreadHandle {
     if (startups.value !is Startup.Ready) return EndedNewThread()
@@ -461,6 +473,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
       if (threadActions.isInitialized()) threadActions.value.forget(env)
+      answers.forget(env)
       swap(hosts.value.byEnv + (env to host))
       begin(host, held.storage)
       held.drafts.hostChanged(env)
@@ -529,6 +542,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val launch = launcher?.hostGone(env)
     hosts.value.byEnv[env]?.engine?.close()
     if (threadActions.isInitialized()) threadActions.value.forget(env)
+    answers.forget(env)
     swap(hosts.value.byEnv - env)
     held.storage.forgetHost(env, launch)
     guarded { held.images.forget(env) }
@@ -545,6 +559,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           for (host in hosts.value.byEnv.values) {
             host.engine?.close()
             if (threadActions.isInitialized()) threadActions.value.forget(host.env)
+            answers.forget(host.env)
           }
           swap(emptyMap())
           held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)
