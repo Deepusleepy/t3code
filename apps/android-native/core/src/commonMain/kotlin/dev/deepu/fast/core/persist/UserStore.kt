@@ -280,11 +280,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       override suspend fun lower() = onStore { exec("DELETE FROM meta WHERE key = ?", CACHE_STALE) }
     }
 
-  internal suspend fun cacheIsStale(): Boolean = onStore { queryOne("SELECT value FROM meta WHERE key = ?", CACHE_STALE) { true } ?: false }
-
-  internal suspend fun grantFloors(): GrantFloors =
-    onStore { GrantFloors(query("SELECT env, gen FROM registrations") { EnvironmentId(it.getText(0)) to it.getLong(1) }.toMap(), unallocatedGen()) }
-
   suspend fun draft(env: EnvironmentId, thread: ThreadId): Draft? =
     onStore {
       queryOne("SELECT revision, text, sent_revision, sent_op FROM drafts WHERE env = ? AND thread = ?", env.value, thread.value) { row ->

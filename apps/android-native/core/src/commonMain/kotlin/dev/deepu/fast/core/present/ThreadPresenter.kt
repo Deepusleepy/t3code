@@ -105,9 +105,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   val published: ThreadModel?
     get() = last
 
-  internal val isRetained: Boolean
-    get() = retained
-
   internal val lookupCount: Int
     get() = index.size + itemSlots.size + foldedMessages.size + foldedItems.size
 

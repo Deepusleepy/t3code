@@ -270,7 +270,7 @@ class SubscriptionTest {
       listOf(
         StoredBase(basis(), Sum(Seq(4), 10)) to BaseMismatch.Sequence,
         StoredBase(basis(), Sum(Seq(5), 10, foreign = true)) to BaseMismatch.Resource,
-        StoredBase(basis(representation = shipped - OptIn.TextDeltas), Sum(Seq(5), 10)) to BaseMismatch.Representation,
+        StoredBase(basis(representation = OptInSet(shipped.bits and OptIn.TextDeltas.bit.inv())), Sum(Seq(5), 10)) to BaseMismatch.Representation,
         StoredBase(basis(schema = 2), Sum(Seq(5), 10)) to BaseMismatch.Schema,
         StoredBase(basis(of = Owner(owner.env, 2)), Sum(Seq(5), 10)) to BaseMismatch.Owner,
         StoredBase(basis(build = "0.9.0"), Sum(Seq(5), 10)) to BaseMismatch.ServerIdentity,
@@ -456,7 +456,7 @@ class SubscriptionTest {
     assertFalse(OptIn.TextDeltas in forms.requested(OptInStream.Thread))
     machine.sessionLost(1)
     machine.attach(2, info)
-    assertEquals("after=-1 forms=${(shipped - OptIn.TextDeltas).bits}", host.payloads.last())
+    assertEquals("after=-1 forms=${(OptInSet(shipped.bits and OptIn.TextDeltas.bit.inv())).bits}", host.payloads.last())
     forms.host("1.0.0")
     assertFalse(OptIn.TextDeltas in forms.requested(OptInStream.Thread))
     forms.host("1.1.0")

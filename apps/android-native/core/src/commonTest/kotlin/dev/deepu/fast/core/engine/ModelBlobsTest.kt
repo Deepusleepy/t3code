@@ -199,7 +199,7 @@ class ModelBlobsTest {
       val all = OptInSet.shipped(stream)
       val basis = CacheBasis(Owner(EnvironmentId("e1"), 3), "0.9.0", 31, all, 4, 1_234_567)
       assertEquals(basis, ModelBlobs.basis.decode(ModelBlobs.basis.encode(basis)))
-      val without = basis.copy(migration = null, representation = OptIn.entries.filter { it.stream == stream }.fold(all) { set, flag -> set - flag })
+      val without = basis.copy(migration = null, representation = OptIn.entries.filter { it.stream == stream }.fold(all) { set, flag -> OptInSet(set.bits and flag.bit.inv()) })
       assertEquals(without, ModelBlobs.basis.decode(ModelBlobs.basis.encode(without)))
     }
   }
