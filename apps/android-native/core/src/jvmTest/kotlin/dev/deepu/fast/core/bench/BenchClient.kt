@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.SealedProofKeys
+import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.net.OkHttpTransport
@@ -66,6 +67,7 @@ internal class BenchClient(
   private val pairUrl: String,
   wallClockOffsetMs: Long,
   bounds: EngineBounds = EngineBounds(),
+  ahead: AheadLimits = AheadLimits(threads = 0, threadsMetered = 0),
 ) : AutoCloseable {
   private val ui = Dispatchers.Default.limitedParallelism(1)
   private val scope = CoroutineScope(SupervisorJob())
@@ -91,6 +93,7 @@ internal class BenchClient(
         onError = { errors += it },
         appBuild = { "test" },
         bounds = bounds,
+        ahead = ahead,
       )
     )
   private val screens = ConcurrentHashMap<ThreadRef, Screen>()
@@ -149,6 +152,19 @@ internal class BenchClient(
       core.threads.first { list -> list.rows.any { it.title?.startsWith(titlePrefix) == true } }
       awaitLive()
     }
+  }
+
+  fun unmetered() = core.metered(false)
+
+  val resident: Set<String>
+    get() = (core as Registry).engines.flatMapTo(HashSet()) { engine -> engine.owners.map { it.thread.value } }
+
+  /** A finger that rests [forMs] on a row, as the app reports it. The caller opens the thread when it lifts. */
+  suspend fun press(ref: ThreadRef, forMs: Long) {
+    core.touched()
+    core.prefetch(ref)
+    touchDown(ref)
+    delay(forMs)
   }
 
   fun touchDown(ref: ThreadRef) {

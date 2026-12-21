@@ -69,6 +69,8 @@ private fun frameBytes(payloadSize: Int, masked: Boolean): Long =
 class SeededT3Server(
   @Volatile var simulateHostLatency: Boolean = false,
   val environmentId: String = "env-bench-1",
+  /** How many times longer than the measured fast host this one takes to answer a list or thread subscribe. */
+  private val timesSlower: Int = 1,
 ) : AutoCloseable {
   private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
   val port: Int = serverSocket.localPort
@@ -1175,13 +1177,13 @@ class SeededT3Server(
       synchronized(this) {
         val currentSeq = appSequence
         if (afterSeq != null && afterSeq == currentSeq) {
-          if (simulateHostLatency) preciseSleepMs(4)
+          if (simulateHostLatency) preciseSleepMs(4L * timesSlower)
           val vals = ArrayList<JsonElement>()
           if (wantMarker) vals.add(JsonObject(mapOf("kind" to JsonPrimitive("synchronized"), "throughSequence" to JsonPrimitive(currentSeq))))
           return listOf(vals)
         }
         if (afterSeq != null && afterSeq < currentSeq && afterSeq >= changeLogMinSequence - 1 && (currentSeq - afterSeq) <= 512) {
-          if (simulateHostLatency) preciseSleepMs(5)
+          if (simulateHostLatency) preciseSleepMs(5L * timesSlower)
           val touched = LinkedHashMap<String, Long>()
           for ((seq, tid) in shellChangeLog) if (seq > afterSeq) touched[tid] = seq
           val vals = ArrayList<JsonElement>()
@@ -1320,7 +1322,7 @@ class SeededT3Server(
     synchronized(this) {
       val t = threadData[threadId] ?: error("unknown thread $threadId")
       if (afterSeq != null && afterSeq == t.sequence) {
-        if (simulateHostLatency) preciseSleepMs(2)
+        if (simulateHostLatency) preciseSleepMs(2L * timesSlower)
         return if (wantMarker) listOf(JsonObject(mapOf("kind" to JsonPrimitive("synchronized")))) else emptyList()
       }
       if (afterSeq != null && afterSeq < t.sequence) {
@@ -1328,7 +1330,7 @@ class SeededT3Server(
         if (missed.isNotEmpty() && missed.size <= 128) {
           val rawBytes = missed.sumOf { it.second.toString().length }
           if (rawBytes <= 1_048_576) {
-            if (simulateHostLatency) preciseSleepMs(3)
+            if (simulateHostLatency) preciseSleepMs(3L * timesSlower)
             val out = ArrayList<JsonElement>(missed.size + 1)
             for ((_, ev) in missed) out.add(ev)
             if (wantMarker) out.add(JsonObject(mapOf("kind" to JsonPrimitive("synchronized"))))
@@ -1338,7 +1340,7 @@ class SeededT3Server(
       }
 
       if (simulateHostLatency) {
-        preciseSleepMs(if (acceptDeferredWork && acceptDeferredTurns) 22 else 110)
+        preciseSleepMs((if (acceptDeferredWork && acceptDeferredTurns) 22L else 110L) * timesSlower)
       }
 
       val allItems = t.turnItems
