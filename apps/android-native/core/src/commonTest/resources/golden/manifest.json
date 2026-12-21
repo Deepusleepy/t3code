@@ -1,5 +1,5 @@
 {
-  "pin": "6f0bb52a577378040423710ce49b3ff32d26a387",
+  "pin": "33c9e09a292f6c7b277a4822fd3b028decea4d26",
   "fixtures": [
     {
       "name": "auth/descriptor",
@@ -918,6 +918,12 @@
       "method": "orchestration.dispatchCommand",
       "direction": "client",
       "expect": "defer_start"
+    },
+    {
+      "name": "commands/thread.visit-opened",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "opened visit"
     },
     {
       "name": "dialect/thread-plain",

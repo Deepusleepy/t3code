@@ -235,6 +235,27 @@ class T3CoreTest {
   }
 
   @Test
+  fun aHostThatIsStillStartingSaysSoAndAPairedClientRidesOutItsRestart() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.host.startingUp = true
+    val refused = assertIs<PairResult.Failed>(rig.core.pair(FakeWorld.PAIRING_LINK))
+    assertEquals("The host is still starting. Try again in a moment.", refused.message)
+    rig.host.startingUp = false
+    rig.pair()
+    rig.pass()
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+
+    rig.host.startingUp = true
+    rig.host.killAll()
+    rig.pass(10_000)
+    assertTrue(rig.core.environments.value.none { it.link == LinkStatus.NeedsPairing })
+    rig.host.startingUp = false
+    rig.pass(60_000)
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
   fun aListOfTheOldGrantThatIsStillOnItsWayWhenTheHostIsReplacedIsNeverPublished() = runTest {
     val rig = paired()
     rig.pass(1_000)

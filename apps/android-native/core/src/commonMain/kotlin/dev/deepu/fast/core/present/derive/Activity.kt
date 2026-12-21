@@ -2,6 +2,7 @@ package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.domain.FileAction
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.NoticeLevel
 import dev.deepu.fast.core.domain.Question
@@ -122,8 +123,10 @@ internal class Activity(
   private fun computeRowLabel(): FeedLabel {
     if (item is TurnItem.Fork) return summary
     questionAnswer?.heading?.let { if (it.isNotEmpty()) return FeedLabel.Said(FeedLabels.compact(it)) }
+    describedLabel?.let { return it }
     if (!command.isNullOrBlank()) return FeedLabel.Said(FeedLabels.compact(FeedLabels.commandDisplayText(command)))
     commandlessLabel(Lifecycle.Completed)?.let { return it }
+    fileLabel?.let { return it }
     if (item is TurnItem.FileSearch) return summary
     if (action == WorkAction.CodeSearch || action == WorkAction.WebSearch) {
       if (item is TurnItem.DynamicTool) searchLabel(input)?.let { return it }
@@ -145,6 +148,27 @@ internal class Activity(
         else -> detail
       }
 
+  val fileLabel: FeedLabel.FileChanged?
+    get() {
+      val action = (item as? TurnItem.FileChange)?.action ?: return null
+      val path = files.firstOrNull()?.let(FeedLabels::compact)?.ifEmpty { null } ?: return null
+      val state = if (lifecycle == Lifecycle.Idle) return null else callState(lifecycle)
+      return FeedLabel.FileChanged(action == FileAction.Create, path, state)
+    }
+
+  private val describedLabel: FeedLabel.Described?
+    get() {
+      val text = (item as? TurnItem.CommandExecution)?.description?.let(FeedLabels::compact)?.ifEmpty { null } ?: return null
+      val state =
+        when (lifecycle) {
+          Lifecycle.Declined -> CallState.Declined
+          Lifecycle.Stopped -> CallState.Stopped
+          Lifecycle.InProgress -> CallState.Running
+          else -> if (displayFailure) CallState.Failed else CallState.Ran
+        }
+      return FeedLabel.Described(text, state)
+    }
+
   fun commandlessLabel(status: Lifecycle): FeedLabel? {
     if (item !is TurnItem.CommandExecution || item.input.isNotBlank()) return null
     val title = item.header.title
@@ -157,6 +181,8 @@ internal class Activity(
       val text = FeedLabels.compact(thoughtHead?.trim().orEmpty())
       return if (text.isEmpty()) thought(status == Lifecycle.InProgress) else FeedLabel.Said(text)
     }
+    fileLabel?.let { return it }
+    describedLabel?.let { return it }
     val command = command?.trim()
     if (!command.isNullOrEmpty()) return FeedLabel.Command(FeedLabels.commandProgramName(command), callState(status))
     commandlessLabel(status)?.let { return it }
@@ -166,6 +192,8 @@ internal class Activity(
 
   fun singleCallLabel(): FeedLabel {
     if (isReasoning) return FeedLabels.compact(thoughtHead.orEmpty()).let { if (it.isEmpty()) THOUGHT else FeedLabel.Said(it) }
+    fileLabel?.let { return it }
+    describedLabel?.let { return it }
     val command = command?.trim()
     return if (!command.isNullOrEmpty()) FeedLabel.Said(FeedLabels.truncate(command, FeedLabels.LABEL_MAX_LENGTH)) else summary
   }

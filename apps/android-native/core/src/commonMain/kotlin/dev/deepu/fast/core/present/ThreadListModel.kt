@@ -49,4 +49,13 @@ data class ThreadListRow(
   val errorText: String?,
   val groupName: String?,
   val previewText: String?,
-)
+) {
+  /** Snoozed until woken by hand: no time wakes it. */
+  val snoozedIndefinitely: Boolean
+    get() = snoozedUntilEpochMs?.let(::isIndefiniteSnooze) == true
+}
+
+/** The host's snooze with no wake time: 9999-12-31T23:59:59.000Z or later. */
+fun isIndefiniteSnooze(untilEpochMs: Long): Boolean = untilEpochMs >= INDEFINITE_SNOOZE_MS
+
+private const val INDEFINITE_SNOOZE_MS = 253_402_300_799_000L

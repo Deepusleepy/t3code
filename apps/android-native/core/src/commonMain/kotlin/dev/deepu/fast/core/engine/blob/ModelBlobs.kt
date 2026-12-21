@@ -31,7 +31,7 @@ import dev.deepu.fast.core.persist.BlobReader
  */
 object ModelBlobs {
   const val FORMAT = 3
-  const val SHOWN_FORMAT = 2
+  const val SHOWN_FORMAT = 3
 
   val thread: BlobCodec<ThreadState> =
     object : BlobCodec<ThreadState> {

@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.BearerAuthorizer
 import dev.deepu.fast.core.auth.Credential
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
 import dev.deepu.fast.core.auth.Origin
@@ -242,7 +243,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val env = registration.owner.env
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
-      val headers = credentials(registration, origin)
+      val grant = Grant()
+      val headers = credentials(registration, origin, grant)
       val engine =
         EnvironmentEngine.open(
           EngineConfig(
@@ -263,6 +265,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             ackWindow = lazy { ackWindowOf(registration.descriptor) },
             label = registration.label,
             operationsReadAtOpen = readAtOpen,
+            grant = grant,
           )
         )
       Host(env, registration.label, registration.origin, engine)
@@ -274,7 +277,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
   }
 
-  private fun credentials(registration: Registration, origin: Origin): suspend (String, String) -> List<Pair<String, String>> = { method, url ->
+  private fun credentials(registration: Registration, origin: Origin, grant: Grant): suspend (String, String) -> List<Pair<String, String>> = { method, url ->
     warmed.load()?.join()
     val secret =
       try {
@@ -288,6 +291,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (credential == null || credential.binding != TokenBinding.Bearer || credential.isExpired(platform.nowMs()) || credential.environmentId != registration.owner.env) {
       throw ConnectFailure(ConnectFailureKind.Unauthorized)
     }
+    grant.learn(credential.scopes)
     BearerAuthorizer.headers(credential, method, url)
   }
 

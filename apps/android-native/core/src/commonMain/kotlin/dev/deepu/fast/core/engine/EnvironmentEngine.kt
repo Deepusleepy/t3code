@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.isoInstant
@@ -78,6 +79,8 @@ class EngineConfig internal constructor(
   /** The host's name as the list shows it beside each of its threads. */
   val label: String? = null,
   internal val operationsReadAtOpen: List<StoredOperation>? = null,
+  /** What the host's credential allows, which the registry learns when it first reads the credential. */
+  val grant: Grant = Grant(),
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -254,7 +257,7 @@ private constructor(
   private val parts =
     EngineParts(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
-      config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills,
+      config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills, config.grant,
     ) { message -> mailbox.post(Call.FromOwner(message)) }
   private val shellOwner = ShellOwner(parts, config.label)
   private val wire =
@@ -364,7 +367,7 @@ private constructor(
     val project = projectOf(thread)
     val freshness = initialPaintFreshness()
     val receipts = outbox.receipts.value.values.filter { it.thread == thread }
-    val presenter = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars)
+    val presenter = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars, parts.grant)
     var needsLane = false
     presenter.lane = { needsLane = true }
     presenter.leased(state)

@@ -238,6 +238,54 @@ class FeedDeriverTest {
   }
 
   @Test
+  fun filesSayWhetherTheyWereCreatedOrEditedAndCommandsUseTheProvidersDescription() {
+    val settled =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 20}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+              {"id": "i2", "runId": "r1", "type": "file_change", "fileName": "src/New.kt", "operation": "create"},
+              {"id": "i3", "runId": "r1", "type": "command_execution", "input": "npm ci --no-audit", "description": "Install dependencies", "exitCode": 0},
+              {"id": "i4", "runId": "r1", "type": "file_change", "fileName": "src/Old.kt", "changes": [{"operation": "update", "path": "src/Old.kt"}]},
+              {"id": "i5", "runId": "r1", "type": "command_execution", "input": "npm test", "description": "Run the tests", "exitCode": 1},
+              {"id": "i6", "runId": "r1", "type": "file_change", "fileName": "src/Moved.kt", "changes": [{"operation": "update", "path": "src/Moved.kt", "oldPath": "src/Was.kt"}]},
+              {"id": "i7", "runId": "r1", "type": "assistant_message", "messageId": "m2", "text": "Done"}
+             ]}
+            """,
+          ),
+        )
+    assertEquals(
+      listOf(
+        FeedLabel.FileChanged(true, "src/New.kt", CallState.Ran),
+        FeedLabel.Described("Install dependencies", CallState.Ran),
+        FeedLabel.FileChanged(false, "src/Old.kt", CallState.Ran),
+        FeedLabel.Described("Run the tests", CallState.Failed),
+        FeedLabel.Said("src/Moved.kt"),
+      ),
+      settled.filterIsInstance<WorkGroupRow>().flatMap { group -> group.entries.map { it.label } },
+      settled.describe(),
+    )
+
+    val live =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "running", "startedAt": 0}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Go"},
+              {"id": "i2", "runId": "r1", "type": "file_change", "status": "running", "fileName": "src/New.kt", "operation": "create"}
+             ]}
+            """,
+          ),
+        )
+    assertEquals(FeedLabel.FileChanged(true, "src/New.kt", CallState.Running), live.filterIsInstance<WorkGroupRow>().single().summary, live.describe())
+  }
+
+  @Test
   fun aLongReasoningRowPreviewsItsFirst600Characters() {
     val text = "a".repeat(1_000)
     val rows =

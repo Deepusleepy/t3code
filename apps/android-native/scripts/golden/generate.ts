@@ -188,6 +188,8 @@ s7.filter((line) => line.dispatchMode !== undefined).forEach((mode, index) => {
   write("commands/send-mode-" + index, request(M.dispatchCommand, { ...sendBase, commandId: "cm" + index, messageId: "mm" + index, ...mode }), { method: M.dispatchCommand, direction: "client", expect: mode.dispatchMode.type });
 });
 
+write("commands/thread.visit-opened", encode(rpc(M.dispatchCommand).payloadSchema, { type: "thread.visit", commandId: "cmd-visit-1", threadId: "t-visit", visitedAt: "2026-12-15T08:00:00.000Z", opened: true }), { method: M.dispatchCommand, direction: "value", expect: "opened visit" });
+
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const eventSeeds = new Map((lines("appendix-A.jsonl") as any[]).map((seed) => [seed.event.type as string, seed.event.payload]));
 const itemSeeds = new Map((lines("appendix-B.jsonl") as any[]).map((seed) => [seed.event.payload.type as string, seed.event.payload]));
@@ -614,6 +616,9 @@ const contract: Record<string, string[]> = {
   assistantPhases: literalsOf(turnItems("phase")),
   deliveries: literalsOf(turnItems("delivery")),
   responseModes: literalsOf(turnItems("responseMode")),
+  relationships: literalsOf(projection("thread.lineage.relationshipToParent"), shell("threads.[].lineage.relationshipToParent")),
+  fileOperations: literalsOf(turnItems("operation")),
+  approvalScopes: literalsOf(turnItems("options.[].scope")),
   messageRoles: valuesOf(projection("messages.[]"), "role"),
   capabilityTypes: valuesOf(projection("runtimeRequests.[].responseCapability"), "type"),
   rowVisibilities: valuesOf(projection("visibleTurnItems.[]"), "visibility"),
@@ -625,5 +630,5 @@ write("contract/fields", contract, { method: null, direction: "value", expect: "
 const required = Object.fromEntries(Object.entries(objects).map(([name, nodes]) => [name, requiredOf(nodes, idTables[name])]));
 write("contract/required", required, { method: null, direction: "value", expect: "keys every variant of a shape must carry" });
 
-writeFileSync(join(out, "manifest.json"), JSON.stringify({ pin: "6f0bb52a577378040423710ce49b3ff32d26a387", fixtures: manifest }, null, 2) + "\n");
+writeFileSync(join(out, "manifest.json"), JSON.stringify({ pin: "33c9e09a292f6c7b277a4822fd3b028decea4d26", fixtures: manifest }, null, 2) + "\n");
 console.log(manifest.length + " fixtures");

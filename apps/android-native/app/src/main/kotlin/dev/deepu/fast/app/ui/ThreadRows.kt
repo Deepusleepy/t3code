@@ -216,8 +216,8 @@ fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     val mono = type.footnoteMonoTnum
     if (row.section == ThreadListSection.Snoozed && snoozedUntil != null) {
       Icon(Glyphs.Clock, colors.statusSky, theme.size.iconStatus)
-      val now = LocalTicker.current.coarse.value
-      Txt(Format.relative(now, snoozedUntil), mono, colors.statusSky, maxLines = 1)
+      val label = if (row.snoozedIndefinitely) "∞" else Format.relative(LocalTicker.current.coarse.value, snoozedUntil)
+      Txt(label, mono, colors.statusSky, maxLines = 1)
     } else {
       val now = LocalTicker.current.coarse.value
       Txt(Format.relative(row.settledAtEpochMs ?: row.updatedAtEpochMs, now), mono, colors.foregroundTertiary, maxLines = 1)

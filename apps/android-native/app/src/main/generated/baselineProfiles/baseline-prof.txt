@@ -14185,10 +14185,7 @@ SPLdev/deepu/fast/core/domain/ItemStatus;-><init>(Ljava/lang/String;I)V
 PLdev/deepu/fast/core/domain/ItemStatus;->getEntries()Lkotlin/enums/EnumEntries;
 SPLdev/deepu/fast/core/domain/ItemStatus;->values()[Ldev/deepu/fast/core/domain/ItemStatus;
 Ldev/deepu/fast/core/domain/Lineage;
-SPLdev/deepu/fast/core/domain/Lineage;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
-SPLdev/deepu/fast/core/domain/Lineage;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/domain/Lineage;->getParent-rAA7Mso()Ljava/lang/String;
-SPLdev/deepu/fast/core/domain/Lineage;->getRelationship()Ljava/lang/String;
 PLdev/deepu/fast/core/domain/Lineage;->getRoot-F8ZZAaA()Ljava/lang/String;
 PLdev/deepu/fast/core/domain/LoadState$Idle;-><clinit>()V
 PLdev/deepu/fast/core/domain/LoadState$Idle;-><init>()V
@@ -14695,7 +14692,6 @@ PLdev/deepu/fast/core/domain/TurnItem$Checkpoint;->getDetail()Ldev/deepu/fast/co
 PLdev/deepu/fast/core/domain/TurnItem$Checkpoint;->getFiles()Ljava/util/List;
 PLdev/deepu/fast/core/domain/TurnItem$Checkpoint;->getHeader()Ldev/deepu/fast/core/domain/ItemHeader;
 PLdev/deepu/fast/core/domain/TurnItem$Checkpoint;->getTotal()Ldev/deepu/fast/core/domain/FileTotals;
-PLdev/deepu/fast/core/domain/TurnItem$CommandExecution;-><init>(Ldev/deepu/fast/core/domain/ItemHeader;Ljava/lang/String;Ljava/lang/Integer;ZLdev/deepu/fast/core/domain/Detail;)V
 PLdev/deepu/fast/core/domain/TurnItem$CommandExecution;->getDetail()Ldev/deepu/fast/core/domain/Detail;
 PLdev/deepu/fast/core/domain/TurnItem$CommandExecution;->getExitCode()Ljava/lang/Integer;
 PLdev/deepu/fast/core/domain/TurnItem$CommandExecution;->getHeader()Ldev/deepu/fast/core/domain/ItemHeader;
@@ -14902,8 +14898,6 @@ PLdev/deepu/fast/core/engine/EngineBounds;->getSettleMs()J
 SPLdev/deepu/fast/core/engine/EngineBounds;->getSoftPendingChars()J
 PLdev/deepu/fast/core/engine/EngineBounds;->getUnpresentedPatches()I
 Ldev/deepu/fast/core/engine/EngineConfig;
-SPLdev/deepu/fast/core/engine/EngineConfig;-><init>(Ldev/deepu/fast/core/Owner;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ldev/deepu/fast/core/engine/SessionConnector;Ldev/deepu/fast/core/engine/FillPort;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/engine/EngineDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/Residents;Ldev/deepu/fast/core/engine/FaultSink;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/engine/StreamLimits;Lkotlin/Lazy;Ljava/lang/String;Ljava/util/List;)V
-SPLdev/deepu/fast/core/engine/EngineConfig;-><init>(Ldev/deepu/fast/core/Owner;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ldev/deepu/fast/core/engine/SessionConnector;Ldev/deepu/fast/core/engine/FillPort;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/engine/EngineDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/Residents;Ldev/deepu/fast/core/engine/FaultSink;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/engine/StreamLimits;Lkotlin/Lazy;Ljava/lang/String;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 SPLdev/deepu/fast/core/engine/EngineConfig;->getAckWindow()Lkotlin/Lazy;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getBounds()Ldev/deepu/fast/core/engine/EngineBounds;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getCacheFeed()Ldev/deepu/fast/core/engine/CacheFeed;
@@ -14948,7 +14942,6 @@ PLdev/deepu/fast/core/engine/EngineMessage$Write;-><init>(Ldev/deepu/fast/core/p
 PLdev/deepu/fast/core/engine/EngineMessage$Write;->getChange()Ldev/deepu/fast/core/persist/CacheChange;
 PLdev/deepu/fast/core/engine/EngineMessage$Write;->getSeq-pXYdvu4()J
 Ldev/deepu/fast/core/engine/EngineParts;
-SPLdev/deepu/fast/core/engine/EngineParts;-><init>(Ldev/deepu/fast/core/Owner;Ldev/deepu/fast/core/engine/FormLedger;Ldev/deepu/fast/core/engine/AttemptIds;Ldev/deepu/fast/core/engine/StreamLimits;Ldev/deepu/fast/core/engine/EngineBounds;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/engine/FaultSink;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/engine/EngineDispatchers;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/FillPort;Lkotlin/jvm/functions/Function1;)V
 SPLdev/deepu/fast/core/engine/EngineParts;->getBounds()Ldev/deepu/fast/core/engine/EngineBounds;
 SPLdev/deepu/fast/core/engine/EngineParts;->getDecodeScope()Lkotlinx/coroutines/CoroutineScope;
 SPLdev/deepu/fast/core/engine/EngineParts;->getDispatchers()Ldev/deepu/fast/core/engine/EngineDispatchers;
@@ -17460,7 +17453,6 @@ PLdev/deepu/fast/core/present/ThreadModel;->getStatus()Ldev/deepu/fast/core/pres
 PLdev/deepu/fast/core/present/ThreadModel;->getStop()Ldev/deepu/fast/core/present/StopControl;
 PLdev/deepu/fast/core/present/ThreadModelKt;->shown-lMaiOQM(Ljava/util/List;Ljava/lang/String;)Ldev/deepu/fast/core/present/RequestCard;
 PLdev/deepu/fast/core/present/ThreadPresenter;-><clinit>()V
-PLdev/deepu/fast/core/present/ThreadPresenter;-><init>(Ljava/lang/Object;II)V
 PLdev/deepu/fast/core/present/ThreadPresenter;->access$getNO_HEADER$cp()Ldev/deepu/fast/core/present/ThreadHeader;
 PLdev/deepu/fast/core/present/ThreadPresenter;->access$getSEND$cp()Ldev/deepu/fast/core/present/ComposerModel;
 PLdev/deepu/fast/core/present/ThreadPresenter;->applyWindow(Ldev/deepu/fast/core/engine/ThreadView;)Ldev/deepu/fast/core/present/ThreadModel;
@@ -17917,7 +17909,6 @@ SPLdev/deepu/fast/core/runtime/Registry;->access$merged(Ldev/deepu/fast/core/run
 PLdev/deepu/fast/core/runtime/Registry;->access$paired(Ldev/deepu/fast/core/runtime/Registry;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry;->access$publish(Ldev/deepu/fast/core/runtime/Registry;Ljava/util/List;)V
 SPLdev/deepu/fast/core/runtime/Registry;->boot(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry;->credentials(Ldev/deepu/fast/core/persist/Registration;Ldev/deepu/fast/core/auth/Origin;)Lkotlin/jvm/functions/Function3;
 SPLdev/deepu/fast/core/runtime/Registry;->getEnvironments()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->getStartup()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->getThreads()Lkotlinx/coroutines/flow/StateFlow;
@@ -17985,7 +17976,6 @@ SPLdev/deepu/fast/core/runtime/Registry$boot$warm$1$1;->invoke(Ljava/lang/Object
 SPLdev/deepu/fast/core/runtime/Registry$boot$warm$1$1;->invoke(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry$boot$warm$1$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
 Ldev/deepu/fast/core/runtime/Registry$credentials$1;
-SPLdev/deepu/fast/core/runtime/Registry$credentials$1;-><init>(Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/persist/Registration;Lkotlin/coroutines/Continuation;)V
 SPLdev/deepu/fast/core/runtime/Registry$credentials$1;->invoke(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry$credentials$1;->invoke(Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry$credentials$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
@@ -18288,8 +18278,6 @@ PLdev/deepu/fast/core/wire/LineageKeys;-><init>()V
 PLdev/deepu/fast/core/wire/LineageKeys;->getParentThreadId()I
 PLdev/deepu/fast/core/wire/LineageKeys;->getRelationshipToParent()I
 PLdev/deepu/fast/core/wire/LineageKeys;->getRootThreadId()I
-PLdev/deepu/fast/core/wire/LineageRead;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
-PLdev/deepu/fast/core/wire/LineageRead;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/wire/LineageRead;->rootedAt-Cdd7z6Q(Ljava/lang/String;)Ldev/deepu/fast/core/domain/Lineage;
 PLdev/deepu/fast/core/wire/LinkRequestFields;-><clinit>()V
 PLdev/deepu/fast/core/wire/LinkRequestFields;-><init>()V

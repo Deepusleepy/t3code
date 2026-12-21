@@ -28,6 +28,12 @@ sealed interface FeedLabel {
   /** [path] and [more] other files. */
   data class Files(val path: String, val more: Int) : FeedLabel
 
+  /** [path], the one file a change [created] or edited, in [state]. */
+  data class FileChanged(val created: Boolean, val path: String, val state: CallState) : FeedLabel
+
+  /** A command in [state], by the provider's own description of it. */
+  data class Described(val text: String, val state: CallState) : FeedLabel
+
   /** Changed [files] files; [file] names the one when there is one. */
   data class Changed(val file: String, val files: Int) : FeedLabel
 

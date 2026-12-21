@@ -7,6 +7,7 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ShellStreamValue
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.outbox.OperationKind
@@ -15,7 +16,10 @@ import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
+import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.testing.chunkValues
 import dev.deepu.fast.core.testing.shellValues
+import dev.deepu.fast.core.wire.ShellStreamCodec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -25,6 +29,10 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @OptIn(ExperimentalTime::class)
 class ThreadListPresenterTest {
@@ -36,14 +44,30 @@ class ThreadListPresenterTest {
 
   private fun at(iso: String) = Timestamp(ms(iso))
 
-  private fun applied(name: String): ShellState {
+  private fun applied(name: String): ShellState = reduced(shellValues(name))
+
+  private fun reduced(values: List<ShellStreamValue>): ShellState {
     var state: ShellState? = null
-    for (value in shellValues(name)) {
+    for (value in values) {
       val result = ShellReducer.reduce(state, value)
       if (result is ShellReduction.Applied) state = result.state
     }
     return state!!
   }
+
+  private fun fromWire(change: (id: String, thread: JsonObject) -> JsonObject): ShellState {
+    val chunk = Golden.json("shell/two-projects-same-titles")
+    val values = chunk["values"] as JsonArray
+    val first = values[0] as JsonObject
+    val snapshot = first["snapshot"] as JsonObject
+    val threads = (snapshot["threads"] as JsonArray).map { val thread = it as JsonObject; change((thread["id"] as JsonPrimitive).content, thread) }
+    val edited = JsonObject(first + ("snapshot" to JsonObject(snapshot + ("threads" to JsonArray(threads)))))
+    val wire = JsonObject(chunk + ("values" to JsonArray(listOf(edited) + values.drop(1))))
+    return reduced(ShellStreamCodec().chunkValues(wire.toString()))
+  }
+
+  private fun JsonObject.lineage(key: String, value: JsonElement): JsonObject =
+    JsonObject(this + ("lineage" to JsonObject((this["lineage"] as JsonObject) + (key to value))))
 
   private fun presenter() = ThreadListPresenter(env, "Dev")
 
@@ -159,5 +183,29 @@ class ThreadListPresenterTest {
     val archived = shell.with("t1") { it.copy(archivedAt = Timestamp(now)) }.with("t2") { it.copy(deletedAt = Timestamp(now)) }
     assertEquals(listOf("t3"), presenter().present(archived, emptyList(), now).map { it.ref.threadId.value })
     assertTrue(presenter().present(null, emptyList(), now).isEmpty())
+  }
+
+  @Test
+  fun sideChatsAndWorkflowStepsLiveInsideTheirParentAndAreNotListed() {
+    val state =
+      fromWire { id, thread ->
+        when (id) {
+          "t1" -> thread.lineage("sideChat", JsonPrimitive(true))
+          "t2" -> thread.lineage("workflowStep", JsonPrimitive(true))
+          "t3" -> thread.lineage("sideChatContextThreadId", JsonPrimitive("t1"))
+          else -> thread
+        }
+      }
+    assertEquals(listOf("t3"), presenter().present(state, emptyList(), now).map { it.ref.threadId.value })
+  }
+
+  @Test
+  fun anIndefiniteSnoozeShowsAsIndefiniteAndSetsNoWakeTimer() {
+    val state = fromWire { id, thread -> if (id == "t3") JsonObject(thread + ("snoozedUntil" to JsonPrimitive("9999-12-31T23:59:59.000Z"))) else thread }
+    val presenter = presenter()
+    val row = presenter.present(state, emptyList(), now).row("t3")
+    assertEquals(ThreadListSection.Snoozed, row.section)
+    assertTrue(row.snoozedIndefinitely)
+    assertNull(presenter.nextFlipAtMs)
   }
 }
