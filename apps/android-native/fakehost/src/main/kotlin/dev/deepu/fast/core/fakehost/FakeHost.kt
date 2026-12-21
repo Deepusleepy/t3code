@@ -137,6 +137,9 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   var keepsFrames = true
   var refuseUpgrades: Int? = null
 
+  /** Answers like a host that listens before it serves: every request and upgrade gets 503 `starting`. */
+  @Volatile var startingUp = false
+
   /** Runs inside the client's own write of each frame, before the host has taken it. */
   var onClientWrite: ((String) -> Unit)? = null
 
@@ -174,7 +177,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
     val connection = synchronized(this) { Connection(connectionList.size, url, headers, listener).also { connectionList += it } }
     scope.launch {
       delay(latencyMs)
-      val refusal = refuseUpgrades
+      val refusal = if (startingUp) 503 else refuseUpgrades
       if (refusal != null) connection.refuse(refusal) else connection.accept()
     }
     return connection
@@ -183,7 +186,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
   override suspend fun execute(request: HttpRequest): HttpResponse {
     delay(latencyMs)
     if (faults.httpDown) throw TransportUnreachable("host unreachable")
-    val response = http(request)
+    val response = if (startingUp) HttpResponse(503, """{"status":"starting","migration":null}""") else http(request)
     delay(latencyMs)
     return response
   }

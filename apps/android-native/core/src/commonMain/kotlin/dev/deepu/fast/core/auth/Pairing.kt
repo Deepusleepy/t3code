@@ -35,6 +35,11 @@ enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejecte
 class PairingFailed(val reason: PairFailure, message: String) : RuntimeException(message)
 
 class EnvironmentHttp(private val http: HttpTransport) {
+  private companion object {
+    const val HOST_STARTING = 503
+    const val STARTING_MESSAGE = "The host is still starting. Try again in a moment."
+  }
+
   suspend fun discover(origin: Origin): EnvironmentDescriptor {
     val response =
       try {
@@ -42,6 +47,7 @@ class EnvironmentHttp(private val http: HttpTransport) {
       } catch (error: TransportUnreachable) {
         throw PairingFailed(PairFailure.Unreachable, "Could not reach ${origin.value}")
       }
+    if (response.code == HOST_STARTING) throw PairingFailed(PairFailure.Unreachable, STARTING_MESSAGE)
     if (response.code != 200) throw PairingFailed(PairFailure.Unreachable, "Discovery returned HTTP ${response.code}")
     val descriptor =
       try {
@@ -74,6 +80,7 @@ class EnvironmentHttp(private val http: HttpTransport) {
       } catch (error: TransportUnreachable) {
         throw PairingFailed(PairFailure.Unreachable, "Lost the host while pairing")
       }
+    if (response.code == HOST_STARTING) throw PairingFailed(PairFailure.Unreachable, STARTING_MESSAGE)
     if (response.code in 400..499) throw PairingFailed(PairFailure.CodeRejected, "The pairing code was rejected (HTTP ${response.code})")
     if (response.code != 200) throw PairingFailed(PairFailure.Unknown, "Token exchange returned HTTP ${response.code}")
     val token =
