@@ -222,6 +222,27 @@ class ImagesTest {
   }
 
   @Test
+  fun aRetriedLaunchsImagesNeverShowInTheNextDraftWhileStorageKeepsRefusingToMoveThem() = runTest {
+    val rig = rig()
+    val core = rig.core
+    core.world.launchScript = ::busy
+    val handle = core.core.newThread()
+    handle.attach(rig.picked(rig.prepared("sent.png")))
+    core.pass()
+    handle.edit("With a picture")
+    core.pass()
+    handle.start(handle.model.value, "With a picture")
+    core.until(handle) { it.locked && it.phase is LaunchPhase.Failed }
+
+    core.world.launchScript = null
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("UPDATE images SET kind = ") } }
+    handle.start(handle.model.value, "")
+    core.until(handle) { it.phase is LaunchPhase.Started }
+    core.pass(5_000)
+    assertTrue(handle.model.value.images.none { it.name == "sent.png" })
+  }
+
+  @Test
   fun aLaunchsImageStaysWithItsMessageWhenMovingItFailsOnceAndOnlyTheKeptImageReachesTheNextDraftAfterARestart() = runTest {
     val rig = rig()
     val core = rig.core

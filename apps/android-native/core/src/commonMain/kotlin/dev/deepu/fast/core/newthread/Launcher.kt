@@ -338,7 +338,7 @@ internal class Launcher(
         text = joinWritten(before.draft.text, before.incoming), sent = null,
       )
     claim = claimOf(target, launch)
-    images.sent(attempt.images)
+    images.sent(if (sentBefore) images.tray.value.images.map { it.id } else attempt.images)
     val stored = write(next)
     val started =
       end(attempt) { now ->
