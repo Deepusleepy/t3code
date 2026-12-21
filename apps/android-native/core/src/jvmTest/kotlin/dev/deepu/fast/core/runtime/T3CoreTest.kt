@@ -450,6 +450,36 @@ class T3CoreTest {
   }
 
   @Test
+  fun awayFromHomeOnlyAConfirmedTunnelRefusingTheGrantAsksToPairAgain() = runTest {
+    val rig = CoreRig(this)
+    var away = false
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (away && url.startsWith("ws://")) throw TransportUnreachable("away")
+      rig.host.open(url, headers, listener)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute("https://away.example")
+    rig.pass()
+    away = true
+    rig.host.refuseUpgrades = 401
+    rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor else HttpResponse(403, "") }
+    routes.reconnect()
+    rig.pass()
+    assertEquals(LinkStatus.Offline, rig.core.environments.value.single().link)
+    assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session)
+
+    rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, "") }
+    routes.reconnect()
+    rig.pass()
+    val model = rig.core.environments.value.single()
+    assertEquals(LinkStatus.NeedsPairing, model.link)
+    assertEquals(SessionModel.SignedOut(SignOutReason.Refused), model.session)
+  }
+
+  @Test
   fun allConfirmedRoutesRefusingTheSessionAskToPairAgain() = runTest {
     val rig = paired()
     val routes = checkNotNull(rig.core.host(env))

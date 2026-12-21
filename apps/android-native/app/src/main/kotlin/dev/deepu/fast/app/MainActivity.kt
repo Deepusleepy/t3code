@@ -69,6 +69,11 @@ class MainActivity : ComponentActivity() {
     setContent { FastThemeProvider { FastAppRoot(app.core, app.pairings, app.activities.fronts, launches) } }
   }
 
+  override fun reportFullyDrawn() {
+    super.reportFullyDrawn()
+    window.decorView.post { (application as FastApp).firstFrame.complete(Unit) }
+  }
+
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     outState.putLong(STATE_LAUNCH_SEQ, launches.value.seq)

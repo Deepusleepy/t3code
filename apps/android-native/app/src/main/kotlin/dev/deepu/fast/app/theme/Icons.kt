@@ -149,6 +149,7 @@ internal fun parseSvgPath(d: String): Path {
         '+' -> pos++
       }
     }
+    val start = pos
     var value = 0.0
     while (pos < len) {
       val c = d[pos]
@@ -169,18 +170,20 @@ internal fun parseSvgPath(d: String): Path {
         } else break
       }
     }
+    require(pos > start && (d[start] != '.' || pos > start + 1)) { "Expected SVG coordinate at $start" }
     return (if (neg) -value else value).toFloat()
   }
 
   fun nextFlag(): Boolean {
     skipSep()
-    val c = d[pos++]
-    return c != '0'
+    require(pos < len && (d[pos] == '0' || d[pos] == '1')) { "Expected SVG flag at $pos" }
+    return d[pos++] == '1'
   }
 
   while (true) {
     skipSep()
     if (pos >= len) break
+    val start = pos
     val peek = d[pos]
     if (peek in 'A'..'Z' || peek in 'a'..'z') {
       cmd = peek
@@ -189,6 +192,7 @@ internal fun parseSvgPath(d: String): Path {
     when (cmd) {
       'Z', 'z' -> {
         path.close()
+        cmd = '\u0000'
         cx = sx
         cy = sy
       }
@@ -268,6 +272,7 @@ internal fun parseSvgPath(d: String): Path {
         cx = tx
         cy = ty
       }
+      else -> throw IllegalArgumentException("Unsupported SVG command '$peek' at $start")
     }
   }
   return path

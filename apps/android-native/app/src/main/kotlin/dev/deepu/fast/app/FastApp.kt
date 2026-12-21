@@ -5,12 +5,14 @@ import android.content.ComponentCallbacks2
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class FastApp : Application() {
+  internal val firstFrame = CompletableDeferred<Unit>()
   lateinit var core: T3Core
     private set
 
@@ -28,7 +30,7 @@ class FastApp : Application() {
     val core = CoreFactory.create(this)
     this.core = core
     activities = StartedActivities(core::lifecycle).also(::registerActivityLifecycleCallbacks)
-    core.start()
+    core.start(firstFrame)
     if (BuildConfig.DEFAULT_CLIENT == "real") {
       CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { network = NetworkMonitor.install(this@FastApp, core::network) }
     }

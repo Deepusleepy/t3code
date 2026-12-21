@@ -11,9 +11,8 @@ import dev.deepu.fast.core.lane.wire.ProviderAvailability
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 
 /**
- * What one host offers, kept on this device so a picker or a settings screen draws its first frame
- * before any socket opens. [live] is false until this run's session confirmed them; until then they
- * are what the host said the last time it was reached.
+ * What one host offers. Pickers and settings can use the saved copy offline.
+ * [live] is false until a session in this run confirms the facts.
  */
 data class HostFacts(
   val environment: EnvironmentId,

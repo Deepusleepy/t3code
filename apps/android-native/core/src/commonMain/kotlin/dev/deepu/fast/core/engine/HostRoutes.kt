@@ -17,10 +17,9 @@ import dev.deepu.fast.core.runtime.RouteEdit
 import dev.deepu.fast.core.runtime.RouteKind
 import dev.deepu.fast.core.runtime.RouteState
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -182,7 +181,7 @@ internal class HostRoutes(
 
   private suspend fun race(attempt: Attempt, routes: List<HostRoute>, ackWindow: Int) = coroutineScope {
     val ready = CompletableDeferred<Unit>()
-    val refused = AtomicInt(0)
+    val refused = AtomicBoolean(false)
     val launcher = launch {
       coroutineScope {
         for ((index, route) in routes.withIndex()) {
@@ -192,7 +191,7 @@ internal class HostRoutes(
               if (dial(attempt, route, true, ackWindow)) ready.complete(Unit)
             } catch (failure: ConnectFailure) {
               if (failure.kind != ConnectFailureKind.RouteRefused) throw failure
-              refused.incrementAndFetch()
+              refused.store(true)
             }
           }
           if (index < routes.lastIndex) {
@@ -201,7 +200,7 @@ internal class HostRoutes(
           }
         }
       }
-      if (refused.load() == routes.size && current.load() === attempt) auth.allRoutesRefused()
+      if (refused.load() && attempt.winner.load() == null && current.load() === attempt) auth.grantRefused()
       ready.complete(Unit)
     }
     ready.await()

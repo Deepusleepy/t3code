@@ -12,6 +12,7 @@ import dev.deepu.fast.core.runtime.SessionModel
 import dev.deepu.fast.core.runtime.SignOutReason
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.WireFault
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -80,7 +81,7 @@ internal class SessionAuthority(
     suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort
   }
 
-  fun allRoutesRefused(): Nothing = signedOut(SignOutReason.Refused)
+  fun grantRefused(): Nothing = signedOut(SignOutReason.Refused)
 
   suspend fun verify(target: Origin): Verified = signedRoute(target, false) { true }.also { it.confirmIdentity() }
 
@@ -100,7 +101,7 @@ internal class SessionAuthority(
   ) : Verified {
     override val unauthorized get() = this@SessionAuthority.unauthorized
     private val renewal = Mutex()
-    private var identity = Identity.Unknown
+    @Volatile private var identity = Identity.Unknown
 
     private suspend fun confirmed(session: SessionPort): SessionPort {
       try {
@@ -132,10 +133,12 @@ internal class SessionAuthority(
       identity = Identity.Descriptor
     }
 
-    private suspend fun refused(reason: SignOutReason): Nothing {
+    private suspend fun refused(reason: SignOutReason, renewalDenied: Boolean = false): Nothing {
       confirmIdentity()
       checkRoute()
-      if (alternatives && identity != Identity.Session && reason == SignOutReason.Refused) throw ConnectFailure(ConnectFailureKind.RouteRefused)
+      if (alternatives && identity != Identity.Session && reason == SignOutReason.Refused) {
+        throw ConnectFailure(if (renewalDenied) ConnectFailureKind.RouteRefused else ConnectFailureKind.Unreachable)
+      }
       signedOut(reason)
     }
 
@@ -157,7 +160,7 @@ internal class SessionAuthority(
       }
       if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
       val response = send(exchangeRequest(target, active.credential.accessToken, active.proofs, pairing = false))
-      if (response.code == 401 || response.code == 403) refused(response.refusal())
+      if (response.code == 401 || response.code == 403) refused(response.refusal(), renewalDenied = response.code == 401)
       if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
       confirmIdentity()
       val next = try {
