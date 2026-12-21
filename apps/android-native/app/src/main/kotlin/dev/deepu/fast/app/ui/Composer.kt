@@ -63,6 +63,7 @@ fun Composer(
   images: List<LocalImage> = emptyList(),
   onAttach: (() -> Unit)? = null,
   onRemoveImage: (String) -> Unit = {},
+  takesImages: Boolean = true,
 ) {
   countComposition("Composer")
   val theme = Fast.theme
@@ -105,6 +106,8 @@ fun Composer(
         }
       }
       if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
+      val imagesRefused = images.isNotEmpty() && !takesImages
+      if (imagesRefused) Txt("This host does not take images. Remove them to send.", type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
       ImageTray(images, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       Row(
         Modifier
@@ -138,7 +141,7 @@ fun Composer(
           },
         )
         val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
-        val slot = sendSlot(composer, stop, hasText || images.isNotEmpty())
+        val slot = sendSlot(composer, stop, (hasText || images.isNotEmpty()) && !imagesRefused)
         val seenClaims = claims.intValue
         key(stop?.run, slot, seenClaims) { SendButton(slot, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
       }

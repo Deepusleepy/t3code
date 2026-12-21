@@ -50,7 +50,6 @@ import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.ImageRules
-import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
@@ -110,23 +109,22 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
     warm.held(started.ref)?.let { thread -> withTimeoutOrNull(FIRST_MESSAGE_WAIT_MS) { thread.model.first { it.rows.isNotEmpty() } } }
     currentStarted(started.ref)
   }
-  val images by handle.images.collectAsStateWithLifecycle()
   val facts by core.facts.collectAsStateWithLifecycle()
   val attachments = model.host?.let { facts[it]?.abilities?.attachments } == true
-  NewThreadContent(model, field, handle, images, attachments, onBack)
+  NewThreadContent(model, field, handle, attachments, onBack)
 }
 
 private const val FIRST_MESSAGE_WAIT_MS = 1_500L
 
 @Composable
-private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, images: List<LocalImage>, attachments: Boolean, onBack: () -> Unit) {
+private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, attachments: Boolean, onBack: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val host = model.hosts.firstOrNull { it.id == model.host }
   val enabled = !model.locked && model.phase != LaunchPhase.Starting
-  val imagesBlocked = images.isNotEmpty() && !attachments && model.host != null && !model.locked
-  val note = if (imagesBlocked && model.phase !is LaunchPhase.Failed) "This host does not take images. Remove them or pick another host." else noteOf(model)
+  val images = model.images
+  val note = noteOf(model)
   val pick = rememberImagePicker(handle::attach)
   Column(Modifier.fillMaxSize().background(colors.header)) {
     AppBar(title = "New thread", subtitle = host?.label, onBack = onBack)
@@ -159,7 +157,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
           ImageTray(images, onRemove = { id -> if (enabled) handle.detach(id) })
           if (model.locked) {
             Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
-            if (model.kept.isNotBlank()) Txt("Shared text is kept for your next thread. Edit adds it to this one.", type.footnote, colors.foregroundMuted, maxLines = 2)
+            keptNote(model)?.let { Txt(it, type.footnote, colors.foregroundMuted, maxLines = 2) }
           } else {
             BasicTextField(
               state = field,
@@ -192,7 +190,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
               })
             }
             if (enabled && attachments && images.size < ImageRules.MAX_PER_MESSAGE) FastButton("Image", ButtonTone.Secondary, onClick = pick)
-            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank()) && !imagesBlocked
+            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank() || images.isNotEmpty())
             FastButton(
               when {
                 model.phase == LaunchPhase.Starting || model.phase is LaunchPhase.Started -> "Starting…"
@@ -331,9 +329,23 @@ private fun noteOf(model: NewThreadModel): String? {
     StartBlocker.RuntimeUnsupported -> "This model no longer offers the access you picked. Pick the access to start with."
     StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
+    StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
     StartBlocker.EmptyMessage -> null
   }
 }
+
+private fun keptNote(model: NewThreadModel): String? {
+  val text = model.kept.isNotBlank()
+  val images = model.keptImages
+  return when {
+    text && images > 0 -> "Shared text and ${imagesWord(images)} are kept for your next thread. Edit adds them to this one."
+    text -> "Shared text is kept for your next thread. Edit adds it to this one."
+    images > 0 -> "${imagesWord(images).replaceFirstChar(Char::uppercase)} ${if (images == 1) "is" else "are"} kept for your next thread. Edit adds ${if (images == 1) "it" else "them"} to this one."
+    else -> null
+  }
+}
+
+private fun imagesWord(count: Int): String = if (count == 1) "a shared image" else "$count shared images"
 
 /** Text another app shared, waiting for the open new-thread screen. Each piece is handed out once. */
 class SharedText {

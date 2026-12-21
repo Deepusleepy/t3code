@@ -35,6 +35,7 @@ internal class LiveHandle(
   private val grant: GrantLease,
   private val newId: () -> String,
   private val pictures: ImageService? = null,
+  private val takesImages: () -> Boolean = { false },
 ) : ThreadHandle {
   private val open = AtomicBoolean(true)
   private val slot = bind.slot
@@ -65,7 +66,7 @@ internal class LiveHandle(
     if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable) return null
     val held = if (images.isEmpty()) emptySet() else this.images.value.mapTo(HashSet()) { it.id }
     val taken = images.filter { it.id in held }
-    if (text.isBlank() && taken.isEmpty()) return null
+    if ((text.isBlank() && taken.isEmpty()) || (taken.isNotEmpty() && !takesImages())) return null
     val operation = OperationId(newId())
     val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
     val ids = taken.map { it.id }

@@ -7,6 +7,7 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.TokenBinding
+import dev.deepu.fast.core.net.Blobs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import java.io.File
@@ -142,7 +143,7 @@ class StorageTest {
     val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
     storage.pair("e1")
     storage.close()
-    Storage.wipe(BundledSQLiteDriver(), temp.paths, JvmDatabaseFiles, { File(it).exists() }, vault, onError = { throw it })
+    Storage.wipe(BundledSQLiteDriver(), temp.paths, JvmDatabaseFiles, { File(it).exists() }, vault, Blobs.NONE, onError = { throw it })
     assertTrue(vault.secrets.isEmpty())
     for (path in listOf(temp.paths.user, temp.paths.cache)) assertFalse(File(path).exists(), path)
   }
@@ -154,7 +155,7 @@ class StorageTest {
     val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
     storage.pair("e1")
     storage.pair("e2")
-    storage.fullReset({ File(it).exists() }, onError = { throw it })
+    storage.fullReset({ File(it).exists() }, Blobs.NONE, onError = { throw it })
     assertTrue(vault.secrets.isEmpty())
     assertFalse(File(temp.paths.user).exists())
     assertFalse(File(temp.paths.cache).exists())

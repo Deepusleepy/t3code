@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.net.Blobs
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -171,7 +172,7 @@ private constructor(
      * start that could not open its stores, or a reset that stopped part way. Throws when anything
      * is left; running it again continues.
      */
-    suspend fun wipe(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, onError: (Throwable) -> Unit) {
+    suspend fun wipe(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, blobs: Blobs, onError: (Throwable) -> Unit) {
       try {
         markResetStarted(driver, paths.resetStarted)
       } catch (failure: Exception) {
@@ -183,6 +184,7 @@ private constructor(
       requireGone(databaseFiles(paths.cache), exists)
       files.delete(paths.user)
       requireGone(databaseFiles(paths.user), exists)
+      check(blobs.clear()) { "reset left image files" }
       files.delete(paths.resetStarted)
       requireGone(databaseFiles(paths.resetStarted), exists)
     }
@@ -294,14 +296,14 @@ private constructor(
    * first ([resetUnfinished]), and the mark goes only once everything else is proven gone. A mark that cannot be written is reported
    * to [onError] and never stops the erase. Throws when anything is left; [wipe] continues.
    */
-  suspend fun fullReset(exists: (String) -> Boolean, onError: (Throwable) -> Unit) =
+  suspend fun fullReset(exists: (String) -> Boolean, blobs: Blobs, onError: (Throwable) -> Unit) =
     lifecycle.withLock {
       try {
         cache.close()
       } finally {
         user.close()
       }
-      wipe(driver, paths, files, exists, vault, onError)
+      wipe(driver, paths, files, exists, vault, blobs, onError)
     }
 
   suspend fun close() =

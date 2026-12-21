@@ -218,7 +218,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       bind.slot.unbind()
       return ended(ref, ThreadStatus.Unpaired)
     }
-    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images)
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images) { factsByEnv.value[ref.environmentId]?.abilities?.attachments == true }
   }
 
   override fun newThread(): NewThreadHandle {
@@ -514,7 +514,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             if (threadActions.isInitialized()) threadActions.value.forget(host.env)
           }
           swap(emptyMap())
-          held.storage.fullReset(platform.fileExists, platform.onError)
+          held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)
         } finally {
           held.job.cancel()
         }
@@ -529,7 +529,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     boot()
   }
 
-  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.onError)
+  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.blobs, platform.onError)
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 

@@ -63,11 +63,15 @@ internal class ImageService(
   }
 
   /** Takes [image] into [slot], or deletes its files when it cannot: an image the host could not take, a full slot, or [allowed] saying no once it is the slot's turn. */
-  fun attach(slot: ImageSlot, image: PreparedImage, allowed: () -> Boolean = { true }) {
+  fun attach(slot: ImageSlot, image: PreparedImage, allowed: () -> Boolean = { true }) = attach(image) { slot.takeIf { allowed() } }
+
+  private fun attach(image: PreparedImage, slotOf: () -> ImageSlot?) {
     scope.launch {
-      written(slot) { user, tray ->
+      locked { user ->
+        val slot = slotOf()
+        val tray = slot?.let { loaded(user, it) }
         val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
-        if (ImageRules.accepts(image) && allowed() && user.addImage(slot, local, nowMs())) {
+        if (tray != null && ImageRules.accepts(image) && user.addImage(slot, local, nowMs())) {
           change(tray) { it.copy(loaded = it.loaded.orEmpty() + local) }
         } else {
           drop(image.path, image.thumbPath)
@@ -108,15 +112,14 @@ internal class ImageService(
     object : LaunchImages {
       override val tray: StateFlow<List<LocalImage>> = this@ImageService.tray(ImageSlot.Launch)
 
-      override fun attach(image: PreparedImage, allowed: () -> Boolean) = this@ImageService.attach(ImageSlot.Launch, image, allowed)
+      override val kept: StateFlow<List<LocalImage>> = this@ImageService.tray(ImageSlot.Kept)
+
+      override fun attach(image: PreparedImage, open: () -> Boolean) = this@ImageService.attach(image) { if (open()) ImageSlot.Launch else ImageSlot.Kept }
 
       override fun detach(id: String, allowed: () -> Boolean) = this@ImageService.detach(ImageSlot.Launch, id, allowed)
 
-      override suspend fun upload(env: EnvironmentId): UploadOutcome {
-        val user = store() ?: return UploadOutcome.Later
-        val ids = writes.withLock { user.images(ImageSlot.Launch) }.map { it.id }
-        return if (ids.isEmpty()) UploadOutcome.Uploaded(emptyMap()) else this@ImageService.upload(env, ids)
-      }
+      override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome =
+        if (ids.isEmpty()) UploadOutcome.Uploaded(emptyMap()) else this@ImageService.upload(env, ids)
 
       override suspend fun started(env: EnvironmentId, messageId: String, uploadIds: List<String>) {
         if (uploadIds.isEmpty()) return
@@ -126,15 +129,28 @@ internal class ImageService(
         }
       }
 
+      override fun unkeep() {
+        scope.launch {
+          locked { user ->
+            if (!user.unkeep()) return@locked
+            val joined = user.images(ImageSlot.Launch)
+            change(trayOf(ImageSlot.Launch)) { it.copy(loaded = joined) }
+            change(trayOf(ImageSlot.Kept)) { it.copy(loaded = emptyList()) }
+          }
+        }
+      }
+
       override fun reopened() {
         scope.launch { written(ImageSlot.Launch) { user, _ -> user.clearUploads(ImageSlot.Launch) } }
       }
 
       override fun discarded() {
         scope.launch {
-          written(ImageSlot.Launch) { user, tray ->
-            for (image in user.dropImages(ImageSlot.Launch)) drop(image.path, image.thumbPath)
-            change(tray) { it.copy(loaded = emptyList(), hidden = emptySet()) }
+          locked { user ->
+            for (slot in LAUNCH_SLOTS) {
+              for (image in user.dropImages(slot)) drop(image.path, image.thumbPath)
+              change(loaded(user, slot)) { it.copy(loaded = emptyList(), hidden = emptySet()) }
+            }
           }
         }
       }
@@ -264,19 +280,24 @@ internal class ImageService(
     }
   }
 
-  private suspend inline fun written(slot: ImageSlot, block: (UserStore, Tray) -> Unit) {
+  private suspend inline fun written(slot: ImageSlot, block: (UserStore, Tray) -> Unit) = locked { user -> block(user, loaded(user, slot)) }
+
+  private suspend inline fun locked(block: (UserStore) -> Unit) {
     val user = store() ?: return
-    val tray = trayOf(slot)
     try {
-      writes.withLock {
-        if (tray.state.value.loaded == null) change(tray) { it.copy(loaded = user.images(slot)) }
-        block(user, tray)
-      }
+      writes.withLock { block(user) }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
       onError(failure)
     }
+  }
+
+  /** [slot]'s tray, read from the store first if it never was. Only under [writes]. */
+  private suspend fun loaded(user: UserStore, slot: ImageSlot): Tray {
+    val tray = trayOf(slot)
+    if (tray.state.value.loaded == null) change(tray) { it.copy(loaded = user.images(slot)) }
+    return tray
   }
 
   private inline fun change(tray: Tray, block: (TrayState) -> TrayState) {
@@ -307,6 +328,7 @@ internal class ImageService(
     private const val POSTS_PER_SLOT = 2
     private const val SENT_KEPT_BYTES = 128L * 1024 * 1024
     private const val SWEEP_AGE_MS = 60L * 60 * 1000
+    private val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     private val RETRIED_STATUSES = setOf(404, 408, 409, 425, 429, 500, 502, 503, 504)
 
     fun cacheName(env: EnvironmentId, attachmentId: String): String = safe(env.value) + "_" + safe(attachmentId)

@@ -30,10 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 interface NewThreadHandle {
   val model: StateFlow<NewThreadModel>
 
-  /** The draft's images, in the order they go. */
-  val images: StateFlow<List<LocalImage>>
-
-  /** Takes [image] into the draft; its files are core's from now on. Dropped while a launch is out or locked, or when the draft is full. */
+  /** Takes [image] into the draft; its files are core's from now on. While a launch is out or locked it is kept for the next draft, as shared text is. Dropped when the draft is full. */
   fun attach(image: PreparedImage)
 
   fun detach(id: String)
@@ -89,8 +86,12 @@ data class NewThreadModel(
   val workspace: WorkspaceMode,
   /** The stored draft text. A field takes it when it opens; it does not need to follow it after. */
   val text: String,
+  /** The draft's images in the order they go; while locked, the launch's. */
+  val images: List<LocalImage>,
   /** Text that arrived while the launch is locked or starting. It becomes the next draft's text, or joins [text] on [NewThreadHandle.editAgain]. */
   val kept: String,
+  /** How many images arrived while the launch is locked or starting. They join the next draft as [kept] does. */
+  val keptImages: Int,
   val locked: Boolean,
   val phase: LaunchPhase,
   /** Why [start] would do nothing right now. Empty when it would launch. */
@@ -115,7 +116,15 @@ data class ModelPick(val instanceId: String, val model: String)
 
 enum class WorkspaceMode { Local, NewWorktree }
 
-enum class StartBlocker { NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported, EmptyMessage }
+enum class StartBlocker {
+  NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported,
+
+  /** The draft holds images and the host does not take uploads. */
+  ImagesUnsupported,
+
+  /** Neither text nor an image. */
+  EmptyMessage,
+}
 
 sealed interface LaunchPhase {
   data object Editing : LaunchPhase

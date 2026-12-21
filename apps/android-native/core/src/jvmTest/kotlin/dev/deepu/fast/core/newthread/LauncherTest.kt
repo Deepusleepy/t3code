@@ -112,19 +112,23 @@ class LauncherTest {
   }
 
   private class Pictures : LaunchImages {
-    var outcome: UploadOutcome = UploadOutcome.Uploaded(mapOf("local-1" to AttachmentRef("image", "pending-1", "a.png", "image/png", 10)))
-    val uploads = ArrayList<EnvironmentId>()
+    var outcome: UploadOutcome = UploadOutcome.Uploaded(mapOf(IMAGE.id to AttachmentRef("image", "pending-1", IMAGE.name, IMAGE.mimeType, IMAGE.sizeBytes)))
+    val uploads = ArrayList<Pair<EnvironmentId, List<String>>>()
     val started = ArrayList<Triple<EnvironmentId, String, List<String>>>()
     var reopened = 0
     var discarded = 0
 
-    override val tray: StateFlow<List<LocalImage>> = MutableStateFlow(emptyList())
+    override val tray = MutableStateFlow<List<LocalImage>>(emptyList())
 
-    override fun attach(image: PreparedImage, allowed: () -> Boolean) = Unit
+    override val kept: StateFlow<List<LocalImage>> = MutableStateFlow(emptyList())
+
+    override fun attach(image: PreparedImage, open: () -> Boolean) = Unit
 
     override fun detach(id: String, allowed: () -> Boolean) = Unit
 
-    override suspend fun upload(env: EnvironmentId): UploadOutcome = outcome.also { uploads += env }
+    override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome = outcome.also { uploads += env to ids }
+
+    override fun unkeep() = Unit
 
     override suspend fun started(env: EnvironmentId, messageId: String, uploadIds: List<String>) {
       started += Triple(env, messageId, uploadIds)
@@ -169,6 +173,10 @@ class LauncherTest {
     }
   }
 
+  private companion object {
+    val IMAGE = LocalImage("local-1", "a.png", "image/png", 10, 4, 4, "own/a.png", "own/a.png.thumb")
+  }
+
   private fun factsOf(id: EnvironmentId): HostFacts = HostConfig.read(JsonReader(Golden.text("plain/HostConfig"))).facts(id, null, live = true)
 
   private val repo = ProjectId("p-repo")
@@ -203,6 +211,7 @@ class LauncherTest {
   @Test
   fun aNewThreadCarriesItsImagesAsTheHostNamedThemAndTheFirstMessageKeepsThem() = runTest {
     val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.pictures.tray.value = listOf(IMAGE)
     val handle = rig.launcher.open()
     handle.edit("What is wrong here?")
     rig.pass()
@@ -218,6 +227,7 @@ class LauncherTest {
   fun anImageTheHostWillNotTakeStopsTheLaunchBeforeAnythingIsSent() = runTest {
     val rig = Rig(this, mapOf(b to LinkStatus.Online))
     rig.pictures.outcome = UploadOutcome.Refused("UploadStatus413")
+    rig.pictures.tray.value = listOf(IMAGE)
     val handle = rig.launcher.open()
     handle.edit("Too big")
     rig.pass()
@@ -230,6 +240,39 @@ class LauncherTest {
     handle.start()
     rig.pass()
     assertEquals(LaunchPhase.Failed(LaunchFailure.Offline, null), handle.model.value.phase)
+    assertEquals(emptyList(), rig.ports.getValue(b).launches())
+  }
+
+  @Test
+  fun aNewThreadCanBeOnlyImagesAndIsTitledAsUpstreamTitlesIt() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    assertEquals(setOf(StartBlocker.EmptyMessage), handle.model.value.blockers)
+    rig.pictures.tray.value = listOf(IMAGE)
+    rig.pass()
+    assertEquals(emptySet(), handle.model.value.blockers)
+    handle.start(handle.model.value, "")
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    val launch = rig.ports.getValue(b).launches().single()
+    assertEquals("Attached image", launch.title)
+    assertEquals("", launch.initialMessage!!.text)
+    assertEquals(listOf("pending-1"), CommandWire.attachmentList(launch.initialMessage!!.attachments).map { it.id })
+  }
+
+  @Test
+  fun imagesOnAHostThatTakesNoUploadsBlockStartAndNothingIsUploaded() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.facts { it.copy(abilities = it.abilities.copy(attachments = false)) }
+    rig.pictures.tray.value = listOf(IMAGE)
+    val handle = rig.launcher.open()
+    handle.edit("Look at this")
+    rig.pass()
+    assertEquals(setOf(StartBlocker.ImagesUnsupported), handle.model.value.blockers)
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Editing, handle.model.value.phase)
+    assertEquals(emptyList(), rig.pictures.uploads)
     assertEquals(emptyList(), rig.ports.getValue(b).launches())
   }
 

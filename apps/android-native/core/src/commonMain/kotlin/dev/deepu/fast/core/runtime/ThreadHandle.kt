@@ -42,7 +42,7 @@ interface ThreadHandle {
 
   /**
    * A new operation. [text] is exactly what the field shows at the tap and [images] what the composer showed; either may be
-   * empty, not both. Null: nothing was taken, keep the field.
+   * empty, not both. Images go only to a host that takes uploads. Null: nothing was taken, keep the field.
    */
   fun send(text: String, shown: ComposerModel, images: List<LocalImage> = emptyList()): OperationId?
 

@@ -18,6 +18,9 @@ interface Blobs {
   /** Deletes every file of this device's own images that [keep] does not name and that is older than [olderThanMs]. */
   fun sweep(keep: Set<String>, olderThanMs: Long)
 
+  /** Deletes every image file, this device's own and those fetched from hosts. True when none is left. */
+  fun clear(): Boolean
+
   companion object {
     val NONE: Blobs =
       object : Blobs {
@@ -32,6 +35,8 @@ interface Blobs {
         override fun delete(path: String) = Unit
 
         override fun sweep(keep: Set<String>, olderThanMs: Long) = Unit
+
+        override fun clear(): Boolean = true
       }
   }
 }

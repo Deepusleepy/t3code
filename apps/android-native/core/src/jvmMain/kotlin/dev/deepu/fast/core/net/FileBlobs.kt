@@ -77,6 +77,11 @@ class FileBlobs(private val transport: () -> OkHttpTransport, private val own: F
     trim()
   }
 
+  override fun clear(): Boolean {
+    for (dir in listOf(own, cache)) dir.listFiles()?.forEach { it.deleteRecursively() }
+    return own.list().isNullOrEmpty() && cache.list().isNullOrEmpty()
+  }
+
   private fun trim() {
     val files = cache.listFiles()?.filter { it.isFile } ?: return
     var total = files.sumOf { it.length() }

@@ -102,6 +102,11 @@ class ImageServiceTest {
     override fun sweep(keep: Set<String>, olderThanMs: Long) {
       files.retainAll(keep)
     }
+
+    override fun clear(): Boolean {
+      files.clear()
+      return true
+    }
   }
 
   private inner class Rig(val test: TestScope, val storage: Storage, val disk: Disk = Disk()) {

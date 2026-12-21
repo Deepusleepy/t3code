@@ -575,6 +575,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
+  /** Moves the kept images to the end of the new-thread draft, in their order. False when none was kept. */
+  internal suspend fun unkeep(): Boolean =
+    onStore {
+      transaction {
+        val next = queryOne("SELECT COALESCE(MAX(ord), -1) + 1 FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = ''") { it.getLong(0) } ?: 0
+        update("UPDATE images SET key = '', ord = ord + ? WHERE kind = $LAUNCH AND env IS NULL AND key = ?", next, KEPT_KEY) > 0
+      }
+    }
+
   /** Deletes every image of [slot] and returns them, so their files can go too. */
   internal suspend fun dropImages(slot: ImageSlot): List<LocalImage> =
     onStore {
@@ -713,12 +722,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 private const val COMPOSER = 0
 private const val LAUNCH = 1
 private const val SENT = 2
+private const val KEPT_KEY = "kept"
 private const val IMAGE_COLUMNS = "id, name, mime, size, width, height, path, thumb"
 
 private fun ImageSlot.columns(): Triple<Int, String?, String> =
   when (this) {
     is ImageSlot.Composer -> Triple(COMPOSER, env.value, thread.value)
     ImageSlot.Launch -> Triple(LAUNCH, null, "")
+    ImageSlot.Kept -> Triple(LAUNCH, null, KEPT_KEY)
     is ImageSlot.Sent -> Triple(SENT, env.value, messageId)
   }
 
