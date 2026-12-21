@@ -174,7 +174,10 @@ val writeLicenses =
 androidComponents {
   onVariants(selector().withBuildType("release")) { variant ->
     val shipped =
-      variant.runtimeConfiguration.incoming.artifactView { attributes { attribute(Attribute.of("artifactType", String::class.java), "android-java-res") } }.artifacts
+      variant.runtimeConfiguration.incoming.artifactView {
+        componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+        attributes { attribute(Attribute.of("artifactType", String::class.java), "android-java-res") }
+      }.artifacts
     val coordinates = shipped.resolvedArtifacts.map(::pomCoordinates)
     licensePoms.dependencies.addAllLater(coordinates.map { all -> all.map(project.dependencies::create) })
     writeLicenses.configure {
