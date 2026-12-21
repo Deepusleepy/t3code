@@ -126,8 +126,8 @@ internal class MultiHostMerger {
     if (frontier == null || settled.isEmpty()) return settled
     val cut =
       settled.prefixCount { row ->
-        val ms = row.settledAtEpochMs
-        if (ms == null) true else atOrAboveSettledCursor(Timestamp(ms), row.ref.threadId, frontier)
+        val ms = row.settledAtEpochMs ?: row.updatedAtEpochMs
+        atOrAboveSettledCursor(Timestamp(ms), row.ref.threadId, frontier)
       }
     return if (cut == settled.size) settled else if (cut == 0) emptyList() else settled.subList(0, cut)
   }

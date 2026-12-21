@@ -374,9 +374,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       return
     }
     if (isLiveState && shellGeneration == 0L && subscription.isLive) {
-      resetOlderSettled(shown, newGeneration = true)
       val cut = shown.olderSettled
-      if (cut != null && shown.cursor != cut.asOfSeq) {
+      val wasDirty = countDirty || (cut != null && deltaAffectsOlderCounts(prev, shown, cut.before))
+      resetOlderSettled(shown, newGeneration = true)
+      if (wasDirty && olderBefore.isPresent) {
         countDirty = true
         if (observerCount.load() > 0) scheduleCountRefresh()
       }
@@ -397,27 +398,26 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       if (olderBefore.isPresent || olderCounts.isNotEmpty()) resetOlderSettled(shown, newGeneration = false)
       return
     }
-    if (prev != null && shown.threads !== prev.threads) {
-      var affected = false
-      val ok =
-        shown.threads.forEachPutSince(prev.threads) { id ->
-          if (affected) return@forEachPutSince
-          val beforeThread = prev.threads[id]
-          val afterThread = shown.threads[id]
-          if (afterThread == null) {
-            affected = true
-          } else if (olderCountKeyDiffers(beforeThread, afterThread, olderBefore)) {
-            affected = true
-          }
-        }
-      if (!ok || affected) {
-        countDirty = true
-        if (observerCount.load() > 0) scheduleCountRefresh()
-      }
+    if (deltaAffectsOlderCounts(prev, shown, olderBefore)) {
+      countDirty = true
+      if (observerCount.load() > 0) scheduleCountRefresh()
     }
     if (activeSession != null && wantedPages > loadedPages && olderLoad == LoadState.Idle && olderFrontier != null) {
       maybeFetchNextPage()
     }
+  }
+
+  private fun deltaAffectsOlderCounts(prev: ShellState?, shown: ShellState, cut: Timestamp): Boolean {
+    if (prev == null || shown.threads === prev.threads || !cut.isPresent) return false
+    var affected = false
+    val ok =
+      shown.threads.forEachPutSince(prev.threads) { id ->
+        if (affected) return@forEachPutSince
+        val beforeThread = prev.threads[id]
+        val afterThread = shown.threads[id]
+        if (afterThread == null || olderCountKeyDiffers(beforeThread, afterThread, cut)) affected = true
+      }
+    return !ok || affected
   }
 
   private fun olderCountKeyDiffers(before: ThreadSummary?, after: ThreadSummary, cut: Timestamp): Boolean {
@@ -612,62 +612,40 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     presentNow()
   }
 
-  private fun presentNow() {
-    val inputs = latestInputs
-    listDirty = false
-    val (output, nextFlip) =
-      withLister { presenter ->
-        val out =
-          presenter.presentOutput(
-            state = inputs.state,
-            receipts = inputs.receipts,
-            nowMs = parts.nowMs(),
-            patches = inputs.patches,
-            extraSettled = inputs.extraSettled,
-            extraVersion = inputs.extraVersion,
-            olderBefore = inputs.olderBefore,
-            olderTotalCount = inputs.olderTotalCount,
-            olderFrontier = inputs.olderFrontier,
-            olderLoading = inputs.olderLoading,
-            olderFailed = inputs.olderFailed,
-          )
-        out to presenter.nextFlipAtMs
+  private fun presentInsideLock(): Long? =
+    withLister { presenter ->
+      val inputs = latestInputs
+      listDirty = false
+      val output =
+        presenter.presentOutput(
+          state = inputs.state,
+          receipts = inputs.receipts,
+          nowMs = parts.nowMs(),
+          patches = inputs.patches,
+          extraSettled = inputs.extraSettled,
+          extraVersion = inputs.extraVersion,
+          olderBefore = inputs.olderBefore,
+          olderTotalCount = inputs.olderTotalCount,
+          olderFrontier = inputs.olderFrontier,
+          olderLoading = inputs.olderLoading,
+          olderFailed = inputs.olderFailed,
+        )
+      val nextFlip = presenter.nextFlipAtMs
+      nextFlipHintMs = nextFlip
+      if (output !== hostLists.value) {
+        hostLists.value = output
+        lists.value = output.model
       }
-    nextFlipHintMs = nextFlip
-    if (output !== hostLists.value) {
-      hostLists.value = output
-      lists.value = output.model
+      nextFlip
     }
-    armFlip(nextFlip)
+
+  private fun presentNow() {
+    armFlip(presentInsideLock())
   }
 
   private fun catchUpList() {
     if (!listDirty && !flipDue()) return
-    val inputs = latestInputs
-    listDirty = false
-    val (output, nextFlip) =
-      withLister { presenter ->
-        val out =
-          presenter.presentOutput(
-            state = inputs.state,
-            receipts = inputs.receipts,
-            nowMs = parts.nowMs(),
-            patches = inputs.patches,
-            extraSettled = inputs.extraSettled,
-            extraVersion = inputs.extraVersion,
-            olderBefore = inputs.olderBefore,
-            olderTotalCount = inputs.olderTotalCount,
-            olderFrontier = inputs.olderFrontier,
-            olderLoading = inputs.olderLoading,
-            olderFailed = inputs.olderFailed,
-          )
-        out to presenter.nextFlipAtMs
-      }
-    nextFlipHintMs = nextFlip
-    if (output !== hostLists.value) {
-      hostLists.value = output
-      lists.value = output.model
-    }
+    presentInsideLock()
   }
 
   private fun flipDue(): Boolean = nextFlipHintMs?.let { parts.nowMs() >= it } == true
