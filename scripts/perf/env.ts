@@ -238,6 +238,12 @@ const isSettled = (runs: ReadonlyArray<{ readonly status: string }>) =>
 
 async function connect(baseDir: string, port: number) {
   const origin = `http://127.0.0.1:${port}`;
+  const servingDeadline = Date.now() + 120_000;
+  while (
+    (await fetch(`${origin}/.well-known/t3/environment`)).status === 503 &&
+    Date.now() < servingDeadline
+  )
+    await sleep(500);
   const token = runCli(baseDir, ["auth", "session", "issue", "--token-only"])
     .split("\n")
     .map((line) => line.trim())
@@ -324,17 +330,28 @@ async function seed(baseDir: string, port: number) {
   await waitForPort(port);
   const api = await connect(baseDir, port);
   const projectId = crypto.randomUUID();
-  const created = await fetch(`${api.origin}/api/projects/mutate`, {
+  const createBody = JSON.stringify({
+    type: "project.create",
+    commandId: crypto.randomUUID(),
+    projectId,
+    title: "perf-app",
+    workspaceRoot: NodePath.join(baseDir, "workspace/perf-app"),
+  });
+  const startingDeadline = Date.now() + 120_000;
+  let created = await fetch(`${api.origin}/api/projects/mutate`, {
     method: "POST",
     headers: api.headers,
-    body: JSON.stringify({
-      type: "project.create",
-      commandId: crypto.randomUUID(),
-      projectId,
-      title: "perf-app",
-      workspaceRoot: NodePath.join(baseDir, "workspace/perf-app"),
-    }),
+    body: createBody,
   });
+  while (created.status === 503 && Date.now() < startingDeadline) {
+    await created.text();
+    await sleep(500);
+    created = await fetch(`${api.origin}/api/projects/mutate`, {
+      method: "POST",
+      headers: api.headers,
+      body: createBody,
+    });
+  }
   if (!created.ok) throw new Error(`project.create: ${created.status} ${await created.text()}`);
   for (const thread of perfSeedThreads()) {
     const started = Date.now();
