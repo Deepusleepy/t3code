@@ -46,7 +46,7 @@ class EngineProofTest {
   fun aSnapshotFromASessionThatNeverSaidWhichHostItWasIsNotStoredUnderTheNextSessionsHost() = runTest {
     val rig = EngineRig(this)
     val thread = rig.thread(lifecycle, through = 60)
-    rig.host.faults.delay(5_000) { it.connection == 0 && it.tag == "Exit" && it.text.contains("serverVersion") }
+    rig.host.faults.delay(5_000) { it.connection == 0 && (it.tag == "Chunk" || it.tag == "Exit") && (it.text.contains("serverVersion") || it.text.contains("snapshotUnchanged")) }
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(500)
@@ -318,7 +318,7 @@ class EngineProofTest {
     val seen = lease.approval()
     assertEquals(113, rig.storage.cache.manifest(rig.owner, T1)?.seq)
     rig.host.killAll()
-    rig.host.faults.delay(500) { it.connection == 1 && it.tag == "Exit" && it.text.contains("serverVersion") }
+    rig.host.faults.delay(500) { it.connection == 1 && (it.tag == "Chunk" || it.tag == "Exit") && (it.text.contains("serverVersion") || it.text.contains("snapshotUnchanged")) }
     rig.host.faults.delay(3_500) { it.connection == 1 && it.text.contains("Delete the branch?") }
     thread.happened += lifecycle.event(114)
     thread.happened += changedCard()

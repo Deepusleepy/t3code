@@ -1,9 +1,12 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.wire.JsonReader
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /** Why a host ended a stream with a failure. */
 enum class RefusalKind {
@@ -19,7 +22,7 @@ sealed interface StreamEnd {
   /** The host closed a stream that should stay open. */
   data object Completed : StreamEnd
 
-  data class Refused(val kind: RefusalKind, val detail: String) : StreamEnd
+  data class Refused(val kind: RefusalKind, val detail: String, val failure: ExitResult.Failure) : StreamEnd
 
   /** The session went away under the stream. */
   data object Lost : StreamEnd
@@ -53,6 +56,10 @@ data class SessionLoss(val reason: String)
 interface SessionPort {
   /** Asked once per socket. Saved routes must match the paired environment before use. */
   val info: Deferred<ServerInfo>
+
+  /** Full configs the host sends after [info] while its late discovery settles. Ends within seconds. */
+  val laterConfigs: Flow<ServerInfo>
+    get() = emptyFlow()
 
   val ended: Deferred<SessionLoss>
 

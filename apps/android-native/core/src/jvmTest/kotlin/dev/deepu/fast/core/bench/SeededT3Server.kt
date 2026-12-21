@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.bench
 
+import dev.deepu.fast.core.engine.ConfigDigest
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.bool
 import dev.deepu.fast.core.net.long
@@ -118,6 +119,10 @@ class SeededT3Server(
   private val socketIds = AtomicLong(0)
   private val subscribes = CopyOnWriteArrayList<SubscribeRecord>()
 
+  /** Optional full config reply used by realistic-config benchmarks; null uses the compact bench stub. */
+  @Volatile var customConfig: ((JsonObject) -> JsonObject)? = null
+  /** Whether this server simulates upstream compactSnapshot / providerCatalogDigests shaping on subscribeServerConfig. */
+  @Volatile var customConfigStream: ((JsonObject) -> JsonObject)? = null
   /** The `wsAckWindow` that `server.getConfig` advertises; null advertises none. */
   @Volatile var advertisedAckWindow: Int? = null
   val serverVersion = "0.1.17"
@@ -189,6 +194,13 @@ class SeededT3Server(
   private fun endedEarly(key: String): Boolean = key in interruptedStreams || key.substringBefore('/').toLong() in closedSockets
 
   private fun inFlightAtInterrupt(): Long = streamKeys().sumOf { if (endedEarly(it)) deliveredAcks(it) - owedAcks(it) else 0L }
+
+  fun acksSettled(): Boolean {
+    var expected = -acksAtReset
+    for (key in streamChunks.keys) expected += owedAcks(key)
+    for (key in streamAcks.keys) if (!streamChunks.containsKey(key)) expected += owedAcks(key)
+    return ackFrames.get() >= expected
+  }
 
   fun awaitIdle(quietMs: Long = 250) {
     val deadline = System.nanoTime() + 15_000_000_000L
@@ -417,15 +429,18 @@ class SeededT3Server(
   }
 
   private fun serverConfig(): JsonObject {
-    val environment = linkedMapOf<String, JsonElement>(
+    val environment = mapOf<String, JsonElement>(
       "environmentId" to JsonPrimitive(environmentId),
+      "label" to JsonPrimitive("Bench host"),
       "serverVersion" to JsonPrimitive(serverVersion),
       "databaseMigration" to JsonPrimitive(databaseMigration),
+      "capabilities" to JsonObject(advertisedAckWindow?.let { mapOf("wsAckWindow" to JsonPrimitive(it)) } ?: emptyMap()),
     )
-    advertisedAckWindow?.let { environment["capabilities"] = JsonObject(mapOf("wsAckWindow" to JsonPrimitive(it))) }
     return JsonObject(
       mapOf(
         "environment" to JsonObject(environment),
+        "providers" to JsonArray(emptyList()),
+        "settings" to JsonObject(emptyMap()),
         "threadResumeCompletionMarker" to JsonPrimitive(true),
         "shellResumeCompletionMarker" to JsonPrimitive(true),
       )
@@ -976,18 +991,19 @@ class SeededT3Server(
       }
     }
 
+    fun chunkFrame(requestId: String, values: List<JsonElement>): String =
+      JsonObject(
+        mapOf(
+          "_tag" to JsonPrimitive("Chunk"),
+          "requestId" to JsonPrimitive(requestId),
+          "values" to JsonArray(values),
+        )
+      ).toString()
+
     fun sendChunk(requestId: String, values: List<JsonElement>) {
       chunkFrames.incrementAndGet()
       streamChunks.computeIfAbsent("$socketId/$requestId") { AtomicLong(0) }.incrementAndGet()
-      val frame =
-        JsonObject(
-          mapOf(
-            "_tag" to JsonPrimitive("Chunk"),
-            "requestId" to JsonPrimitive(requestId),
-            "values" to JsonArray(values),
-          )
-        ).toString()
-      sendWsText(frame)
+      sendWsText(chunkFrame(requestId, values))
     }
 
     fun exitFrame(requestId: String, value: JsonElement): String =
@@ -1063,7 +1079,27 @@ class SeededT3Server(
                         configRpcs.incrementAndGet()
                         check(frames.size == 1) { "a config request shared its message with ${frames.size - 1} other frames, so its bytes cannot be attributed" }
                         configTxBytes.addAndGet(frameBytes(payload.size, masked))
-                        val reply = exitFrame(reqId, serverConfig())
+                        val reply = exitFrame(reqId, customConfig?.invoke(reqPayload) ?: serverConfig())
+                        configDecodedBytes.addAndGet(reply.toByteArray(Charsets.UTF_8).size.toLong())
+                        configRxBytes.addAndGet(sendWsText(reply))
+                      }
+                      "subscribeServerConfig" -> {
+                        configRpcs.incrementAndGet()
+                        check(frames.size == 1) { "a config request shared its message with ${frames.size - 1} other frames, so its bytes cannot be attributed" }
+                        configTxBytes.addAndGet(frameBytes(payload.size, masked))
+                        val event =
+                          customConfigStream?.invoke(reqPayload) ?: run {
+                            val cfg = serverConfig()
+                            val known = reqPayload.string("knownConfigDigest")
+                            val digest = ConfigDigest.ofConfigJson(cfg.toString())
+                            if (known != null && known == digest) {
+                              JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshotUnchanged")))
+                            } else {
+                              JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshot"), "config" to cfg))
+                            }
+                          }
+                        val reply = chunkFrame(reqId, listOf(event))
+                        streamChunks.computeIfAbsent("$socketId/$reqId") { AtomicLong(0) }.incrementAndGet()
                         configDecodedBytes.addAndGet(reply.toByteArray(Charsets.UTF_8).size.toLong())
                         configRxBytes.addAndGet(sendWsText(reply))
                       }
@@ -2246,7 +2282,7 @@ class SeededT3Server(
   override fun close() {
     running.set(false)
     runCatching { serverSocket.close() }
-    for (s in connections.toList()) runCatching { s.close() }
+    for (s in connections) runCatching { s.close() }
     connections.clear()
     runCatching { acceptThread.join(1_000) }
   }

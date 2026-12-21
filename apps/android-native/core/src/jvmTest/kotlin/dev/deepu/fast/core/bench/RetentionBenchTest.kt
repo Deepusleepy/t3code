@@ -113,6 +113,7 @@ class RetentionBenchTest {
           elapsedMs = { testScheduler.currentTime },
           newId = { "id-${++ids}" },
           onError = errors::add,
+          appBuild = { "test" },
         ),
       )
     val registry = core as Registry

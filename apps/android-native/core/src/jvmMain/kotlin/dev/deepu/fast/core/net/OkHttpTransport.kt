@@ -36,7 +36,12 @@ class NoDelaySocketFactory(private val delegate: SocketFactory = SocketFactory.g
   override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = delegate.createSocket(address, port, localAddress, localPort).noDelay()
 }
 
-private fun defaultClient(): OkHttpClient.Builder = OkHttpClient.Builder().followRedirects(false).connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).pingInterval(0, TimeUnit.SECONDS)
+private fun defaultClient(): OkHttpClient.Builder =
+  OkHttpClient.Builder()
+    .followRedirects(false)
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
+    .pingInterval(0, TimeUnit.SECONDS)
 
 class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : HttpTransport, WireSocketFactory {
   companion object {

@@ -112,7 +112,7 @@ class SettingsFlowTest {
 
   private fun pairedCore(): T3Core {
     val dir = File(compose.activity.filesDir, "settings").apply { deleteRecursively() }
-    val core = T3Core(corePlatform(dir, InMemoryVault(), host, host, scope))
+    val core = T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, { "test" }))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
     runBlocking {

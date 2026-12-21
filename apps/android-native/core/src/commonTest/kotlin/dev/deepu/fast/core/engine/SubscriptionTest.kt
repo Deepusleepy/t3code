@@ -5,6 +5,7 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.net.ExitResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -515,7 +516,7 @@ class SubscriptionTest {
   @Test
   fun aRefusedGrantIsTerminalAndProjectionErrorsAreBounded() {
     val refused = live()
-    refused.ended(host.attempt, StreamEnd.Refused(RefusalKind.Forbidden, "EnvironmentAuthorizationError"))
+    refused.ended(host.attempt, StreamEnd.Refused(RefusalKind.Forbidden, "EnvironmentAuthorizationError", ExitResult.Failure(emptyList())))
     assertEquals(Freshness.Forbidden, refused.freshness)
     assertNull(refused.state)
     assertFalse(refused.isStorable)
@@ -529,9 +530,9 @@ class SubscriptionTest {
     val host = Host()
     val failing = Subscription(Spec(), host, owner, forms, AttemptIds(), StreamLimits(projectionErrors = 2))
     failing.attach(1, info)
-    failing.ended(host.attempt, StreamEnd.Refused(RefusalKind.Projection, "OrchestrationV2GetThreadProjectionError"))
+    failing.ended(host.attempt, StreamEnd.Refused(RefusalKind.Projection, "OrchestrationV2GetThreadProjectionError", ExitResult.Failure(emptyList())))
     assertEquals(Freshness.Syncing, failing.freshness)
-    failing.ended(host.attempt, StreamEnd.Refused(RefusalKind.Projection, "OrchestrationV2GetThreadProjectionError"))
+    failing.ended(host.attempt, StreamEnd.Refused(RefusalKind.Projection, "OrchestrationV2GetThreadProjectionError", ExitResult.Failure(emptyList())))
     assertIs<Freshness.Failed>(failing.freshness)
   }
 

@@ -259,7 +259,7 @@ internal class ThreadOwner(
   fun preloadPaint() {
     if (paintAsked.compareAndSet(false, true)) {
       parts.storage.cache.readPaintAsync(parts.owner, thread, ModelBlobs.thread, actorScope, parts.onError) { state ->
-        deliverOffMain(ThreadMessage.PaintLoaded(state))
+        post(ThreadMessage.PaintLoaded(state))
       }
     }
   }

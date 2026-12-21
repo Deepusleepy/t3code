@@ -14,7 +14,11 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 
 abstract class JcaProofKeys : ProofKeys {
-  override fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+  override fun sha256(bytes: ByteArray): ByteArray = SHA256.get().digest(bytes)
+
+  private companion object {
+    val SHA256: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
+  }
 }
 
 class JcaProofKey(private val pair: KeyPair) : ProofKey {
@@ -29,7 +33,7 @@ class JcaProofKey(private val pair: KeyPair) : ProofKey {
   }
 
   override suspend fun sign(input: ByteArray): ByteArray {
-    val signer = Signature.getInstance("SHA256withECDSA")
+    val signer = SIGNER.get()
     signer.initSign(pair.private)
     signer.update(input)
     return rawSignature(signer.sign())
@@ -50,6 +54,10 @@ class JcaProofKey(private val pair: KeyPair) : ProofKey {
     require(offset == der.size)
     return raw
   }
+
+  private companion object {
+    val SIGNER: ThreadLocal<Signature> = ThreadLocal.withInitial { Signature.getInstance("SHA256withECDSA") }
+  }
 }
 
 class SealedProofKeys(private val vault: SecretVault) : JcaProofKeys() {
@@ -65,7 +73,7 @@ class SealedProofKeys(private val vault: SecretVault) : JcaProofKeys() {
 
   override suspend fun load(alias: String): ProofKey? {
     val encoded = vault.read(ref(alias)) ?: return null
-    val factory = KeyFactory.getInstance("EC")
+    val factory = EC_KEY_FACTORY.get()
     return try {
       val public = factory.generatePublic(X509EncodedKeySpec(unpadded.decode(encoded.substringBefore('.'))))
       val private = factory.generatePrivate(PKCS8EncodedKeySpec(unpadded.decode(encoded.substringAfter('.'))))
@@ -80,4 +88,8 @@ class SealedProofKeys(private val vault: SecretVault) : JcaProofKeys() {
   override suspend fun delete(alias: String) = vault.delete(ref(alias))
 
   override suspend fun clear() = Unit
+
+  private companion object {
+    val EC_KEY_FACTORY: ThreadLocal<KeyFactory> = ThreadLocal.withInitial { KeyFactory.getInstance("EC") }
+  }
 }

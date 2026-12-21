@@ -122,30 +122,31 @@ internal inline fun JsonReader.readMembers(keys: KeyTable, member: (key: Int) ->
 }
 
 /** A cache of recently read strings, so an id repeated across records is one object. */
-class StringPool(capacity: Int = 256, private val grow: Boolean = false) {
-  private var entries = arrayOfNulls<String>(capacity)
-  private var mask = capacity - 1
+class StringPool(private val initialCapacity: Int = 256, private val grow: Boolean = false) {
+  private var entries: Array<String?>? = null
+  private var mask = initialCapacity - 1
   private var count = 0
 
   init {
-    require(capacity > 0 && capacity and mask == 0) { "capacity must be a power of two" }
+    require(initialCapacity > 0 && initialCapacity and mask == 0) { "capacity must be a power of two" }
   }
 
   fun take(text: String, start: Int, end: Int, hash: Int): String {
+    val table = entries ?: arrayOfNulls<String>(initialCapacity).also { entries = it }
     val len = end - start
     if (!grow) {
       val slot = (hash xor (hash ushr 16)) and mask
-      val held = entries[slot]
+      val held = table[slot]
       if (held != null && held.length == len && text.regionMatches(start, held, 0, len)) return held
-      return text.substring(start, end).also { entries[slot] = it }
+      return text.substring(start, end).also { table[slot] = it }
     }
     var slot = (hash xor (hash ushr 16)) and mask
     while (true) {
-      val held = entries[slot]
+      val held = table[slot]
       if (held == null) {
         val created = text.substring(start, end)
-        entries[slot] = created
-        if (++count * 4 >= entries.size * 3) rehash()
+        table[slot] = created
+        if (++count * 4 >= table.size * 3) rehash()
         return created
       }
       if (held.length == len && text.regionMatches(start, held, 0, len)) return held
@@ -154,7 +155,7 @@ class StringPool(capacity: Int = 256, private val grow: Boolean = false) {
   }
 
   private fun rehash() {
-    val old = entries
+    val old = entries ?: return
     val next = arrayOfNulls<String>(old.size * 2)
     val nextMask = next.size - 1
     for (item in old) {

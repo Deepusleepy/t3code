@@ -38,7 +38,7 @@ object ModelBlobs {
       override fun encode(value: ThreadState): Blob {
         val out = Out(THREAD_BYTES_PER_ITEM * (value.items.size + 1))
         ThreadBlob.write(out, value)
-        return out.w.toBlob()
+        return out.finish()
       }
 
       override fun decode(blob: Blob): ThreadState {
@@ -53,7 +53,7 @@ object ModelBlobs {
       override fun encode(value: RequestShown): Blob {
         val out = Out(SHOWN_BYTES, SHOWN_FORMAT)
         ThreadBlob.shown(out, value)
-        return out.w.toBlob()
+        return out.finish()
       }
 
       override fun decode(blob: Blob): RequestShown {
@@ -67,7 +67,7 @@ object ModelBlobs {
       override fun encode(value: ShellState): Blob {
         val out = Out(SHELL_BYTES_PER_THREAD * (value.threads.size + 1))
         ShellBlob.write(out, value)
-        return out.w.toBlob()
+        return out.finish()
       }
 
       override fun decode(blob: Blob): ShellState {
@@ -89,7 +89,7 @@ object ModelBlobs {
         out.list(forms) { out.code(optIn, it) }
         out.int(value.schema)
         out.long(value.receivedAtMs)
-        return out.w.toBlob()
+        return out.finish()
       }
 
       override fun decode(blob: Blob): CacheBasis {
@@ -111,7 +111,7 @@ object ModelBlobs {
     )
 
   private const val THREAD_BYTES_PER_ITEM = 112
-  private const val SHELL_BYTES_PER_THREAD = 256
+  private const val SHELL_BYTES_PER_THREAD = 352
   private const val SHOWN_BYTES = 512
 }
 

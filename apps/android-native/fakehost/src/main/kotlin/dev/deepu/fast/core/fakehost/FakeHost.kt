@@ -163,6 +163,10 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
     streams[tag] = handler
   }
 
+  fun clearStream(tag: String) {
+    streams.remove(tag)
+  }
+
   fun onHttp(handler: (HttpRequest) -> HttpResponse) {
     http = handler
   }
@@ -319,7 +323,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
         stream.open(host)
         return
       }
-      when (val reply = calls[tag]?.handle(request) ?: Reply.Die("unknown method $tag")) {
+      when (val reply = calls[tag]?.handle(request) ?: Reply.Die("Unknown request tag: $tag")) {
         is Reply.Success -> send(id, "Exit", HostWire.exitSuccess(id, reply.value))
         is Reply.Fail -> send(id, "Exit", HostWire.exitFail(id, reply.error))
         is Reply.Die -> send(id, "Exit", HostWire.exitDie(id, reply.defect))

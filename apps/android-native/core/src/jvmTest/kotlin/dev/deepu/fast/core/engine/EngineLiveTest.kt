@@ -238,7 +238,7 @@ class EngineLiveTest {
     val identified = json(refresh.toString().replace("\"workspaceRoot\":\"/work/app\"", "\"workspaceRoot\":\"/work/app\",\"repositoryIdentity\":{\"canonicalKey\":\"k1\"}"))
     rig.shell.enrichment = identified
     rig.shell.through = 47
-    rig.host.faults.delay(60) { it.connection == 1 && it.tag == "Exit" && it.text.contains("serverVersion") }
+    rig.host.faults.delay(60) { it.connection == 1 && (it.tag == "Chunk" || it.tag == "Exit") && (it.text.contains("serverVersion") || it.text.contains("snapshotUnchanged")) }
     rig.host.killAll()
     rig.shell.happened += Golden.values("shell/thread-updated").first()
     rig.shell.happened += Golden.values("shell/cursor").first()

@@ -98,9 +98,13 @@ class FakeHostTest {
     val deliveredBeforeFrame = listOf(emptyList(), listOf(0), listOf(0, 1, 2), listOf(0, 1, 2))
     for (boundary in 0..3) {
       val host = FakeHost(backgroundScope)
-      host.faults.killAtServerFrame = CONFIG_REPLY_FRAMES + boundary
+      host.onStream("subscribeServerConfig") { it.emit(json("""{"version":1,"type":"snapshot","config":{"environment":{"serverVersion":"0.9.0"}}}""")) }
       host.onStream("orchestration.subscribeShell") { stream -> for (n in 0 until 3) stream.emit(JsonPrimitive(n)) }
       val session = session(host)
+      session.info.await()
+      testScheduler.advanceTimeBy(10)
+      runCurrent()
+      host.faults.killAtServerFrame = host.sent.size + boundary
       val stream = session.stream("orchestration.subscribeShell", JsonObject(emptyMap()))
       val received = ArrayList<JsonElement>()
       while (true) {
@@ -189,9 +193,5 @@ class FakeHostTest {
     val replayed = session.values("orchestration.subscribeThread", json("""{"threadId":"t1","acceptCompactIds":true,"acceptBoundedSnapshot":true}"""), 1)
     assertEquals(listOf<JsonElement>(compact), replayed)
     session.close()
-  }
-
-  private companion object {
-    const val CONFIG_REPLY_FRAMES = 1
   }
 }

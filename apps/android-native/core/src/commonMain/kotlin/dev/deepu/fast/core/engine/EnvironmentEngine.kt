@@ -701,7 +701,11 @@ private constructor(
     }
   }
 
-  private fun reconcile(trim: Boolean) {
+  private fun reconcile(
+    trim: Boolean,
+    attachShellAfterLeased: Boolean = false,
+    probeAfterLeased: SessionPort? = null,
+  ) {
     if (closing) return
     val now = config.elapsedMs()
     for (entry in residents.values.filter { level(it) == null }) evict(entry.owner.thread)
@@ -709,9 +713,19 @@ private constructor(
     if (trim && plan.trim != null) residents[plan.trim]?.owner?.trim(plan.trimToBytes)
     scheduleExpiry(plan.nextExpiryAtMs)
     val session = session
-    if (session == null || !mirror.isLoaded) return
-    for (entry in residents.values) if (entry.owner.isLeased) stream(entry, session)
-    for (entry in residents.values) if (!entry.owner.isLeased) stream(entry, session)
+    if (session != null && mirror.isLoaded) {
+      for (entry in residents.values) if (entry.owner.isLeased) stream(entry, session)
+    }
+    if (probeAfterLeased != null && probing !== probeAfterLeased) {
+      probing = probeAfterLeased
+      offTurn { Call.Probed(probeAfterLeased, probeAfterLeased.probe(bounds.probeMs)) }
+    }
+    if (attachShellAfterLeased && inFront && session != null) {
+      shellOwner.attach(session, epoch, info)
+    }
+    if (session != null && mirror.isLoaded) {
+      for (entry in residents.values) if (!entry.owner.isLeased) stream(entry, session)
+    }
   }
 
   private fun held(): List<Resident> = residents.values.mapNotNull { entry -> level(entry)?.let { Resident(entry.owner.thread, it, entry.idleSinceMs, entry.bytes) } }
@@ -856,20 +870,27 @@ private constructor(
     }
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   private fun sessionUp(opened: SessionPort) {
     epoch++
     session = opened
     live.value = opened
-    info = null
+    val ready = if (opened.info.isCompleted && !opened.info.isCancelled) runCatching { opened.info.getCompleted() }.getOrNull() else null
+    info = ready
+    if (ready != null) {
+      wire.ackWindow = lazyOf(ready.ackWindow ?: 1)
+      forms.host(ready.build)
+    }
     opened.setBackground(!inFront)
     outbox.connect(opened.commands, epoch)
-    if (inFront) shellOwner.attach(opened, epoch, null)
-    reconcile(trim = false)
-    offTurn({
-      opened.close()
-      null
-    }) {
-      Call.HostSaid(opened, opened.info.await())
+    reconcile(trim = false, attachShellAfterLeased = true)
+    if (ready == null) {
+      offTurn({
+        opened.close()
+        null
+      }) {
+        Call.HostSaid(opened, opened.info.await())
+      }
     }
   }
 
@@ -888,8 +909,14 @@ private constructor(
     live.value = null
     info = null
     outbox.disconnect()
+    for (entry in residents.values) {
+      if (!entry.owner.isLeased) continue
+      entry.attachedEpoch = NO_EPOCH
+      entry.owner.sessionLost(epoch)
+    }
     shellOwner.sessionLost(epoch)
     for (entry in residents.values) {
+      if (entry.owner.isLeased) continue
       entry.attachedEpoch = NO_EPOCH
       entry.owner.sessionLost(epoch)
     }
@@ -914,26 +941,23 @@ private constructor(
   }
 
   private fun cameToFront(interval: Long) {
+    val wasInFront = inFront
+    if (!wasInFront && !closing) {
+      inFront = true
+      grace?.cancel()
+      grace = null
+      val held = session
+      held?.setBackground(false)
+      when {
+        !wire.isRunning -> wire.start()
+        held == null -> wire.hurry()
+      }
+      reconcile(trim = false, attachShellAfterLeased = held != null, probeAfterLeased = held)
+    }
     if (interval != frontEpoch) {
       frontEpoch = interval
       for (entry in residents.values) if (entry.owner.isLeased) entry.owner.cameToFront(interval)
     }
-    if (inFront || closing) return
-    inFront = true
-    grace?.cancel()
-    grace = null
-    val held = session
-    held?.setBackground(false)
-    if (held != null) shellOwner.attach(held, epoch, info)
-    when {
-      !wire.isRunning -> wire.start()
-      held == null -> wire.hurry()
-      probing !== held -> {
-        probing = held
-        offTurn { Call.Probed(held, held.probe(bounds.probeMs)) }
-      }
-    }
-    reconcile(trim = false)
   }
 
   private fun networkChangedOnTurn(available: Boolean) {

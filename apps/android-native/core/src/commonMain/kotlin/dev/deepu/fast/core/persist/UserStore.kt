@@ -49,6 +49,7 @@ internal class UserStartup(
   val staged: List<CredentialRef>,
   val operations: Map<EnvironmentId, List<StoredOperation>>,
   val facts: Map<EnvironmentId, String>,
+  val configCaches: Map<EnvironmentId, String>,
   val launchDraft: StoredLaunchDraft?,
 )
 
@@ -213,6 +214,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "ALTER TABLE outbox ADD COLUMN upload_refused INTEGER NOT NULL DEFAULT 0",
           ),
         ),
+        Migration(10, listOf("ALTER TABLE registrations ADD COLUMN config_cache TEXT")),
       )
 
     private const val NEXT_GEN = "next_gen"
@@ -290,7 +292,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
-    val (registrations, facts) = sql.startupRegistrations()
+    val (registrations, facts, configCaches) = sql.startupRegistrations()
     val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
     val operations = HashMap<EnvironmentId, List<StoredOperation>>(registrations.size * 2)
     if (registrations.isNotEmpty()) {
@@ -308,23 +310,29 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       staged = staged,
       operations = operations,
       facts = facts,
+      configCaches = configCaches,
       launchDraft = sql.queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft),
     )
   }
 
-  private fun Sql.startupRegistrations(): Pair<List<Registration>, Map<EnvironmentId, String>> {
+  private fun Sql.startupRegistrations(): Triple<List<Registration>, Map<EnvironmentId, String>, Map<EnvironmentId, String>> {
     val regs = ArrayList<Registration>()
     var facts: HashMap<EnvironmentId, String>? = null
-    query("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname, facts FROM registrations ORDER BY added_at, env") { row ->
+    var caches: HashMap<EnvironmentId, String>? = null
+    query("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname, facts, config_cache FROM registrations ORDER BY added_at, env") { row ->
       val reg = registration(row)
       regs.add(reg)
       if (!row.isNull(10)) {
         val map = facts ?: HashMap<EnvironmentId, String>().also { facts = it }
         map[reg.owner.env] = row.getText(10)
       }
+      if (!row.isNull(11)) {
+        val map = caches ?: HashMap<EnvironmentId, String>().also { caches = it }
+        map[reg.owner.env] = row.getText(11)
+      }
     }
     registered.store(regs)
-    return regs to (facts ?: emptyMap())
+    return Triple(regs, facts ?: emptyMap(), caches ?: emptyMap())
   }
 
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
@@ -343,8 +351,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
   suspend fun facts(env: EnvironmentId): String? = onStore { queryOne("SELECT facts FROM registrations WHERE env = ?", env.value) { it.text(0) } }
 
-  /** Stores [facts] for [owner] only while it is still the environment's registration. */
-  suspend fun saveFacts(owner: Owner, facts: String): Boolean = onStore { update("UPDATE registrations SET facts = ? WHERE env = ? AND gen = ?", facts, owner.env.value, owner.gen) > 0 }
+  internal suspend fun saveConfigCache(owner: Owner, configCache: String?): Boolean =
+    onStore { update("UPDATE registrations SET config_cache = ? WHERE env = ? AND gen = ?", configCache, owner.env.value, owner.gen) > 0 }
+
+  /** Stores [facts] and the digest that describes them for [owner], only while it is still the environment's registration. */
+  internal suspend fun saveFactsAndConfigCache(owner: Owner, facts: String, configCache: String?): Boolean =
+    onStore { update("UPDATE registrations SET facts = ?, config_cache = ? WHERE env = ? AND gen = ?", facts, configCache, owner.env.value, owner.gen) > 0 }
 
   suspend fun registration(env: EnvironmentId): Registration? =
     registered.load()?.firstOrNull { it.owner.env == env } ?: onStore { registeredHosts().firstOrNull { it.owner.env == env } }
@@ -370,7 +382,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         val previous = registrationOf(env)
         val gen = allocateGen()
         exec(
-          "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential, routes = NULL, preferred = NULL",
+          "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential, routes = NULL, preferred = NULL, config_cache = NULL",
           env.value, gen, label, origin, descriptor, credential.key, nowMs,
         )
         exec("DELETE FROM orphan_credentials WHERE credential = ?", credential.key)

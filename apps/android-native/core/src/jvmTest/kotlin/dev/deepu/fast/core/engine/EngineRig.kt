@@ -289,6 +289,18 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   init {
     host.onCall(SubscribeWire.CONFIG) { Reply.Success(config()) }
+    host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
+      val cfg = config()
+      val known = stream.request.payload.string("knownConfigDigest")
+      val digest = ConfigDigest.ofConfigJson(cfg.toString())
+      val event =
+        if (known != null && known == digest) {
+          JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshotUnchanged")))
+        } else {
+          JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshot"), "config" to cfg))
+        }
+      stream.emit(event)
+    }
     host.onStream(SubscribeWire.THREAD) { stream -> threads.getValue(stream.request.payload.string("threadId")!!).subscribed(stream) }
     host.onStream(SubscribeWire.SHELL) { stream -> shell.subscribed(stream) }
     host.onHttp { request -> pages(request) }

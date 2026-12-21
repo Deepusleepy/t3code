@@ -51,6 +51,7 @@ fun corePlatform(
   sockets: WireSocketFactory,
   http: HttpTransport,
   scope: CoroutineScope,
+  appBuild: () -> String,
   nowMs: () -> Long = System::currentTimeMillis,
   elapsedMs: () -> Long = SystemClock::elapsedRealtime,
   proofKeys: ProofKeys = SealedProofKeys(vault),
@@ -72,9 +73,13 @@ fun corePlatform(
     elapsedMs = elapsedMs,
     newId = { UUID.randomUUID().toString() },
     onError = { failure -> Log.e(TAG, "Core reported a failure", failure) },
+    appBuild = appBuild,
     blobs = blobs,
   )
 }
+
+/** Changes with every install or update of this app, so nothing a previous build's readers stored is trusted. */
+fun installedBuild(app: Application): () -> String = { app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime.toString() }
 
 /** Where prepared images wait until core takes them, and stay while any image names them. */
 fun imageDir(app: Application): File = File(app.noBackupFilesDir, "images")
@@ -91,6 +96,7 @@ fun realCore(app: Application): T3Core {
         sockets = benchSockets(transport),
         http = transport,
         scope = coreScope(),
+        appBuild = installedBuild(app),
         blobs = FileBlobs(transport::okHttp, imageDir(app), File(app.cacheDir, "images")),
       )
     )

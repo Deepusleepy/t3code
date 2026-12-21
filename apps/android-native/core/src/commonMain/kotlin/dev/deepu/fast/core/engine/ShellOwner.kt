@@ -234,7 +234,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private fun isDue(): Boolean = subscription.state != null && (unwritten || (subscription.isStorable && !rowHasBasis))
 
   override fun loadBase(attempt: Long, baseGen: Long, seq: Seq) {
-    post(ShellMessage.BaseLoaded(attempt, baseGen))
+    subscription.baseLoaded(attempt, baseGen, stored, if (stored == null) BaseMismatch.Absent else null)
   }
 
   private fun write() {

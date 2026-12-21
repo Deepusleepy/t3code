@@ -1,5 +1,8 @@
 package dev.deepu.fast.core.persist
 
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+
 /** A value stored by a code that never changes, so reordering or adding entries cannot change what old blobs decode to. */
 interface StableCode {
   val code: Int
@@ -13,8 +16,9 @@ class BlobFormatException(message: String) : IllegalArgumentException(message)
  * strings that round-trip every UTF-16 sequence (lone surrogates included), stable codes, and one
  * nullable rule for every type. Bump [format] whenever any codec's layout changes.
  */
+@OptIn(ExperimentalAtomicApi::class)
 class BlobWriter(private val format: Int, capacity: Int = 256) {
-  private var buffer = ByteArray(maxOf(capacity, 8))
+  private var buffer = borrow(maxOf(capacity, 8))
   private var position = 0
 
   init {
@@ -116,7 +120,15 @@ class BlobWriter(private val format: Int, capacity: Int = 256) {
     for (value in values) write(value)
   }
 
-  fun toBlob(): Blob = Blob.adopt(if (position == buffer.size) buffer else buffer.copyOf(position))
+  /** Finishes the writer: its storage goes back to the pool, so nothing may be written after. */
+  fun toBlob(): Blob {
+    val buf = buffer
+    check(buf !== FINISHED) { "blob writer already finished" }
+    val out = buf.copyOf(position)
+    buffer = FINISHED
+    if (buf.size <= SCRATCH_MAX) scratch.store(buf)
+    return Blob.adopt(out)
+  }
 
   private fun byte(value: Int) {
     ensure(1)
@@ -125,11 +137,18 @@ class BlobWriter(private val format: Int, capacity: Int = 256) {
 
   private fun ensure(extra: Int) {
     if (position + extra <= buffer.size) return
+    check(buffer !== FINISHED) { "blob writer already finished" }
     buffer = buffer.copyOf(maxOf(buffer.size * 2, position + extra))
   }
 
   internal companion object {
     const val MAGIC = 0xB7
+    private const val SCRATCH_MAX = 262_144
+    private val FINISHED = ByteArray(0)
+    private val scratch = AtomicReference<ByteArray?>(null)
+
+    private fun borrow(minCap: Int): ByteArray =
+      scratch.exchange(null)?.takeIf { it.size >= minCap } ?: ByteArray(minCap)
   }
 }
 

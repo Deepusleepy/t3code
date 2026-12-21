@@ -10,7 +10,24 @@ internal object SubscribeWire {
   const val THREAD = "orchestration.subscribeThread"
   const val SHELL = "orchestration.subscribeShell"
   const val CONFIG = "server.getConfig"
+  const val CONFIG_STREAM = "subscribeServerConfig"
   const val PROTOCOL_HEADER = "x-t3-orchestration-protocol"
+
+  fun config(knownDigest: String?): String =
+    if (knownDigest == null) {
+      CONFIG_STREAM_BASE_END
+    } else {
+      buildString(CONFIG_STREAM_BASE.length + knownDigest.length + 24) {
+        append(CONFIG_STREAM_BASE)
+        append(",\"knownConfigDigest\":")
+        JsonWriter.quote(this, knownDigest)
+        append('}')
+      }
+    }
+
+  private const val CONFIG_STREAM_BASE =
+    "{\"omitKeybindings\":true,\"workspaceSnapshotsOnDemand\":true,\"providerCatalogsOnDemand\":true,\"providerCatalogDigests\":true,\"modelCapabilityProfiles\":true"
+  private const val CONFIG_STREAM_BASE_END = "$CONFIG_STREAM_BASE}"
 
   fun thread(thread: ThreadId, after: Seq, optIns: OptInSet): String =
     buildString(192) {
