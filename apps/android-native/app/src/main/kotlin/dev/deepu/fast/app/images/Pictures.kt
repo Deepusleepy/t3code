@@ -46,11 +46,13 @@ class Pictures(
       override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().allocationByteCount
     }
 
+  @Volatile private var evictions = 0
+
   init {
     telling.launch {
       var shown = emptySet<EnvironmentId>()
       core.environments.map { list -> list.mapTo(HashSet()) { it.id } }.distinctUntilChanged().collect { live ->
-        if (live.isEmpty()) memory.evictAll() else (shown - live).forEach { gone -> dropHost(gone) }
+        if (live.isEmpty()) trim() else (shown - live).forEach { gone -> dropHost(gone) }
         shown = live
       }
     }
@@ -61,8 +63,9 @@ class Pictures(
   /** [path] decoded to at most [edge] pixels on its long side and kept as [key]. Null when it cannot be read. */
   suspend fun thumb(key: String, path: String, edge: Int): ImageBitmap? {
     memory.get(key)?.let { return it }
+    val seen = evictions
     val decoded = decode(path, edge) ?: return null
-    memory.put(key, decoded)
+    if (seen == evictions) memory.put(key, decoded)
     return decoded
   }
 
@@ -81,9 +84,13 @@ class Pictures(
     }
   }
 
-  fun trim() = memory.evictAll()
+  fun trim() {
+    evictions++
+    memory.evictAll()
+  }
 
   private fun dropHost(environment: EnvironmentId) {
+    evictions++
     val prefix = hostPrefix(environment)
     for (key in memory.snapshot().keys) if (key.startsWith(prefix)) memory.remove(key)
   }

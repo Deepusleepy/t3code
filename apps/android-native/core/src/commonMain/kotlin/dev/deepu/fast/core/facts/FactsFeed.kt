@@ -148,15 +148,22 @@ internal class FactsFeed(
       null
     }
 
-  private suspend fun askedInFull(session: SessionPort): ServerInfo? =
-    try {
-      session.call(SubscribeWire.CONFIG, "{}", WireSession::readConfig).takeIf { !it.unchanged }
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      onError(failure)
-      null
+  private suspend fun askedInFull(session: SessionPort): ServerInfo? {
+    val info =
+      try {
+        session.call(SubscribeWire.CONFIG, "{}", WireSession::readConfig)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        onError(failure)
+        return null
+      }
+    if (info.unchanged || info.environmentId != environment.value) {
+      onError(IllegalStateException("full config for ${info.environmentId} answered on ${environment.value}"))
+      return null
     }
+    return info
+  }
 
   private suspend fun infoOf(session: SessionPort): ServerInfo? =
     try {
