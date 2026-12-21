@@ -15,6 +15,8 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.MemoryPressure
+import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
@@ -146,6 +148,14 @@ class WarmHandlesTest {
     override fun start() = Unit
 
     override fun lifecycle(event: AppLifecycle) = Unit
+
+    override fun network(event: NetworkEvent) = Unit
+
+    override fun trimMemory(pressure: MemoryPressure) = Unit
+
+    override fun prefetch(ref: ThreadRef) = Unit
+
+    override fun cancelPrefetch(ref: ThreadRef) = Unit
 
     override fun thread(ref: ThreadRef): ThreadHandle = CountingHandle(ref).also { opened += it }
 

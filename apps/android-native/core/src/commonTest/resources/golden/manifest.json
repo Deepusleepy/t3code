@@ -926,6 +926,18 @@
       "expect": "opened visit"
     },
     {
+      "name": "commands/queue.resume",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "resume held queue"
+    },
+    {
+      "name": "commands/queued-run.cancel",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "cancel queued run"
+    },
+    {
       "name": "dialect/thread-plain",
       "method": "orchestration.subscribeThread",
       "direction": "value",

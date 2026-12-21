@@ -28,9 +28,9 @@ interface T3Core {
 
   fun lifecycle(event: AppLifecycle)
 
-  fun network(event: NetworkEvent) = Unit
+  fun network(event: NetworkEvent)
 
-  fun trimMemory(pressure: MemoryPressure) = Unit
+  fun trimMemory(pressure: MemoryPressure)
 
   /**
    * Main-safe, never suspends, never blocks, never throws. Before Ready, or for a host that is not
@@ -39,9 +39,9 @@ interface T3Core {
    */
   fun thread(ref: ThreadRef): ThreadHandle
 
-  fun prefetch(ref: ThreadRef) = Unit
+  fun prefetch(ref: ThreadRef)
 
-  fun cancelPrefetch(ref: ThreadRef) = Unit
+  fun cancelPrefetch(ref: ThreadRef)
 
   suspend fun pair(link: String): PairResult
 

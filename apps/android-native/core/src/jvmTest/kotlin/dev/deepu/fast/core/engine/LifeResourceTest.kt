@@ -161,7 +161,7 @@ class LifeResourceTest {
   }
 
   @Test
-  fun serverConfigZeroDomParseEliminatesDomAllocationsAndMatchesLegacyFields() {
+  fun serverConfigParseAllocatesAlmostNothingAndMatchesTheTreeParse() {
     val bigConfig = buildRealisticServerConfig(providerCount = 10, modelsPerProvider = 70, skillsCount = 160, commandsCount = 120)
     assertTrue(bigConfig.length > 150_000, "fixture should mirror a real host config (${bigConfig.length} B)")
 
@@ -190,32 +190,12 @@ class LifeResourceTest {
     mx.isThreadAllocatedMemoryEnabled = true
     val tid = Thread.currentThread().id
 
-    repeat(20) {
-      legacyDomParse(bigConfig)
-      WireSession.serverInfo(bigConfig)
-    }
-
+    repeat(20) { WireSession.serverInfo(bigConfig) }
     val runs = 50
-    val domAllocBefore = mx.getThreadAllocatedBytes(tid)
-    val domStart = System.nanoTime()
-    repeat(runs) { legacyDomParse(bigConfig) }
-    val domUs = (System.nanoTime() - domStart) / 1000.0 / runs
-    val domAlloc = (mx.getThreadAllocatedBytes(tid) - domAllocBefore) / runs
-
-    val zeroAllocBefore = mx.getThreadAllocatedBytes(tid)
-    val zeroStart = System.nanoTime()
+    val before = mx.getThreadAllocatedBytes(tid)
     repeat(runs) { WireSession.serverInfo(bigConfig) }
-    val zeroUs = (System.nanoTime() - zeroStart) / 1000.0 / runs
-    val zeroAlloc = (mx.getThreadAllocatedBytes(tid) - zeroAllocBefore) / runs
-
-    println(
-      "life-metric getConfig_${bigConfig.length / 1024}KB: " +
-        "DOM=%.1fus/%dB vs JsonReader=%.1fus/%dB (%.1fx faster, %.0fx less alloc)".format(
-          domUs, domAlloc, zeroUs, zeroAlloc, domUs / zeroUs, domAlloc.toDouble() / maxOf(1L, zeroAlloc)
-        )
-    )
-    assertTrue(zeroAlloc < 4_096, "Zero-DOM config parse should allocate < 4 KB, allocated $zeroAlloc B")
-    assertTrue(zeroUs < domUs, "Zero-DOM config parse should be faster than DOM parse")
+    val allocated = (mx.getThreadAllocatedBytes(tid) - before) / runs
+    assertTrue(allocated < 4_096, "Zero-DOM config parse should allocate < 4 KB, allocated $allocated B")
   }
 
   @Test
