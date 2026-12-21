@@ -2,6 +2,15 @@ package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ActionHost
+import dev.deepu.fast.core.actions.ActionId
+import dev.deepu.fast.core.actions.ActionsModel
+import dev.deepu.fast.core.actions.ArchivedHandle
+import dev.deepu.fast.core.actions.ArchivedState
+import dev.deepu.fast.core.actions.ClosedArchived
+import dev.deepu.fast.core.actions.LiveArchived
+import dev.deepu.fast.core.actions.ThreadActions
+import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.auth.BearerAuthorizer
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.Grant
@@ -92,6 +101,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
   override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
   override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = factsByEnv.asStateFlow()
+  private val threadActions = ThreadActions(scope, ::actionHost, platform.newId)
+  override val actions: StateFlow<ActionsModel> = threadActions.model
 
   /** [env]'s plain lane, or null while it has no engine. */
   internal fun port(env: EnvironmentId): HostPort? = hosts.value.byEnv[env]?.port
@@ -154,6 +165,25 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun cancelPrefetch(ref: ThreadRef) {
     hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
+  }
+
+  override fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? = threadActions.perform(ref, command)
+
+  override fun retryAction(id: ActionId) = threadActions.retry(id)
+
+  override fun dismissAction(id: ActionId) = threadActions.dismiss(id)
+
+  override fun archived(environment: EnvironmentId): ArchivedHandle {
+    if (startups.value !is Startup.Ready) return ClosedArchived(ArchivedState.Loading)
+    val host = hosts.value.byEnv[environment] ?: return ClosedArchived(ArchivedState.Failed)
+    val port = host.port ?: return ClosedArchived(ArchivedState.Failed)
+    return LiveArchived(environment, host.label, port, threadActions, scope, platform.nowMs)
+  }
+
+  private fun actionHost(env: EnvironmentId): ActionHost? {
+    if (startups.value !is Startup.Ready) return null
+    val host = hosts.value.byEnv[env] ?: return null
+    return ActionHost(host.port ?: return null, host.engine ?: return null) { factsByEnv.value[env]?.abilities?.forceStop == true }
   }
 
   override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
@@ -357,6 +387,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val held = stores.load() ?: return
     for (slot in held.drafts.close(env)) slot.end()
     hosts.value.byEnv[env]?.engine?.close()
+    threadActions.forget(env)
     swap(hosts.value.byEnv - env)
     held.storage.forgetHost(env)
   }
@@ -369,7 +400,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       } else {
         try {
           for (slot in held.drafts.closeAll()) slot.end()
-          for (host in hosts.value.byEnv.values) host.engine?.close()
+          for (host in hosts.value.byEnv.values) {
+            host.engine?.close()
+            threadActions.forget(host.env)
+          }
           swap(emptyMap())
           held.storage.fullReset(platform.fileExists, platform.onError)
         } finally {

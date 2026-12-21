@@ -3,6 +3,10 @@ package dev.deepu.fast.core.runtime
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ActionId
+import dev.deepu.fast.core.actions.ActionsModel
+import dev.deepu.fast.core.actions.ArchivedHandle
+import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
@@ -29,6 +33,25 @@ interface T3Core {
   /** What each paired host offers, from this device's last record of it until its session says otherwise. Present before any socket opens. */
   val facts: StateFlow<Map<EnvironmentId, HostFacts>>
     get() = NO_FACTS
+
+  /** Thread actions in flight, failed, or with a result to read. */
+  val actions: StateFlow<ActionsModel>
+
+  /**
+   * Main-safe, never suspends, never throws. The list shows the result on its next frame, marked
+   * pending until the host accepts; a refusal puts the row back and the action says why. Null when
+   * the host is not open or the command would change nothing.
+   */
+  fun perform(ref: ThreadRef, command: ThreadCommand): ActionId?
+
+  /** Sends a failed action again under the same command id, so the host never applies it twice. */
+  fun retryAction(id: ActionId)
+
+  /** Forgets a failed action or a result the user has read. An action still sending stays. */
+  fun dismissAction(id: ActionId)
+
+  /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
+  fun archived(environment: EnvironmentId): ArchivedHandle
 
   /** Idempotent. Returns at once; the work runs on the core's own scope. */
   fun start()
