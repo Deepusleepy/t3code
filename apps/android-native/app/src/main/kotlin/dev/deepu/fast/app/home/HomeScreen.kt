@@ -187,8 +187,9 @@ fun HomeScreen(
                   when (val item = items[index]) {
                     is HomeItem.Divider -> DividerHeader(item.label)
                     is HomeItem.Thread -> {
-                      if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
-                      else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
+                      val menuOnPress = if (item.row.onHost) openMenu else null
+                      if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread, onLongPress = menuOnPress)
+                      else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = menuOnPress)
                     }
                     is HomeItem.Shelf ->
                       ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }

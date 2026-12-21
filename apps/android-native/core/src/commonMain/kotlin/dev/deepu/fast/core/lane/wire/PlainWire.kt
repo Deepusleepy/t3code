@@ -14,6 +14,9 @@ import dev.deepu.fast.core.wire.JsonWriter
 import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.readMembers
 
+/** A field whose explicit null is a value: a null [Present] means the host left the field out. */
+internal data class Present<T>(val value: T?)
+
 internal object PlainRpcs {
   val archiveThread get() = ArchiveThreadRpc.rpc
   private object ArchiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", ArchiveThread::write, Dispatched::read) }
@@ -29,6 +32,8 @@ internal object PlainRpcs {
   private object LaunchThreadRpc { val rpc = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read) }
   val ensureScratch get() = EnsureScratchRpc.rpc
   private object EnsureScratchRpc { val rpc = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read) }
+  val readProjectFile get() = ReadProjectFileRpc.rpc
+  private object ReadProjectFileRpc { val rpc = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read) }
 }
 
 internal data class Dispatched(
@@ -635,6 +640,90 @@ internal data class ScratchProject(
     }
   }
 }
+internal data class ReadProjectFile(
+  val cwd: String,
+  val relativePath: String,
+  val allowMissing: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    out.key("relativePath"); JsonWriter.quote(out, relativePath)
+    if (allowMissing != null) { out.key("allowMissing"); out.append(allowMissing) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ReadProjectFile {
+      var cwd: String? = null
+      var relativePath: String? = null
+      var allowMissing: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> cwd = r.readString()
+          1 -> relativePath = r.readString()
+          2 -> allowMissing = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return ReadProjectFile(
+        cwd = cwd ?: r.fail("missing ReadProjectFile.cwd"),
+        relativePath = relativePath ?: r.fail("missing ReadProjectFile.relativePath"),
+        allowMissing = allowMissing,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ReadProjectFile") {
+    init {
+      key("cwd")
+      key("relativePath")
+      key("allowMissing")
+    }
+  }
+}
+internal data class ProjectFile(
+  val contents: String,
+  val truncated: Boolean,
+  val exists: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("contents"); JsonWriter.quote(out, contents)
+    out.key("truncated"); out.append(truncated)
+    if (exists != null) { out.key("exists"); out.append(exists) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ProjectFile {
+      var contents: String? = null
+      var truncated: Boolean? = null
+      var exists: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> contents = r.readString()
+          1 -> truncated = r.readBoolean()
+          2 -> exists = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return ProjectFile(
+        contents = contents ?: r.fail("missing ProjectFile.contents"),
+        truncated = truncated ?: r.fail("missing ProjectFile.truncated"),
+        exists = exists,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProjectFile") {
+    init {
+      key("contents")
+      key("truncated")
+      key("exists")
+    }
+  }
+}
 internal data class HostCapabilities(
   val accessTokenRenewal: Boolean? = null,
   val attachmentUploads: Boolean? = null,
@@ -751,6 +840,7 @@ internal data class HostModel(
   val subProvider: String? = null,
   val isDefault: Boolean? = null,
   val isLegacy: Boolean? = null,
+  val aliases: List<String> = emptyList(),
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -761,6 +851,7 @@ internal data class HostModel(
     if (subProvider != null) { out.key("subProvider"); JsonWriter.quote(out, subProvider) }
     if (isDefault != null) { out.key("isDefault"); out.append(isDefault) }
     if (isLegacy != null) { out.key("isLegacy"); out.append(isLegacy) }
+    if (aliases.isNotEmpty()) { out.key("aliases"); out.writeList(aliases) { JsonWriter.quote(out, it) } }
     out.append('}')
   }
 
@@ -773,6 +864,7 @@ internal data class HostModel(
       var subProvider: String? = null
       var isDefault: Boolean? = null
       var isLegacy: Boolean? = null
+      var aliases: List<String> = emptyList()
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> slug = r.readString()
@@ -782,6 +874,7 @@ internal data class HostModel(
           4 -> subProvider = if (r.readNull()) null else r.readString()
           5 -> isDefault = if (r.readNull()) null else r.readBoolean()
           6 -> isLegacy = if (r.readNull()) null else r.readBoolean()
+          7 -> aliases = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(r.readString()) }
           else -> r.skipValue()
         }
       }
@@ -793,6 +886,7 @@ internal data class HostModel(
         subProvider = subProvider,
         isDefault = isDefault,
         isLegacy = isLegacy,
+        aliases = aliases,
       )
     }
   }
@@ -806,6 +900,7 @@ internal data class HostModel(
       key("subProvider")
       key("isDefault")
       key("isLegacy")
+      key("aliases")
     }
   }
 }
@@ -899,16 +994,96 @@ internal data class HostProvider(
     }
   }
 }
+internal data class ProjectProvider(
+  val enabled: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (enabled != null) { out.key("enabled"); out.append(enabled) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ProjectProvider {
+      var enabled: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> enabled = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return ProjectProvider(
+        enabled = enabled,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProjectProvider") {
+    init {
+      key("enabled")
+    }
+  }
+}
+internal data class ProjectOverrides(
+  val defaultModelSelection: Present<ModelPick>? = null,
+  val defaultRuntimeMode: RuntimeMode? = null,
+  val defaultThreadEnvMode: String? = null,
+  val providerInstances: Map<String, ProjectProvider> = emptyMap(),
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (defaultModelSelection != null) { out.key("defaultModelSelection"); val held = defaultModelSelection.value; if (held == null) out.append("null") else held.write(out) }
+    if (defaultRuntimeMode != null) { out.key("defaultRuntimeMode"); JsonWriter.quote(out, defaultRuntimeMode.wire) }
+    if (defaultThreadEnvMode != null) { out.key("defaultThreadEnvMode"); JsonWriter.quote(out, defaultThreadEnvMode) }
+    if (providerInstances.isNotEmpty()) { out.key("providerInstances"); out.writeMap(providerInstances) { it.write(out) } }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ProjectOverrides {
+      var defaultModelSelection: Present<ModelPick>? = null
+      var defaultRuntimeMode: RuntimeMode? = null
+      var defaultThreadEnvMode: String? = null
+      var providerInstances: Map<String, ProjectProvider> = emptyMap()
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> defaultModelSelection = Present(if (r.readNull()) null else ModelPick.read(r))
+          1 -> defaultRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
+          2 -> defaultThreadEnvMode = if (r.readNull()) null else r.readString()
+          3 -> providerInstances = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectProvider.read(r)) else r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      return ProjectOverrides(
+        defaultModelSelection = defaultModelSelection,
+        defaultRuntimeMode = defaultRuntimeMode,
+        defaultThreadEnvMode = defaultThreadEnvMode,
+        providerInstances = providerInstances,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProjectOverrides") {
+    init {
+      key("defaultModelSelection")
+      key("defaultRuntimeMode")
+      key("defaultThreadEnvMode")
+      key("providerInstances")
+    }
+  }
+}
 internal data class HostSettings(
   val defaultModelSelection: ModelPick? = null,
   val defaultRuntimeMode: RuntimeMode? = null,
   val defaultThreadEnvMode: String? = null,
+  val projectSettingsOverrides: Map<String, ProjectOverrides> = emptyMap(),
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
     if (defaultModelSelection != null) { out.key("defaultModelSelection"); defaultModelSelection.write(out) }
     if (defaultRuntimeMode != null) { out.key("defaultRuntimeMode"); JsonWriter.quote(out, defaultRuntimeMode.wire) }
     if (defaultThreadEnvMode != null) { out.key("defaultThreadEnvMode"); JsonWriter.quote(out, defaultThreadEnvMode) }
+    if (projectSettingsOverrides.isNotEmpty()) { out.key("projectSettingsOverrides"); out.writeMap(projectSettingsOverrides) { it.write(out) } }
     out.append('}')
   }
 
@@ -917,11 +1092,13 @@ internal data class HostSettings(
       var defaultModelSelection: ModelPick? = null
       var defaultRuntimeMode: RuntimeMode? = null
       var defaultThreadEnvMode: String? = null
+      var projectSettingsOverrides: Map<String, ProjectOverrides> = emptyMap()
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> defaultModelSelection = if (r.readNull()) null else ModelPick.read(r)
           1 -> defaultRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
           2 -> defaultThreadEnvMode = if (r.readNull()) null else r.readString()
+          3 -> projectSettingsOverrides = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectOverrides.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
@@ -929,6 +1106,7 @@ internal data class HostSettings(
         defaultModelSelection = defaultModelSelection,
         defaultRuntimeMode = defaultRuntimeMode,
         defaultThreadEnvMode = defaultThreadEnvMode,
+        projectSettingsOverrides = projectSettingsOverrides,
       )
     }
   }
@@ -938,6 +1116,67 @@ internal data class HostSettings(
       key("defaultModelSelection")
       key("defaultRuntimeMode")
       key("defaultThreadEnvMode")
+      key("projectSettingsOverrides")
+    }
+  }
+}
+internal data class HostLimits(
+  val maxRuntimeMode: RuntimeMode? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (maxRuntimeMode != null) { out.key("maxRuntimeMode"); JsonWriter.quote(out, maxRuntimeMode.wire) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): HostLimits {
+      var maxRuntimeMode: RuntimeMode? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> maxRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return HostLimits(
+        maxRuntimeMode = maxRuntimeMode,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("HostLimits") {
+    init {
+      key("maxRuntimeMode")
+    }
+  }
+}
+internal data class HostPolicy(
+  val limits: HostLimits? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (limits != null) { out.key("limits"); limits.write(out) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): HostPolicy {
+      var limits: HostLimits? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> limits = if (r.readNull()) null else HostLimits.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return HostPolicy(
+        limits = limits,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("HostPolicy") {
+    init {
+      key("limits")
     }
   }
 }
@@ -983,6 +1222,8 @@ internal data class HostConfig(
   val settings: HostSettings,
   val homeDirectory: String? = null,
   val scratchWorkspaceRoot: String? = null,
+  val managedPolicy: HostPolicy? = null,
+  val newProjectsRoot: String? = null,
   val directEndpoints: List<DirectEndpoint> = emptyList(),
 ) {
   fun write(out: StringBuilder) {
@@ -992,6 +1233,8 @@ internal data class HostConfig(
     out.key("settings"); settings.write(out)
     if (homeDirectory != null) { out.key("homeDirectory"); JsonWriter.quote(out, homeDirectory) }
     if (scratchWorkspaceRoot != null) { out.key("scratchWorkspaceRoot"); JsonWriter.quote(out, scratchWorkspaceRoot) }
+    if (managedPolicy != null) { out.key("managedPolicy"); managedPolicy.write(out) }
+    if (newProjectsRoot != null) { out.key("newProjectsRoot"); JsonWriter.quote(out, newProjectsRoot) }
     if (directEndpoints.isNotEmpty()) { out.key("directEndpoints"); out.writeList(directEndpoints) { it.write(out) } }
     out.append('}')
   }
@@ -1003,6 +1246,8 @@ internal data class HostConfig(
       var settings: HostSettings? = null
       var homeDirectory: String? = null
       var scratchWorkspaceRoot: String? = null
+      var managedPolicy: HostPolicy? = null
+      var newProjectsRoot: String? = null
       var directEndpoints: List<DirectEndpoint> = emptyList()
       r.readMembers(Keys) { key ->
         when (key) {
@@ -1011,7 +1256,9 @@ internal data class HostConfig(
           2 -> settings = HostSettings.read(r)
           3 -> homeDirectory = if (r.readNull()) null else r.readString()
           4 -> scratchWorkspaceRoot = if (r.readNull()) null else r.readString()
-          5 -> directEndpoints = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(DirectEndpoint.read(r)) else r.skipValue() }
+          5 -> managedPolicy = if (r.readNull()) null else HostPolicy.read(r)
+          6 -> newProjectsRoot = if (r.readNull()) null else r.readString()
+          7 -> directEndpoints = if (r.readNull()) emptyList() else r.readList { if (r.isObject()) add(DirectEndpoint.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
@@ -1021,6 +1268,8 @@ internal data class HostConfig(
         settings = settings ?: r.fail("missing HostConfig.settings"),
         homeDirectory = homeDirectory,
         scratchWorkspaceRoot = scratchWorkspaceRoot,
+        managedPolicy = managedPolicy,
+        newProjectsRoot = newProjectsRoot,
         directEndpoints = directEndpoints,
       )
     }
@@ -1033,6 +1282,8 @@ internal data class HostConfig(
       key("settings")
       key("homeDirectory")
       key("scratchWorkspaceRoot")
+      key("managedPolicy")
+      key("newProjectsRoot")
       key("directEndpoints")
     }
   }
@@ -1237,4 +1488,22 @@ private inline fun <T> JsonReader.readList(read: MutableList<T>.() -> Unit): Lis
   beginArray()
   while (nextElement()) list.read()
   return list
+}
+
+private inline fun <V> StringBuilder.writeMap(map: Map<String, V>, write: StringBuilder.(V) -> Unit) {
+  append('{')
+  for ((name, value) in map) {
+    if (this[length - 1] != '{') append(',')
+    JsonWriter.quote(this, name)
+    append(':')
+    write(value)
+  }
+  append('}')
+}
+
+private inline fun <V> JsonReader.readMap(read: MutableMap<String, V>.(String) -> Unit): Map<String, V> {
+  val map = LinkedHashMap<String, V>()
+  beginObject()
+  while (true) map.read(nextKeyString() ?: break)
+  return map
 }

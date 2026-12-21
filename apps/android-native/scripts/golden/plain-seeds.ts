@@ -95,7 +95,22 @@ export const config = {
     defaultModelSelection: { instanceId: "codex", model: "gpt-5.4" },
     defaultRuntimeMode: "auto-accept-edits",
     defaultThreadEnvMode: "worktree",
+    projectSettingsOverrides: {
+      "p-docs": {
+        defaultModelSelection: null,
+        defaultRuntimeMode: "approval-required",
+        defaultThreadEnvMode: "local",
+        providerInstances: { claude: { enabled: true }, codex: { enabled: false } },
+      },
+      "p-api": { defaultModelSelection: { instanceId: "claude", model: "opus" } },
+    },
   },
+  managedPolicy: {
+    organization: "Example Corp",
+    lockedSettings: ["defaultRuntimeMode"],
+    limits: { maxRuntimeMode: "full-access" },
+  },
+  newProjectsRoot: "/Users/dev/Projects",
   scratchWorkspaceRoot: "/Users/dev/.t3/scratch",
   threadResumeCompletionMarker: true,
   shellResumeCompletionMarker: true,

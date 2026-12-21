@@ -5,6 +5,7 @@ import dev.deepu.fast.core.lane.wire.DirectEndpoint
 import dev.deepu.fast.core.lane.wire.HostCapabilities
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.lane.wire.HostEnvironment
+import dev.deepu.fast.core.lane.wire.HostPolicy
 import dev.deepu.fast.core.lane.wire.HostProvider
 import dev.deepu.fast.core.lane.wire.HostSettings
 import dev.deepu.fast.core.net.ConnectionLost
@@ -186,6 +187,8 @@ private constructor(
       var settings: HostSettings? = null
       var homeDirectory: String? = null
       var scratchWorkspaceRoot: String? = null
+      var managedPolicy: HostPolicy? = null
+      var newProjectsRoot: String? = null
       var directEndpoints: List<DirectEndpoint> = emptyList()
       r.beginObject()
       while (true) {
@@ -252,6 +255,8 @@ private constructor(
           SingleConfigKeys.settings -> settings = HostSettings.read(r)
           SingleConfigKeys.homeDirectory -> homeDirectory = if (r.readNull()) null else r.readString()
           SingleConfigKeys.scratchWorkspaceRoot -> scratchWorkspaceRoot = if (r.readNull()) null else r.readString()
+          SingleConfigKeys.managedPolicy -> managedPolicy = if (r.readNull()) null else HostPolicy.read(r)
+          SingleConfigKeys.newProjectsRoot -> newProjectsRoot = if (r.readNull()) null else r.readString()
           SingleConfigKeys.directEndpoints -> {
             if (r.readNull()) {
               directEndpoints = emptyList()
@@ -284,6 +289,8 @@ private constructor(
             settings = settings ?: r.fail("missing HostConfig.settings"),
             homeDirectory = homeDirectory,
             scratchWorkspaceRoot = scratchWorkspaceRoot,
+            managedPolicy = managedPolicy,
+            newProjectsRoot = newProjectsRoot,
             directEndpoints = directEndpoints,
           )
         }
@@ -750,6 +757,8 @@ private object SingleConfigKeys : KeyTable("serverConfig") {
   val settings = key("settings")
   val homeDirectory = key("homeDirectory")
   val scratchWorkspaceRoot = key("scratchWorkspaceRoot")
+  val managedPolicy = key("managedPolicy")
+  val newProjectsRoot = key("newProjectsRoot")
   val directEndpoints = key("directEndpoints")
 }
 

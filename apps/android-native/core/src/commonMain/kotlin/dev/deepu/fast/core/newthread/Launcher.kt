@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
@@ -16,6 +17,7 @@ import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
+import dev.deepu.fast.core.lane.wire.ReadProjectFile
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
@@ -36,10 +38,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+internal class FileRead(val root: String, val screen: Int, val sessionEnd: Job, val worktree: Boolean)
 
 /**
  * Holds the app's one launch draft, saves it, and launches it. The draft's ids are minted once and
@@ -69,6 +74,9 @@ internal class Launcher(
 
   private val states = MutableStateFlow(initial(stored, registered))
   private val dirty = Channel<Unit>(Channel.CONFLATED)
+
+  private val files = MutableStateFlow<Map<EnvironmentId, Map<ProjectId, FileRead>>>(emptyMap())
+  @Volatile private var screens = 0
   @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
 
   private fun indexOf(state: ShellState?): ShellIndex? {
@@ -91,6 +99,7 @@ internal class Launcher(
   }
 
   fun open(): NewThreadHandle {
+    screens++
     while (true) {
       val now = states.value
       val settled = now.phase is LaunchPhase.Started || (now.phase is LaunchPhase.Failed && now.draft.sent == null)
@@ -103,20 +112,77 @@ internal class Launcher(
   fun present(now: State = states.value): NewThreadModel {
     val all = hosts.value
     val host = NewThreadPresenter.hostOf(now.draft, all)
-    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }))
+    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }), filesOf(host?.id))
   }
 
-  /** Keeps [target] equal to the model until the returned job is cancelled. The shell is indexed once per shell state, not per keystroke. */
+  private fun filesOf(environment: EnvironmentId?): Map<ProjectId, FileRead> = environment?.let { files.value[it] }.orEmpty()
+
+  private fun CoroutineScope.readFile(file: FileRequest) {
+    val (environment, project, root, session) = file
+    val lane = port(environment) ?: return
+    val screen = screens
+    val request: FileRead
+    while (true) {
+      val all = files.value
+      val held = all[environment].orEmpty()
+      val previous = held[project]?.takeIf { it.root == root }
+      if (previous?.screen == screen && previous.sessionEnd === session.ended) return
+      if (session.ended.isCompleted || lane.sessions.value !== session || screen != screens) return
+      val next = FileRead(root, screen, session.ended, previous?.worktree == true)
+      if (files.compareAndSet(all, all + (environment to (held + (project to next))))) {
+        request = next
+        break
+      }
+    }
+    launch {
+      val read = lane.callOn(session, PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
+      if (read is Outcome.Offline || read is Outcome.Unconfirmed) return@launch
+      val worktree = (read as? Outcome.Ok)?.value?.let(::worktreeOf) == true
+      if (worktree == request.worktree) return@launch
+      files.update { all ->
+        val held = all[environment] ?: return@update all
+        if (held[project] !== request || screen != screens || lane.sessions.value !== session || session.ended.isCompleted) return@update all
+        all + (environment to (held + (project to FileRead(root, screen, session.ended, worktree))))
+      }
+    }
+  }
+
+  private class HostShell(val environment: EnvironmentId?, val state: ShellState?, val session: SessionPort?)
+
+  private data class FileRequest(val environment: EnvironmentId, val project: ProjectId, val root: String, val session: SessionPort)
+
   fun follow(target: MutableStateFlow<NewThreadModel>): Job =
     scope.launch {
-      val selected =
-        combine(states, hosts) { now, all -> NewThreadPresenter.hostOf(now.draft, all)?.id?.let(shell) }.distinctUntilChanged { a, b -> a === b }
-      val shells = selected.flatMapLatest { views -> views?.map { it.state } ?: flowOf(null) }.distinctUntilChanged { a, b -> a === b }
-      combine(states, hosts, facts, shells) { now, all, known, held ->
+      val selected = combine(states.distinctUntilChangedBy { it.draft.environment }, hosts) { now, all ->
+        val id = NewThreadPresenter.hostOf(now.draft, all)?.id
+        Triple(id, id?.let(shell), id?.let(port)?.sessions)
+      }.distinctUntilChanged()
+      val shells = selected.flatMapLatest { (id, views, sessions) ->
+        combine(views ?: flowOf(null), sessions ?: flowOf(null)) { view, session -> HostShell(id, view?.state, session) }
+      }.distinctUntilChanged { a, b -> a.environment == b.environment && a.state === b.state && a.session === b.session }
+      combine(states, hosts, facts, shells, files) { now, all, known, held, read ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
-        now to NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { known[it.id] }, indexOf(held))
-      }.collect { (now, model) -> if (states.value === now) target.value = model }
+        if (host?.id != held.environment || states.value !== now) return@combine null
+        val hostFacts = host?.let { known[it.id] }
+        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, indexOf(held.state), host?.let { read[it.id] }.orEmpty())
+        val model = NewThreadPresenter.show(now.draft, now.phase, now.incoming, all, hostFacts, resolved)
+        if (states.value !== now) return@combine null
+        target.value = model
+        val project = resolved.project as? ProjectPick.Existing
+        if (host == null || project == null || resolved.fileRoot == null || held.session == null) null
+        else FileRequest(host.id, project.id, resolved.fileRoot, held.session)
+      }.distinctUntilChanged().collect { request ->
+        if (request != null) readFile(request)
+      }
     }
+
+  fun holdingShownProject(draft: Draft): Draft {
+    if (draft.text.isBlank() || draft.project != null) return draft
+    val all = hosts.value
+    val host = NewThreadPresenter.hostOf(draft, all) ?: return draft
+    val project = NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state), filesOf(host.id)).project ?: return draft
+    return draft.copy(project = project)
+  }
 
   fun change(block: (Draft) -> Draft?) {
     while (true) {
@@ -136,10 +202,10 @@ internal class Launcher(
       val now = states.value
       val next =
         if (now.phase == LaunchPhase.Starting) {
-          State(now.draft, now.phase, now.attempt, join(now.incoming, shared))
+          State(now.draft, now.phase, now.attempt, joinWritten(now.incoming, shared))
         } else {
           val draft = now.draft
-          State(draft.copy(revision = draft.revision + 1, text = join(draft.text, shared)), if (draft.sent != null) now.phase else LaunchPhase.Editing)
+          State(draft.copy(revision = draft.revision + 1, text = joinWritten(draft.text, shared)), if (draft.sent != null) now.phase else LaunchPhase.Editing)
         }
       if (states.compareAndSet(now, next)) {
         if (next.attempt == null) dirty.trySend(Unit)
@@ -161,7 +227,7 @@ internal class Launcher(
       val all = hosts.value
       val startable =
         NewThreadPresenter.hostOf(draft, all)?.let { host ->
-          NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state))
+          NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state), filesOf(host.id))
             .takeIf { NewThreadPresenter.canStart(it, locked?.initialMessage?.text ?: draft.text, now.phase) }
             ?.let { host.id to it }
         }
@@ -181,7 +247,7 @@ internal class Launcher(
     }
   }
 
-  fun editAgain() = leave { draft -> draft.copy(text = join(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }
+  fun editAgain() = leave { draft -> draft.copy(text = joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }
 
   fun discard() = leave { draft -> draft.copy(text = "") }
 
@@ -190,6 +256,7 @@ internal class Launcher(
    * editable draft on no host. Returns the draft to store with the host's removal, or null when the draft was not on it.
    */
   fun hostGone(environment: EnvironmentId): StoredLaunchDraft? {
+    files.update { it - environment }
     while (true) {
       val now = states.value
       if (now.draft.environment != environment && now.attempt?.environment != environment) return null
@@ -230,7 +297,11 @@ internal class Launcher(
     val started =
       end(attempt) { now ->
         val current = now.draft
-        val next = fresh(current).copy(revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), text = join(current.text, now.incoming), sent = null)
+        val next =
+          fresh(current).copy(
+            revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), model = null, runtime = null, plan = null, workspace = null,
+            text = joinWritten(current.text, now.incoming), sent = null,
+          )
         State(next, LaunchPhase.Started(ThreadRef(target, reply.threadId)))
       } ?: return
     reply.projection?.let { seedLaunch(target, reply.threadId, it) }
@@ -262,7 +333,7 @@ internal class Launcher(
         false
       }
     if (stored) return built
-    end(attempt) { now -> State(draft.copy(revision = locked.revision + 1, text = join(draft.text, now.incoming)), LaunchPhase.Failed(LaunchFailure.NotSaved, null)) }?.let { dirty.trySend(Unit) }
+    end(attempt) { now -> State(draft.copy(revision = locked.revision + 1, text = joinWritten(draft.text, now.incoming)), LaunchPhase.Failed(LaunchFailure.NotSaved, null)) }?.let { dirty.trySend(Unit) }
     return null
   }
 
@@ -272,9 +343,9 @@ internal class Launcher(
       end(attempt) { now ->
         val current = now.draft
         if (left || current.sent == null) {
-          if (now.incoming.isEmpty()) State(current, phase) else State(current.copy(revision = current.revision + 1, text = join(current.text, now.incoming)), phase)
+          if (now.incoming.isEmpty()) State(current, phase) else State(current.copy(revision = current.revision + 1, text = joinWritten(current.text, now.incoming)), phase)
         } else {
-          State(before.copy(revision = current.revision + 1, text = join(before.text, now.incoming)), phase)
+          State(before.copy(revision = current.revision + 1, text = joinWritten(before.text, now.incoming)), phase)
         }
       } ?: return
     if (ended.draft.revision != before.revision) write(ended.draft)
@@ -300,7 +371,7 @@ internal class Launcher(
     }
 
   private fun gone(draft: Draft, incoming: String, fresh: Boolean): Draft {
-    val text = join(join(draft.sent?.initialMessage?.text.orEmpty(), draft.text), incoming)
+    val text = joinWritten(joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text), incoming)
     val next = draft.copy(revision = draft.revision + 1, environment = null, project = null, model = null, workspace = null, text = text, sent = null)
     return if (fresh || draft.sent != null) fresh(next) else next
   }
@@ -318,7 +389,7 @@ internal class Launcher(
   }
 
   private fun initial(stored: StoredLaunchDraft?, registered: Set<EnvironmentId>?): State {
-    if (stored == null) return State(Draft(0, null, null, null, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null), LaunchPhase.Editing)
+    if (stored == null) return State(Draft(0, null, null, null, null, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null), LaunchPhase.Editing)
     val sent =
       stored.sent?.let { text ->
         try {
@@ -334,6 +405,7 @@ internal class Launcher(
         environment = stored.environment?.let(::EnvironmentId),
         project = if (stored.scratch) ProjectPick.Scratch else stored.project?.let { ProjectPick.Existing(ProjectId(it)) },
         model = if (stored.instanceId != null && stored.model != null) ModelPick(stored.instanceId, stored.model) else null,
+        lastModel = if (stored.lastInstanceId != null && stored.lastModel != null) ModelPick(stored.lastInstanceId, stored.lastModel) else null,
         runtime = stored.runtime?.let { name -> RuntimeMode.entries.firstOrNull { it.name == name } },
         plan = stored.plan,
         workspace = stored.workspace?.let { name -> WorkspaceMode.entries.firstOrNull { it.name == name } },
@@ -356,6 +428,8 @@ internal class Launcher(
       scratch = project == ProjectPick.Scratch,
       instanceId = model?.instanceId,
       model = model?.model,
+      lastInstanceId = lastModel?.instanceId,
+      lastModel = lastModel?.model,
       runtime = runtime?.name,
       plan = plan,
       workspace = workspace?.name,
@@ -376,14 +450,6 @@ internal class Launcher(
   }
 
   internal companion object {
-    /** Two pieces of text the user wrote or shared, one after the other. */
-    fun join(first: String, second: String): String =
-      when {
-        second.isEmpty() -> first
-        first.isBlank() -> second
-        else -> first.trimEnd() + "\n\n" + second
-      }
-
     private val LAUNCH_WITH_PROJECTION =
       Rpc(PlainRpcs.launchThread.tag, LaunchThread::write) { r ->
         var threadId: ThreadId? = null
@@ -432,11 +498,11 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override val model: StateFlow<NewThreadModel> = models.asStateFlow()
 
-  override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else it.copy(environment = environment, project = null, model = null, workspace = null) }
+  override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else launcher.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null)) }
 
   override fun pickProject(pick: ProjectPick) = change { it.copy(environment = models.value.host, project = pick) }
 
-  override fun pickModel(pick: ModelPick) = change { it.copy(environment = models.value.host, model = pick) }
+  override fun pickModel(pick: ModelPick) = change { it.copy(environment = models.value.host, model = pick, lastModel = pick) }
 
   override fun pickRuntime(mode: RuntimeMode) = change { it.copy(environment = it.environment ?: models.value.host, runtime = mode) }
 

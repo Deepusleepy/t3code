@@ -158,6 +158,8 @@ class ThreadListPresenterTest {
     val orphan = rows.row("gone")
     assertEquals(ThreadListSection.Unsent, orphan.section)
     assertNull(orphan.title)
+    assertEquals(false, orphan.onHost)
+    assertEquals(true, rows.row("t1").onHost)
     assertEquals(env, orphan.ref.environmentId)
     assertEquals(4, rows.size)
 
