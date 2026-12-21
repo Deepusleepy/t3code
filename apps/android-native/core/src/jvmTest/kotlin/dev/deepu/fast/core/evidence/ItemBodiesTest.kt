@@ -25,6 +25,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -94,7 +95,7 @@ class ItemBodiesTest {
   private fun command(output: String, status: String = "completed", at: String = ONE) = reply("command_execution", status, at, """"input":"ls","output":${JsonWriter.quote(output)}""")
 
   private fun TestScope.bodies(streams: Boolean = false, waitMs: Long = 0): ItemBodies =
-    ItemBodies(HostPort(sessions, link, {}, waitMs), backgroundScope, UnconfinedTestDispatcher(testScheduler), { streams })
+    ItemBodies(HostPort(sessions, link, {}, waitMs), backgroundScope, UnconfinedTestDispatcher(testScheduler), flowOf(streams))
 
   private fun settled(at: Long = 1_000, source: ThreadId? = null) = EvidenceRef(EvidenceKind.Command, at, fetches = true, running = false, source = source)
 
@@ -344,15 +345,42 @@ class ItemBodiesTest {
   }
 
   @Test
-  fun aStreamTheHostRefusesFallsBackToOneRequest() = runTest {
+  fun aStreamTheHostRefusesFallsBackToOneRequestAndAllOfItIsWhatTheRowShows() = runTest {
     session.reply = { command("so far", status = "running") }
-    val handle = bodies(streams = true).open(thread, item, running)
-    advanceUntilIdle()
-    session.sinks.last().ended(StreamEnd.Completed)
-    advanceUntilIdle()
-    assertEquals("so far", handle.text())
-    assertEquals(EvidenceState.Snapshot, handle.now)
-    assertEquals("live", session.asked.single().revision)
+    for (sentFirst in listOf(null, "older 1\nolder 2\n")) {
+      val handle = bodies(streams = true).open(thread, item, running)
+      advanceUntilIdle()
+      if (sentFirst != null) session.frame("replace", sentFirst)
+      advanceUntilIdle()
+      session.sinks.last().ended(StreamEnd.Completed)
+      advanceUntilIdle()
+      assertEquals(EvidenceState.Snapshot, handle.now)
+      assertEquals("so far", handle.text())
+      assertEquals("so far", handle.whole()!!.copyText())
+      assertEquals("live", session.asked.last().revision)
+      handle.close()
+    }
+    assertEquals(2, session.asked.size)
+  }
+
+  @Test
+  fun aCommandOpenedBeforeTheHostSaidWhetherItStreamsWaitsForTheAnswer() = runTest {
+    for (says in listOf(true, false)) {
+      session.reply = { command("the start") }
+      val asked = session.asked.size
+      val streams = MutableStateFlow<Boolean?>(null)
+      val handle = ItemBodies(HostPort(sessions, link, {}, 0), backgroundScope, UnconfinedTestDispatcher(testScheduler), streams).open(thread, item, settled())
+      runCurrent()
+      assertEquals(EvidenceState.Loading, handle.now)
+      assertEquals(asked, session.asked.size)
+      streams.value = says
+      runCurrent()
+      if (says) session.frame("replace", "the end\n", truncated = true, running = false)
+      runCurrent()
+      assertEquals(EvidenceState.Ready, handle.now)
+      assertEquals(if (says) "the end\n" else "the start", handle.text())
+      assertEquals(if (says) asked else asked + 1, session.asked.size)
+    }
   }
 
   @Test

@@ -224,7 +224,6 @@ class TranscriptActions(
   val onRead: (Reading) -> Unit = {},
   /** Whether something is drawn over the transcript, so nothing in it can be seen. */
   val covered: () -> Boolean = { false },
-  val onSavePlan: (PlanRow) -> Unit = {},
 )
 
 private const val END_OFFSET = 1_000_000

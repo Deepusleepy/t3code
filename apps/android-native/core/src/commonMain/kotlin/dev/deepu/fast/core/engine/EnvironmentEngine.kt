@@ -814,16 +814,6 @@ private constructor(
     }
   }
 
-  /** Where files of [thread] live on the host: its worktree, or its project's root. Null until the shell names it. */
-  internal fun workspaceOf(thread: ThreadId): String? {
-    val state = shellOwner.view.value.state ?: return null
-    val summary = state.threads[thread.value] ?: return null
-    return summary.worktreePath?.takeIf { it.isNotBlank() } ?: state.projects[summary.projectId.value]?.workspaceRoot?.takeIf { it.isNotBlank() }
-  }
-
-  internal val writesFiles: Boolean
-    get() = config.grant.writesFiles
-
   private fun projectOf(thread: ThreadId): ProjectLabel? {
     val state = shellOwner.view.value.state ?: return null
     val summary = state.threads[thread.value] ?: return null

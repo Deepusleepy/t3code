@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Parcel
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
@@ -15,12 +16,10 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
@@ -46,19 +45,13 @@ import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.OlderHistory
-import dev.deepu.fast.core.present.PlanRow
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.present.WorkKind
-import dev.deepu.fast.core.runtime.FileSave
-import dev.deepu.fast.core.runtime.FileWrite
-import dev.deepu.fast.core.runtime.FileWriteState
-import dev.deepu.fast.core.runtime.SavePlace
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -196,66 +189,6 @@ class EvidenceUiTest {
     assertTrue("c5" in watched())
   }
 
-  private class Write(first: FileWriteState = FileWriteState.Waiting) : FileWrite {
-    override val state = MutableStateFlow(first)
-
-    override fun cancel() = state.compareAndSet(FileWriteState.Waiting, FileWriteState.Ended(FileSave.Cancelled))
-  }
-
-  private val plan = PlanRow("plan:p1", null, ItemId("p1"), TextChunks.of("# Plan\n\nShip it\n\n"), null, streaming = false)
-
-  @Test
-  fun aPlanIsSavedInTheFolderShownAndAThreadThatMovedAsksAgain() {
-    val asked = ArrayList<Triple<String, String, String>>()
-    val outcomes = ArrayDeque(listOf(FileSave.Refused("Path leaves the workspace"), FileSave.Moved(SavePlace.Folder("/work/b")), FileSave.Saved("docs/plan.md")))
-    compose.setContent {
-      FastThemeProvider {
-        SavePlan(plan, { SavePlace.Folder("/work/a") }, { folder, path, contents ->
-          asked += Triple(folder.path, path, contents)
-          Write(FileWriteState.Ended(outcomes.removeFirst()))
-        }, {})
-      }
-    }
-    assertTrue(shows("/work/a") && shows("is replaced"))
-    compose.onNode(hasText("Save")).performClick()
-    compose.waitForIdle()
-    assertTrue(shows("Path leaves the workspace") && shows("Nothing was written"))
-    compose.onNode(hasSetTextAction()).performTextReplacement("docs/plan.md")
-    compose.onNode(hasText("Save again")).performClick()
-    compose.waitForIdle()
-    assertTrue(shows("/work/b") && !shows("/work/a"))
-    compose.onNode(hasText("Save again")).performClick()
-    compose.waitForIdle()
-    assertTrue(shows("Plan saved to workspace") && shows("docs/plan.md"))
-    assertEquals(listOf("/work/a" to "plan.md", "/work/a" to "docs/plan.md", "/work/b" to "docs/plan.md").map { Triple(it.first, it.second, "# Plan\n\nShip it\n") }, asked)
-  }
-
-  @Test
-  fun aSaveCanBeCancelledOnlyUntilItIsSentAndItsOutcomeStaysUntilClosed() {
-    var closed = 0
-    val write = Write()
-    compose.setContent { FastThemeProvider { SavePlan(plan, { SavePlace.Folder("/work/a") }, { _, _, _ -> write }, { closed++ }) } }
-    compose.onNode(hasText("Save")).performClick()
-    compose.waitForIdle()
-    assertTrue(shows("Nothing has been sent") && shows("Cancel"))
-    write.state.value = FileWriteState.Sent
-    compose.waitForIdle()
-    assertFalse(shows("Cancel") || shows("Close"))
-    compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-    assertEquals(0, closed)
-    write.state.value = FileWriteState.Ended(FileSave.Unconfirmed)
-    compose.waitForIdle()
-    assertTrue(shows("may have been written"))
-    compose.onNode(hasText("Close")).performClick()
-    assertEquals(1, closed)
-  }
-
-  @Test
-  fun aSaveThatCannotWorkSaysWhy() {
-    compose.setContent { FastThemeProvider { SavePlan(plan, { SavePlace.NotPermitted }, { _, _, _ -> Write() }, {}) } }
-    assertTrue(shows("may not write files on the host") && !shows("Cancel"))
-  }
-
   @Test
   fun aReplyTooLongForOneHandOffIsSharedAsAFileAndAnyShareFitsInOne() {
     var text by mutableStateOf("x".repeat(100_000))
@@ -280,6 +213,19 @@ class EvidenceUiTest {
     val uri = file.target().getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!
     assertEquals(text, compose.activity.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() })
     assertTrue(file.handedOver() < 10_000)
+
+    fun Uri.read() = compose.activity.contentResolver.openInputStream(this)!!.use { it.readBytes().decodeToString() }
+    val first = text
+    text = "a later and more private reply\n".repeat(5_000)
+    compose.waitForIdle()
+    val later = share().target().getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!
+    assertEquals(first, uri.read())
+    assertEquals(text, later.read())
+
+    Settings.Global.putInt(compose.activity.contentResolver, Settings.Global.BOOT_COUNT, 7)
+    val afterRestart = share().target().getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!
+    assertEquals(text, afterRestart.read())
+    assertEquals(1, compose.activity.cacheDir.resolve("shared").walk().count { it.isFile })
   }
 
   @Test

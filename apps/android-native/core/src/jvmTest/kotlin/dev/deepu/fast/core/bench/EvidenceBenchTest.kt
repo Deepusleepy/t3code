@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 
 class EvidenceBenchTest {
   @Volatile private var sink: Any? = null
@@ -86,7 +87,7 @@ class EvidenceBenchTest {
     for (held in listOf(HOST_TAIL, HOST_LIMIT)) for (open in listOf(1, 5)) {
       val session = Streams()
       val scope = CoroutineScope(Job())
-      val bodies = ItemBodies(HostPort(MutableStateFlow(session), MutableStateFlow(LinkState.Online), {}, 0), scope, Dispatchers.Unconfined, { true })
+      val bodies = ItemBodies(HostPort(MutableStateFlow(session), MutableStateFlow(LinkState.Online), {}, 0), scope, Dispatchers.Unconfined, flowOf(true))
       val handles = List(open) { bodies.open(ThreadId("t"), ItemId("c$it"), EvidenceRef(EvidenceKind.Command, 0, fetches = true, running = true)) }
       val full = buildString { while (length < held) append("compiling module ").append(length).append(" of the project\n") }
       session.sinks.forEach { it.frame("replace", full) }

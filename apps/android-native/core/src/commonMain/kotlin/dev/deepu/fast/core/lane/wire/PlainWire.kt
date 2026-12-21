@@ -43,8 +43,6 @@ internal object PlainRpcs {
   private object AttachmentUrlRpc { val rpc = Rpc("assets.createUrl", AttachmentUrlQuery::write, AssetUrl::read) }
   val readProjectFile get() = ReadProjectFileRpc.rpc
   private object ReadProjectFileRpc { val rpc = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read) }
-  val writeProjectFile get() = WriteProjectFileRpc.rpc
-  private object WriteProjectFileRpc { val rpc = Rpc("projects.writeFile", WriteProjectFile::write, WrittenFile::read) }
   val getTurnItem get() = GetTurnItemRpc.rpc
   private object GetTurnItemRpc { val rpc = Rpc("orchestration.getTurnItem", TurnItemQuery::write, TurnItemAnswer::read) }
 }
@@ -1852,78 +1850,6 @@ internal data class CommandOutputFrame(
       key("text")
       key("truncated")
       key("running")
-    }
-  }
-}
-internal data class WriteProjectFile(
-  val cwd: String,
-  val relativePath: String,
-  val contents: String,
-) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("cwd"); JsonWriter.quote(out, cwd)
-    out.key("relativePath"); JsonWriter.quote(out, relativePath)
-    out.key("contents"); JsonWriter.quote(out, contents)
-    out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): WriteProjectFile {
-      var cwd: String? = null
-      var relativePath: String? = null
-      var contents: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> cwd = r.readString()
-          1 -> relativePath = r.readString()
-          2 -> contents = r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return WriteProjectFile(
-        cwd = cwd ?: r.fail("missing WriteProjectFile.cwd"),
-        relativePath = relativePath ?: r.fail("missing WriteProjectFile.relativePath"),
-        contents = contents ?: r.fail("missing WriteProjectFile.contents"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("WriteProjectFile") {
-    init {
-      key("cwd")
-      key("relativePath")
-      key("contents")
-    }
-  }
-}
-internal data class WrittenFile(
-  val relativePath: String,
-) {
-  fun write(out: StringBuilder) {
-    out.append('{')
-    out.key("relativePath"); JsonWriter.quote(out, relativePath)
-    out.append('}')
-  }
-
-  companion object {
-    fun read(r: JsonReader): WrittenFile {
-      var relativePath: String? = null
-      r.readMembers(Keys) { key ->
-        when (key) {
-          0 -> relativePath = r.readString()
-          else -> r.skipValue()
-        }
-      }
-      return WrittenFile(
-        relativePath = relativePath ?: r.fail("missing WrittenFile.relativePath"),
-      )
-    }
-  }
-
-  private object Keys : KeyTable("WrittenFile") {
-    init {
-      key("relativePath")
     }
   }
 }

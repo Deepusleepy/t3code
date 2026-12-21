@@ -5,10 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.PersistableBundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -35,6 +37,17 @@ private fun copied(context: Context, text: String): String {
   return text.substring(0, if (text[COPY_CHARS - 1].isHighSurrogate()) COPY_CHARS - 1 else COPY_CHARS)
 }
 
+/**
+ * A new file for each share, since a receiver may read its link long after the next one is made. Android
+ * takes every such link back when the phone restarts, so only files from before then are deleted.
+ */
+private fun newSharedFile(context: Context): File {
+  val shared = File(context.cacheDir, "shared")
+  val sinceStart = shared.resolve(Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0).toString())
+  shared.listFiles()?.forEach { if (it != sinceStart) it.deleteRecursively() }
+  return sinceStart.resolve(UUID.randomUUID().toString()).apply { mkdirs() }.resolve("reply.md")
+}
+
 /** Shares [text] as a message, or as a file when it is too long for one. */
 suspend fun shareText(context: Context, text: String) {
   val send = Intent(Intent.ACTION_SEND).setType("text/plain")
@@ -43,7 +56,7 @@ suspend fun shareText(context: Context, text: String) {
   } else {
     val file =
       try {
-        withContext(Dispatchers.IO) { File(context.cacheDir, "shared").apply { mkdirs() }.resolve("reply.md").apply { writeText(text) } }
+        withContext(Dispatchers.IO) { newSharedFile(context).apply { writeText(text) } }
       } catch (_: IOException) {
         Toast.makeText(context, "Too long to share as a message, and there was no room to make a file.", Toast.LENGTH_LONG).show()
         return

@@ -76,6 +76,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -96,16 +97,15 @@ internal class Host(
   var feeding: Job? = null
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
-  private val files = AtomicReference<ThreadFiles?>(null)
-
-  fun files(make: () -> ThreadFiles): ThreadFiles {
-    files.load()?.let { return it }
-    val made = make()
-    return if (files.compareAndSet(null, made)) made else files.load()!!
-  }
-
+  private val opened = AtomicReference<ItemBodies?>(null)
   val bodies: ItemBodies?
-    get() = files.load()?.bodies
+    get() = opened.load()
+
+  fun bodies(make: () -> ItemBodies): ItemBodies {
+    opened.load()?.let { return it }
+    val made = make()
+    return if (opened.compareAndSet(null, made)) made else opened.load()!!
+  }
 }
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
@@ -246,14 +246,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       return ended(ref, ThreadStatus.Unpaired)
     }
     val env = ref.environmentId
-    val files =
+    val bodies =
       host.port?.let { port ->
-        host.files {
-          val bodies = ItemBodies(port, scope, platform.dispatchers.engine.decode, streams = { factsByEnv.value[env]?.abilities?.commandOutputStreaming == true })
-          ThreadFiles(bodies, port, scope, engine::workspaceOf) { engine.writesFiles }
+        host.bodies {
+          val streams = factsByEnv.map { it[env]?.takeIf(HostFacts::live)?.abilities?.commandOutputStreaming }
+          ItemBodies(port, scope, platform.dispatchers.engine.decode, streams)
         }
       }
-    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images, { factsByEnv.value[env]?.abilities?.attachments == true }, files)
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies)
   }
 
   override fun newThread(): NewThreadHandle {

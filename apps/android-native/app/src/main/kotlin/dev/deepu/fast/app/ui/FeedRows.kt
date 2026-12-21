@@ -37,7 +37,6 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.thread.Reading
 import dev.deepu.fast.app.thread.TranscriptActions
-import dev.deepu.fast.app.thread.fileText
 import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
@@ -423,6 +422,8 @@ fun Subagent(row: SubagentRow) {
   }
 }
 
+private fun PlanRow.fileText(): String = text.toString().trimEnd() + "\n"
+
 @Composable
 fun PlanCard(row: PlanRow, actions: TranscriptActions) {
   val theme = Fast.theme
@@ -438,17 +439,18 @@ fun PlanCard(row: PlanRow, actions: TranscriptActions) {
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap),
   ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     Row(verticalAlignment = Alignment.CenterVertically) {
       Txt("Proposed plan", theme.type.bodyBold, colors.foreground, Modifier.weight(1f))
       if (!row.streaming) {
         SmallIcon(Glyphs.Copy, "Copy plan") { copyToClipboard(context, row.fileText()) }
+        SmallIcon(Glyphs.Share, "Share plan") { scope.launch(Dispatchers.Main.immediate) { shareText(context, row.fileText()) } }
         SmallIcon(Glyphs.SelectText, "Select text") { actions.onRead(Reading("Proposed plan", null, TextLines.of(row.text.toString()), mono = false)) }
       }
     }
     val blocks = row.blocks
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd)
     else Txt(remember(row) { row.text.toString() }, theme.type.body, colors.foreground)
-    if (!row.streaming) FastButton("Save to workspace", ButtonTone.Secondary, onClick = { actions.onSavePlan(row) })
   }
 }
 

@@ -35,6 +35,4 @@ internal val PLAIN_CASES: List<PlainCase<*>> =
     PlainCase("TurnItemAnswer", TurnItemAnswer::read, TurnItemAnswer::write, TurnItemAnswer(item = "{\"id\":\"i1\",\"threadId\":\"t1\",\"runId\":\"r1\",\"nodeId\":\"n1\",\"providerThreadId\":null,\"providerTurnId\":null,\"nativeItemRef\":null,\"parentItemId\":null,\"ordinal\":1,\"status\":\"failed\",\"title\":null,\"startedAt\":\"2026-12-15T08:00:00.000Z\",\"completedAt\":\"2026-12-15T08:00:00.000Z\",\"updatedAt\":\"2026-12-15T08:00:00.000Z\",\"type\":\"command_execution\",\"input\":\"pnpm test\",\"output\":\"\\u001b[31mFAIL\\u001b[0m src/feed.test.ts\\r\\n  ✗ keeps the anchor\\n… output truncated for transport\",\"exitCode\":1}")),
     PlainCase("CommandOutputQuery", CommandOutputQuery::read, CommandOutputQuery::write, CommandOutputQuery(threadId = ThreadId("t1"), itemId = ItemId("i1"))),
     PlainCase("CommandOutputFrame", CommandOutputFrame::read, CommandOutputFrame::write, CommandOutputFrame(kind = "append", text = "\u001b[32m✓\u001b[0m 12 passed\r\n", truncated = true, running = true)),
-    PlainCase("WriteProjectFile", WriteProjectFile::read, WriteProjectFile::write, WriteProjectFile(cwd = "/work/app", relativePath = "plan.md", contents = "# Plan\n\n1. Fix the scroll jank\n")),
-    PlainCase("WrittenFile", WrittenFile::read, WrittenFile::write, WrittenFile(relativePath = "plan.md")),
   )

@@ -362,16 +362,6 @@ export const types: Record<string, TypePick> = {
     as: { kind: "string" },
     seed: { kind: "append", text: "\u001b[32m✓\u001b[0m 12 passed\r\n", truncated: true, running: true },
   },
-  WriteProjectFile: {
-    schema: ["projects.writeFile", "payload"],
-    fields: ["cwd", "relativePath", "contents"],
-    seed: { cwd: "/work/app", relativePath: "plan.md", contents: "# Plan\n\n1. Fix the scroll jank\n" },
-  },
-  WrittenFile: {
-    schema: ["projects.writeFile", "success"],
-    fields: ["relativePath"],
-    seed: { relativePath: "plan.md" },
-  },
 };
 
 export type RpcPick = { tag: string; payload: string | null; success: string };
@@ -424,11 +414,6 @@ export const rpcs: Record<string, RpcPick> = {
     tag: "projects.readFile",
     payload: "ReadProjectFile",
     success: "ProjectFile",
-  },
-  writeProjectFile: {
-    tag: "projects.writeFile",
-    payload: "WriteProjectFile",
-    success: "WrittenFile",
   },
   getTurnItem: { tag: "orchestration.getTurnItem", payload: "TurnItemQuery", success: "TurnItemAnswer" },
 };

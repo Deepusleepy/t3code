@@ -24,17 +24,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class EvidenceState {
   /** The host is being asked. A body, if any, is what the phone already held. */
@@ -88,13 +91,14 @@ interface EvidenceHandle {
  *
  * A command's output has one source: the host's output stream, for a running and a finished command
  * alike, and only its last frame counts as finished. Hosts without that stream answer one request.
+ * [streams] is null until the connected host has said which it is.
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal class ItemBodies(
   private val port: HostPort,
   parent: CoroutineScope,
   private val work: CoroutineDispatcher,
-  private val streams: () -> Boolean,
+  private val streams: Flow<Boolean?>,
   private val maxChars: Int = 2_000_000,
   private val maxEntries: Int = 64,
 ) {
@@ -186,7 +190,7 @@ internal class ItemBodies(
           settledAs = ref
           keepFinished()
         }
-        prior.revision != ref.revision || (prior.fetches != ref.fetches && !streamed(ref)) -> round.update { it + 1 }
+        prior.revision != ref.revision || (prior.fetches != ref.fetches && !streaming) -> round.update { it + 1 }
       }
     }
 
@@ -199,31 +203,47 @@ internal class ItemBodies(
       if (now != EvidenceState.Loading && now != EvidenceState.Live) round.update { it + 1 }
     }
 
-    override suspend fun whole(): ItemBody? = withContext(work) { screenLock.withLock { screen?.whole() } ?: state.value.body }
+    override suspend fun whole(): ItemBody? = withContext(work) { screenLock.withLock { screen?.whole() ?: withNewestInput() } }
 
     override fun close() = job.cancel()
-
-    private fun streamed(ref: EvidenceRef) = ref.kind == EvidenceKind.Command && streams()
 
     private suspend fun ask(round: Int) {
       val ref = ref
       finished = null
       settledAs = ref.takeUnless { it.running }
-      streaming = streamed(ref)
-      if (!streaming && !ref.fetches) {
-        host = ItemBody.Empty
+      streaming = false
+      val held = if (ref.running) null else cached(keyOf(thread, item, ref.revision))
+      if (held != null) {
+        replaceWith(held)
         show(EvidenceState.Ready)
       } else {
-        val held = if (ref.running) null else cached(keyOf(thread, item, ref.revision))
-        if (held != null) {
-          host = held
-          show(EvidenceState.Ready)
-        } else {
-          if (!streaming || !streamedToTheEnd()) fetch(ref)
+        streaming = ref.kind == EvidenceKind.Command && hostStreams()
+        when {
+          streaming -> if (!streamedToTheEnd()) fetch(ref)
+          ref.fetches -> fetch(ref)
+          else -> {
+            replaceWith(ItemBody.Empty)
+            show(EvidenceState.Ready)
+          }
         }
       }
       answered = round
     }
+
+    private suspend fun hostStreams(): Boolean {
+      var session: SessionPort? = null
+      while (true) {
+        session = session(session)
+        val said = withTimeoutOrNull(ABILITIES_WAIT_MS) { streams.first { it != null } }
+        if (said != null || !session.ended.isCompleted) return said == true
+      }
+    }
+
+    private suspend fun replaceWith(body: ItemBody) =
+      screenLock.withLock {
+        screen = null
+        host = body
+      }
 
     private fun show(to: EvidenceState, message: String? = null) = state.update { EvidenceModel(withNewestInput(), to, message) }
 
@@ -266,11 +286,11 @@ internal class ItemBodies(
       }
     }
 
-    private fun answer(ref: EvidenceRef, raw: String?) {
+    private suspend fun answer(ref: EvidenceRef, raw: String?) {
       if (raw == null) return show(EvidenceState.Gone)
       val reply = ItemBodyReader.read(raw)
       if (reply == null || reply.id != item.value) return show(EvidenceState.Failed)
-      host = reply.body
+      replaceWith(reply.body)
       if (!reply.running) remember(keyOf(thread, item, reply.revision), reply.body)
       show(if (!reply.running && (ref.running || reply.revision == ref.revision)) EvidenceState.Ready else EvidenceState.Snapshot)
     }
@@ -308,11 +328,12 @@ internal class ItemBodies(
           var last: Heard? = null
           var done: ItemBody? = null
           screenLock.withLock {
-            val live = screen ?: LiveOutput().also { screen = it }
+            val live = screen ?: LiveOutput()
             while (last == null) {
               when (val now = event) {
                 is Event.Chunk -> {
                   val frames = framesOf(now.values)
+                  if (!frames.isNullOrEmpty()) screen = live
                   frames?.forEach(live::apply)
                   handle.ack()
                   heard = heard || !frames.isNullOrEmpty()
@@ -372,5 +393,6 @@ internal class ItemBodies(
   private companion object {
     const val TAG = "orchestration.subscribeCommandOutput"
     const val PAUSED = -1
+    const val ABILITIES_WAIT_MS = 10_000L
   }
 }

@@ -75,7 +75,6 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.PlanRow
 import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.RequestCard
@@ -121,7 +120,6 @@ fun ThreadScreen(
     onAutoSendConsumed()
   }
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
-  var savingPlan by remember(handle) { mutableStateOf<PlanRow?>(null) }
   val actions =
     remember(handle) {
       TranscriptActions(
@@ -134,7 +132,6 @@ fun ThreadScreen(
         evidence = handle::evidence,
         onRead = { reading = it },
         covered = { reading != null },
-        onSavePlan = { savingPlan = it },
       )
     }
   val theme = Fast.theme
@@ -171,7 +168,6 @@ fun ThreadScreen(
             setup = model.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
           )
         }
-        savingPlan?.let { SavePlan(it, handle::savePlace, handle::saveFile, onClose = { savingPlan = null }) }
         reading?.let { Reader(it, onClose = { reading = null }) }
         PresentedMark(handle, model, fronts)
       }
