@@ -38,6 +38,8 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ThreadPresenterTest {
+  private val PROJ = ProjectLabel("Proj", "/work/proj")
+
   private fun view(state: ThreadState?, freshness: Freshness = Freshness.Current, controls: Map<OperationId, ControlOutcome> = emptyMap()) =
     ThreadView(1, state, ViewSource.Live, freshness, controls, 7)
 
@@ -63,8 +65,8 @@ class ThreadPresenterTest {
   fun theSameViewTwiceIsTheSameModel() {
     val presenter = ThreadPresenter()
     val state = turns(3)
-    val first = presenter.present(view(state), emptyList(), "Proj", emptyList())
-    assertSame(first, presenter.present(view(state), emptyList(), "Proj", emptyList()))
+    val first = presenter.present(view(state), emptyList(), PROJ, emptyList())
+    assertSame(first, presenter.present(view(state), emptyList(), PROJ, emptyList()))
     assertEquals(ThreadStatus.Current, first.status)
     assertNotNull(first.proof)
   }
@@ -133,7 +135,7 @@ class ThreadPresenterTest {
   @Test
   fun aDeletedOrForbiddenThreadStillOffersItsUnsentMessageToCopyOrDiscardAndShowsNothingOfTheHosts() {
     for (freshness in listOf(Freshness.Deleted, Freshness.Forbidden)) {
-      val model = ThreadPresenter().present(view(turns(2, liveLast = true), freshness), listOf(sent("lost", "m-new", 20, ReceiptStatus.NotSent)), "Proj", emptyList())
+      val model = ThreadPresenter().present(view(turns(2, liveLast = true), freshness), listOf(sent("lost", "m-new", 20, ReceiptStatus.NotSent)), PROJ, emptyList())
       val row = assertIs<UserMessageRow>(model.rows.single(), "$freshness")
       assertEquals("hi lost", row.text)
       val operation = assertIs<Delivery.Pending>(row.delivery).operation

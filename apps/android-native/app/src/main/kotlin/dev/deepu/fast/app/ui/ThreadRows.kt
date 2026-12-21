@@ -39,6 +39,9 @@ data class StatusLook(val glyph: Glyph, val label: String, val color: Color, val
 
 val LocalHostLabels = staticCompositionLocalOf<Map<EnvironmentId, String>> { emptyMap() }
 
+/** True while more than one host is paired, so a slim row names its host. */
+val LocalManyHosts = staticCompositionLocalOf { false }
+
 fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
   when (this) {
     RowStatus.Connecting -> StatusLook(Glyphs.WifiOff, "Connecting", colors.foregroundMuted, false)
@@ -229,6 +232,11 @@ fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     ProjectBadge(row.projectTitle, bg = colors.slimProjectBg, fg = colors.slimProjectFg)
     Txt(row.displayTitle(), type.body, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
     if (row.pinned) Icon(Glyphs.Pin, colors.iconMuted, theme.size.iconTiny)
+    if (LocalManyHosts.current) {
+      val labels = LocalHostLabels.current
+      val env = labels[row.ref.environmentId] ?: row.environmentLabel
+      if (env != null) Txt(env, type.label, colors.foregroundTertiary, Modifier.widthIn(max = theme.size.providerLabelMax), maxLines = 1)
+    }
     val snoozedUntil = row.snoozedUntilEpochMs
     val mono = type.footnoteMonoTnum
     if (row.section == ThreadListSection.Snoozed && snoozedUntil != null) {

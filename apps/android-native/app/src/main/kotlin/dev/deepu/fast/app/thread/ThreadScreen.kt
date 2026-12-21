@@ -144,6 +144,12 @@ fun ThreadScreen(
             IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
             IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
           }
+          val hostLabel by remember(core, route.ref.environmentId) { core.environments.map { all -> all.firstOrNull { it.id == route.ref.environmentId }?.label }.distinctUntilChanged() }
+            .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
+          val place = remember(model.header, hostLabel) { Words.place(model.header, hostLabel) }
+          if (place != null) {
+            Txt(place, theme.type.footnote, theme.colors.foregroundMuted, Modifier.fillMaxWidth().padding(horizontal = theme.space.gutter, vertical = theme.space.unit), maxLines = 1)
+          }
           Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
             if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
             Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())

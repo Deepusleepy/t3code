@@ -20,6 +20,8 @@ import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.WorkAction
 import dev.deepu.fast.core.outbox.WaitReason
 import kotlin.math.roundToLong
+import dev.deepu.fast.core.present.ThreadHeader
+import dev.deepu.fast.core.domain.RuntimeMode
 
 object Words {
   fun say(label: FeedLabel): String =
@@ -171,6 +173,33 @@ object Words {
     if (hours == 0L) return "${minutes}m ${seconds}s"
     if (minutes > 0) return "${hours}h ${minutes}m ${seconds}s"
     return if (seconds > 0) "${hours}h ${seconds}s" else "${hours}h"
+  }
+
+  fun access(mode: RuntimeMode): String =
+    when (mode) {
+      RuntimeMode.ApprovalRequired -> "Ask first"
+      RuntimeMode.AutoAcceptEdits -> "Accept edits"
+      RuntimeMode.Auto -> "Auto"
+      RuntimeMode.FullAccess, RuntimeMode.Unknown -> "Full access"
+    }
+
+  /** The end of [path] that tells folders with one name apart: its last two parts. */
+  fun shortPath(path: String): String {
+    val parts = path.trimEnd('/', '\\').split('/', '\\').filter { it.isNotEmpty() }
+    return if (parts.size <= 2) path else "…/" + parts.takeLast(2).joinToString("/")
+  }
+
+  /** Where a thread runs, one line: host, folder, branch, checkout or worktree, access and Plan. */
+  fun place(header: ThreadHeader, host: String?): String? {
+    if (header.projectRoot == null && header.runtime == null) return null
+    return listOfNotNull(
+      host,
+      header.projectRoot?.let(::shortPath),
+      header.branch,
+      if (header.runtime == null) null else if (header.worktreePath != null) "Worktree" else "Checkout",
+      header.runtime?.let(::access),
+      "Plan".takeIf { header.plan },
+    ).joinToString(" · ")
   }
 
   fun status(status: ThreadStatus): String? =

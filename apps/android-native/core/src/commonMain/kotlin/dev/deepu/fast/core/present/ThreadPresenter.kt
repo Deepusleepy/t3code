@@ -3,6 +3,7 @@ package dev.deepu.fast.core.present
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.auth.Grant
+import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.Run
@@ -237,7 +238,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     inPlace: Boolean,
     leased: Boolean,
     receipts: Collection<Receipt>,
-    project: String?,
+    project: ProjectLabel?,
     refusals: List<OperationModel>,
   ): PresentStep {
     if (!leased || trimmed) {
@@ -561,7 +562,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     unslotted = false
   }
 
-  fun present(view: ThreadView, receipts: Collection<Receipt>, project: String?, refusals: List<OperationModel>): ThreadModel {
+  fun present(view: ThreadView, receipts: Collection<Receipt>, project: ProjectLabel?, refusals: List<OperationModel>): ThreadModel {
     derives++
     needsDerive = false
     stale = false
@@ -943,9 +944,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return QueueModel(messages, held, controls.resume)
   }
 
-  private fun header(state: ThreadState?, project: String?): ThreadHeader {
-    val meta = state?.meta ?: return ThreadHeader("", project, null, null)
-    return ThreadHeader(meta.title, project, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null })
+  private fun header(state: ThreadState?, project: ProjectLabel?): ThreadHeader {
+    val meta = state?.meta ?: return ThreadHeader("", project?.title, null, null, projectRoot = project?.root)
+    return ThreadHeader(
+      meta.title, project?.title, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null },
+      projectRoot = project?.root, branch = meta.branch, worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
+    )
   }
 
   private fun older(state: ThreadState?): OlderHistory {

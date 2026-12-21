@@ -2,6 +2,7 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.RequestShown
@@ -33,7 +34,23 @@ class ThreadModel internal constructor(
 
 enum class ThreadStatus { Opening, Syncing, Current, Offline, Retrying, Paused, Recovering, Deleted, Forbidden, Failed, Unpaired }
 
-data class ThreadHeader(val title: String, val project: String?, val providerInstanceId: String?, val model: String?)
+/**
+ * Where the thread runs: [projectRoot] tells two projects with one title apart, [worktreePath] is null while it works in the
+ * project's own checkout, and [runtime] and [plan] are how the host runs its next turn. Null fields are not known yet.
+ */
+data class ThreadHeader(
+  val title: String,
+  val project: String?,
+  val providerInstanceId: String?,
+  val model: String?,
+  val projectRoot: String? = null,
+  val branch: String? = null,
+  val worktreePath: String? = null,
+  val runtime: RuntimeMode? = null,
+  val plan: Boolean = false,
+)
+
+data class ProjectLabel(val title: String, val root: String)
 
 enum class OlderHistory { None, Available, Loading, Failed }
 

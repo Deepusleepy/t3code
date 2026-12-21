@@ -1,8 +1,10 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.present.RowStatus
+import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.testing.Golden
@@ -61,6 +63,7 @@ class EngineListTest {
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
     assertEquals("App", lease.model.value.header.project, "opened after the list arrived")
+    assertEquals(ThreadHeader("", "", "codex", "gpt-5.4", projectRoot = "/work/app", runtime = RuntimeMode.ApprovalRequired), lease.model.value.header.copy(title = "", project = ""), "where it runs")
     rig.shell.happen(renamed("Web", 41))
     rig.pass(100)
     assertEquals("Web", assertNotNull(rig.row(T1)).projectTitle)

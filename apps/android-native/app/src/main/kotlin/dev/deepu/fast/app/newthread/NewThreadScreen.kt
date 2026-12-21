@@ -49,6 +49,7 @@ import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.domain.RuntimeMode
@@ -57,6 +58,7 @@ import dev.deepu.fast.core.newthread.LaunchPhase
 import dev.deepu.fast.core.newthread.ModelPick
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.NewThreadModel
+import dev.deepu.fast.core.newthread.ProjectChoice
 import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.newthread.WorkspaceMode
 import dev.deepu.fast.core.newthread.joinWritten
@@ -210,7 +212,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
 private fun NewThreadPickers(
   hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel>,
   host: dev.deepu.fast.core.EnvironmentId?,
-  projects: List<dev.deepu.fast.core.newthread.ProjectChoice>,
+  projects: List<ProjectChoice>,
   project: dev.deepu.fast.core.newthread.ProjectPick?,
   providers: List<dev.deepu.fast.core.facts.ProviderFacts>,
   selectedModel: ModelPick?,
@@ -234,7 +236,10 @@ private fun NewThreadPickers(
     if (hosts.size > 1 || (host == null && hosts.isNotEmpty())) {
       Section("Host") { for (each in hosts) Choice(each.label, each.id == host, enabled) { handle.pickHost(each.id) } }
     }
-    Section("Project") { for (each in projects) Choice(each.title, each.pick == project, enabled) { handle.pickProject(each.pick) } }
+    Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
+      Txt("Project", theme.type.labelMedium, colors.foregroundMuted, maxLines = 1)
+      for (each in projects) ProjectRow(each, each.pick == project, enabled) { handle.pickProject(each.pick) }
+    }
     for (provider in providers) {
       Section(provider.label + if (provider.usable) "" else " · " + (provider.unavailableReason ?: "unavailable")) {
         val selected = selectedModel?.takeIf { it.instanceId == provider.instanceId }?.let { provider.modelFor(it.model) }
@@ -246,8 +251,8 @@ private fun NewThreadPickers(
       }
     }
     Section("Access") {
-      if (runtime !in runtimes) Choice(runtimeLabel(runtime), selected = true, enabled = false) {}
-      for (mode in runtimes) Choice(runtimeLabel(mode), mode == runtime, enabled) { handle.pickRuntime(mode) }
+      if (runtime !in runtimes) Choice(Words.access(runtime), selected = true, enabled = false) {}
+      for (mode in runtimes) Choice(Words.access(mode), mode == runtime, enabled) { handle.pickRuntime(mode) }
     }
     if (canPlan || plan) Section("Plan first") {
       Choice("Off", !plan, enabled) { handle.pickPlan(false) }
@@ -274,6 +279,30 @@ private fun Section(title: String, choices: @Composable () -> Unit) {
 }
 
 @Composable
+private fun ProjectRow(choice: ProjectChoice, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val shape = theme.radius.buttonShape
+  PressFade(
+    onClick = onClick,
+    enabled = enabled,
+    label = listOfNotNull(choice.title, choice.path).joinToString(", "),
+    modifier =
+      Modifier.semantics { this.selected = selected }
+        .fillMaxWidth()
+        .heightIn(min = theme.size.buttonMinHeight)
+        .background(if (selected) colors.primary else colors.card, shape)
+        .border(theme.size.hairline, if (selected) colors.primary else colors.border, shape)
+        .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 1.5f),
+  ) {
+    Column(Modifier.fillMaxWidth()) {
+      Txt(choice.title, theme.type.footnoteMedium, if (selected) colors.primaryForeground else if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
+      choice.path?.let { Txt(it, theme.type.label, if (selected) colors.primaryForeground else colors.foregroundTertiary, maxLines = 2) }
+    }
+  }
+}
+
+@Composable
 private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -292,14 +321,6 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
     Txt(label, theme.type.footnoteMedium, if (selected) colors.primaryForeground else if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
   }
 }
-
-private fun runtimeLabel(mode: RuntimeMode): String =
-  when (mode) {
-    RuntimeMode.ApprovalRequired -> "Ask first"
-    RuntimeMode.AutoAcceptEdits -> "Accept edits"
-    RuntimeMode.Auto -> "Auto"
-    RuntimeMode.FullAccess, RuntimeMode.Unknown -> "Full access"
-  }
 
 internal data class Note(val text: String, val failed: Boolean)
 
