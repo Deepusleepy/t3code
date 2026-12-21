@@ -16839,10 +16839,6 @@ PLdev/deepu/fast/core/facts/FactsFeed$configs$1$1$emit$1;-><init>(Ldev/deepu/fas
 PLdev/deepu/fast/core/facts/FactsFeed$configs$1$1$emit$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
 PLdev/deepu/fast/core/facts/FactsFeed$persist$1;-><init>(Ldev/deepu/fast/core/facts/FactsFeed;Lkotlin/coroutines/Continuation;)V
 PLdev/deepu/fast/core/facts/HostAbilities;-><init>(ZZZZZZ)V
-PLdev/deepu/fast/core/facts/HostFacts;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/facts/LaunchDefaults;Ljava/util/List;Ljava/util/List;Ldev/deepu/fast/core/facts/HostAbilities;Ljava/lang/String;Ljava/lang/String;Z)V
-PLdev/deepu/fast/core/facts/HostFacts;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/facts/LaunchDefaults;Ljava/util/List;Ljava/util/List;Ldev/deepu/fast/core/facts/HostAbilities;Ljava/lang/String;Ljava/lang/String;ZLkotlin/jvm/internal/DefaultConstructorMarker;)V
-PLdev/deepu/fast/core/facts/HostFacts;->copy-hD-flzc$default(Ldev/deepu/fast/core/facts/HostFacts;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/facts/LaunchDefaults;Ljava/util/List;Ljava/util/List;Ldev/deepu/fast/core/facts/HostAbilities;Ljava/lang/String;Ljava/lang/String;ZILjava/lang/Object;)Ldev/deepu/fast/core/facts/HostFacts;
-PLdev/deepu/fast/core/facts/HostFacts;->copy-hD-flzc(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/facts/LaunchDefaults;Ljava/util/List;Ljava/util/List;Ldev/deepu/fast/core/facts/HostAbilities;Ljava/lang/String;Ljava/lang/String;Z)Ldev/deepu/fast/core/facts/HostFacts;
 PLdev/deepu/fast/core/facts/HostFacts;->getDefaults()Ldev/deepu/fast/core/facts/LaunchDefaults;
 PLdev/deepu/fast/core/facts/HostFacts;->getLabel()Ljava/lang/String;
 PLdev/deepu/fast/core/facts/HostFacts;->getLive()Z
@@ -16869,7 +16865,6 @@ PLdev/deepu/fast/core/facts/ModelFacts;->getSlug()Ljava/lang/String;
 PLdev/deepu/fast/core/facts/ModelFacts;->isDefault()Z
 PLdev/deepu/fast/core/facts/ProjectFacts;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
 PLdev/deepu/fast/core/facts/ProjectFacts;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-PLdev/deepu/fast/core/facts/ProviderFacts;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/util/List;ZLjava/util/List;)V
 PLdev/deepu/fast/core/facts/ProviderFacts;->getInstanceId()Ljava/lang/String;
 PLdev/deepu/fast/core/facts/ProviderFacts;->getLabel()Ljava/lang/String;
 PLdev/deepu/fast/core/facts/ProviderFacts;->getModels()Ljava/util/List;
@@ -16905,7 +16900,6 @@ SPLdev/deepu/fast/core/lane/wire/HostCapabilities$Companion;-><init>()V
 SPLdev/deepu/fast/core/lane/wire/HostCapabilities$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 Ldev/deepu/fast/core/lane/wire/HostConfig;
 SPLdev/deepu/fast/core/lane/wire/HostConfig;-><clinit>()V
-SPLdev/deepu/fast/core/lane/wire/HostConfig;-><init>(Ldev/deepu/fast/core/lane/wire/HostEnvironment;Ljava/util/List;Ldev/deepu/fast/core/lane/wire/HostSettings;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)V
 PLdev/deepu/fast/core/lane/wire/HostConfig;->getDirectEndpoints()Ljava/util/List;
 PLdev/deepu/fast/core/lane/wire/HostConfig;->getEnvironment()Ldev/deepu/fast/core/lane/wire/HostEnvironment;
 PLdev/deepu/fast/core/lane/wire/HostConfig;->getHomeDirectory()Ljava/lang/String;
@@ -16968,7 +16962,6 @@ SPLdev/deepu/fast/core/lane/wire/HostProvider$Keys;-><clinit>()V
 SPLdev/deepu/fast/core/lane/wire/HostProvider$Keys;-><init>()V
 Ldev/deepu/fast/core/lane/wire/HostSettings;
 SPLdev/deepu/fast/core/lane/wire/HostSettings;-><clinit>()V
-SPLdev/deepu/fast/core/lane/wire/HostSettings;-><init>(Ldev/deepu/fast/core/lane/wire/ModelPick;Ldev/deepu/fast/core/lane/wire/RuntimeMode;Ljava/lang/String;)V
 PLdev/deepu/fast/core/lane/wire/HostSettings;->getDefaultModelSelection()Ldev/deepu/fast/core/lane/wire/ModelPick;
 PLdev/deepu/fast/core/lane/wire/HostSettings;->getDefaultRuntimeMode()Ldev/deepu/fast/core/lane/wire/RuntimeMode;
 PLdev/deepu/fast/core/lane/wire/HostSettings;->getDefaultThreadEnvMode()Ljava/lang/String;
@@ -17329,10 +17322,6 @@ SPLdev/deepu/fast/core/net/RpcFrames;->parseExitValue$core(Ldev/deepu/fast/core/
 Ldev/deepu/fast/core/net/WireListener;
 Ldev/deepu/fast/core/net/WireSocket;
 Ldev/deepu/fast/core/net/WireSocketFactory;
-PLdev/deepu/fast/core/newthread/Draft;-><init>(JLjava/lang/String;Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/newthread/ModelPick;Ldev/deepu/fast/core/domain/RuntimeMode;Ljava/lang/Boolean;Ldev/deepu/fast/core/newthread/WorkspaceMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/lane/wire/LaunchThread;)V
-PLdev/deepu/fast/core/newthread/Draft;-><init>(JLjava/lang/String;Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/newthread/ModelPick;Ldev/deepu/fast/core/domain/RuntimeMode;Ljava/lang/Boolean;Ldev/deepu/fast/core/newthread/WorkspaceMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/lane/wire/LaunchThread;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-PLdev/deepu/fast/core/newthread/Draft;->copy-w1y_awY$default(Ldev/deepu/fast/core/newthread/Draft;JLjava/lang/String;Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/newthread/ModelPick;Ldev/deepu/fast/core/domain/RuntimeMode;Ljava/lang/Boolean;Ldev/deepu/fast/core/newthread/WorkspaceMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/lane/wire/LaunchThread;ILjava/lang/Object;)Ldev/deepu/fast/core/newthread/Draft;
-PLdev/deepu/fast/core/newthread/Draft;->copy-w1y_awY(JLjava/lang/String;Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/newthread/ModelPick;Ldev/deepu/fast/core/domain/RuntimeMode;Ljava/lang/Boolean;Ldev/deepu/fast/core/newthread/WorkspaceMode;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/deepu/fast/core/lane/wire/LaunchThread;)Ldev/deepu/fast/core/newthread/Draft;
 PLdev/deepu/fast/core/newthread/Draft;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/newthread/Draft;->getEnvironment-V8kwde8()Ljava/lang/String;
 PLdev/deepu/fast/core/newthread/Draft;->getModel()Ldev/deepu/fast/core/newthread/ModelPick;
@@ -17386,8 +17375,6 @@ PLdev/deepu/fast/core/newthread/Launcher$follow$1;->invokeSuspend(Ljava/lang/Obj
 PLdev/deepu/fast/core/newthread/Launcher$follow$1$$ExternalSyntheticLambda0;-><init>()V
 PLdev/deepu/fast/core/newthread/Launcher$follow$1$$ExternalSyntheticLambda1;-><init>()V
 PLdev/deepu/fast/core/newthread/Launcher$follow$1$1;-><init>(Ldev/deepu/fast/core/newthread/Launcher;Lkotlin/coroutines/Continuation;)V
-PLdev/deepu/fast/core/newthread/Launcher$follow$1$1;->invoke(Ldev/deepu/fast/core/newthread/Launcher$State;Ljava/util/List;Ljava/util/Map;Ldev/deepu/fast/core/domain/ShellState;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-PLdev/deepu/fast/core/newthread/Launcher$follow$1$1;->invoke(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 PLdev/deepu/fast/core/newthread/Launcher$follow$1$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
 PLdev/deepu/fast/core/newthread/Launcher$follow$1$2;-><init>(Ldev/deepu/fast/core/newthread/Launcher;Lkotlinx/coroutines/flow/MutableStateFlow;)V
 PLdev/deepu/fast/core/newthread/Launcher$follow$1$2;->emit(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -17444,12 +17431,7 @@ PLdev/deepu/fast/core/newthread/NewThreadPresenter;->blockers(Ldev/deepu/fast/co
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->choices(Ldev/deepu/fast/core/newthread/ShellIndex;Ldev/deepu/fast/core/facts/HostFacts;)Ljava/util/List;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->edited(Ldev/deepu/fast/core/newthread/Draft;Ldev/deepu/fast/core/newthread/NewThreadModel;Ljava/lang/String;)Ldev/deepu/fast/core/newthread/Draft;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->hostOf(Ldev/deepu/fast/core/newthread/Draft;Ljava/util/List;)Ldev/deepu/fast/core/runtime/EnvironmentModel;
-PLdev/deepu/fast/core/newthread/NewThreadPresenter;->modelOf$usable(Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)Ldev/deepu/fast/core/newthread/ModelPick;
-PLdev/deepu/fast/core/newthread/NewThreadPresenter;->modelOf(Ldev/deepu/fast/core/newthread/ModelPick;Ljava/util/List;Ldev/deepu/fast/core/domain/ThreadSummary;Ldev/deepu/fast/core/domain/ThreadSummary;Ldev/deepu/fast/core/facts/HostFacts;)Ldev/deepu/fast/core/newthread/ModelPick;
-PLdev/deepu/fast/core/newthread/NewThreadPresenter;->present(Ldev/deepu/fast/core/newthread/Draft;Ldev/deepu/fast/core/newthread/LaunchPhase;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/facts/HostFacts;Ldev/deepu/fast/core/newthread/ShellIndex;)Ldev/deepu/fast/core/newthread/NewThreadModel;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->projectOf(Ldev/deepu/fast/core/newthread/ProjectPick;Ljava/util/List;Ljava/lang/String;)Ldev/deepu/fast/core/newthread/ProjectPick;
-PLdev/deepu/fast/core/newthread/NewThreadPresenter;->resolve(Ldev/deepu/fast/core/newthread/Draft;Ljava/util/List;Ldev/deepu/fast/core/facts/HostFacts;Ldev/deepu/fast/core/newthread/ShellIndex;)Ldev/deepu/fast/core/newthread/Resolved;
-PLdev/deepu/fast/core/newthread/NewThreadPresenter;->runtimesOf(Ldev/deepu/fast/core/facts/ProviderFacts;)Ljava/util/List;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->unsupportedOf(ZZZ)Ljava/util/Set;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->workspacesOf(Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/facts/HostFacts;Ldev/deepu/fast/core/newthread/ShellIndex;)Ljava/util/List;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter$WhenMappings;-><clinit>()V
@@ -17463,7 +17445,6 @@ PLdev/deepu/fast/core/newthread/ProjectPick$Existing;->getId-RokR7wA()Ljava/lang
 PLdev/deepu/fast/core/newthread/ProjectPick$Scratch;-><clinit>()V
 PLdev/deepu/fast/core/newthread/ProjectPick$Scratch;-><init>()V
 PLdev/deepu/fast/core/newthread/ProjectPick$Scratch;->equals(Ljava/lang/Object;)Z
-PLdev/deepu/fast/core/newthread/Resolved;-><init>(Ldev/deepu/fast/core/runtime/EnvironmentModel;Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/newthread/ModelPick;Ldev/deepu/fast/core/domain/RuntimeMode;ZLdev/deepu/fast/core/newthread/WorkspaceMode;Ljava/util/List;Ldev/deepu/fast/core/facts/ProviderFacts;Ljava/util/List;Ljava/util/List;Ljava/util/Set;)V
 PLdev/deepu/fast/core/newthread/Resolved;->getChoices()Ljava/util/List;
 PLdev/deepu/fast/core/newthread/Resolved;->getHost()Ldev/deepu/fast/core/runtime/EnvironmentModel;
 PLdev/deepu/fast/core/newthread/Resolved;->getModel()Ldev/deepu/fast/core/newthread/ModelPick;
@@ -17476,17 +17457,12 @@ PLdev/deepu/fast/core/newthread/Resolved;->getUnsupported()Ljava/util/Set;
 PLdev/deepu/fast/core/newthread/Resolved;->getWorkspace()Ldev/deepu/fast/core/newthread/WorkspaceMode;
 PLdev/deepu/fast/core/newthread/Resolved;->getWorkspaces()Ljava/util/List;
 PLdev/deepu/fast/core/newthread/ShellIndex;-><clinit>()V
-PLdev/deepu/fast/core/newthread/ShellIndex;-><init>(Ljava/util/List;Ljava/util/Map;Ldev/deepu/fast/core/domain/ThreadSummary;Ljava/util/Set;)V
 PLdev/deepu/fast/core/newthread/ShellIndex;->choices(Ljava/lang/String;)Ljava/util/List;
 PLdev/deepu/fast/core/newthread/ShellIndex;->choicesOf(Ljava/lang/String;)Ljava/util/List;
-PLdev/deepu/fast/core/newthread/ShellIndex;->getLatest()Ldev/deepu/fast/core/domain/ThreadSummary;
 PLdev/deepu/fast/core/newthread/ShellIndex;->isRepository-itZBtFQ(Ljava/lang/String;)Z
-PLdev/deepu/fast/core/newthread/ShellIndex;->latestIn-itZBtFQ(Ljava/lang/String;)Ldev/deepu/fast/core/domain/ThreadSummary;
 PLdev/deepu/fast/core/newthread/ShellIndex$Companion;->$r8$lambda$fWJxdLV6pmO_N1XDwGf026HfbCs([Ldev/deepu/fast/core/domain/Project;Lkotlin/jvm/internal/Ref$IntRef;Ljava/util/HashMap;[JLkotlin/jvm/internal/Ref$ObjectRef;ILdev/deepu/fast/core/domain/Project;)Lkotlin/Unit;
-PLdev/deepu/fast/core/newthread/ShellIndex$Companion;->$r8$lambda$n_DGr05PNYMJ84x0Hy2IfVdXkXw(Ljava/util/HashMap;Lkotlin/jvm/internal/Ref$ObjectRef;Lkotlin/jvm/internal/Ref$LongRef;Ldev/deepu/fast/core/domain/ThreadSummary;)Lkotlin/Unit;
 PLdev/deepu/fast/core/newthread/ShellIndex$Companion;-><init>()V
 PLdev/deepu/fast/core/newthread/ShellIndex$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-PLdev/deepu/fast/core/newthread/ShellIndex$Companion;->of$lambda$0(Ljava/util/HashMap;Lkotlin/jvm/internal/Ref$ObjectRef;Lkotlin/jvm/internal/Ref$LongRef;Ldev/deepu/fast/core/domain/ThreadSummary;)Lkotlin/Unit;
 PLdev/deepu/fast/core/newthread/ShellIndex$Companion;->of$lambda$2([Ldev/deepu/fast/core/domain/Project;Lkotlin/jvm/internal/Ref$IntRef;Ljava/util/HashMap;[JLkotlin/jvm/internal/Ref$ObjectRef;ILdev/deepu/fast/core/domain/Project;)Lkotlin/Unit;
 PLdev/deepu/fast/core/newthread/ShellIndex$Companion;->of(Ldev/deepu/fast/core/domain/ShellState;)Ldev/deepu/fast/core/newthread/ShellIndex;
 PLdev/deepu/fast/core/newthread/ShellIndex$Companion;->sortDescending([Ldev/deepu/fast/core/domain/Project;[JII)V
