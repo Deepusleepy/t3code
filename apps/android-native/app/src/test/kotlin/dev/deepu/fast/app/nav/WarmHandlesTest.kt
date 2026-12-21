@@ -17,7 +17,6 @@ import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
-import dev.deepu.fast.core.runtime.StartupNotice
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
@@ -155,7 +154,5 @@ class WarmHandlesTest {
     override suspend fun forget(environment: dev.deepu.fast.core.EnvironmentId) = Unit
 
     override suspend fun reset() = Unit
-
-    override fun acknowledge(notice: StartupNotice) = Unit
   }
 }
