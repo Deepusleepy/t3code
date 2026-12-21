@@ -225,6 +225,7 @@ class CardsPressTest {
 
   @Test
   fun typingRecomposesNeitherTheComposerNorTheSendButton() {
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.rows.isNotEmpty() } } }
     compose.onNode(hasSetTextAction()).performTextInput("a")
     compose.waitForIdle()
     val before = counts["Composer"] to counts["SendButton"]
