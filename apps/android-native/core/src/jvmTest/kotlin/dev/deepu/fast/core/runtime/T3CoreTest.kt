@@ -19,6 +19,9 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.WireListener
+import dev.deepu.fast.core.net.WireSocket
+import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
@@ -66,6 +69,7 @@ class T3CoreTest {
     val rig = CoreRig(this)
     var stuck = false
     var waiting = 0
+    val lanWs = FakeWorld.ORIGIN.replace("http://", "ws://")
     rig.http = HttpTransport { request ->
       if (stuck && request.url.startsWith(FakeWorld.ORIGIN)) {
         waiting++
@@ -76,6 +80,24 @@ class T3CoreTest {
         }
       }
       rig.host.execute(request)
+    }
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (stuck && url.startsWith(lanWs)) {
+        waiting++
+        var closed = false
+        object : WireSocket {
+          override fun send(text: String) = false
+          override fun close() {
+            if (!closed) {
+              closed = true
+              waiting--
+            }
+          }
+          override fun cancel() = close()
+        }
+      } else {
+        rig.host.open(url, headers, listener)
+      }
     }
     rig.start()
     rig.pair()
@@ -92,7 +114,7 @@ class T3CoreTest {
     rig.pass(10)
     assertEquals(0, waiting)
     rig.core.network(NetworkEvent.Available)
-    rig.pass(350)
+    rig.pass(200)
     assertEquals(tunnel, routes.model.value.activeOrigin)
     assertEquals(0, waiting)
     assertEquals(1, rig.openConnections())
@@ -100,15 +122,62 @@ class T3CoreTest {
   }
 
   @Test
+  fun aStalledNonLanRouteFailsOverWithinHeadStartInsteadOfWaitingFullTimeout() = runTest {
+    val rig = CoreRig(this)
+    var stuck = false
+    val tunnelA = "https://slow-tail.example"
+    val tunnelB = "https://fast-tunnel.example"
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (stuck && url.startsWith("wss://slow-tail.example")) {
+        object : WireSocket {
+          override fun send(text: String) = false
+          override fun close() = Unit
+          override fun cancel() = Unit
+        }
+      } else {
+        rig.host.open(url, headers, listener)
+      }
+    }
+    rig.start()
+    assertIs<PairResult.Paired>(rig.core.pair(FakeWorld.PAIRING_LINK.replace(FakeWorld.ORIGIN, tunnelA)))
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute(tunnelB)
+    rig.pass()
+    stuck = true
+    rig.core.network(NetworkEvent.Available)
+    rig.pass(300)
+    assertEquals(tunnelB, routes.model.value.activeOrigin)
+    assertEquals(1, rig.openConnections())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aProxyRefusalDoesNotSignOutTheOtherRoutes() = runTest {
-    val rig = paired()
+    val rig = CoreRig(this)
+    var proxyRefusing = false
+    val primaryWs = FakeWorld.ORIGIN.replace("http://", "ws://")
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (proxyRefusing && url.startsWith(primaryWs)) {
+        listener.onClosed(null, 403)
+        object : WireSocket {
+          override fun send(text: String) = false
+          override fun close() = Unit
+          override fun cancel() = Unit
+        }
+      } else {
+        rig.host.open(url, headers, listener)
+      }
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
     val routes = checkNotNull(rig.core.host(env))
     val alternate = "https://alternate.example"
     routes.addRoute(alternate)
     rig.pass()
-    rig.host.refuseUpgrades = 403
+    proxyRefusing = true
     rig.host.onHttp {
-      if (it.url.startsWith(alternate)) rig.host.refuseUpgrades = null
       if (it.url.endsWith("/environment")) descriptor else HttpResponse(403, "")
     }
     routes.reconnect()
@@ -140,7 +209,7 @@ class T3CoreTest {
     rig.core.network(NetworkEvent.Available)
     rig.pass()
     val path = "/.well-known/t3/environment"
-    assertEquals(listOf(lan + path, tunnel + path, "$tunnel/oauth/token"), visits)
+    assertEquals(listOf("$lan/oauth/token", lan + path, "$tunnel/oauth/token"), visits)
     assertEquals(tunnel, routes.model.value.activeOrigin)
     assertEquals(RouteState.WrongHost, routes.model.value.routes.first().state)
     assertEquals(tunnel, rig.core.environments.value.single().origin)
@@ -149,7 +218,7 @@ class T3CoreTest {
     visits.clear()
     rig.restart()
     rig.pass()
-    assertEquals(listOf(tunnel + path), visits)
+    assertEquals(emptyList(), visits)
     assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
     val restored = checkNotNull(rig.core.host(env))
     rig.host.onHttp { descriptor }
@@ -207,10 +276,33 @@ class T3CoreTest {
   }
 
   @Test
-  fun reusedLanAddressNeverReceivesRenewalOrUpgrade() = runTest {
+  fun reusedLanAddressMarksWrongHostWithoutSigningOutWhenTokenExpiredOrValid() = runTest {
     val rig = paired()
     rig.wallAheadMs += 3_600_000
     val requests = mutableListOf<HttpRequest>()
+    rig.host.onHttp {
+      requests.add(it)
+      if (it.url.endsWith("/.well-known/t3/environment")) {
+        HttpResponse(200, """{"environmentId":"other","label":"other","orchestrationProtocolVersion":2}""")
+      } else {
+        HttpResponse(401, """{"error":"invalid_credential"}""")
+      }
+    }
+    rig.restart()
+    rig.pass()
+    assertEquals(listOf("${FakeWorld.ORIGIN}/oauth/token", "${FakeWorld.ORIGIN}/.well-known/t3/environment"), requests.map { it.url })
+    assertTrue(requests.last().headers.isEmpty() && requests.last().body == null)
+    assertEquals(1, rig.host.connections.size)
+    assertEquals(LinkStatus.Offline, rig.core.environments.value.single().link)
+    assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session)
+    assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
+  }
+
+  @Test
+  fun reusedLanAddressWithValidTokenDetectsWrongHostOnUpgradeRefusalWithoutSigningOut() = runTest {
+    val rig = paired()
+    val requests = mutableListOf<HttpRequest>()
+    rig.host.refuseUpgrades = 401
     rig.host.onHttp {
       requests.add(it)
       HttpResponse(200, """{"environmentId":"other","label":"other","orchestrationProtocolVersion":2}""")
@@ -218,9 +310,35 @@ class T3CoreTest {
     rig.restart()
     rig.pass()
     assertEquals(listOf("${FakeWorld.ORIGIN}/.well-known/t3/environment"), requests.map { it.url })
-    assertTrue(requests.single().headers.isEmpty() && requests.single().body == null)
-    assertEquals(1, rig.host.connections.size)
     assertEquals(LinkStatus.Offline, rig.core.environments.value.single().link)
+    assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session)
+    assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
+  }
+
+  @Test
+  fun rogueServerAcceptingUpgradeWithWrongEnvironmentIdIsClosedAndMarkedWrongHost() = runTest {
+    val rig = paired()
+    rig.host.onCall("server.getConfig") {
+      dev.deepu.fast.core.fakehost.Reply.Success(
+        kotlinx.serialization.json.JsonObject(
+          mapOf(
+            "environment" to kotlinx.serialization.json.JsonObject(
+              mapOf(
+                "environmentId" to kotlinx.serialization.json.JsonPrimitive("other-env"),
+                "serverVersion" to kotlinx.serialization.json.JsonPrimitive("0.9.0"),
+              )
+            ),
+            "threadResumeCompletionMarker" to kotlinx.serialization.json.JsonPrimitive(true),
+            "shellResumeCompletionMarker" to kotlinx.serialization.json.JsonPrimitive(true),
+          )
+        )
+      )
+    }
+    rig.restart()
+    rig.pass(50)
+    assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
+    assertEquals(0, rig.openConnections())
+    assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session)
   }
 
   @Test

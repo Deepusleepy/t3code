@@ -34,7 +34,7 @@ class ProofBenchTest {
                 client.awaitLive()
                 server.awaitIdle()
                 val stats = server.stats()
-                assertEquals(1L, stats.httpRequests)
+                assertEquals(0L, stats.httpRequests)
                 assertEquals(1L, stats.wsUpgrades)
                 val wire = proxy.stats()
                 online to wire.txWireBytes + wire.rxWireBytes

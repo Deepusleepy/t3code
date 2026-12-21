@@ -11,6 +11,7 @@ import dev.deepu.fast.core.engine.HeldDispatcher
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.Draft
@@ -44,6 +45,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val world = FakeWorld(host, test.backgroundScope)
   val vault = MemoryVault()
   var http: HttpTransport = host
+  var sockets: WireSocketFactory = host
   var files: DatabaseFiles = JvmDatabaseFiles
   val driver = CountingDriver()
   val errors = ArrayList<Throwable>()
@@ -68,7 +70,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       fileExists = { File(it).exists() },
       vault = vault,
       proofKeys = SealedProofKeys(vault),
-      sockets = host,
+      sockets = sockets,
       http = http,
       scope = scope,
       dispatchers = CoreDispatchers(EngineDispatchers(turns, owners, decode), StorageDispatchers(disk, disk, disk), registry),

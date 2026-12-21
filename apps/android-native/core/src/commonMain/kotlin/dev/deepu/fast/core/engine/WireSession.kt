@@ -149,6 +149,7 @@ private constructor(
     internal fun readServerInfo(r: JsonReader): ServerInfo {
       if (!r.isObject()) throw WireFault("server config is not an object")
       var hasEnvironment = false
+      var envId: String? = null
       var build: String? = null
       var migration: Int? = null
       var threadMarker = false
@@ -167,6 +168,7 @@ private constructor(
               val ek = r.nextKey(ServerEnvKeys)
               if (ek == JsonReader.END) break
               when (ek) {
+                ServerEnvKeys.environmentId -> envId = if (r.isString()) r.readString() else null.also { r.skipValue() }
                 ServerEnvKeys.serverVersion -> build = if (r.isString()) r.readString() else null.also { r.skipValue() }
                 ServerEnvKeys.databaseMigration -> migration = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
                 ServerEnvKeys.capabilities -> {
@@ -200,7 +202,7 @@ private constructor(
         threadMarker = threadMarker,
         shellMarker = shellMarker,
         ackWindow = ackWindow,
-      )
+      ).also { it.environmentId = envId }
     }
   }
 
@@ -446,6 +448,7 @@ private object ServerConfigKeys : KeyTable("serverConfig") {
 }
 
 private object ServerEnvKeys : KeyTable("environment") {
+  val environmentId = key("environmentId")
   val serverVersion = key("serverVersion")
   val databaseMigration = key("databaseMigration")
   val capabilities = key("capabilities")

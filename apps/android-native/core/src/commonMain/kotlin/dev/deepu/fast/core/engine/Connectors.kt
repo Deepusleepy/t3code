@@ -4,6 +4,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.ORCHESTRATION_PROTOCOL
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.auth.WrongHost
 import dev.deepu.fast.core.auth.webSocketUrl
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpTransport
@@ -30,6 +31,8 @@ internal class WireConnector(
       return authority?.upgrade(url, ::open) ?: open(url, emptyList())
     } catch (cancelled: CancellationException) {
       throw cancelled
+    } catch (wrong: WrongHost) {
+      throw wrong
     } catch (failure: ConnectFailure) {
       throw failure
     } catch (failure: Exception) {
