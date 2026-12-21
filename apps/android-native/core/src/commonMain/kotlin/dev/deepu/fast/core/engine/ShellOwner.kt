@@ -100,6 +100,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     post(ShellMessage.Close(stored, unwritten))
   }
 
+  override fun received(values: List<ShellStreamValue>, chars: Int) {
+    ListMoves.of(values)?.let { parts.toEngine(EngineMessage.Listed(it)) }
+  }
+
   override fun receive(message: ShellMessage) {
     when (message) {
       is ShellMessage.StoredLoaded -> storedLoaded(message)

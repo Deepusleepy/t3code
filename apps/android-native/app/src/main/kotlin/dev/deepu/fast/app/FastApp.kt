@@ -41,7 +41,7 @@ class FastApp : Application() {
     activities = StartedActivities(core::lifecycle).also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
     if (BuildConfig.DEFAULT_CLIENT == "real") {
-      CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { network = NetworkMonitor.install(this@FastApp, core::network) }
+      CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { network = NetworkMonitor.install(this@FastApp, core::network, core::metered) }
     }
   }
 

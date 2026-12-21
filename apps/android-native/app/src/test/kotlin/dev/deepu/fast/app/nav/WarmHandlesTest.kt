@@ -192,6 +192,10 @@ class WarmHandlesTest {
 
     override fun network(event: NetworkEvent) = Unit
 
+    override fun metered(metered: Boolean) = Unit
+
+    override fun touched() = Unit
+
     override fun trimMemory(pressure: MemoryPressure) = Unit
 
     override val facts: StateFlow<Map<EnvironmentId, HostFacts>>

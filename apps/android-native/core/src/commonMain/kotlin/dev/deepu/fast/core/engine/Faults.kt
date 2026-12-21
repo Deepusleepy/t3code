@@ -43,6 +43,9 @@ sealed interface StreamFault {
 
   data class FillFailed(val reason: String) : StreamFault
 
+  /** The list told of [listed] while the thread stood still at [held] and called itself current. It was asked for again. */
+  data class FellBehind(val listed: Long, val held: Long) : StreamFault
+
   /** The state could not be turned into a cache entry. It stays in memory and nothing was written. */
   data class StoreFailed(val reason: String) : StreamFault
 }

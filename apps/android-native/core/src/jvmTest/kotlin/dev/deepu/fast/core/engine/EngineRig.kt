@@ -267,6 +267,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val portSubscribes = ArrayList<Pair<String, Boolean>>()
 
   var residents: Residents? = null
+  var ahead: AheadLane? = null
 
   var wallAheadMs = 0L
   private var front = Front(inFront = true, epoch = 0)
@@ -364,6 +365,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           elapsedMs = elapsed,
           front = { front },
           network = { networkAvailable },
+          ahead = ahead,
           residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,

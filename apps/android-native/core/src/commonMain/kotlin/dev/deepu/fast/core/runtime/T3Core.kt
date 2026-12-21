@@ -11,6 +11,7 @@ import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.ProofKeys
+import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
@@ -76,6 +77,12 @@ interface T3Core {
   fun lifecycle(event: AppLifecycle)
 
   fun network(event: NetworkEvent)
+
+  /** Whether the network in use costs the user money or data. Until told otherwise the core assumes it does. */
+  fun metered(metered: Boolean)
+
+  /** Main-safe and cheap. The user touched the screen, so quiet background reads wait. Call it before [prefetch] for the same touch. */
+  fun touched()
 
   fun trimMemory(pressure: MemoryPressure)
 
@@ -207,6 +214,8 @@ class CorePlatform(
   /** Names the installed app build. What was stored by another build's wire readers is asked for again. Read once, off the main thread. */
   val appBuild: () -> String,
   val bounds: EngineBounds = EngineBounds(),
+  /** Which threads are read before the user opens them, and how gently. */
+  val ahead: AheadLimits = AheadLimits(),
   /** Where image files are written and fetched. */
   val blobs: Blobs = Blobs.NONE,
 )

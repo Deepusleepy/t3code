@@ -26,6 +26,7 @@ import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.engine.AheadLane
 import dev.deepu.fast.core.engine.CacheFeed
 import dev.deepu.fast.core.engine.ConfigMemory
 import dev.deepu.fast.core.engine.EngineConfig
@@ -139,6 +140,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val vault = PairedVault(platform.vault, platform.proofKeys)
   private val http by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { EnvironmentHttp(platform.http) }
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
+  private val ahead = AheadLane(platform.elapsedMs, platform.ahead)
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
   private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
@@ -192,6 +194,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun network(event: NetworkEvent) {
     networkAvailable.store(event == NetworkEvent.Available)
     for (host in hosts.value.byEnv.values) host.engine?.networkChanged()
+  }
+
+  override fun metered(metered: Boolean) = ahead.metered(metered)
+
+  override fun touched() {
+    ahead.touched()
+    for (host in hosts.value.byEnv.values) host.engine?.touched()
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
@@ -434,6 +443,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             operationsReadAtOpen = readAtOpen,
             grant = grant,
             network = networkAvailable::load,
+            ahead = ahead,
             uploader = images?.uploader(env) ?: Uploader.NONE,
           )
         )
