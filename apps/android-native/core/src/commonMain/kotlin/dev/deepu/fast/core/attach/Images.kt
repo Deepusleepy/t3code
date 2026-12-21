@@ -29,6 +29,29 @@ data class LocalImage(
   val thumbPath: String,
 )
 
+/** One picked or shared image the app makes ready only when core asks: read, downscaled and written, or null when it cannot be. */
+fun interface ImageSource {
+  suspend fun prepare(): PreparedImage?
+}
+
+/** What became of one pick or share. [notAdded] found no room or no draft to go to; [unusable] could not be read. */
+data class Intake(val added: Int, val notAdded: Int, val unusable: Int)
+
+/** The images a composer or draft holds, in order, and how many more of a pick or share are still being made ready for it. */
+data class HeldImages(val images: List<LocalImage>, val preparing: Int) {
+  /** How many more images fit beside these and those still being made ready. */
+  val room: Int
+    get() = (ImageRules.MAX_PER_MESSAGE - images.size - preparing).coerceAtLeast(0)
+
+  /** Together past what a host takes in one message. Removing images resolves it. */
+  val tooLarge: Boolean
+    get() = !ImageRules.fitsOneMessage(images)
+
+  companion object {
+    val NONE = HeldImages(emptyList(), 0)
+  }
+}
+
 /** Where an image waits: a thread's composer, the new-thread draft, images kept for the next draft, or the message that took it. */
 sealed interface ImageSlot {
   data class Composer(val env: EnvironmentId, val thread: ThreadId) : ImageSlot
@@ -52,9 +75,14 @@ object ImageRules {
   const val WIRE_TYPE = "image"
   const val MAX_BYTES = 10L * 1024 * 1024
   const val MAX_PER_MESSAGE = 10
+
+  /** Upstream's limit on the images of one message together. */
+  const val MAX_TOTAL_BYTES = 80L * 1024 * 1024
   val MIME_TYPES = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
 
   fun isLocal(id: String): Boolean = id.startsWith(LOCAL_PREFIX)
+
+  fun fitsOneMessage(images: List<LocalImage>): Boolean = images.sumOf { it.sizeBytes } <= MAX_TOTAL_BYTES
 
   fun accepts(image: PreparedImage): Boolean = image.mimeType in MIME_TYPES && image.sizeBytes in 1..MAX_BYTES && image.name.isNotBlank()
 }

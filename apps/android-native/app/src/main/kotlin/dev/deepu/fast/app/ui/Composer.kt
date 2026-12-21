@@ -35,7 +35,7 @@ import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.images.ImageTray
-import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.present.mayHaveLanded
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
@@ -60,7 +60,7 @@ fun Composer(
   onSend: () -> Unit,
   onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
-  images: List<LocalImage> = emptyList(),
+  images: HeldImages = HeldImages.NONE,
   onAttach: (() -> Unit)? = null,
   onRemoveImage: (String) -> Unit = {},
   takesImages: Boolean = true,
@@ -106,9 +106,9 @@ fun Composer(
         }
       }
       if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
-      val imagesRefused = images.isNotEmpty() && !takesImages
-      if (imagesRefused) Txt("This host does not take images. Remove them to send.", type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
-      ImageTray(images, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
+      val imagesNote = imagesNote(images, takesImages)
+      imagesNote?.let { Txt(it, type.labelMedium, if (images.preparing > 0) colors.foregroundMuted else colors.dangerForeground, notePadding, maxLines = 2) }
+      ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       Row(
         Modifier
           .fillMaxWidth()
@@ -141,7 +141,7 @@ fun Composer(
           },
         )
         val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
-        val slot = sendSlot(composer, stop, (hasText || images.isNotEmpty()) && !imagesRefused)
+        val slot = sendSlot(composer, stop, (hasText || images.images.isNotEmpty()) && imagesNote == null)
         val seenClaims = claims.intValue
         key(stop?.run, slot, seenClaims) { SendButton(slot, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
       }
@@ -190,3 +190,13 @@ private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
     }
   }
 }
+
+/** Why the composer's images keep Send off now, or null when they do not. */
+private fun imagesNote(images: HeldImages, takesImages: Boolean): String? =
+  when {
+    images.preparing > 0 -> if (images.preparing == 1) "Preparing an image…" else "Preparing ${images.preparing} images…"
+    images.images.isEmpty() -> null
+    !takesImages -> "This host does not take images. Remove them to send."
+    images.tooLarge -> "These images are over 80 MB together. Remove some to send."
+    else -> null
+  }

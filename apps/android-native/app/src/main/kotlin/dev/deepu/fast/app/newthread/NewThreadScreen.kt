@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.images.ImageTray
+import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
@@ -109,15 +110,13 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
     warm.held(started.ref)?.let { thread -> withTimeoutOrNull(FIRST_MESSAGE_WAIT_MS) { thread.model.first { it.rows.isNotEmpty() } } }
     currentStarted(started.ref)
   }
-  val facts by core.facts.collectAsStateWithLifecycle()
-  val attachments = model.host?.let { facts[it]?.abilities?.attachments } == true
-  NewThreadContent(model, field, handle, attachments, onBack)
+  NewThreadContent(model, field, handle, onBack)
 }
 
 private const val FIRST_MESSAGE_WAIT_MS = 1_500L
 
 @Composable
-private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, attachments: Boolean, onBack: () -> Unit) {
+private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, onBack: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -125,7 +124,9 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
   val enabled = !model.locked && model.phase != LaunchPhase.Starting
   val images = model.images
   val note = noteOf(model)
-  val pick = rememberImagePicker(handle::attach)
+  val pictures = LocalPictures.current
+  val room = if (enabled && model.takesImages) (ImageRules.MAX_PER_MESSAGE - images.size - model.preparing).coerceAtLeast(0) else 0
+  val pick = rememberImagePicker(room) { uris -> pictures?.take(uris, handle::attach) }
   Column(Modifier.fillMaxSize().background(colors.header)) {
     AppBar(title = "New thread", subtitle = host?.label, onBack = onBack)
     Box(
@@ -154,7 +155,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
         )
         Column(Modifier.fillMaxWidth().background(colors.composerPanel).padding(theme.space.gutter), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
           val shape = theme.radius.fieldShape
-          ImageTray(images, onRemove = { id -> if (enabled) handle.detach(id) })
+          ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
           if (model.locked) {
             Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
             keptNote(model)?.let { Txt(it, type.footnote, colors.foregroundMuted, maxLines = 2) }
@@ -189,7 +190,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
                 handle.discard()
               })
             }
-            if (enabled && attachments && images.size < ImageRules.MAX_PER_MESSAGE) FastButton("Image", ButtonTone.Secondary, onClick = pick)
+            pick?.let { FastButton("Image", ButtonTone.Secondary, onClick = it) }
             val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank() || images.isNotEmpty())
             FastButton(
               when {
@@ -315,6 +316,7 @@ private fun noteOf(model: NewThreadModel): String? {
         LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
         LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
         LaunchFailure.ImageRefused -> "The host did not take an image (${phase.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
+        LaunchFailure.ImagesNotUploaded -> "The images could not be uploaded yet. Nothing was sent. Tap Start to try again."
       }
     LaunchPhase.Starting, is LaunchPhase.Started -> return null
     LaunchPhase.Editing -> Unit
@@ -330,6 +332,8 @@ private fun noteOf(model: NewThreadModel): String? {
     StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
     StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
+    StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
+    StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."
     StartBlocker.EmptyMessage -> null
   }
 }

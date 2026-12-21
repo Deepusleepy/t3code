@@ -4,7 +4,11 @@ import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,76 +18,91 @@ import okhttp3.Response
 
 /**
  * Image files on disk. [own] holds the images the app prepared, which core keeps while any image names them. [cache] holds
- * what was fetched from hosts, trimmed oldest-used first past [cacheBytes].
+ * what was fetched from hosts, trimmed oldest-used first past [cacheBytes]. Every file touch runs on [io].
  */
-class FileBlobs(private val transport: () -> OkHttpTransport, private val own: File, private val cache: File, private val cacheBytes: Long = 96L * 1024 * 1024) : Blobs {
+class FileBlobs(
+  private val transport: () -> OkHttpTransport,
+  private val own: File,
+  private val cache: File,
+  private val cacheBytes: Long = 96L * 1024 * 1024,
+  private val io: CoroutineDispatcher = Dispatchers.IO,
+) : Blobs {
   override suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int {
     val file = File(path)
-    if (file.length() != sizeBytes) throw IOException("image changed on disk")
+    if (withContext(io) { file.length() } != sizeBytes) throw IOException("image changed on disk")
     val request = Request.Builder().url(url).post(file.asRequestBody(contentType.toMediaType())).build()
     return call(request) { it.code }
   }
 
   override suspend fun download(url: String, name: String, maxBytes: Long): String? {
-    cache.mkdirs()
     val target = File(cache, name)
+    val partial = File(cache, name + PART)
+    withContext(io) { cache.mkdirs() }
     val request = Request.Builder().url(url).get().build()
     val saved =
-      call(request) { response ->
-        if (response.code != 200) return@call false
-        val body = response.body ?: return@call false
-        if (body.contentLength() > maxBytes) return@call false
-        val partial = File(cache, "$name.part")
-        var total = 0L
-        body.byteStream().use { input ->
-          partial.outputStream().use { output ->
-            val buffer = ByteArray(BUFFER)
-            while (true) {
-              val read = input.read(buffer)
-              if (read < 0) break
-              total += read
-              if (total > maxBytes) {
-                partial.delete()
-                return@call false
+      try {
+        call(request) { response ->
+          if (response.code != 200) return@call false
+          val body = response.body ?: return@call false
+          if (body.contentLength() > maxBytes) return@call false
+          var total = 0L
+          body.byteStream().use { input ->
+            partial.outputStream().use { output ->
+              val buffer = ByteArray(BUFFER)
+              while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) return@call false
+                output.write(buffer, 0, read)
               }
-              output.write(buffer, 0, read)
             }
           }
+          partial.renameTo(target)
         }
-        partial.renameTo(target)
+      } finally {
+        withContext(NonCancellable + io) { partial.delete() }
       }
     if (!saved) return null
-    trim()
+    withContext(io) { trim() }
     return target.path
   }
 
-  override fun cached(name: String): String? {
-    val file = File(cache, name)
-    if (!file.isFile) return null
-    file.setLastModified(System.currentTimeMillis())
-    return file.path
+  override suspend fun cached(name: String): String? =
+    withContext(io) {
+      val file = File(cache, name)
+      if (!file.isFile || file.length() == 0L) return@withContext null
+      file.setLastModified(System.currentTimeMillis())
+      file.path
+    }
+
+  override suspend fun exists(path: String): Boolean = withContext(io) { File(path).isFile }
+
+  override suspend fun delete(path: String) {
+    withContext(io) { File(path).delete() }
   }
 
-  override fun exists(path: String): Boolean = File(path).isFile
-
-  override fun delete(path: String) {
-    File(path).delete()
+  override suspend fun purge(prefix: String) {
+    withContext(io) { cache.listFiles()?.forEach { file -> if (file.name.startsWith(prefix)) file.delete() } }
   }
 
-  override fun sweep(keep: Set<String>, olderThanMs: Long) {
-    val before = System.currentTimeMillis() - olderThanMs
-    own.listFiles()?.forEach { file -> if (file.path !in keep && file.lastModified() < before) file.delete() }
-    cache.listFiles()?.forEach { file -> if (file.name.endsWith(".part")) file.delete() }
-    trim()
+  override suspend fun sweep(keep: Set<String>, olderThanMs: Long) {
+    withContext(io) {
+      val before = System.currentTimeMillis() - olderThanMs
+      own.listFiles()?.forEach { file -> if (file.path !in keep && file.lastModified() < before) file.delete() }
+      cache.listFiles()?.forEach { file -> if (file.name.endsWith(PART) && file.lastModified() < before) file.delete() }
+      trim()
+    }
   }
 
-  override fun clear(): Boolean {
-    for (dir in listOf(own, cache)) dir.listFiles()?.forEach { it.deleteRecursively() }
-    return own.list().isNullOrEmpty() && cache.list().isNullOrEmpty()
-  }
+  override suspend fun clear(): Boolean =
+    withContext(io) {
+      for (dir in listOf(own, cache)) dir.listFiles()?.forEach { it.deleteRecursively() }
+      own.list().isNullOrEmpty() && cache.list().isNullOrEmpty()
+    }
 
   private fun trim() {
-    val files = cache.listFiles()?.filter { it.isFile } ?: return
+    val files = cache.listFiles()?.filter { it.isFile && !it.name.endsWith(PART) } ?: return
     var total = files.sumOf { it.length() }
     if (total <= cacheBytes) return
     for (file in files.sortedBy { it.lastModified() }) {
@@ -120,5 +139,6 @@ class FileBlobs(private val transport: () -> OkHttpTransport, private val own: F
 
   private companion object {
     const val BUFFER = 64 * 1024
+    const val PART = ".part"
   }
 }

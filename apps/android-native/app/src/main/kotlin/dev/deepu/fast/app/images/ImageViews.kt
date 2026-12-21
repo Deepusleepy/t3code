@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -60,37 +61,43 @@ private val THUMB_CELL = 96.dp
 private val TRAY_CELL = 56.dp
 private const val MAX_FULL_EDGE = 4096
 
-/** One image drawn from [path], cut to a square of [size]. [path] runs once per [key] when the picture is not already held. */
+/**
+ * One image drawn from [path], cut to a square of [size]. [path] runs once per [key] when the picture is not already held. One
+ * that could not be had shows a retry mark, and a tap on it tries again instead of calling [onTap].
+ */
 @Composable
-fun ImageThumb(key: String, size: Dp, label: String, modifier: Modifier = Modifier, path: suspend () -> String?) {
+fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier, path: suspend () -> String?) {
   val pictures = LocalPictures.current
   val edge = with(LocalDensity.current) { size.roundToPx() }
+  var tries by remember(key) { mutableIntStateOf(0) }
+  var failed by remember(key) { mutableStateOf(false) }
   val bitmap by
-    produceState(pictures?.cached(key), key, pictures) {
+    produceState(pictures?.cached(key), key, pictures, tries) {
       if (value != null || pictures == null) return@produceState
-      val file = path() ?: return@produceState
-      value = pictures.thumb(key, file, edge)
+      value = path()?.let { file -> pictures.thumb(key, file, edge) }
+      failed = value == null
     }
   val theme = Fast.theme
   Box(
-    modifier.size(size).clip(theme.radius.bubbleShape).background(theme.colors.subtle).semantics { contentDescription = label },
+    modifier.size(size).clip(theme.radius.bubbleShape).background(theme.colors.subtle).tap { if (failed) tries++ else onTap() }.semantics { contentDescription = label },
     contentAlignment = Alignment.Center,
   ) {
     bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    if (failed) Icon(Glyphs.Refresh, theme.colors.foregroundMuted, theme.size.iconSmall)
   }
 }
 
-/** The images a composer holds, each with a way to take it out. */
+/** The images a composer holds, each with a way to take it out, then an empty cell for each one still being made ready. */
 @Composable
-fun ImageTray(images: List<LocalImage>, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
-  if (images.isEmpty()) return
+fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
+  if (images.isEmpty() && preparing == 0) return
   val theme = Fast.theme
   var viewing by remember { mutableStateOf<String?>(null) }
   Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
     for (image in images) {
       androidx.compose.runtime.key(image.id) {
         Box {
-          ImageThumb("local/${image.id}", TRAY_CELL, image.name, Modifier.tap { viewing = image.path }) { image.thumbPath }
+          ImageThumb("local/${image.id}", TRAY_CELL, image.name, onTap = { viewing = image.path }) { image.thumbPath }
           PressFade(onClick = { onRemove(image.id) }, modifier = Modifier.align(Alignment.TopEnd).size(theme.size.iconSmall * 2), label = "Remove ${image.name}") {
             Box(Modifier.size(theme.size.iconSmall + 4.dp).background(theme.colors.floatingFill, theme.radius.bubbleShape), contentAlignment = Alignment.Center) {
               Icon(Glyphs.Close, theme.colors.foreground, theme.size.iconSmall)
@@ -99,6 +106,7 @@ fun ImageTray(images: List<LocalImage>, onRemove: (String) -> Unit, modifier: Mo
         }
       }
     }
+    repeat(preparing) { Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle).semantics { contentDescription = "Preparing an image" }) }
   }
   viewing?.let { path -> ImageViewer({ path }, onClose = { viewing = null }) }
 }
@@ -115,7 +123,7 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
     chips.forEachIndexed { index, chip ->
       if (!chip.isImage) return@forEachIndexed
       val ref = ImageRef(messageId, index, chip.id)
-      ImageThumb("${host.value}/$messageId/$index", THUMB_CELL, chip.name, Modifier.tap { viewing = index }) {
+      ImageThumb("${host.value}/$messageId/$index", THUMB_CELL, chip.name, onTap = { viewing = index }) {
         pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
       }
     }

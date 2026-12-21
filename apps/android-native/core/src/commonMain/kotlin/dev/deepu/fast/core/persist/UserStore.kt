@@ -133,6 +133,9 @@ class NewSubmission(
   val images: List<String> = emptyList(),
 )
 
+/** A launch the host made: the draft images that went up as [uploadIds] now belong to its first message [messageId] on [env], in that order. */
+class LaunchClaim(val env: EnvironmentId, val messageId: String, val uploadIds: List<String>)
+
 /** A host's id for an image this device uploaded, and when. */
 internal class StoredUpload(val env: EnvironmentId, val id: String, val atMs: Long)
 
@@ -324,7 +327,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
 
   /** True once [draft] is what is stored. A late save of an older revision changes nothing and is false; one revision is only ever one draft. */
-  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft): Boolean = onStore { storeLaunchDraft(draft) }
+  /** Saves [draft] unless a newer one is stored, and moves the images [claim] names to their message in the same commit. */
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, claim: LaunchClaim? = null): Boolean =
+    onStore {
+      transaction {
+        val stored = storeLaunchDraft(draft)
+        if (claim != null) claimLaunch(claim)
+        stored
+      }
+    }
 
   /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
   suspend fun facts(env: EnvironmentId): String? = onStore { queryOne("SELECT facts FROM registrations WHERE env = ?", env.value) { it.text(0) } }
@@ -443,6 +454,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           if (stored != null && remainder.revision <= stored) return@transaction SubmitResult.Stale
         }
         if (!holds(submission.grant)) return@transaction SubmitResult.NotRegistered
+        if (submission.images.isNotEmpty()) {
+          val held = submission.images.count { id -> queryOne("SELECT 1 FROM images WHERE id = ? AND kind = $COMPOSER AND env = ? AND key = ?", id, env, thread) { true } != null }
+          if (held != submission.images.size) return@transaction SubmitResult.Stale
+        }
         exec(
           "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
           submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
@@ -570,17 +585,11 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   internal suspend fun clearUploads(slot: ImageSlot) =
     onStore { val (kind, env, key) = slot.columns(); exec("UPDATE images SET upload_env = NULL, upload_id = NULL, uploaded_at = NULL WHERE kind = ? AND env IS ? AND key = ?", kind, env, key) }
 
-  /** Moves the new-thread images that went up as [uploadIds] to the message [messageId] on [env], in that order. Returns the moved local ids. */
-  internal suspend fun claimLaunch(env: EnvironmentId, messageId: String, uploadIds: List<String>): List<String> =
-    onStore {
-      transaction {
-        uploadIds.mapIndexedNotNull { index, uploadId ->
-          val id = queryOne("SELECT id FROM images WHERE kind = $LAUNCH AND upload_env = ? AND upload_id = ?", env.value, uploadId) { it.getText(0) } ?: return@mapIndexedNotNull null
-          exec("UPDATE images SET kind = $SENT, env = ?, key = ?, ord = ? WHERE id = ?", env.value, messageId, index, id)
-          id
-        }
-      }
+  private fun Sql.claimLaunch(claim: LaunchClaim) {
+    claim.uploadIds.forEachIndexed { index, uploadId ->
+      exec("UPDATE images SET kind = $SENT, env = ?, key = ?, ord = ? WHERE kind = $LAUNCH AND key = '' AND upload_env = ? AND upload_id = ?", claim.env.value, claim.messageId, index, claim.env.value, uploadId)
     }
+  }
 
   /** Moves the kept images to the end of the new-thread draft, in their order. False when none was kept. */
   internal suspend fun unkeep(): Boolean =

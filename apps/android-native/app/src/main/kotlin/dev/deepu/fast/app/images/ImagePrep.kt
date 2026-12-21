@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.util.Size
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.PreparedImage
@@ -20,7 +19,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * Turns a picked or shared image into one a host takes: decoded straight to at most [longEdge] pixels on the long side, turned
- * upright, and written again so no location or camera metadata leaves the device. A GIF goes as it is so it keeps moving.
+ * upright, and written again so no location or camera metadata leaves the device. A file that really is a GIF goes as it is so it
+ * keeps moving; anything else is written again whatever type its sender claims. Every image goes as "image" with its type's
+ * extension, so no capture time or file name leaves either.
  * One image at a time, off the main thread, so a burst of large photos never holds more than one decoded bitmap.
  */
 class ImagePrep(
@@ -43,14 +44,13 @@ class ImagePrep(
       val out = File(dir, id)
       val thumb = File(dir, "$id.thumb")
       try {
-        val mime = resolver.getType(uri)
-        val ready = if (mime == GIF) gif(uri, out, thumb) else still(uri, out, thumb)
+        val ready = if (resolver.getType(uri) == GIF) gif(uri, out, thumb) else still(uri, out, thumb)
         if (ready == null) {
           out.delete()
           thumb.delete()
           Result.Unusable
         } else {
-          Result.Ready(ready.copy(name = nameOf(uri, ready.mimeType)))
+          Result.Ready(ready.copy(name = NAME + extensionOf(ready.mimeType)))
         }
       } catch (cancelled: CancellationException) {
         out.delete()
@@ -102,6 +102,7 @@ class ImagePrep(
         }
       } ?: return null
     if (copied <= 0) return null
+    if (!isGif(out)) return still(uri, out, thumb)
     var size = Size(0, 0)
     val first = decode(ImageDecoder.createSource(out), THUMB_EDGE) { size = it }
     try {
@@ -128,13 +129,10 @@ class ImagePrep(
     if (!partial.renameTo(file)) throw IOException("could not keep the image")
   }
 
-  private fun nameOf(uri: Uri, mime: String): String {
-    val shown =
-      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
-      }
-    val base = shown?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }?.take(NAME_LIMIT) ?: "image"
-    return base + extensionOf(mime)
+  private fun isGif(file: File): Boolean {
+    val head = ByteArray(GIF_MAGIC_LENGTH)
+    val read = file.inputStream().use { it.read(head) }
+    return read == GIF_MAGIC_LENGTH && (head.contentEquals(GIF87A) || head.contentEquals(GIF89A))
   }
 
   companion object {
@@ -143,8 +141,11 @@ class ImagePrep(
     private const val QUALITY = 88
     private const val THUMB_QUALITY = 80
     private const val BUFFER = 64 * 1024
-    private const val NAME_LIMIT = 80
+    private const val NAME = "image"
     private const val GIF = "image/gif"
+    private const val GIF_MAGIC_LENGTH = 6
+    private val GIF87A = "GIF87a".encodeToByteArray()
+    private val GIF89A = "GIF89a".encodeToByteArray()
 
     /** Decodes [source] to at most [edge] pixels on its long side. Only a software bitmap can be encoded again. */
     fun decode(source: ImageDecoder.Source, edge: Int, allocator: Int = ImageDecoder.ALLOCATOR_SOFTWARE, header: (Size) -> Unit = {}): Bitmap =

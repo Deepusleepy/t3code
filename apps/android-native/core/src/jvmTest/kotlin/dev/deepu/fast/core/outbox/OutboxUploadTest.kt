@@ -3,14 +3,16 @@ package dev.deepu.fast.core.outbox
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageSlot
+import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -49,8 +51,10 @@ class OutboxUploadTest {
     return Rig(files, opened, outbox, sent)
   }
 
-  private suspend fun Outbox.message(text: String, revision: Long, attachments: List<AttachmentRef> = emptyList()): OperationId =
-    (send(OperationId(freshId()), freshId(), MessageCommand(t1, text, attachments, SendMode.Auto), revision).await() as SubmitResult.Submitted).operation.id
+  private suspend fun Rig.message(text: String, revision: Long, attachments: List<AttachmentRef> = emptyList(), thread: ThreadId = t1): OperationId {
+    for (ref in attachments) storage.user.addImage(ImageSlot.Composer(env, thread), LocalImage(ref.id, ref.name, ref.mimeType, ref.sizeBytes, 4, 4, "own/${ref.id}", "own/${ref.id}.thumb"), 0)
+    return (outbox.send(OperationId(outbox.freshId()), outbox.freshId(), MessageCommand(thread, text, attachments, SendMode.Auto), revision).await() as SubmitResult.Submitted).operation.id
+  }
 
   private suspend fun Outbox.awaitStatus(id: OperationId, status: ReceiptStatus) = withTimeout(60_000) { receipts.first { it[id]?.status == status } }
 
@@ -72,8 +76,8 @@ class OutboxUploadTest {
       asked += ids
       upload.await()
     })
-    val withImage = rig.outbox.message("", 1, listOf(image))
-    val after = rig.outbox.message("after", 2)
+    val withImage = rig.message("", 1, listOf(image))
+    val after = rig.message("after", 2)
     settle()
     assertEquals(WaitReason.Uploading, rig.outbox.receipts.value.getValue(withImage).waitingOn)
     assertEquals(emptyList(), rig.sent)
@@ -87,7 +91,7 @@ class OutboxUploadTest {
   @Test
   fun aRefusedImageHoldsTheMessageNotSentUntilATapUploadsItAgainEvenAfterARestart() = runTest {
     val before = rig({ _, _ -> UploadOutcome.Refused("ImageMissing") })
-    val id = before.outbox.message("look", 1, listOf(image))
+    val id = before.message("look", 1, listOf(image))
     before.outbox.awaitStatus(id, ReceiptStatus.NotSent)
     assertEquals(WaitReason.UploadFailed, before.outbox.receipts.value.getValue(id).waitingOn)
     before.outbox.close()
@@ -126,9 +130,9 @@ class OutboxUploadTest {
       }
     })
     val other = ThreadId("t2")
-    val discarded = rig.outbox.message("", 1, listOf(image))
+    val discarded = rig.message("", 1, listOf(image))
     settle()
-    val next = (rig.outbox.send(OperationId(rig.outbox.freshId()), rig.outbox.freshId(), MessageCommand(other, "elsewhere", listOf(image.copy(id = "local-b")), SendMode.Auto), 1).await() as SubmitResult.Submitted).operation.id
+    val next = rig.message("elsewhere", 1, listOf(image.copy(id = "local-b")), other)
     settle()
     assertEquals(1, asked.size)
     val seen = Seen(discarded, rig.outbox.receipts.value.getValue(discarded).attempt)
@@ -143,7 +147,7 @@ class OutboxUploadTest {
   fun anUploadThatCannotFinishNowIsTriedAgainOnItsOwn() = runTest {
     val outcomes = ArrayDeque(listOf(UploadOutcome.Later, UploadOutcome.Later, UploadOutcome.Uploaded(mapOf(image.id to uploaded))))
     val rig = rig({ _, _ -> outcomes.removeFirst() })
-    val id = rig.outbox.message("look", 1, listOf(image))
+    val id = rig.message("look", 1, listOf(image))
     settle()
     assertEquals(emptyList(), rig.sent)
     testScheduler.advanceTimeBy(10_000)
@@ -155,7 +159,7 @@ class OutboxUploadTest {
   @Test
   fun anUploadCutShortByAKillResumesOnTheNextStartAndTheMessageLeavesOnce() = runTest {
     val before = rig({ _, _ -> awaitCancellation() })
-    val id = before.outbox.message("look", 1, listOf(image))
+    val id = before.message("look", 1, listOf(image))
     settle()
     before.outbox.close()
     val after = rig({ _, _ -> UploadOutcome.Uploaded(mapOf(image.id to uploaded)) }, before.storage)

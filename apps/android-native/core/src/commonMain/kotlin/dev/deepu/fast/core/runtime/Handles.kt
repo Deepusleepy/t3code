@@ -5,13 +5,14 @@ import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageService
 import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.attach.LocalImage
-import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
 import dev.deepu.fast.core.engine.ThreadLease
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
-import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
@@ -22,6 +23,7 @@ import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.derive.RequestCards
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,11 +54,9 @@ internal class LiveHandle(
 
   private val composer = ImageSlot.Composer(ref.environmentId, ref.threadId)
 
-  override val images: StateFlow<List<LocalImage>> = pictures?.tray(composer) ?: NO_IMAGES
+  override val images: StateFlow<HeldImages> = pictures?.tray(composer) ?: NO_IMAGES
 
-  override fun attach(image: PreparedImage) {
-    pictures?.attach(composer, image, ::engineLive)
-  }
+  override fun attach(images: List<ImageSource>): Deferred<Intake> = pictures?.take(images) { composer.takeIf { grant.isCurrent } } ?: notTaken(images)
 
   override fun detach(id: String) {
     pictures?.detach(composer, id, ::engineLive)
@@ -64,9 +64,11 @@ internal class LiveHandle(
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
     if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable) return null
-    val held = if (images.isEmpty()) emptySet() else this.images.value.mapTo(HashSet()) { it.id }
+    val now = this.images.value
+    if (now.preparing > 0) return null
+    val held = if (images.isEmpty()) emptySet() else now.images.mapTo(HashSet()) { it.id }
     val taken = images.filter { it.id in held }
-    if ((text.isBlank() && taken.isEmpty()) || (taken.isNotEmpty() && !takesImages())) return null
+    if ((text.isBlank() && taken.isEmpty()) || (taken.isNotEmpty() && (!takesImages() || !ImageRules.fitsOneMessage(taken)))) return null
     val operation = OperationId(newId())
     val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
     val ids = taken.map { it.id }
@@ -74,15 +76,15 @@ internal class LiveHandle(
     pictures?.hide(composer, ids)
     val submit: (OperationId, ThreadIntent) -> Deferred<IntentResult> = { id, intent ->
       lease.submit(id, intent).also { reply ->
-        reply.invokeOnCompletion { failure -> pictures?.settle(composer, ids, taken = failure == null && (reply.getCompleted() as? IntentResult.Sent)?.result is SubmitResult.Submitted) }
+        reply.invokeOnCompletion { pictures?.settle(composer, ids) }
       }
     }
     val unsent: (OperationId, Refusal) -> Unit = { id, refusal ->
-      pictures?.settle(composer, ids, taken = false)
+      pictures?.settle(composer, ids)
       lease.unsent(id, refusal)
     }
     if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, refs, submit, unsent, shown.paused))) return operation
-    pictures?.settle(composer, ids, taken = false)
+    pictures?.settle(composer, ids)
     return null
   }
 
@@ -142,9 +144,9 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override val model: StateFlow<ThreadModel> = MutableStateFlow(model).asStateFlow()
   override val unclaimed: StateFlow<Int> = MutableStateFlow(0).asStateFlow()
 
-  override val images: StateFlow<List<LocalImage>> = NO_IMAGES
+  override val images: StateFlow<HeldImages> = NO_IMAGES
 
-  override fun attach(image: PreparedImage) = Unit
+  override fun attach(images: List<ImageSource>): Deferred<Intake> = notTaken(images)
 
   override fun detach(id: String) = Unit
 
@@ -171,4 +173,6 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override fun close() = Unit
 }
 
-private val NO_IMAGES: StateFlow<List<LocalImage>> = MutableStateFlow<List<LocalImage>>(emptyList()).asStateFlow()
+private val NO_IMAGES: StateFlow<HeldImages> = MutableStateFlow(HeldImages.NONE).asStateFlow()
+
+private fun notTaken(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake(0, images.size, 0))

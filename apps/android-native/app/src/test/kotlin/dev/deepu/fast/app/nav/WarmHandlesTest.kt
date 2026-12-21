@@ -10,9 +10,11 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LocalImage
-import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
@@ -113,10 +115,10 @@ class WarmHandlesTest {
     override val unclaimed: StateFlow<Int>
       get() = error("not read")
 
-    override val images: StateFlow<List<LocalImage>>
+    override val images: StateFlow<HeldImages>
       get() = error("not read")
 
-    override fun attach(image: PreparedImage) = Unit
+    override fun attach(images: List<ImageSource>): Deferred<Intake> = error("not called")
 
     override fun detach(id: String) = Unit
 

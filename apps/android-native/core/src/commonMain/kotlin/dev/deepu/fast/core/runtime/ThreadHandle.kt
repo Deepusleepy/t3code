@@ -1,8 +1,10 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LocalImage
-import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ApprovalChoice
@@ -13,6 +15,7 @@ import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QueuedMessage
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadModel
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -32,17 +35,18 @@ interface ThreadHandle {
   /** Goes up each time core holds text the field can take: the stored draft at open, a send that was not accepted, or older text a settled send no longer holds back. It never goes down. */
   val unclaimed: StateFlow<Int>
 
-  /** The composer's images, in the order they go. Images a send took leave at once and come back if it was not taken. */
-  val images: StateFlow<List<LocalImage>>
+  /** The composer's images, in the order they go, and how many more are being made ready. Images a send took leave at once and come back if it was not taken. */
+  val images: StateFlow<HeldImages>
 
-  /** Takes [image] into the composer; its files are core's from now on. Dropped when the composer is full or the host is gone. */
-  fun attach(image: PreparedImage)
+  /** Makes [images] ready and takes them into the composer as one batch that outlives this handle. What does not fit, or finds the host gone, is never kept and counts as not added. */
+  fun attach(images: List<ImageSource>): Deferred<Intake>
 
   fun detach(id: String)
 
   /**
    * A new operation. [text] is exactly what the field shows at the tap and [images] what the composer showed; either may be
-   * empty, not both. Images go only to a host that takes uploads. Null: nothing was taken, keep the field.
+   * empty, not both. Images go only to a host that takes uploads, never while more are being made ready, and only while they fit
+   * one message together. Null: nothing was taken, keep the field.
    */
   fun send(text: String, shown: ComposerModel, images: List<LocalImage> = emptyList()): OperationId?
 

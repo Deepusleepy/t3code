@@ -28,10 +28,11 @@ class FastApp : Application() {
 
   @Volatile private var network: NetworkMonitor? = null
 
-  val pictures: Pictures by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+  private val picturesMade = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
     val memoryClass = getSystemService(ActivityManager::class.java)?.memoryClass ?: DEFAULT_MEMORY_CLASS_MB
-    Pictures(core, ImagePrep(contentResolver, imageDir(this)), (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES))
+    Pictures(core, ImagePrep(contentResolver, imageDir(this)), this, (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES))
   }
+  val pictures: Pictures by picturesMade
 
   override fun onCreate() {
     super.onCreate()
@@ -49,7 +50,7 @@ class FastApp : Application() {
     if (!::core.isInitialized) return
     val pressure = memoryPressureFor(level) ?: return
     core.trimMemory(pressure)
-    pictures.trim()
+    if (picturesMade.isInitialized()) pictures.trim()
   }
 
   @Deprecated("Deprecated in Java")
@@ -57,7 +58,7 @@ class FastApp : Application() {
     super.onLowMemory()
     if (!::core.isInitialized) return
     core.trimMemory(MemoryPressure.Low)
-    pictures.trim()
+    if (picturesMade.isInitialized()) pictures.trim()
   }
 
   internal companion object {

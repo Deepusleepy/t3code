@@ -91,19 +91,23 @@ class ImageServiceTest {
       return "cache/$name".also(files::add)
     }
 
-    override fun cached(name: String): String? = "cache/$name".takeIf { it in files }
+    override suspend fun cached(name: String): String? = "cache/$name".takeIf { it in files }
 
-    override fun exists(path: String): Boolean = path in files
+    override suspend fun exists(path: String): Boolean = path in files
 
-    override fun delete(path: String) {
+    override suspend fun delete(path: String) {
       files -= path
     }
 
-    override fun sweep(keep: Set<String>, olderThanMs: Long) {
+    override suspend fun purge(prefix: String) {
+      files.removeAll { it.startsWith("cache/$prefix") }
+    }
+
+    override suspend fun sweep(keep: Set<String>, olderThanMs: Long) {
       files.retainAll(keep)
     }
 
-    override fun clear(): Boolean {
+    override suspend fun clear(): Boolean {
       files.clear()
       return true
     }
@@ -114,13 +118,17 @@ class ImageServiceTest {
     private var ids = 0
     val images = ImageService({ storage.user }, disk, { HostPort(kotlinx.coroutines.flow.MutableStateFlow(host), kotlinx.coroutines.flow.MutableStateFlow(LinkState.Online), {}) }, { "http://h" }, test.backgroundScope, { test.testScheduler.currentTime }, { "${++ids}" }, {})
 
-    fun attach(slot: ImageSlot, name: String = "a.png"): LocalImage {
+    fun prepared(name: String): ImageSource {
       val path = "own/$name"
       disk.files += path
       disk.files += "$path.thumb"
-      images.attach(slot, PreparedImage(path, "$path.thumb", name, "image/png", 10, 4, 4))
+      return ImageSource { PreparedImage(path, "$path.thumb", name, "image/png", 10, 4, 4) }
+    }
+
+    fun attach(slot: ImageSlot, name: String = "a.png"): LocalImage {
+      images.take(listOf(prepared(name))) { slot }
       test.runCurrent()
-      return images.tray(slot).value.last()
+      return images.tray(slot).value.images.last()
     }
 
     fun mints(): Int = host.tags.count { it == "attachments.createUploadUrl" }
@@ -180,18 +188,29 @@ class ImageServiceTest {
   }
 
   @Test
-  fun aComposerHoldsAtMostOneMessagesImagesAndDropsTheFilesOfWhatItCannotTake() = runTest {
+  fun aPickTakesOnlyWhatFitsAsOneBatchSaysWhatItLeftOutAndHoldsSendWhileItPrepares() = runTest {
     val rig = rig()
-    repeat(ImageRules.MAX_PER_MESSAGE) { rig.attach(composer, "i$it.png") }
-    rig.disk.files += "own/extra.png"
-    rig.images.attach(composer, PreparedImage("own/extra.png", "own/extra.png.thumb", "extra.png", "image/png", 10, 4, 4))
+    repeat(ImageRules.MAX_PER_MESSAGE - 2) { rig.attach(composer, "i$it.png") }
+    val gate = CompletableDeferred<Unit>()
+    var made = 0
+    val picked = List(5) { index -> rig.prepared("p$index.png").let { source -> ImageSource { made++; gate.await(); source.prepare() } } }
+    val intake = rig.images.take(picked) { composer }
     runCurrent()
-    assertEquals(ImageRules.MAX_PER_MESSAGE, rig.images.tray(composer).value.size)
-    assertEquals(false, rig.disk.exists("own/extra.png"))
-    val first = rig.images.tray(composer).value.first()
+    val waiting = rig.images.tray(composer).value
+    assertEquals(2, waiting.preparing)
+    assertEquals(0, waiting.room)
+    gate.complete(Unit)
+    assertEquals(Intake(added = 2, notAdded = 3, unusable = 0), intake.await())
+    assertEquals(2, made)
+    val held = rig.images.tray(composer).value
+    assertEquals(ImageRules.MAX_PER_MESSAGE, held.images.size)
+    assertEquals(0, held.preparing)
+    assertEquals(listOf("p0.png", "p1.png"), held.images.takeLast(2).map { it.name })
+
+    val first = held.images.first()
     rig.images.detach(composer, first.id)
     runCurrent()
-    assertEquals(ImageRules.MAX_PER_MESSAGE - 1, rig.images.tray(composer).value.size)
+    assertEquals(ImageRules.MAX_PER_MESSAGE - 1, rig.images.tray(composer).value.images.size)
     assertEquals(false, rig.disk.exists(first.path))
   }
 
@@ -202,7 +221,7 @@ class ImageServiceTest {
     val after = Rig(this, before.storage, before.disk)
     val tray = after.images.tray(composer)
     runCurrent()
-    assertEquals(listOf(image), tray.value)
+    assertEquals(listOf(image), tray.value.images)
   }
 
   @Test
@@ -214,8 +233,9 @@ class ImageServiceTest {
     val ref = AttachmentRef(ImageRules.WIRE_TYPE, image.id, image.name, image.mimeType, image.sizeBytes)
     val sent = outbox.send(OperationId("op"), "m1", MessageCommand(thread, "", listOf(ref), SendMode.Auto), 1).await()
     assertIs<SubmitResult.Submitted>(sent)
-    rig.images.settle(composer, listOf(image.id), taken = true)
-    assertEquals(emptyList(), rig.images.tray(composer).value)
+    rig.images.settle(composer, listOf(image.id))
+    runCurrent()
+    assertEquals(emptyList(), rig.images.tray(composer).value.images)
     assertEquals(ImageFile(image.path, image.thumbPath), rig.images.file(env, ImageRef("m1", 0, "e1-claimed")))
     assertEquals(emptyList(), rig.disk.gets)
 

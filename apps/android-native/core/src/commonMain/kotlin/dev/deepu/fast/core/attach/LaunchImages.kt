@@ -2,6 +2,8 @@ package dev.deepu.fast.core.attach
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.outbox.UploadOutcome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,21 +11,21 @@ import kotlinx.coroutines.flow.asStateFlow
 /** The images of the new-thread draft, as the launcher uses them. */
 internal interface LaunchImages {
   /** The draft's images; while a launch is out, the launch's. */
-  val tray: StateFlow<List<LocalImage>>
+  val tray: StateFlow<HeldImages>
 
   /** Images that arrived while a launch was out, waiting for the next draft. */
-  val kept: StateFlow<List<LocalImage>>
+  val kept: StateFlow<HeldImages>
 
-  /** Takes [image] into the draft while [open] says so at its turn, otherwise keeps it for the next draft. */
-  fun attach(image: PreparedImage, open: () -> Boolean)
+  /** Makes [sources] ready and takes each into the draft while [open] says so at its turn, otherwise keeps it for the next draft. */
+  fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake>
 
   fun detach(id: String, allowed: () -> Boolean)
 
   /** Puts the draft images [ids] on [env]. Uploaded names them in that order. */
   suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome
 
-  /** The launch that carried [uploadIds] made its thread; those images now belong to its first message. */
-  suspend fun started(env: EnvironmentId, messageId: String, uploadIds: List<String>)
+  /** The store moved a started launch's images to its first message; the draft now shows what is left. */
+  suspend fun claimed()
 
   /** The draft is open again: the kept images join it. */
   fun unkeep()
@@ -34,19 +36,19 @@ internal interface LaunchImages {
   fun discarded()
 
   object None : LaunchImages {
-    private val empty = MutableStateFlow<List<LocalImage>>(emptyList()).asStateFlow()
+    private val empty = MutableStateFlow(HeldImages.NONE).asStateFlow()
 
-    override val tray: StateFlow<List<LocalImage>> = empty
+    override val tray: StateFlow<HeldImages> = empty
 
-    override val kept: StateFlow<List<LocalImage>> = empty
+    override val kept: StateFlow<HeldImages> = empty
 
-    override fun attach(image: PreparedImage, open: () -> Boolean) = Unit
+    override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> = CompletableDeferred(Intake(0, sources.size, 0))
 
     override fun detach(id: String, allowed: () -> Boolean) = Unit
 
     override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome = UploadOutcome.Uploaded(emptyMap())
 
-    override suspend fun started(env: EnvironmentId, messageId: String, uploadIds: List<String>) = Unit
+    override suspend fun claimed() = Unit
 
     override fun unkeep() = Unit
 

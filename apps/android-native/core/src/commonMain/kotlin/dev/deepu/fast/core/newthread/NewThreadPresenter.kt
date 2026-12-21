@@ -4,6 +4,8 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RuntimeMode
@@ -170,6 +172,7 @@ internal object NewThreadPresenter {
   private val LOCAL_ONLY = listOf(WorkspaceMode.Local)
   private val LOCAL_AND_WORKTREE = listOf(WorkspaceMode.Local, WorkspaceMode.NewWorktree)
   private val EMPTY_MESSAGE_ONLY = setOf(StartBlocker.EmptyMessage)
+  private val NO_IMAGE_BLOCKERS = emptySet<StartBlocker>()
   private const val TITLE_LIMIT = 50
 
   /** The draft's host. A held host that is gone is no host; only a draft that holds none follows the first online host. */
@@ -198,7 +201,7 @@ internal object NewThreadPresenter {
       seen.plan == resolved.plan &&
       seen.workspace == resolved.workspace
 
-  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, images: List<LocalImage>, kept: Int): NewThreadModel {
+  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, images: HeldImages, kept: HeldImages): NewThreadModel {
     val resolved = resolve(draft, hosts, facts, index)
     val providers = facts?.providers.orEmpty()
     val sent = draft.sent
@@ -217,27 +220,35 @@ internal object NewThreadPresenter {
       workspaces = resolved.workspaces,
       workspace = resolved.workspace,
       text = text,
-      images = images,
+      images = images.images,
+      preparing = images.preparing + kept.preparing,
+      takesImages = facts?.abilities?.attachments == true,
       kept = if (sent != null) Launcher.join(draft.text, incoming) else incoming,
-      keptImages = kept,
+      keptImages = kept.images.size,
       locked = sent != null,
       phase = phase,
-      blockers = blockersOf(draft, resolved, images, facts),
+      blockers = blockersOf(draft, resolved, images.images, images.preparing + kept.preparing, facts),
       factsLive = facts?.live == true,
     )
   }
 
-  fun canStart(draft: Draft, resolved: Resolved, images: List<LocalImage>, facts: HostFacts?, phase: LaunchPhase): Boolean =
-    phase != LaunchPhase.Starting && blockersOf(draft, resolved, images, facts).isEmpty()
+  fun canStart(draft: Draft, resolved: Resolved, images: List<LocalImage>, preparing: Int, facts: HostFacts?, phase: LaunchPhase): Boolean =
+    phase != LaunchPhase.Starting && blockersOf(draft, resolved, images, preparing, facts).isEmpty()
 
   /** Why a launch of [draft] with [images] could not go to [resolved] now. A locked launch is judged by what it carries. */
-  private fun blockersOf(draft: Draft, resolved: Resolved, images: List<LocalImage>, facts: HostFacts?): Set<StartBlocker> {
+  private fun blockersOf(draft: Draft, resolved: Resolved, images: List<LocalImage>, preparing: Int, facts: HostFacts?): Set<StartBlocker> {
     val sent = draft.sent
     if (sent != null) {
       val first = sent.initialMessage
-      return blockers(resolved, empty = first == null || (first.text.isBlank() && CommandWire.attachmentList(first.attachments).isEmpty()), imagesUnsupported = false)
+      return blockers(resolved, empty = first == null || (first.text.isBlank() && CommandWire.attachmentList(first.attachments).isEmpty()), NO_IMAGE_BLOCKERS)
     }
-    return blockers(resolved, empty = draft.text.isBlank() && images.isEmpty(), imagesUnsupported = images.isNotEmpty() && facts?.abilities?.attachments != true)
+    val imageBlockers =
+      buildSet {
+        if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
+        if (preparing > 0) add(StartBlocker.ImagesPreparing)
+        if (!ImageRules.fitsOneMessage(images)) add(StartBlocker.ImagesTooLarge)
+      }
+    return blockers(resolved, empty = draft.text.isBlank() && images.isEmpty(), imageBlockers)
   }
 
   fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?): Resolved {
@@ -365,7 +376,7 @@ internal object NewThreadPresenter {
     return if (isRepository && facts?.abilities?.worktreeWithoutBaseRef == true) LOCAL_AND_WORKTREE else LOCAL_ONLY
   }
 
-  private fun blockers(resolved: Resolved, empty: Boolean, imagesUnsupported: Boolean): Set<StartBlocker> {
+  private fun blockers(resolved: Resolved, empty: Boolean, imageBlockers: Set<StartBlocker>): Set<StartBlocker> {
     val hostBlocker =
       when (resolved.host?.link) {
         null -> StartBlocker.NoHost
@@ -375,12 +386,12 @@ internal object NewThreadPresenter {
       }
     val noProject = resolved.project == null
     val noModel = resolved.model == null
-    if (hostBlocker == null && !noProject && !noModel && !imagesUnsupported && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
+    if (hostBlocker == null && !noProject && !noModel && imageBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
     val out = HashSet<StartBlocker>(resolved.unsupported)
     if (hostBlocker != null) out += hostBlocker
     if (noProject) out += StartBlocker.NoProject
     if (noModel) out += StartBlocker.NoModel
-    if (imagesUnsupported) out += StartBlocker.ImagesUnsupported
+    out += imageBlockers
     if (empty) out += StartBlocker.EmptyMessage
     return out
   }

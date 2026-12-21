@@ -35,7 +35,6 @@ import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.images.LocalPictures
-import dev.deepu.fast.app.images.unusableWords
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
@@ -140,18 +139,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       } else if (shared != null || request.sharedImages.isNotEmpty()) {
         if (request.sharedCut) Toast.makeText(intakeContext, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
         if (request.sharedImages.isNotEmpty()) {
-          val images = request.sharedImages
-          scope.launch {
-            var unusable = 0
-            for (uri in images) {
-              val prepared = pictures?.prepare(uri)
-              if (prepared == null) unusable++ else core.newThread().apply {
-                attach(prepared)
-                close()
-              }
-            }
-            if (unusable > 0) Toast.makeText(intakeContext, unusableWords(unusable), Toast.LENGTH_LONG).show()
-          }
+          pictures?.take(request.sharedImages) { sources -> core.newThread().run { attach(sources).also { close() } } }
         }
         if (shared != null) {
           if (stack.top is Route.NewThread) {

@@ -6,7 +6,8 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.LaunchImages
-import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
@@ -20,6 +21,7 @@ import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.UploadOutcome
+import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
@@ -30,7 +32,9 @@ import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -55,7 +59,7 @@ internal class Launcher(
   private val scope: CoroutineScope,
   stored: StoredLaunchDraft?,
   registered: Set<EnvironmentId>?,
-  private val save: suspend (StoredLaunchDraft) -> Boolean,
+  private val save: suspend (StoredLaunchDraft, LaunchClaim?) -> Boolean,
   private val port: (EnvironmentId) -> HostPort?,
   private val hosts: StateFlow<List<EnvironmentModel>>,
   private val facts: StateFlow<Map<EnvironmentId, HostFacts>>,
@@ -76,6 +80,9 @@ internal class Launcher(
   private val dirty = Channel<Unit>(Channel.CONFLATED)
   @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
 
+  /** A started launch whose images the store has not moved to its first message yet. Every save carries it until one lands. */
+  @Volatile private var claim: LaunchClaim? = null
+
   private fun indexOf(state: ShellState?): ShellIndex? {
     if (state == null) return null
     val held = cachedIndex
@@ -94,7 +101,7 @@ internal class Launcher(
       }
     }
     scope.launch {
-      combine(states.map(::isOpen).distinctUntilChanged(), images.kept.map { it.isNotEmpty() }.distinctUntilChanged()) { open, kept -> open && kept }
+      combine(states.map(::isOpen).distinctUntilChanged(), images.kept.map { it.images.isNotEmpty() }.distinctUntilChanged()) { open, kept -> open && kept }
         .collect { join -> if (join) images.unkeep() }
     }
   }
@@ -114,7 +121,7 @@ internal class Launcher(
   fun present(now: State = states.value): NewThreadModel {
     val all = hosts.value
     val host = NewThreadPresenter.hostOf(now.draft, all)
-    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }), images.tray.value, images.kept.value.size)
+    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }), images.tray.value, images.kept.value)
   }
 
   /** Keeps [target] equal to the model until the returned job is cancelled. The shell is indexed once per shell state, not per keystroke. */
@@ -123,7 +130,7 @@ internal class Launcher(
       val selected =
         combine(states, hosts) { now, all -> NewThreadPresenter.hostOf(now.draft, all)?.id?.let(shell) }.distinctUntilChanged { a, b -> a === b }
       val shells = selected.flatMapLatest { views -> views?.map { it.state } ?: flowOf(null) }.distinctUntilChanged { a, b -> a === b }
-      val pictures = combine(images.tray, images.kept) { shown, kept -> shown to kept.size }
+      val pictures = combine(images.tray, images.kept) { shown, kept -> shown to kept }
       combine(states, hosts, facts, shells, pictures) { now, all, known, held, (shown, kept) ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
         now to NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { known[it.id] }, indexOf(held), shown, kept)
@@ -161,8 +168,9 @@ internal class Launcher(
   }
 
   /**
-   * Launches [text] only to what [seen], the model the screen drew, shows. The text is kept as the draft either way. When the
-   * destination moved after the screen drew it, nothing is sent and the draft says so; while a choice is blocked nothing is sent.
+   * Launches [text] and the images [seen], the model the screen drew, shows, only to what it shows. The text is kept as the draft
+   * either way, and an image that arrived after the draw stays for the next draft. When the destination moved after the screen
+   * drew it, nothing is sent and the draft says so; while a choice is blocked nothing is sent.
    */
   fun start(seen: NewThreadModel, text: String) {
     while (true) {
@@ -171,12 +179,15 @@ internal class Launcher(
       val locked = now.draft.sent
       val draft = if (locked != null) now.draft else NewThreadPresenter.edited(now.draft, seen, text).let { if (it == now.draft) now.draft else it.copy(revision = now.draft.revision + 1) }
       val all = hosts.value
-      val shown = images.tray.value
+      val held = images.tray.value
+      val drawn = seen.images.mapTo(HashSet()) { it.id }
+      val shown = held.images.filter { it.id in drawn }
+      val preparing = held.preparing + images.kept.value.preparing
       val startable =
         NewThreadPresenter.hostOf(draft, all)?.let { host ->
           val known = facts.value[host.id]
           NewThreadPresenter.resolve(draft, all, known, indexOf(shell(host.id)?.value?.state))
-            .takeIf { NewThreadPresenter.canStart(draft, it, shown, known, now.phase) }
+            .takeIf { NewThreadPresenter.canStart(draft, it, shown, preparing, known, now.phase) }
             ?.let { host.id to it }
         }
       val next =
@@ -250,17 +261,24 @@ internal class Launcher(
       return finish(attempt, draft, failed(outcome), left)
     }
     val reply = outcome.value
+    val before = states.value
+    if (before.attempt !== attempt) return
+    val next = fresh(before.draft).copy(revision = before.draft.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), text = join(before.draft.text, before.incoming), sent = null)
+    claim = claimOf(target, launch)
+    val stored = write(next)
     val started =
       end(attempt) { now ->
-        val current = now.draft
-        val next = fresh(current).copy(revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), text = join(current.text, now.incoming), sent = null)
-        State(next, LaunchPhase.Started(ThreadRef(target, reply.threadId)))
+        State(if (now.incoming == before.incoming) next else next.copy(text = join(now.draft.text, now.incoming)), LaunchPhase.Started(ThreadRef(target, reply.threadId)))
       } ?: return
+    if (!stored || started.draft !== next) dirty.trySend(Unit)
     reply.projection?.let { seedLaunch(target, reply.threadId, it) }
-    write(started.draft)
-    val first = launch.initialMessage ?: return
-    val messageId = first.messageId ?: return
-    images.started(target, messageId.value, CommandWire.attachmentList(first.attachments).map { it.id })
+  }
+
+  private fun claimOf(target: EnvironmentId, launch: LaunchThread): LaunchClaim? {
+    val first = launch.initialMessage ?: return null
+    val messageId = first.messageId ?: return null
+    val uploads = CommandWire.attachmentList(first.attachments).map { it.id }
+    return if (uploads.isEmpty()) null else LaunchClaim(target, messageId.value, uploads)
   }
 
   /** Builds the launch, locks the draft on it and stores exactly that. Null when nothing may be sent. */
@@ -278,7 +296,7 @@ internal class Launcher(
     val attachments =
       when (val uploaded = images.upload(attempt.environment, attempt.images)) {
         is UploadOutcome.Uploaded -> uploaded.refs.values.toList()
-        UploadOutcome.Later -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.Offline, null), left = false) }
+        UploadOutcome.Later -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.ImagesNotUploaded, null), left = false) }
         is UploadOutcome.Refused -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.ImageRefused, uploaded.reason), left = false) }
       }
     if (states.value.attempt !== attempt) return null
@@ -287,7 +305,7 @@ internal class Launcher(
     end(attempt) { now -> State(locked, LaunchPhase.Starting, attempt, now.incoming) } ?: return null
     val stored =
       try {
-        save(locked.stored())
+        save(locked.stored(), null)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
@@ -340,14 +358,20 @@ internal class Launcher(
 
   private fun fresh(draft: Draft): Draft = draft.copy(threadId = ThreadId(newId()), commandId = newId(), messageId = MessageId(newId()))
 
-  private suspend fun write(draft: Draft) {
+  private suspend fun write(draft: Draft): Boolean {
+    val moving = claim
     try {
-      save(draft.stored())
+      save(draft.stored(), moving)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
       onError(failure)
+      return false
     }
+    if (moving == null) return true
+    if (claim === moving) claim = null
+    images.claimed()
+    return true
   }
 
   private fun initial(stored: StoredLaunchDraft?, registered: Set<EnvironmentId>?): State {
@@ -465,9 +489,8 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override val model: StateFlow<NewThreadModel> = models.asStateFlow()
 
-  override fun attach(image: PreparedImage) {
-    if (open.load()) launcher.images.attach(image) { launcher.imagesOpen }
-  }
+  override fun attach(images: List<ImageSource>): Deferred<Intake> =
+    if (open.load()) launcher.images.take(images) { launcher.imagesOpen } else CompletableDeferred(Intake(0, images.size, 0))
 
   override fun detach(id: String) {
     if (open.load()) launcher.images.detach(id) { launcher.imagesOpen }
@@ -537,13 +560,14 @@ internal class EndedNewThread : NewThreadHandle {
     MutableStateFlow(
       NewThreadModel(
         hosts = emptyList(), host = null, projects = emptyList(), project = null, providers = emptyList(), model = null, runtimes = emptyList(), runtime = RuntimeMode.FullAccess,
-        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", images = emptyList(), kept = "", keptImages = 0, locked = false,
+        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", images = emptyList(), preparing = 0, takesImages = false, kept = "",
+        keptImages = 0, locked = false,
         phase = LaunchPhase.Editing,
         blockers = setOf(StartBlocker.NoHost), factsLive = false,
       )
     ).asStateFlow()
 
-  override fun attach(image: PreparedImage) = Unit
+  override fun attach(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake(0, images.size, 0))
 
   override fun detach(id: String) = Unit
 

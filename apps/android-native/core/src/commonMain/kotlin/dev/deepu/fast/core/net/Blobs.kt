@@ -1,6 +1,6 @@
 package dev.deepu.fast.core.net
 
-/** This device's image files, and moving them to and from a host over plain HTTP. Every path is one this interface handed out or the app wrote. */
+/** This device's image files, and moving them to and from a host over plain HTTP. Every path is one this interface handed out or the app wrote. Never touches the disk on the caller's thread. */
 interface Blobs {
   /** POSTs the file at [path], exactly [sizeBytes] long, as [contentType]. Returns the HTTP status. Throws when no status came back. */
   suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int
@@ -9,17 +9,20 @@ interface Blobs {
   suspend fun download(url: String, name: String, maxBytes: Long): String?
 
   /** [name] in the download cache, or null. */
-  fun cached(name: String): String?
+  suspend fun cached(name: String): String?
 
-  fun exists(path: String): Boolean
+  suspend fun exists(path: String): Boolean
 
-  fun delete(path: String)
+  suspend fun delete(path: String)
 
-  /** Deletes every file of this device's own images that [keep] does not name and that is older than [olderThanMs]. */
-  fun sweep(keep: Set<String>, olderThanMs: Long)
+  /** Deletes every download whose name starts with [prefix]. */
+  suspend fun purge(prefix: String)
+
+  /** Deletes every file of this device's own images that [keep] does not name, and every unfinished download, older than [olderThanMs]. */
+  suspend fun sweep(keep: Set<String>, olderThanMs: Long)
 
   /** Deletes every image file, this device's own and those fetched from hosts. True when none is left. */
-  fun clear(): Boolean
+  suspend fun clear(): Boolean
 
   companion object {
     val NONE: Blobs =
@@ -28,15 +31,17 @@ interface Blobs {
 
         override suspend fun download(url: String, name: String, maxBytes: Long): String? = throw TransportUnreachable("no blob transport")
 
-        override fun cached(name: String): String? = null
+        override suspend fun cached(name: String): String? = null
 
-        override fun exists(path: String): Boolean = false
+        override suspend fun exists(path: String): Boolean = false
 
-        override fun delete(path: String) = Unit
+        override suspend fun delete(path: String) = Unit
 
-        override fun sweep(keep: Set<String>, olderThanMs: Long) = Unit
+        override suspend fun purge(prefix: String) = Unit
 
-        override fun clear(): Boolean = true
+        override suspend fun sweep(keep: Set<String>, olderThanMs: Long) = Unit
+
+        override suspend fun clear(): Boolean = true
       }
   }
 }

@@ -2,7 +2,11 @@ package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageService
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.fakehost.ClientRequest
 import dev.deepu.fast.core.fakehost.FakeAttachments
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.Reply
@@ -12,15 +16,19 @@ import dev.deepu.fast.core.newthread.LaunchPhase
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.present.UserMessageRow
 import java.io.File
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -42,13 +50,15 @@ class ImagesTest {
       val thumb = File(own, "$name.thumb").apply { writeBytes(bytes.copyOf(16)) }
       return PreparedImage(file.path, thumb.path, name, "image/png", bytes.size.toLong(), 4, 4)
     }
+
+    fun picked(vararg images: PreparedImage): List<ImageSource> = images.map { image -> ImageSource { image } }
   }
 
   private suspend fun TestScope.rig(uploads: Boolean = true): Rig {
     val core = CoreRig(this)
     core.world.attachments.enabled = uploads
     val rig = Rig(core)
-    core.blobs = FileBlobs({ core.world.attachments.transport }, rig.own, rig.cache)
+    core.blobs = FileBlobs({ core.world.attachments.transport }, rig.own, rig.cache, io = StandardTestDispatcher(testScheduler))
     core.start()
     core.pair()
     core.pass()
@@ -63,6 +73,16 @@ class ImagesTest {
     }
   }
 
+  private fun busy(request: ClientRequest): Reply =
+    Reply.Fail(
+      JsonObject(
+        mapOf(
+          "_tag" to JsonPrimitive("OrchestrationV2ThreadLaunchError"), "commandId" to JsonPrimitive(request.payload.string("commandId")),
+          "projectId" to JsonPrimitive(request.payload.string("projectId")), "message" to JsonPrimitive("Busy."),
+        )
+      )
+    )
+
   private fun launchedAttachments(request: JsonObject): List<String> =
     ((request["initialMessage"] as JsonObject)["attachments"] as JsonArray).map { ((it as JsonObject)["id"] as JsonPrimitive).content }
 
@@ -73,9 +93,9 @@ class ImagesTest {
     val screen = core.screen(core.ref(1))
     core.pass()
     val bytes = ByteArray(4_321) { (it % 251).toByte() }
-    screen.handle.attach(rig.prepared("photo.png", bytes))
+    screen.handle.attach(rig.picked(rig.prepared("photo.png", bytes)))
     core.pass()
-    val shown = screen.handle.images.value
+    val shown = screen.handle.images.value.images
     assertEquals(listOf("photo.png"), shown.map { it.name })
     assertNotNull(screen.handle.send("", screen.model.composer, shown))
     core.pass(2_000)
@@ -100,13 +120,13 @@ class ImagesTest {
     val core = rig.core
     val screen = core.screen(core.ref(1))
     core.pass()
-    screen.handle.attach(rig.prepared())
+    screen.handle.attach(rig.picked(rig.prepared()))
     core.pass()
-    val shown = screen.handle.images.value
+    val shown = screen.handle.images.value.images
     assertEquals(1, shown.size)
     assertNull(screen.handle.send("Look", screen.model.composer, shown))
     core.pass(2_000)
-    assertEquals(shown, screen.handle.images.value)
+    assertEquals(shown, screen.handle.images.value.images)
     assertEquals(emptyList(), core.host.requestsFor(FakeAttachments.MINT))
     assertTrue(core.world.ledger.texts().none { it == "Look" })
   }
@@ -115,18 +135,9 @@ class ImagesTest {
   fun imagesSharedWhileALaunchIsLockedAreKeptAndJoinTheNextDraft() = runTest {
     val rig = rig()
     val core = rig.core
-    core.world.launchScript = { request ->
-      Reply.Fail(
-        JsonObject(
-          mapOf(
-            "_tag" to JsonPrimitive("OrchestrationV2ThreadLaunchError"), "commandId" to JsonPrimitive(request.payload.string("commandId")),
-            "projectId" to JsonPrimitive(request.payload.string("projectId")), "message" to JsonPrimitive("Busy."),
-          )
-        )
-      )
-    }
+    core.world.launchScript = ::busy
     val handle = core.core.newThread()
-    handle.attach(rig.prepared("first.png"))
+    handle.attach(rig.picked(rig.prepared("first.png")))
     core.pass()
     handle.edit("With a picture")
     core.pass()
@@ -136,7 +147,7 @@ class ImagesTest {
 
     val shared = rig.prepared("shared.png")
     core.core.newThread().apply {
-      attach(shared)
+      attach(rig.picked(shared))
       close()
     }
     core.pass()
@@ -156,16 +167,111 @@ class ImagesTest {
   }
 
   @Test
+  fun imagesStillBeingMadeReadyHoldTheSendAndLandInTheComposerAfterTheScreenCloses() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val screen = core.screen(core.ref(1))
+    core.pass()
+    val ready = CompletableDeferred<Unit>()
+    val slow = rig.prepared("slow.png")
+    val intake = screen.handle.attach(listOf(ImageSource { ready.await(); slow }))
+    core.pass()
+    assertEquals(1, screen.handle.images.value.preparing)
+    assertNull(screen.handle.send("Wait for it", screen.model.composer, emptyList()))
+    screen.leave()
+    core.pass()
+    ready.complete(Unit)
+    core.pass()
+    assertEquals(Intake(added = 1, notAdded = 0, unusable = 0), intake.await())
+    val again = core.screen(core.ref(1))
+    core.pass()
+    assertEquals(listOf("slow.png"), again.handle.images.value.images.map { it.name })
+    assertEquals(0, again.handle.images.value.preparing)
+    assertTrue(core.world.ledger.texts().none { it == "Wait for it" })
+  }
+
+  @Test
+  fun aLaunchsImageStaysWithItsMessageWhenMovingItFailsOnceAndOnlyTheKeptImageReachesTheNextDraftAfterARestart() = runTest {
+    val rig = rig()
+    val core = rig.core
+    core.world.launchScript = ::busy
+    val handle = core.core.newThread()
+    handle.attach(rig.picked(rig.prepared("sent.png")))
+    core.pass()
+    handle.edit("With a picture")
+    core.pass()
+    handle.start(handle.model.value, "With a picture")
+    core.until(handle) { it.locked && it.phase is LaunchPhase.Failed }
+    core.core.newThread().apply {
+      attach(rig.picked(rig.prepared("kept.png")))
+      close()
+    }
+    core.pass()
+
+    core.world.launchScript = null
+    core.driver.failStatement = { sql -> IOException("disk full").takeIf { sql.startsWith("UPDATE images SET kind = ") } }
+    handle.start(handle.model.value, "")
+    core.until(handle) { it.phase is LaunchPhase.Started }
+    core.pass(2_000)
+    core.restart()
+    core.pass()
+
+    val next = core.core.newThread()
+    core.pass()
+    assertFalse(next.model.value.locked)
+    assertEquals(listOf("kept.png"), next.model.value.images.map { it.name })
+    val launched = core.host.requestsFor(FakeWorld.LAUNCH).last().payload
+    val messageId = ((launched["initialMessage"] as JsonObject)["messageId"] as JsonPrimitive).content
+    val shown = async { core.core.imageFile(env, ImageRef(messageId, 0, launchedAttachments(launched).single())) }
+    core.pass()
+    assertTrue(assertNotNull(shown.await()).path.startsWith(rig.own.path))
+  }
+
+  @Test
+  fun forgettingAHostAndPairingItAgainLeavesNoImageOfItsBehindAndTheComposerStillSends() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val before = core.screen(core.ref(1))
+    core.pass()
+    before.handle.attach(rig.picked(rig.prepared("left.png")))
+    core.pass()
+    assertEquals(1, before.handle.images.value.images.size)
+    before.leave()
+    rig.cache.mkdirs()
+    val fetched = File(rig.cache, ImageService.cacheName(env, "fetched")).apply { writeBytes(ByteArray(8)) }
+    val elsewhere = File(rig.cache, ImageService.cacheName(EnvironmentId("elsewhere"), "fetched")).apply { writeBytes(ByteArray(8)) }
+
+    core.core.forget(env)
+    core.pass()
+    core.pair()
+    core.pass()
+
+    assertFalse(fetched.exists())
+    assertTrue(elsewhere.exists())
+    val after = core.screen(core.ref(1))
+    core.pass()
+    assertEquals(emptyList(), after.handle.images.value.images)
+    after.handle.attach(rig.picked(rig.prepared("new.png")))
+    core.pass()
+    val shown = after.handle.images.value.images
+    assertEquals(listOf("new.png"), shown.map { it.name })
+    assertNotNull(after.handle.send("After pairing again", after.model.composer, shown))
+    core.pass(2_000)
+    assertEquals(listOf("new.png"), core.world.attachments.stored.values.map { it.name })
+    assertTrue(core.world.ledger.texts().any { it == "After pairing again" })
+  }
+
+  @Test
   fun aResetRemovesEveryImageFileEvenOnesJustMade() = runTest {
     val rig = rig()
     val core = rig.core
     core.core.newThread().apply {
-      attach(rig.prepared())
+      attach(rig.picked(rig.prepared()))
       close()
     }
     val screen = core.screen(core.ref(1))
     core.pass()
-    screen.handle.attach(rig.prepared())
+    screen.handle.attach(rig.picked(rig.prepared()))
     core.pass()
     rig.cache.mkdirs()
     File(rig.cache, "fetched").writeBytes(ByteArray(8))

@@ -13,7 +13,6 @@ import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.attach.ImageRules
 import kotlinx.coroutines.flow.MutableStateFlow
 
 data class LaunchRequest(
@@ -76,7 +75,7 @@ private fun imagesOf(intent: Intent): List<Uri> {
         else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
       )
     }
-  return uris.orEmpty().filterNotNull().take(ImageRules.MAX_PER_MESSAGE)
+  return uris.orEmpty().filterNotNull()
 }
 
 class MainActivity : ComponentActivity() {

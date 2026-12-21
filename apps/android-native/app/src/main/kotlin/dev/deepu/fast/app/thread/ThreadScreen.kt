@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.images.LocalImageHost
+import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
@@ -83,7 +84,9 @@ import dev.deepu.fast.core.present.shown
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun ThreadScreen(
@@ -146,10 +149,12 @@ fun ThreadScreen(
             Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
             ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
           }
-          val facts by core.facts.collectAsState()
+          val env = route.ref.environmentId
+          val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }
+            .collectAsState(core.facts.value[env]?.abilities?.attachments == true)
           BottomPanels(
             model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
-            attachments = facts[route.ref.environmentId]?.abilities?.attachments == true,
+            attachments = attachments,
           )
         }
         PresentedMark(handle, model, fronts)
@@ -256,9 +261,10 @@ private fun BottomPanels(
         }
       }
     }
+    val images by handle.images.collectAsState()
+    val pictures = LocalPictures.current
+    val pick = rememberImagePicker(images.room) { uris -> pictures?.take(uris, handle::attach) }
     if (card !is QuestionCard) {
-      val images by handle.images.collectAsState()
-      val pick = rememberImagePicker(handle::attach)
       Composer(
         text = field,
         claims = claims,
@@ -267,7 +273,7 @@ private fun BottomPanels(
         forceStop = forceStop,
         onSend = {
           transcript.followNextAppend()
-          handle.send(field.text.toString(), composer, images)?.let { field.clearText() }
+          handle.send(field.text.toString(), composer, images.images)?.let { field.clearText() }
         },
         onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
         images = images,

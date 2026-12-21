@@ -328,7 +328,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     stores.store(
       Stores(storage, drafts, feed, storesJob, images) {
         Launcher(
-          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft -> storage.user.saveLaunchDraft(draft) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim -> storage.user.saveLaunchDraft(draft, claim) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
           platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
@@ -499,6 +499,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     swap(hosts.value.byEnv - env)
     held.storage.forgetHost(env, launch)
+    guarded { held.images.forget(env) }
   }
 
   private suspend fun wiped() {
