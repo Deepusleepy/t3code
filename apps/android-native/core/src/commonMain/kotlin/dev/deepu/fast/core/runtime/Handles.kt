@@ -222,4 +222,4 @@ internal class ThreadFiles(
 
 private val NO_IMAGES: StateFlow<HeldImages> = MutableStateFlow(HeldImages.NONE).asStateFlow()
 
-private fun notTaken(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake(0, images.size, 0))
+private fun notTaken(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake.nowhere(images.size))

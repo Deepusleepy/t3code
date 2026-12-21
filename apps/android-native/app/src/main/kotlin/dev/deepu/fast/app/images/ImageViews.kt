@@ -123,7 +123,7 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
     chips.forEachIndexed { index, chip ->
       if (!chip.isImage) return@forEachIndexed
       val ref = ImageRef(messageId, index, chip.id)
-      ImageThumb("${host.value}/$messageId/$index", THUMB_CELL, chip.name, onTap = { viewing = index }) {
+      ImageThumb(hostImageKey(host, messageId, index), THUMB_CELL, chip.name, onTap = { viewing = index }) {
         pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
       }
     }

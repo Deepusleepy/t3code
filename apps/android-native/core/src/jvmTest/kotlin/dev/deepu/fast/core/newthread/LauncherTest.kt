@@ -137,7 +137,7 @@ class LauncherTest {
 
     override val kept = MutableStateFlow(HeldImages.NONE)
 
-    override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> = CompletableDeferred(Intake(0, sources.size, 0))
+    override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> = CompletableDeferred(Intake.nowhere(sources.size))
 
     override fun detach(id: String, allowed: () -> Boolean) = Unit
 
@@ -254,6 +254,36 @@ class LauncherTest {
     assertEquals(listOf("pending-1"), CommandWire.attachmentList(sent.attachments).map { it.id })
     assertEquals(listOf(Triple(b, sent.messageId!!.value, listOf("pending-1"))), rig.disk.claims)
     assertEquals(1, rig.pictures.claimed)
+  }
+
+  @Test
+  fun imagesALaunchCouldNotMarkSentAreMarkedByTheNextLaunchsLockInsteadOfLost() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val host = rig.ports.getValue(a)
+    val normal = host.launched
+    host.launched = { payload -> normal(payload).also { rig.disk.failing = true } }
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0)
+    val handle = rig.launcher.open()
+    rig.pass()
+    handle.pickProject(ProjectPick.Existing(repo))
+    handle.edit("What is wrong here?")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    val first = host.launches().single().initialMessage!!.messageId!!.value
+    assertEquals(emptyList(), rig.disk.claims)
+
+    host.launched = normal
+    rig.disk.failing = false
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0)
+    handle.close()
+    val next = rig.launcher.open()
+    rig.pass()
+    next.start()
+    rig.pass()
+    assertEquals(2, host.launches().size)
+    assertEquals(first, rig.disk.claims.first().second)
   }
 
   @Test
