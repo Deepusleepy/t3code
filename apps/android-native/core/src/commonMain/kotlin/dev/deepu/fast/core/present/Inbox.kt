@@ -29,6 +29,9 @@ internal class HostThreads(
   val older: OlderSettled?
     get() = state?.olderSettled
 
+  val changedSinceCounted: Boolean
+    get() = older?.let { state!!.cursor > it.asOfSeq } == true
+
   /** The sort key down to which this host's settled rows are complete, or null when no more can load now. */
   val frontier: String?
     get() = older?.takeIf { live && it.load !is LoadState.Failed }?.next?.let { ThreadListPresenter.settledKey(it.settledAt.epochMs, it.threadId?.value ?: AFTER_EVERY_ID) }
@@ -56,12 +59,18 @@ internal class HostThreads(
       ids += unsent
     }
     if (state === before.state) return ids
-    if (state == null || before.state == null || state.projects !== before.state.projects) return null
-    return if (state.threads.forEachPutSince(before.state.threads) { ids += it }) ids else null
+    if (state == null || before.state == null || state.projects !== before.state.projects || older?.before != before.older?.before) return null
+    val held = before.state.threads
+    if (!state.threads.forEachPutSince(held) { ids += it }) {
+      state.threads.forEach { if (held[it.id.value] !== it) ids += it.id.value }
+      held.forEach { if (it.id.value !in state.threads) ids += it.id.value }
+    }
+    return ids.takeIf { it.size <= FOLLOWED_CHANGES }
   }
 
   private companion object {
     const val AFTER_EVERY_ID = "\uFFFF"
+    const val FOLLOWED_CHANGES = 128
   }
 }
 
@@ -135,7 +144,7 @@ internal class Inbox private constructor(
         host.row(thread.id.value, thread, asked, nowMs)?.let(fresh::add)
       }
       for (id in host.unsent + host.patches.keys) if (threads == null || id !in threads) host.row(id, null, asked, nowMs)?.let(fresh::add)
-      if (older != null && host.state!!.cursor > older.asOfSeq) recounts += host.env
+      if (host.changedSinceCounted) recounts += host.env
       return Seen(host, asked, olderHeld)
     }
 
@@ -162,21 +171,22 @@ internal class Inbox private constructor(
         }
         put(host.env, id, host.row(id, held, asked, nowMs))
       }
-      if (recount) recounts += host.env
+      if (recount && host.changedSinceCounted) recounts += host.env
       return Seen(host, asked, olderHeld)
     }
 
     fun put(env: EnvironmentId, id: String, row: ThreadListRow?) {
-      for (at in sections.indices) {
-        val rows = sections[at]
-        val index = rows.indexOfFirst { it.ref.threadId.value == id && it.ref.environmentId == env }
-        if (index < 0) continue
-        val old = rows[index]
-        if (old == row) return
-        if (row != null && row.section.ordinal == at && row.sortKey == old.sortKey) {
-          owned(at)[index] = row
+      if (row != null) {
+        val rows = sections[row.section.ordinal]
+        val index = rows.binarySearch(row, ORDER)
+        if (index >= 0) {
+          if (rows[index] != row) owned(row.section.ordinal)[index] = row
           return
         }
+      }
+      for (at in sections.indices) {
+        val index = sections[at].indexOfFirst { it.ref.threadId.value == id && it.ref.environmentId == env }
+        if (index < 0) continue
         owned(at).removeAt(index)
         break
       }

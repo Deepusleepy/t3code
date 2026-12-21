@@ -54,7 +54,7 @@ class InboxTest {
 
     fun change(now: Long) {
       val older = state.olderSettled!!
-      when (random.nextInt(12)) {
+      when (random.nextInt(14)) {
         0 -> state = state.copy(threads = state.threads.remove(id()))
         1 -> state = state.copy(projects = state.projects.put(plain.projectId.value, state.projects[plain.projectId.value]!!.copy(title = "Project ${random.nextInt(3)}")))
         2 -> unsent = List(random.nextInt(3)) { id() }.toSet()
@@ -69,6 +69,7 @@ class InboxTest {
         5 -> state = state.copy(olderSettled = older.copy(load = listOf(LoadState.Idle, LoadState.Loading, LoadState.Failed("no"))[random.nextInt(3)]))
         6 -> state = state.copy(olderSettled = older.copy(next = if (random.nextInt(4) == 0) null else SettledCursor(Timestamp(now - random.nextLong(80_000)), ThreadId(id()))))
         7 -> state = state.copy(olderSettled = older.copy(countsByProject = mapOf("p" to random.nextInt(60))))
+        8 -> state = state.copy(olderSettled = older.copy(before = Timestamp(now - random.nextLong(80_000))))
         else -> repeat(1 + random.nextInt(4)) { id().let { state = state.copy(threads = state.threads.put(it, thread(it, now)), cursor = Seq(state.cursor.value + 1)) } }
       }
       threads = look()
