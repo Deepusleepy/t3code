@@ -1,25 +1,41 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.ImageService
+import dev.deepu.fast.core.attach.ImageSlot
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
 import dev.deepu.fast.core.engine.ThreadLease
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.derive.RequestCards
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 @OptIn(ExperimentalAtomicApi::class)
-internal class LiveHandle(override val ref: ThreadRef, private val lease: ThreadLease, bind: DraftSlot.Bind, private val grant: GrantLease, private val newId: () -> String) : ThreadHandle {
+internal class LiveHandle(
+  override val ref: ThreadRef,
+  private val lease: ThreadLease,
+  bind: DraftSlot.Bind,
+  private val grant: GrantLease,
+  private val newId: () -> String,
+  private val pictures: ImageService? = null,
+) : ThreadHandle {
   private val open = AtomicBoolean(true)
   private val slot = bind.slot
   private val bind = bind.id
@@ -33,11 +49,38 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
   override val unclaimed: StateFlow<Int>
     get() = slot.unclaimed
 
-  override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? {
-    if (!engineLive || text.isBlank() || shown.offer == SendOffer.Unavailable) return null
+  private val composer = ImageSlot.Composer(ref.environmentId, ref.threadId)
+
+  override val images: StateFlow<List<LocalImage>> = pictures?.tray(composer) ?: NO_IMAGES
+
+  override fun attach(image: PreparedImage) {
+    pictures?.attach(composer, image, ::engineLive)
+  }
+
+  override fun detach(id: String) {
+    pictures?.detach(composer, id, ::engineLive)
+  }
+
+  override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
+    if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable) return null
+    if (images.isNotEmpty() && pictures == null) return null
     val operation = OperationId(newId())
     val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
-    return if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, attachments.toList(), lease::submit, lease::unsent, shown.paused))) operation else null
+    val ids = images.map { it.id }
+    val refs = images.map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
+    pictures?.hide(composer, ids)
+    val submit: (OperationId, ThreadIntent) -> Deferred<IntentResult> = { id, intent ->
+      lease.submit(id, intent).also { reply ->
+        reply.invokeOnCompletion { failure -> pictures?.settle(composer, ids, taken = failure == null && (reply.getCompleted() as? IntentResult.Sent)?.result is SubmitResult.Submitted) }
+      }
+    }
+    val unsent: (OperationId, Refusal) -> Unit = { id, refusal ->
+      pictures?.settle(composer, ids, taken = false)
+      lease.unsent(id, refusal)
+    }
+    if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, refs, submit, unsent, shown.paused))) return operation
+    pictures?.settle(composer, ids, taken = false)
+    return null
   }
 
   override fun act(action: ThreadAction) {
@@ -96,7 +139,13 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override val model: StateFlow<ThreadModel> = MutableStateFlow(model).asStateFlow()
   override val unclaimed: StateFlow<Int> = MutableStateFlow(0).asStateFlow()
 
-  override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? = null
+  override val images: StateFlow<List<LocalImage>> = NO_IMAGES
+
+  override fun attach(image: PreparedImage) = Unit
+
+  override fun detach(id: String) = Unit
+
+  override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 
   override fun act(action: ThreadAction) = Unit
 
@@ -118,3 +167,5 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
 
   override fun close() = Unit
 }
+
+private val NO_IMAGES: StateFlow<List<LocalImage>> = MutableStateFlow<List<LocalImage>>(emptyList()).asStateFlow()

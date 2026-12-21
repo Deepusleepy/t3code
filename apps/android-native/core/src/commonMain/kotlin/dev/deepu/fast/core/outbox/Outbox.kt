@@ -3,6 +3,8 @@ package dev.deepu.fast.core.outbox
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.persist.AttemptRefund
 import dev.deepu.fast.core.persist.DraftRemainder
@@ -25,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.completeWith
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -94,6 +97,7 @@ private constructor(
   private val maxAttempts: Int,
   private val onError: (Throwable) -> Unit,
   private val gate: DispatchGate,
+  private val uploader: Uploader,
   stored: List<StoredOperation>,
 ) {
   private val owner = grant.owner
@@ -113,12 +117,15 @@ private constructor(
       newId: () -> String = { Uuid.random().toString() },
       maxAttempts: Int = 3,
       readAtOpen: List<StoredOperation>? = null,
-    ): Outbox = Outbox(grant, store, scope, nowMs, newId, maxAttempts, onError, gate, readAtOpen ?: store.operations(grant.owner.env))
+      uploader: Uploader = Uploader.NONE,
+    ): Outbox = Outbox(grant, store, scope, nowMs, newId, maxAttempts, onError, gate, uploader, readAtOpen ?: store.operations(grant.owner.env))
 
     private const val MAX_SETTLED = 64
     private const val NO_SESSION = -1L
     private val WAIT_FOR_SESSION = GateAnswer.Wait(WaitReason.NoSession)
     private val WAIT_FOR_TAP = GateAnswer.Wait(WaitReason.SessionChanged)
+    private const val UPLOAD_BACKOFF_MS = 1_000L
+    private const val MAX_UPLOAD_BACKOFF_MS = 30_000L
   }
 
   private sealed class Op(val id: OperationId, val thread: ThreadId, var commandId: String, var payload: String, var phase: ReceiptStatus.Progress) {
@@ -140,9 +147,14 @@ private constructor(
     }
   }
 
-  private class Message(row: StoredOperation, override val kind: OperationKind.Message, val target: RunId?, mayHaveLeft: Boolean, var pausedSeen: Set<RunId>) :
+  private class Message(row: StoredOperation, override var kind: OperationKind.Message, val target: RunId?, mayHaveLeft: Boolean, var pausedSeen: Set<RunId>) :
     Sendable(row.id, row.thread, row.commandId, row.payload, row.status, row.attempts, mayHaveLeft) {
     var gen = row.gen
+
+    /** Images the payload still names by this device's ids. While any is left the message never leaves. */
+    var locals: List<String> = CommandWire.localImages(row.payload)
+    var uploadTries = 0
+    var uploadAfter = 0L
     override val departure: Departure.Message
       get() = Departure.Message(thread, target, pausedSeen.takeUnless { mayHaveLeft || unresolvedSends.isNotEmpty() })
     var order = row.order
@@ -181,6 +193,7 @@ private constructor(
   private var session = NO_SESSION
   private var dispatches = 0L
   private var refundsDue = false
+  private var uploading: OperationId? = null
   private val supervisor = SupervisorJob(scope.coroutineContext[Job])
   private val sends = SupervisorJob(supervisor)
   private val sendScope = CoroutineScope(scope.coroutineContext + sends)
@@ -210,9 +223,10 @@ private constructor(
       val payload = CommandWire.message(command, commandId, messageId)
       val now = nowMs()
       val target = command.mode.targetRun
+      val images = command.attachments.map { it.id }.filter(ImageRules::isLocal)
       val isFree = ops.values.none { op -> op.thread == command.thread && blocksThread(op) }
-      val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target, pausedSeen), session) == GateAnswer.Go
-      val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder))
+      val goesNow = images.isEmpty() && isFree && port != null && gate.ask(Departure.Message(command.thread, target, pausedSeen), session) == GateAnswer.Go
+      val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder, images = images))
       if (result is SubmitResult.Submitted) {
         val op = Message(result.operation, OperationKind.Message(messageId, command.text, checkNotNull(CommandWire.readMessage(payload, now))), target, mayHaveLeft = false, pausedSeen)
         ops[op.id] = op
@@ -486,6 +500,8 @@ private constructor(
       ReceiptStatus.Failed, ReceiptStatus.NotSent -> {
         store.reopen(grant, op.id)
         op.resetAttempts()
+        op.uploadTries = 0
+        op.uploadAfter = 0
         op.phase = if (op.mayHaveLeft) ReceiptStatus.Uncertain else ReceiptStatus.Saved
         reopened(op, admit(op))
       }
@@ -568,21 +584,101 @@ private constructor(
 
   private suspend fun rekeyRefused(op: Sendable) {
     val commandId = newId()
-    val payload = CommandWire.rekey(op.payload, commandId)
+    val payload = CommandWire.rekey(if (op is Message) withLocalImages(op) else op.payload, commandId)
     val order = store.requeue(grant, op.id, commandId, payload)
-    if (op is Message) op.order = order
+    if (op is Message) {
+      op.order = order
+      op.locals = CommandWire.localImages(payload)
+    }
     op.resetAttempts()
     op.mayHaveLeft = false
     op.commandId = commandId
     op.payload = payload
   }
 
+  /** A message the host refused goes again as a new command, so its images go again from this device and are checked anew. */
+  private suspend fun withLocalImages(op: Message): String {
+    val slot = ImageSlot.Sent(owner.env, op.kind.messageId)
+    val sent = store.images(slot)
+    if (sent.isEmpty()) return op.payload
+    store.clearUploads(slot)
+    return CommandWire.withLocals(op.payload, sent.map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) })
+  }
+
+  private fun startUpload() {
+    if (uploading != null || port == null) return
+    val now = nowMs()
+    val next = ops.values.filterIsInstance<Message>().filter { it.locals.isNotEmpty() && it.phase == ReceiptStatus.Saved && !isHeld(it) && it.uploadAfter <= now }.minByOrNull { it.order } ?: return
+    val images = next.locals
+    uploading = next.id
+    sendScope.launch {
+      val outcome =
+        try {
+          uploader.upload(next.thread, images)
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onError(failure)
+          UploadOutcome.Later
+        }
+      post { uploaded(next.id, images, outcome) }
+    }
+  }
+
+  private suspend fun uploaded(id: OperationId, images: List<String>, outcome: UploadOutcome) {
+    uploading = null
+    val op = ops[id] as? Message ?: return
+    if (op.locals != images || op.phase != ReceiptStatus.Saved || isHeld(op)) return
+    when (outcome) {
+      is UploadOutcome.Uploaded -> {
+        val payload = CommandWire.withUploads(op.payload, outcome.refs)
+        if (CommandWire.localImages(payload).isNotEmpty()) return uploadLater(op)
+        val written =
+          try {
+            store.uploaded(grant, op.id, payload)
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (failure: Exception) {
+            onError(failure)
+            false
+          }
+        if (!written) return uploadLater(op)
+        op.payload = payload
+        op.locals = emptyList()
+        op.kind = OperationKind.Message(op.kind.messageId, op.kind.text, CommandWire.readMessage(payload, op.kind.shown.createdAtMs) ?: op.kind.shown)
+        op.uploadTries = 0
+        op.waitingOn = null
+      }
+      UploadOutcome.Later -> uploadLater(op)
+      is UploadOutcome.Refused -> {
+        op.phase = ReceiptStatus.NotSent
+        op.waitingOn = WaitReason.UploadFailed
+      }
+    }
+  }
+
+  private fun uploadLater(op: Message) {
+    op.uploadTries++
+    val wait = minOf(MAX_UPLOAD_BACKOFF_MS, UPLOAD_BACKOFF_MS shl minOf(op.uploadTries - 1, 5))
+    op.uploadAfter = nowMs() + wait
+    sendScope.launch {
+      delay(wait)
+      post {}
+    }
+  }
+
   private suspend fun pump() {
     for (op in ops.values.filterIsInstance<Message>()) if (op.armed && !isHeld(op)) tryArmed(op)
+    startUpload()
     val messages = ops.values.filterIsInstance<Message>().filterNot(::isHeld).sortedBy { it.order }
     val blocked = messages.filter { it.phase == ReceiptStatus.Sending }.mapTo(HashSet()) { it.thread }
     val starting = ArrayList<Message>()
     for (op in messages) {
+      if (op.locals.isNotEmpty()) {
+        if (op.phase == ReceiptStatus.Saved) op.waitingOn = WaitReason.Uploading
+        if (blocksThread(op)) blocked += op.thread
+        continue
+      }
       if (op.thread in blocked) continue
       if (isWaiting(op)) {
         val answer = admit(op)

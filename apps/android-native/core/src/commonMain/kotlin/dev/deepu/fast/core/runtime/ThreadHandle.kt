@@ -1,8 +1,9 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.outbox.AnswerValue
-import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ApprovalChoice
 import dev.deepu.fast.core.present.ComposerModel
@@ -31,8 +32,19 @@ interface ThreadHandle {
   /** Goes up each time core holds text the field can take: the stored draft at open, a send that was not accepted, or older text a settled send no longer holds back. It never goes down. */
   val unclaimed: StateFlow<Int>
 
-  /** A new operation. [text] is exactly what the field shows at the tap. Null: nothing was taken, keep the field. */
-  fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef> = emptyList()): OperationId?
+  /** The composer's images, in the order they go. Images a send took leave at once and come back if it was not taken. */
+  val images: StateFlow<List<LocalImage>>
+
+  /** Takes [image] into the composer; its files are core's from now on. Dropped when the composer is full or the host is gone. */
+  fun attach(image: PreparedImage)
+
+  fun detach(id: String)
+
+  /**
+   * A new operation. [text] is exactly what the field shows at the tap and [images] what the composer showed; either may be
+   * empty, not both. Null: nothing was taken, keep the field.
+   */
+  fun send(text: String, shown: ComposerModel, images: List<LocalImage> = emptyList()): OperationId?
 
   /** A tap on a stop or a card. Core decides whether it is a new operation, the same one again, or nothing; the outcome shows in [model]. */
   fun act(action: ThreadAction)

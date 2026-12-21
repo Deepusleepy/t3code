@@ -7,11 +7,14 @@ import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ArchivedHandle
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.attach.ImageFile
+import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.net.WireSocketFactory
@@ -73,6 +76,12 @@ interface T3Core {
   fun thread(ref: ThreadRef): ThreadHandle
 
   fun host(environment: EnvironmentId): HostHandle?
+
+  /**
+   * A file that shows one image of a message on [environment]: the copy this device sent, or one fetched from the host.
+   * Null when none can be had now; asking again tries again. Never throws.
+   */
+  suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile?
 
   /**
    * Main-safe, returns at once. Names [environment] on this device only; [EnvironmentModel.label]
@@ -168,6 +177,8 @@ class CorePlatform(
   val newId: () -> String,
   val onError: (Throwable) -> Unit,
   val bounds: EngineBounds = EngineBounds(),
+  /** Where image files are written and fetched. */
+  val blobs: Blobs = Blobs.NONE,
 )
 
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)

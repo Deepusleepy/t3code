@@ -1,0 +1,37 @@
+package dev.deepu.fast.core.net
+
+/** This device's image files, and moving them to and from a host over plain HTTP. Every path is one this interface handed out or the app wrote. */
+interface Blobs {
+  /** POSTs the file at [path], exactly [sizeBytes] long, as [contentType]. Returns the HTTP status. Throws when no status came back. */
+  suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int
+
+  /** GETs [url] into the download cache as [name], refusing more than [maxBytes]. Returns the file, or null when the host answered anything but 200. Throws when no answer came back. */
+  suspend fun download(url: String, name: String, maxBytes: Long): String?
+
+  /** [name] in the download cache, or null. */
+  fun cached(name: String): String?
+
+  fun exists(path: String): Boolean
+
+  fun delete(path: String)
+
+  /** Deletes every file of this device's own images that [keep] does not name and that is older than [olderThanMs]. */
+  fun sweep(keep: Set<String>, olderThanMs: Long)
+
+  companion object {
+    val NONE: Blobs =
+      object : Blobs {
+        override suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int = throw TransportUnreachable("no blob transport")
+
+        override suspend fun download(url: String, name: String, maxBytes: Long): String? = throw TransportUnreachable("no blob transport")
+
+        override fun cached(name: String): String? = null
+
+        override fun exists(path: String): Boolean = false
+
+        override fun delete(path: String) = Unit
+
+        override fun sweep(keep: Set<String>, olderThanMs: Long) = Unit
+      }
+  }
+}

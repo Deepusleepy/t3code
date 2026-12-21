@@ -3,6 +3,8 @@ package dev.deepu.fast.core.newthread
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.facts.ProviderFacts
 import dev.deepu.fast.core.runtime.EnvironmentModel
@@ -27,6 +29,14 @@ import kotlinx.coroutines.flow.StateFlow
  */
 interface NewThreadHandle {
   val model: StateFlow<NewThreadModel>
+
+  /** The draft's images, in the order they go. */
+  val images: StateFlow<List<LocalImage>>
+
+  /** Takes [image] into the draft; its files are core's from now on. Dropped while a launch is out or locked, or when the draft is full. */
+  fun attach(image: PreparedImage)
+
+  fun detach(id: String)
 
   fun pickHost(environment: EnvironmentId)
 
@@ -140,4 +150,7 @@ enum class LaunchFailure {
 
   /** The host answered with something this build cannot read. It may have made the thread. */
   Unreadable,
+
+  /** An image could not go to the host as it is. Nothing was sent. */
+  ImageRefused,
 }

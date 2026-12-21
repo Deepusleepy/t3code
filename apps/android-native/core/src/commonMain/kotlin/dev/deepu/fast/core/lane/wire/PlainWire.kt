@@ -29,6 +29,10 @@ internal object PlainRpcs {
   private object LaunchThreadRpc { val rpc = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read) }
   val ensureScratch get() = EnsureScratchRpc.rpc
   private object EnsureScratchRpc { val rpc = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read) }
+  val createUploadSlot get() = CreateUploadSlotRpc.rpc
+  private object CreateUploadSlotRpc { val rpc = Rpc("attachments.createUploadUrl", UploadSlotQuery::write, UploadSlot::read) }
+  val attachmentUrl get() = AttachmentUrlRpc.rpc
+  private object AttachmentUrlRpc { val rpc = Rpc("assets.createUrl", AttachmentUrlQuery::write, AssetUrl::read) }
 }
 
 internal data class Dispatched(
@@ -1034,6 +1038,181 @@ internal data class HostConfig(
       key("homeDirectory")
       key("scratchWorkspaceRoot")
       key("directEndpoints")
+    }
+  }
+}
+internal data class UploadSlotQuery(
+  val name: String,
+  val mimeType: String,
+  val sizeBytes: Long,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "image")
+    out.key("name"); JsonWriter.quote(out, name)
+    out.key("mimeType"); JsonWriter.quote(out, mimeType)
+    out.key("sizeBytes"); out.append(sizeBytes)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): UploadSlotQuery {
+      var name: String? = null
+      var mimeType: String? = null
+      var sizeBytes: Long? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> name = r.readString()
+          1 -> mimeType = r.readString()
+          2 -> sizeBytes = r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      return UploadSlotQuery(
+        name = name ?: r.fail("missing UploadSlotQuery.name"),
+        mimeType = mimeType ?: r.fail("missing UploadSlotQuery.mimeType"),
+        sizeBytes = sizeBytes ?: r.fail("missing UploadSlotQuery.sizeBytes"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UploadSlotQuery") {
+    init {
+      key("name")
+      key("mimeType")
+      key("sizeBytes")
+    }
+  }
+}
+internal data class UploadSlot(
+  val attachmentId: String,
+  val relativeUrl: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("attachmentId"); JsonWriter.quote(out, attachmentId)
+    out.key("relativeUrl"); JsonWriter.quote(out, relativeUrl)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): UploadSlot {
+      var attachmentId: String? = null
+      var relativeUrl: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> attachmentId = r.readString()
+          1 -> relativeUrl = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return UploadSlot(
+        attachmentId = attachmentId ?: r.fail("missing UploadSlot.attachmentId"),
+        relativeUrl = relativeUrl ?: r.fail("missing UploadSlot.relativeUrl"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UploadSlot") {
+    init {
+      key("attachmentId")
+      key("relativeUrl")
+    }
+  }
+}
+internal data class AttachmentResource(
+  val tag: String,
+  val attachmentId: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("_tag"); JsonWriter.quote(out, tag)
+    if (attachmentId != null) { out.key("attachmentId"); JsonWriter.quote(out, attachmentId) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): AttachmentResource {
+      var tag: String? = null
+      var attachmentId: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> tag = r.readString()
+          1 -> attachmentId = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return AttachmentResource(
+        tag = tag ?: r.fail("missing AttachmentResource._tag"),
+        attachmentId = attachmentId,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("AttachmentResource") {
+    init {
+      key("_tag")
+      key("attachmentId")
+    }
+  }
+}
+internal data class AttachmentUrlQuery(
+  val resource: AttachmentResource,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("resource"); resource.write(out)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): AttachmentUrlQuery {
+      var resource: AttachmentResource? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> resource = AttachmentResource.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return AttachmentUrlQuery(
+        resource = resource ?: r.fail("missing AttachmentUrlQuery.resource"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("AttachmentUrlQuery") {
+    init {
+      key("resource")
+    }
+  }
+}
+internal data class AssetUrl(
+  val relativeUrl: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("relativeUrl"); JsonWriter.quote(out, relativeUrl)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): AssetUrl {
+      var relativeUrl: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> relativeUrl = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return AssetUrl(
+        relativeUrl = relativeUrl ?: r.fail("missing AssetUrl.relativeUrl"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("AssetUrl") {
+    init {
+      key("relativeUrl")
     }
   }
 }

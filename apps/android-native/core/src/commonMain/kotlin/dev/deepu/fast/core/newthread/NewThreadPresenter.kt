@@ -276,7 +276,7 @@ internal object NewThreadPresenter {
   }
 
   /** The launch a tap sends now into [projectId], or null while there is no model or no text. */
-  fun launchOf(draft: Draft, resolved: Resolved, projectId: ProjectId): LaunchThread? {
+  fun launchOf(draft: Draft, resolved: Resolved, projectId: ProjectId, attachments: String = "[]"): LaunchThread? {
     val model = resolved.model ?: return null
     val text = draft.text.trim()
     if (text.isEmpty()) return null
@@ -291,7 +291,7 @@ internal object NewThreadPresenter {
       creationSource = CreationSource.Mobile,
       threadId = draft.threadId,
       generateTitle = true,
-      initialMessage = LaunchMessage(text = text, attachments = "[]", messageId = draft.messageId),
+      initialMessage = LaunchMessage(text = text, attachments = attachments, messageId = draft.messageId),
     )
   }
 

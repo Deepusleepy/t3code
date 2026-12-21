@@ -5,6 +5,9 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.LaunchImages
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
@@ -16,6 +19,8 @@ import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.UploadOutcome
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
@@ -59,6 +64,7 @@ internal class Launcher(
   private val newId: () -> String,
   private val saveDelayMs: Long,
   private val onError: (Throwable) -> Unit,
+  val images: LaunchImages = LaunchImages.None,
   private val seedLaunch: (EnvironmentId, ThreadId, ThreadState) -> Unit = { _, _, _ -> },
 ) {
   /** One tap of Start, bound to the host it launches on. Only its own replies may settle the draft. */
@@ -181,9 +187,17 @@ internal class Launcher(
     }
   }
 
-  fun editAgain() = leave { draft -> draft.copy(text = join(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }
+  fun editAgain() {
+    if (leave { draft -> draft.copy(text = join(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }) images.reopened()
+  }
 
-  fun discard() = leave { draft -> draft.copy(text = "") }
+  fun discard() {
+    if (leave { draft -> draft.copy(text = "") }) images.discarded()
+  }
+
+  /** Whether the draft's images may change now: not while a launch is out or locked. */
+  val imagesOpen: Boolean
+    get() = states.value.let { it.phase != LaunchPhase.Starting && it.draft.sent == null }
 
   /**
    * A forgotten host takes its picks, any launch locked to it and any attempt starting on it. The text stays as an
@@ -205,14 +219,15 @@ internal class Launcher(
     scope.launch { write(states.value.draft) }
   }
 
-  private fun leave(edit: (Draft) -> Draft) {
+  private fun leave(edit: (Draft) -> Draft): Boolean {
     while (true) {
       val now = states.value
-      if (now.phase == LaunchPhase.Starting) return
+      if (now.phase == LaunchPhase.Starting) return false
       val next = fresh(edit(now.draft)).copy(revision = now.draft.revision + 1, sent = null)
       if (states.compareAndSet(now, State(next, LaunchPhase.Editing))) break
     }
     dirty.trySend(Unit)
+    return true
   }
 
   private suspend fun launch(attempt: Attempt, draft: Draft, resolved: Resolved) {
@@ -235,6 +250,9 @@ internal class Launcher(
       } ?: return
     reply.projection?.let { seedLaunch(target, reply.threadId, it) }
     write(started.draft)
+    val first = launch.initialMessage ?: return
+    val messageId = first.messageId ?: return
+    images.started(target, messageId.value, CommandWire.attachmentList(first.attachments).map { it.id })
   }
 
   /** Builds the launch, locks the draft on it and stores exactly that. Null when nothing may be sent. */
@@ -249,7 +267,14 @@ internal class Launcher(
           }
         null -> return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
       }
-    val built = NewThreadPresenter.launchOf(draft, resolved, projectId) ?: return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
+    val attachments =
+      when (val uploaded = images.upload(attempt.environment)) {
+        is UploadOutcome.Uploaded -> CommandWire.attachments(uploaded.refs.values.toList())
+        UploadOutcome.Later -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.Offline, null), left = false) }
+        is UploadOutcome.Refused -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.ImageRefused, uploaded.reason), left = false) }
+      }
+    if (states.value.attempt !== attempt) return null
+    val built = NewThreadPresenter.launchOf(draft, resolved, projectId, attachments) ?: return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
     val locked = draft.copy(environment = attempt.environment, revision = draft.revision + 1, text = "", sent = built)
     end(attempt) { now -> State(locked, LaunchPhase.Starting, attempt, now.incoming) } ?: return null
     val stored =
@@ -432,6 +457,12 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override val model: StateFlow<NewThreadModel> = models.asStateFlow()
 
+  override val images: StateFlow<List<LocalImage>> = launcher.images.tray
+
+  override fun attach(image: PreparedImage) = launcher.images.attach(image) { open.load() && launcher.imagesOpen }
+
+  override fun detach(id: String) = launcher.images.detach(id) { open.load() && launcher.imagesOpen }
+
   override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else it.copy(environment = environment, project = null, model = null, workspace = null) }
 
   override fun pickProject(pick: ProjectPick) = change { it.copy(environment = models.value.host, project = pick) }
@@ -500,6 +531,12 @@ internal class EndedNewThread : NewThreadHandle {
         blockers = setOf(StartBlocker.NoHost), factsLive = false,
       )
     ).asStateFlow()
+
+  override val images: StateFlow<List<LocalImage>> = LaunchImages.None.tray
+
+  override fun attach(image: PreparedImage) = Unit
+
+  override fun detach(id: String) = Unit
 
   override fun pickHost(environment: EnvironmentId) = Unit
 
