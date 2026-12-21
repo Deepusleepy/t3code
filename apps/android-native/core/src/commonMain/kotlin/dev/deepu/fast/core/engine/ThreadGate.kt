@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.outbox.Departure
 import dev.deepu.fast.core.outbox.GateAnswer
@@ -17,10 +18,10 @@ internal object ThreadGate {
   fun visit(view: ThreadView?, session: Long): Boolean =
     view != null && view.source == ViewSource.Live && view.freshness == Freshness.Current && view.currentOn == session
 
-  fun answer(view: ThreadView?, departure: Departure, session: Long): GateAnswer =
+  fun answer(view: ThreadView?, departure: Departure, session: Long, grant: Grant): GateAnswer =
     when (departure) {
       is Departure.Message -> message(view, departure, session)
-      is Departure.Control -> control(view, departure, session)
+      is Departure.Control -> control(view, departure, session, grant)
     }
 
   private fun message(view: ThreadView?, departure: Departure.Message, session: Long): GateAnswer {
@@ -46,10 +47,10 @@ internal object ThreadGate {
     }
   }
 
-  private fun control(view: ThreadView?, departure: Departure.Control, session: Long): GateAnswer {
+  private fun control(view: ThreadView?, departure: Departure.Control, session: Long, grant: Grant): GateAnswer {
     if (view == null) return NOT_CURRENT
     val state = view.state.takeIf { view.source == ViewSource.Live }
-    val refusal = ThreadIntents.refusal(departure.command, departure.shown, state, view.freshness) ?: if (view.currentOn == session) null else Refusal.NotCurrent
+    val refusal = ThreadIntents.refusal(departure.command, departure.shown, state, view.freshness, grant) ?: if (view.currentOn == session) null else Refusal.NotCurrent
     return refusal?.let(::refused) ?: GateAnswer.Go
   }
 

@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.outbox.ControlKey
@@ -36,7 +37,7 @@ internal enum class Tap {
   Replace,
 }
 
-internal class ControlFollowUp(private val thread: ThreadId) {
+internal class ControlFollowUp(private val thread: ThreadId, private val grant: Grant) {
   private sealed interface Verdict {
     data object RefusedByHost : Verdict
 
@@ -90,7 +91,7 @@ internal class ControlFollowUp(private val thread: ThreadId) {
       val verdict = control.verdict
       if (freshness != Freshness.Deleted && verdict is Verdict.UnknownUntilCaughtUp && completions <= verdict.pastCompletions) continue
       if (earlier == ControlOutcome.Superseded) continue
-      val refusal = ThreadIntents.refusal(control.kind.command, control.kind.shown, state, freshness)
+      val refusal = ThreadIntents.refusal(control.kind.command, control.kind.shown, state, freshness, grant)
       val outcome =
         when {
           refusal == null -> ControlOutcome.RetryOffered

@@ -52,7 +52,7 @@ internal class RequestCards(private val grant: Grant = Grant()) {
       next[request.id.value] = version
       val operation = operations(request.id)
       val open = operation == null || operation.freesItsCard
-      cards.add(card(record, version.key, operation, current && open && answerable(record)))
+      cards.add(card(record, version.key, operation, current && open && answerable(record, grant)))
     }
     versions = next
     val previous = last
@@ -104,15 +104,21 @@ internal class RequestCards(private val grant: Grant = Grant()) {
 
     private val DEFAULT_DECISIONS = listOf(ApprovalDecision.Accept, ApprovalDecision.AcceptForSession, ApprovalDecision.Decline)
 
-    fun answerable(record: RequestRecord): Boolean {
+    fun answerable(record: RequestRecord, grant: Grant): Boolean {
       val shown = record.shown
       val request = shown.request
       if (request.status != RequestStatus.Pending) return false
       return when (val card = shown.card) {
         null -> false
         is ShownCard.Input -> request.capability is ResponseCapability.Live || messageMode(request, card)
-        is ShownCard.Approval -> request.capability is ResponseCapability.Live && hasContext(card) && choices(card, shown, null, remembersProject = true).isNotEmpty()
+        is ShownCard.Approval -> request.capability is ResponseCapability.Live && hasContext(card) && choices(card, shown, null, grant.remembersProjectApprovals).isNotEmpty()
       }
+    }
+
+    /** Whether the card [shown] offers [decision] under [grant], by the same rule that draws its buttons. */
+    fun offers(shown: RequestShown, decision: ApprovalDecision, grant: Grant): Boolean {
+      val card = shown.card as? ShownCard.Approval ?: return false
+      return choices(card, shown, null, grant.remembersProjectApprovals).any { decisionOf(it.kind) == decision }
     }
 
     fun kindOf(decision: ApprovalDecision): ChoiceKind =

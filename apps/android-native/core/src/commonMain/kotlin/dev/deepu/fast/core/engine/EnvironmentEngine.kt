@@ -176,7 +176,7 @@ private constructor(
       job.invokeOnCompletion { grant.release() }
       val threads = AtomicReference<Map<ThreadId, ThreadOwner>?>(emptyMap())
       val gate = DispatchGate { departure, session ->
-        if (grant.isCurrent) ThreadGate.answer(threads.load()?.get(departure.thread)?.view?.value, departure, session) else GRANT_REPLACED
+        if (grant.isCurrent) ThreadGate.answer(threads.load()?.get(departure.thread)?.view?.value, departure, session, config.grant) else GRANT_REPLACED
       }
       val outbox =
         try {
