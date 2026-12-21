@@ -5,11 +5,8 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredOperation
 
 sealed interface OperationKind {
-  /**
-   * [draftRevision] is null for a message imported from the old app, which kept no draft revisions.
-   * [shown] is read from the stored payload, so the row shows what the command will send.
-   */
-  data class Message(val messageId: String, val text: String, val draftRevision: Long?, val shown: MessageShown) : OperationKind
+  /** [shown] is read from the stored payload, so the row shows what the command will send. */
+  data class Message(val messageId: String, val text: String, val shown: MessageShown) : OperationKind
 
   /**
    * A stop or a decision made on this device. It is sent only on the session it was checked on and
@@ -18,7 +15,7 @@ sealed interface OperationKind {
    */
   data class Control(val command: ControlCommand, val shown: RequestShown?) : OperationKind
 
-  /** A decision the old app queued. Nothing records what the user saw, so it is never sent and can only be discarded. */
+  /** A stored stop or decision this version cannot read back. Nothing proves what the user saw, so it is never sent and can only be discarded. */
   data object ImportedControl : OperationKind
 }
 
@@ -65,7 +62,7 @@ sealed interface ReceiptStatus {
   /** Nothing went out: a stop or a decision the gate kept back for what [Receipt.waitingOn] names, or a message this device could not record. Retry sends it. */
   data object NotSent : Progress
 
-  /** Submitted under another grant or imported from the old app. A message goes only after the user confirms. */
+  /** Submitted under another grant, or a control this version cannot read back. A message goes only after the user confirms. */
   data class Held(val reason: HoldReason) : ReceiptStatus
 }
 

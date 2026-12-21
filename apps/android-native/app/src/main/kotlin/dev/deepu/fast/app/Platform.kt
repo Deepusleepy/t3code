@@ -5,14 +5,12 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
 import android.util.Log
 import androidx.sqlite.driver.AndroidSQLiteDriver
-import dev.deepu.fast.app.data.KeystoreLegacyCredentials
 import dev.deepu.fast.app.data.KeystoreSecretVault
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.OkHttpTransport
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
-import dev.deepu.fast.core.persist.LegacySecrets
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.runtime.CoreDispatchers
@@ -40,9 +38,7 @@ fun coreScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.D
 
 fun corePlatform(
   dir: File,
-  legacy: File,
   vault: SecretVault,
-  legacySecrets: LegacySecrets?,
   sockets: WireSocketFactory,
   http: HttpTransport,
   scope: CoroutineScope,
@@ -52,11 +48,10 @@ fun corePlatform(
   dir.mkdirs()
   return CorePlatform(
     driver = AndroidSQLiteDriver(),
-    paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, legacy.path),
+    paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
     files = AndroidDatabaseFiles,
     fileExists = { File(it).exists() },
     vault = vault,
-    legacySecrets = legacySecrets,
     sockets = sockets,
     http = http,
     scope = scope,
@@ -74,9 +69,7 @@ fun realCore(app: Application): T3Core {
   return T3Core(
     corePlatform(
       dir = databases,
-      legacy = app.getDatabasePath("fast.db"),
       vault = KeystoreSecretVault(app.noBackupFilesDir),
-      legacySecrets = KeystoreLegacyCredentials(app.noBackupFilesDir),
       sockets = benchSockets(transport),
       http = transport,
       scope = coreScope(),

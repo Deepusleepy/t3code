@@ -60,11 +60,10 @@ internal class NewBenchClient(
     T3Core(
       CorePlatform(
         driver = sqlite,
-        paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, File(dir, "fast.db").path),
+        paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
         files = JvmDatabaseFiles,
         fileExists = { File(it).exists() },
         vault = vault,
-        legacySecrets = null,
         sockets = transport,
         http = transport,
         scope = scope,

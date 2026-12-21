@@ -96,7 +96,7 @@ class ThreadPresenterTest {
   }
 
   private fun sent(operation: String, messageId: String, createdAtMs: Long, status: ReceiptStatus = ReceiptStatus.Saved) =
-    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", 1, MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendTarget.Queue, createdAtMs)), status)
+    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendTarget.Queue, createdAtMs)), status)
 
   @Test
   fun twoOperationsWithOneMessageIdShowOneRowAndTheLaterIsDiscardOnly() {

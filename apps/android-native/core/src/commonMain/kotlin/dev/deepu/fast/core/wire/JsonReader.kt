@@ -249,6 +249,17 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     return if (escaped) UNKNOWN else keys.find(text, start, end, hash)
   }
 
+  /** The next member's key as written, or null once the object closes. For objects whose keys are data rather than a schema. */
+  fun nextName(): String? {
+    if (stepPastSeparator('{', '}') == '}'.code) {
+      pos++
+      return null
+    }
+    val name = readString()
+    skipColon(pos)
+    return name
+  }
+
   private fun skipColon(from: Int) {
     pos = from
     if (skipWhitespace() != ':'.code) fail("expected colon")

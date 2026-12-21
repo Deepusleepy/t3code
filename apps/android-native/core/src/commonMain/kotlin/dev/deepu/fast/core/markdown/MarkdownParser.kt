@@ -63,7 +63,6 @@ private class ListMarker(
   val ordered: Boolean,
   val symbol: Char,
   val start: Int,
-  val markerIndent: Int,
   val contentIndent: Int,
   val content: String,
 )
@@ -302,7 +301,7 @@ internal class BlockParser(private val lines: List<String>, private val blockSta
     val rest = line.substring(markerEnd + spaces)
     val padding = if (rest.isEmpty() || spaces > 4) 1 else spaces
     val content = if (spaces > 4) line.substring(markerEnd + 1) else rest
-    return ListMarker(ordered, symbol, number, indent, markerEnd + padding, content)
+    return ListMarker(ordered, symbol, number, markerEnd + padding, content)
   }
 
   private fun isListMarker(line: String, indent: Int, paragraphInterrupt: Boolean): Boolean {

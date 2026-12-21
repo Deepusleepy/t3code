@@ -72,7 +72,7 @@ android {
         "kotlin/**/*.kotlin_builtins",
         "kotlin-tooling-metadata.json",
         "DebugProbesKt.bin",
-        "okhttp3/internal/publicsuffix/NOTICE",
+        "okhttp3/internal/publicsuffix/**",
       )
     }
   }

@@ -102,7 +102,6 @@ class RetentionBenchTest {
           files = JvmDatabaseFiles,
           fileExists = { File(it).exists() },
           vault = MemoryVault(),
-          legacySecrets = null,
           sockets = router,
           http = router,
           scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job])),

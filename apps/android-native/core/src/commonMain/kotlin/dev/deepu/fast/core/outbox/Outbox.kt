@@ -215,7 +215,7 @@ private constructor(
       val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target), session) == GateAnswer.Go
       val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder))
       if (result is SubmitResult.Submitted) {
-        val op = Message(result.operation, OperationKind.Message(messageId, command.text, draftRevision, checkNotNull(CommandWire.readMessage(payload, now))), target, mayHaveLeft = false)
+        val op = Message(result.operation, OperationKind.Message(messageId, command.text, checkNotNull(CommandWire.readMessage(payload, now))), target, mayHaveLeft = false)
         ops[op.id] = op
         if (goesNow && !leaveOrSettle(op)) {
           if (op.phase == ReceiptStatus.Uncertain) op.phase = ReceiptStatus.Saved
@@ -306,7 +306,7 @@ private constructor(
    * Releases a held message of [thread]: it joins the current grant at the back of its thread's
    * queue, and from there it is checked like any other before it leaves; one the host refused is
    * reopened and armed like a retry. A message whose own status is over is not released, and a
-   * decision the old app queued never is, because nothing records what the user saw.
+   * control this version cannot read back never is, because nothing proves what the user saw.
    */
   fun confirm(id: OperationId, thread: ThreadId): Deferred<Reopened> =
     ask {
@@ -730,7 +730,7 @@ private constructor(
     }
 
   private fun restoreControl(row: StoredOperation): Control? {
-    if (!row.isControl || row.gen == UserStore.IMPORTED_GEN || row.unreadable != null) return null
+    if (!row.isControl || row.unreadable != null) return null
     val command = CommandWire.readControl(row.payload, row.commandId)?.takeIf { it.thread == row.thread } ?: return null
     val shown =
       when (val blob = row.shown) {
@@ -759,7 +759,7 @@ private constructor(
     if (awaited != _awaited.value) _awaited.value = awaited
   }
 
-  private fun holdReason(op: Op): HoldReason = if (op is Imported || (op is Message && op.gen == UserStore.IMPORTED_GEN)) HoldReason.Imported else HoldReason.OlderGrant
+  private fun holdReason(op: Op): HoldReason = if (op is Imported) HoldReason.Imported else HoldReason.OlderGrant
 
   private fun post(task: suspend () -> Unit) {
     inbox.trySend(Task(task, null))

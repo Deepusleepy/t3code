@@ -35,7 +35,7 @@ internal class Activity(
   val files: List<String>,
   val command: String?,
   val questionAnswer: QuestionAnswerView?,
-  private val input: JsonTree?,
+  private val input: ToolInput?,
 ) {
   private var cachedDetail: String? = null
   private var detailComputed = false
@@ -201,44 +201,13 @@ internal class Activity(
     private val GLOB_KEYS = listOf("glob", "globPattern", "include", "filePattern")
     private val TARGET_KEYS = listOf("path", "directory", "dir", "cwd", "root")
 
-    fun searchLabel(input: JsonTree?): FeedLabel.Search? {
-      val record = input as? JsonTree.Obj ?: return null
-      val query = QUERY_KEYS.firstNotNullOfOrNull { record.string(it)?.trim()?.takeIf(String::isNotEmpty) }
-      val glob = GLOB_KEYS.firstNotNullOfOrNull { record.string(it)?.trim()?.takeIf(String::isNotEmpty) }
-      val target = TARGET_KEYS.firstNotNullOfOrNull { record.string(it)?.trim()?.takeIf(String::isNotEmpty) }
+    fun searchLabel(input: ToolInput?): FeedLabel.Search? {
+      if (input == null) return null
+      val query = QUERY_KEYS.firstNotNullOfOrNull { input[it]?.trim()?.takeIf(String::isNotEmpty) }
+      val glob = GLOB_KEYS.firstNotNullOfOrNull { input[it]?.trim()?.takeIf(String::isNotEmpty) }
+      val target = TARGET_KEYS.firstNotNullOfOrNull { input[it]?.trim()?.takeIf(String::isNotEmpty) }
       if (query == null && glob == null && target == null) return null
       return FeedLabel.Search(query, glob, target)
-    }
-
-    private val PATH_KEYS = setOf("path", "file_path", "filePath", "filename", "file", "paths", "files", "notebook_path", "target_file")
-
-    fun collectPaths(input: JsonTree?): List<String> {
-      val out = ArrayList<String>()
-      collect(input, out, 0)
-      return out
-    }
-
-    private fun collect(element: JsonTree?, out: MutableList<String>, depth: Int) {
-      if (element == null || depth > 3) return
-      when (element) {
-        is JsonTree.Obj ->
-          for ((key, value) in element.members) {
-            if (key in PATH_KEYS) {
-              when (value) {
-                is JsonTree.Str -> if (value.value.isNotBlank() && value.value !in out) out.add(value.value)
-                is JsonTree.Arr ->
-                  value.items.forEach {
-                    if (it is JsonTree.Str && it.value.isNotBlank() && it.value !in out) out.add(it.value)
-                  }
-                else -> {}
-              }
-            } else if (value is JsonTree.Obj || value is JsonTree.Arr) {
-              collect(value, out, depth + 1)
-            }
-          }
-        is JsonTree.Arr -> element.items.forEach { collect(it, out, depth + 1) }
-        else -> {}
-      }
     }
   }
 }
@@ -256,12 +225,12 @@ internal object ActivityFactory {
     val prominent = isProminent(item) || (item is TurnItem.Error && header.status == ItemStatus.Failed)
     val lifecycle = lifecycle(item)
     val command = (item as? TurnItem.CommandExecution)?.input
-    val input = (item as? TurnItem.DynamicTool)?.let { JsonTree.parse(it.input) }
+    val input = (item as? TurnItem.DynamicTool)?.let { ToolInput.read(it.input) }
     val dynamicClass = (item as? TurnItem.DynamicTool)?.let { classifyDynamic(it, input) }
     val files =
       when (item) {
         is TurnItem.FileChange -> item.paths
-        is TurnItem.DynamicTool -> if (dynamicClass == WorkAction.Read || dynamicClass == WorkAction.Edit) Activity.collectPaths(input) else emptyList()
+        is TurnItem.DynamicTool -> if (dynamicClass == WorkAction.Read || dynamicClass == WorkAction.Edit) input?.paths.orEmpty() else emptyList()
         else -> emptyList()
       }
     val displayFailure = displayFailure(item, lifecycle)
@@ -269,7 +238,7 @@ internal object ActivityFactory {
     val usageLimit = item is TurnItem.Error && item.failureClass == "usage_limit"
     val status = if (!usageLimit && displayFailure) ActivityStatus.Failure else baseStatus
     val questionAnswer =
-      (item as? TurnItem.UserInputRequest)?.answer?.let { answer -> (JsonTree.parse(answer) as? JsonTree.Obj)?.let { questionAnswerView(it, item.questions) } }
+      (item as? TurnItem.UserInputRequest)?.answer?.let { answer -> AnswerInput.read(answer)?.let { questionAnswerView(it, item.questions) } }
     return Activity(
       key = key,
       itemId = itemId,
@@ -346,8 +315,8 @@ internal object ActivityFactory {
     }
   }
 
-  private fun classifyDynamic(item: TurnItem.DynamicTool, input: JsonTree?): WorkAction {
-    val kind = (input as? JsonTree.Obj)?.string("kind")?.lowercase()
+  private fun classifyDynamic(item: TurnItem.DynamicTool, input: ToolInput?): WorkAction {
+    val kind = input?.get("kind")?.lowercase()
     val name = item.toolName?.trim()?.takeIf { it.isNotEmpty() && !it.contains("__") && !it.contains('.') && !it.contains('/') }
       ?.replace(TOOL_NAME_SEPARATORS, "")?.lowercase()
     return when {
@@ -400,7 +369,7 @@ internal object ActivityFactory {
       else -> WorkKind.Tool
     }
 
-  private fun summary(item: TurnItem, dynamicClass: WorkAction?, files: List<String>, input: JsonTree?): FeedLabel {
+  private fun summary(item: TurnItem, dynamicClass: WorkAction?, files: List<String>, input: ToolInput?): FeedLabel {
     when (item) {
       is TurnItem.Notification -> return FeedLabel.Said(item.summary)
       is TurnItem.SystemNotice -> return FeedLabel.Said(item.message)
@@ -487,34 +456,17 @@ internal object ActivityFactory {
       is TurnItem.Unknown -> null
     }
 
-  private fun questionAnswerView(answer: JsonTree.Obj, questions: List<Question>): QuestionAnswerView {
-    val texts = answer.obj("questionTextById")
+  private fun questionAnswerView(answer: AnswerInput, questions: List<Question>): QuestionAnswerView {
     val heading =
-      texts?.members?.values?.mapNotNull { (it as? JsonTree.Str)?.value?.let(FeedLabels::collapseWhitespace) }
-        ?.filter { it.isNotEmpty() }?.joinToString(" · ")
+      answer.questionTexts?.map(FeedLabels::collapseWhitespace)?.filter { it.isNotEmpty() }?.joinToString(" · ")
         ?: questions.joinToString(" · ") { it.question }
-    val answers = answer.obj("answers")
     val answerText =
-      answers?.members?.entries?.joinToString("\n") { (questionId, value) ->
+      answer.answers.joinToString("\n") { (questionId, rendered) ->
         val question = questions.firstOrNull { it.id == questionId }?.question
-        val rendered =
-          when (value) {
-            is JsonTree.Arr -> value.items.mapNotNull(::scalarText).joinToString(", ")
-            else -> scalarText(value) ?: ""
-          }
         if (question != null) "$question\n$rendered" else rendered
-      } ?: ""
+      }
     return QuestionAnswerView(heading, answerText)
   }
-
-  private fun scalarText(value: JsonTree): String? =
-    when (value) {
-      is JsonTree.Str -> value.value
-      is JsonTree.Num -> value.text
-      is JsonTree.Bool -> value.value.toString()
-      JsonTree.Null -> "null"
-      else -> null
-    }
 }
 
 private fun FeedLabel.compacted(): FeedLabel = if (this is FeedLabel.Said) FeedLabel.Said(FeedLabels.compact(text)) else this

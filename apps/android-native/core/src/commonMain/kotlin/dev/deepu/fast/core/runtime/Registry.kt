@@ -25,7 +25,6 @@ import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.obj
-import dev.deepu.fast.core.persist.LegacyImportResult
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -52,7 +51,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -152,14 +150,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.async { lifecycleLock.withLock { wiped() } }.await()
   }
 
-  override fun acknowledge(notice: StartupNotice) {
-    startups.update { if (it is Startup.Ready && it.notice == notice) Startup.Ready(null) else it }
-    if (notice == StartupNotice.LegacyDataUnreadable) {
-      val storage = stores.load()?.storage ?: return
-      scope.launch { guarded { storage.acknowledgeLegacyUnreadable() } }
-    }
-  }
-
   private suspend fun boot() {
     startups.value = Startup.Loading
     if (Storage.resetUnfinished(platform.paths, platform.fileExists)) {
@@ -188,22 +178,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
         return
       }
-    val imported =
-      try {
-        storage.importLegacy(platform.fileExists, platform.legacySecrets)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Throwable) {
-        platform.onError(failure)
-        LegacyImportResult.Delayed
-      }
-    val notice =
-      when (imported) {
-        LegacyImportResult.Unreadable -> StartupNotice.LegacyDataUnreadable
-        LegacyImportResult.Delayed -> StartupNotice.LegacyDataDelayed
-        else -> null
-      }
-    val readAtOpen = storage.takeOperationsReadAtOpen().takeUnless { imported is LegacyImportResult.Imported }
+    val readAtOpen = storage.takeOperationsReadAtOpen()
     val registrations =
       try {
         storage.user.registrations()
@@ -219,14 +194,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val installed =
       when (registrations.size) {
         0 -> emptyList()
-        1 -> listOf(install(registrations[0], storage, feed, readAtOpen?.get(registrations[0].owner.env)))
-        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen?.get(registration.owner.env)) } }.awaitAll()
+        1 -> listOf(install(registrations[0], storage, feed, readAtOpen[registrations[0].owner.env]))
+        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen[registration.owner.env]) } }.awaitAll()
       }
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
     for (host in installed) host.engine?.lifecycleChanged()
-    startups.value = Startup.Ready(notice)
+    startups.value = Startup.Ready
     startObserving()
     storesScope.launch {
       warm.join()
@@ -364,7 +339,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           for (slot in held.drafts.closeAll()) slot.end()
           for (host in hosts.value.byEnv.values) host.engine?.close()
           swap(emptyMap())
-          held.storage.fullReset(platform.fileExists, platform.legacySecrets, platform.onError)
+          held.storage.fullReset(platform.fileExists, platform.onError)
         } finally {
           held.job.cancel()
         }
@@ -379,7 +354,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     boot()
   }
 
-  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, platform.vault, platform.legacySecrets, platform.onError)
+  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, platform.vault, platform.onError)
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
