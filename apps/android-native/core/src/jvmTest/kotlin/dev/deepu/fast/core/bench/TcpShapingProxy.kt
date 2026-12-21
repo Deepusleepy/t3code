@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 
 data class NetworkProfile(
@@ -115,11 +116,7 @@ class TcpShapingProxy(
         while (true) {
           val chunk = queue.take()
           val waitNs = chunk.deliverAtNs - System.nanoTime()
-          if (waitNs > 0) {
-            val ms = waitNs / 1_000_000L
-            val ns = (waitNs % 1_000_000L).toInt()
-            if (ms > 0 || ns > 0) Thread.sleep(ms, ns)
-          }
+          if (waitNs > 0) preciseWaitNs(chunk.deliverAtNs)
           if (chunk.data.isEmpty()) break
           output.write(chunk.data)
           output.flush()
@@ -170,5 +167,18 @@ class TcpShapingProxy(
     runCatching { serverSocket.close() }
     dropAll()
     runCatching { acceptThread.join(1_000) }
+  }
+
+  private companion object {
+    const val SPIN_TAIL_NS = 1_500_000L
+
+    fun preciseWaitNs(deadlineNs: Long) {
+      while (true) {
+        val rem = deadlineNs - System.nanoTime()
+        if (rem <= 0L) return
+        if (rem > SPIN_TAIL_NS) LockSupport.parkNanos(rem - SPIN_TAIL_NS)
+        else Thread.onSpinWait()
+      }
+    }
   }
 }

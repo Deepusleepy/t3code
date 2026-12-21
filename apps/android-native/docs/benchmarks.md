@@ -1,57 +1,130 @@
 # Benchmarks
 
-Native (this app) against Nitro (`apps/mobile-nitro`) and the React Native app (`apps/mobile`), measured with the harness on the `perf/harness` branch (`scripts/perf`). Every app runs against the same seeded server and data.
+This document defines what each benchmark measures, which metrics gate changes, and how to reproduce every number. Device runs use the harness on the `perf/harness` branch (`scripts/perf`), where every client connects to the same seeded T3 Code server (`env.ts`) backed by a scripted provider (`fake-fx.ts`). JVM runs live in `:core` and run locally under `scripts/gates.sh` and `scripts/paired-bench.sh`.
 
-## Real phone: OnePlus 13R (Android 16, 120 Hz), 2026-12-15
+## Device benchmarks (pending re-measurement)
 
-Native build `39c1568d`. 2 rounds, app order swapped between rounds. Medians, with tries in brackets. The React Native app was not run, because the phone has the Play Store install of the same package.
+Previous device tables measured the retired prototype (`39c1568d` / `0d622359`) compiled with `cmd package compile -m speed -f` (full AOT, bypassing the baseline profile) against Nitro before its Android performance pass. Those numbers are retired.
 
-| Case | Native | Nitro | Native is |
+The updated harness (`perf/harness`) installs each APK's embedded baseline profile via Dex Metadata (`.dm` via `adb install-multiple`, with `ProfileInstallReceiver` fallback) and compiles with `-m speed-profile -f` to match Play Store installs. Device rows below are pending fresh 3-round alternating runs on the new core by the lead.
+
+### Real phone: OnePlus 13R (Android 16, 120 Hz)
+
+| Case | What it measures | Native (`speed-profile`) | Nitro |
 | --- | --- | --- | --- |
-| Cold start to cached thread list | 330 ms (20) | 814 ms (20) | 2.5x faster |
-| Cold start, thread created while the app was dead | 324 ms (10) | never shown (0/10) | n/a |
-| Open chat, first time (4 / 400 / 3,000 messages) | 73 / 60 / 63 ms | 467 / 465 / 438 ms | 6 to 8x faster |
-| Reopen chat, cached (4 / 400 / 3,000 messages) | 36 / 38 / 40 ms | 436 / 438 / 439 ms | about 11x faster |
-| Open chat from a link after process kill (4 / 400 / 3,000 messages) | 333 / 335 / 335 ms | 910 / 903 / 904 ms | 2.7x faster |
-| System launch time, first frame | 155 ms | 462 ms | 3x faster |
-| Memory, idle after cold start | 40 MB | 192 MB | 4.8x less |
-| Memory, 3,000-message chat open | 55 MB | 197 MB | 3.6x less |
-| Memory, streaming while flinging | 63 MB | 253 MB | 4x less |
-| Fling 3,000 messages: frames over 16.7 ms | 0.1% | 5.9% | |
-| Fling 3,000 messages: frames over 8.3 ms (120 Hz budget) | 17.5% | 66.6% | |
-| Stream while flinging: frames over 16.7 ms | 0.4% | 2.9% | |
-| Stream while flinging: frames over 8.3 ms | 23.3% | 50.8% | |
-| Fling, frame time p50 / p90 / p99 | 6.7 / 8.9 / 11.6 ms | 8.8 / 15.2 / 22.2 ms | |
+| Cold start to cached thread list | `ActivityTaskManager START` to settled cached Home list (visual complete) | pending | pending |
+| Cold start, thread created while dead | `START` to settled list showing a thread created while process was dead | pending | pending |
+| Open chat, first time (4 / 400 / 3,000 msgs) | Deep link open of uncached thread to settled transcript (visual complete) | pending | pending |
+| Reopen chat, cached (4 / 400 / 3,000 msgs) | Deep link reopen of warm cached thread (visual complete, cap 40 ms) | pending | pending |
+| Open chat after process kill (4 / 400 / 3,000 msgs) | Force-stop, then deep link open to settled transcript | pending | pending |
+| Connected tap (4 / 3,000 msgs) | `perfmark touch_down` to `subscribeThread` on wire and to visual complete | pending | pending |
+| Stale 3,000-msg reopen to current | Cached thread mutated offline, reopened until server sentinel appears (cap 280 ms) | pending | pending |
+| System launch time (`am start -W`) | First frame time reported by ActivityManager (cap 165 ms) | pending | pending |
+| `reportFullyDrawn` | System `Fully drawn` duration from launch (cap 200 ms) | pending | pending |
+| Memory, idle after cold start (+3 s) | Median `dumpsys meminfo` TOTAL PSS and Java/Native/Code/Graphics breakdown (cap 48 MB) | pending | pending |
+| Memory, 3,000-msg chat open | Median TOTAL PSS with 3,000-message thread open (cap 60 MB) | pending | pending |
+| Memory, streaming 20 KB while flinging | Median TOTAL PSS sampled during active stream and fling (cap 70 MB) | pending | pending |
+| Fling 3,000 messages: frames > 8.3 ms / > 16.7 ms | `dumpsys gfxinfo framestats` per-frame `FrameCompleted - IntendedVsync` | pending | pending |
+| Fling 5-20 KB rich markdown replies: > 8.3 ms / > 16.7 ms | Same per-frame budget on long formatted assistant replies | pending | pending |
+| Stream 20 KB while flinging: > 8.3 ms / > 16.7 ms | Same per-frame budget while streaming 24 chars every 25 ms | pending | pending |
+| Fling frame time p50 / p90 / p99 | Per-frame total, UI thread, and RenderThread+GPU percentiles | pending | pending |
 
-Notes:
+### Emulator: Pixel-class AVD (API 36)
 
-- Times run from the system's ActivityTaskManager START line to the first recorded frame after which the screen stops changing.
-- This phone's `screenrecord` cannot write files, so frames were captured with scrcpy-server (`--recorder scrcpy`). Capture adds about 6 ms to a launch: 151 ms without it and 157 ms with it, as a median of 8 native cold starts. Every app pays the same cost.
-- An incoming phone call interrupted 2 samples of the native "after process kill, 3,000 messages" case in round 2. They are excluded. The 8 clean samples range from 330 to 338 ms.
-- Nitro never shows a thread created while the app was dead on cold start. The same happened on the emulator (0/30).
+The emulator measures cold start, first/cached/killed/stale opens, connected taps, idle PSS, and 3,000-message open PSS in 3 alternating rounds (`ab-run.sh --target emulator`). Smoothness (`>8.3 ms`) is phone-only because emulated GLES misses 8.3 ms on every frame.
 
-## Emulator: Pixel-class AVD shaped like the OnePlus 13R, 2026-12-15
+| Case | Native (`speed-profile`) |
+| --- | --- |
+| Cold start to cached list / live data | pending |
+| First / cached / killed open (4, 400, 3,000 msgs) | pending |
+| Connected tap (4, 3,000 msgs) | pending |
+| Stale 3,000-msg reopen | pending |
+| Idle PSS / 3,000-msg PSS | pending |
 
-Native build `0d622359`. 3 rounds. Comparing the same app with itself (A/A) varied by 6% or less.
+## Shipping APK, DEX layout, and ART profiles
 
-| Case | Native | Nitro | React Native |
-| --- | --- | --- | --- |
-| Cold start to cached thread list | 323 ms | 748 ms | 1.31 s |
-| Cold start, thread created while the app was dead | 319 ms | failed 30/30 | 1.34 s |
-| Open 3,000-message chat, first time | 48 ms | 393 ms | 902 ms |
-| Reopen 3,000-message chat | 32 ms | 394 ms | 859 ms |
-| Open chat after process kill | 323 ms | 792 ms | 2.08 s |
-| Memory | 34 to 43 MB | 184 to 237 MB | 356 to 554 MB |
+Measured on `:app:assembleRelease -PfastClient=real` with `dexLayoutOptimization = true`, split startup and baseline profiles (`startup-prof.txt` + `baseline-prof.txt`), and R8 shrinking (`EmojiCompat` disabled at compile time to match manifest removal of `EmojiCompatInitializer`).
 
-The emulator's GPU makes every app miss the 8.3 ms frame budget on every frame, so its smoothness numbers say nothing about real devices. The phone run above covers smoothness.
+| Artifact metric | Before (`be08afb421`) | Current (`fix/bench`) |
+| --- | ---: | ---: |
+| Hot startup `classes.dex` | 2,987,380 B (3,631 classes, single DEX) | 1,545,800 B (1,443 classes, -48.3%) |
+| Cold `classes2.dex` | n/a | 1,682,200 B (2,315 classes) |
+| Total shipping APK | 3,123,945 B (2.98 MB) | 3,369,763 B (3.21 MB; +246 KB dual-DEX pool overhead) |
+| Startup profile (`startup-prof.txt`) | missing | 14,778 rules (0 dead) |
+| Baseline profile (`baseline-prof.txt`) | 23,253 rules | 23,253 rules (0 dead) |
+| `EmojiCompat` strings in startup `classes.dex` | 7 | 0 |
+
+## JVM core and paired sync benchmarks
+
+The JVM suite uses two separate fakes by design:
+
+- `fakehost` (`FakeHost` / `FakeWorld`) runs in-memory on a deterministic virtual clock for unit tests, race tests, and heap retention (`RetentionBenchTest`).
+- `SeededT3Server` + `TcpShapingProxy` run real loopback TCP, RFC 6455 WebSocket framing, `permessage-deflate`, HTTP history, and calibrated network/host latency for `SyncBenchmarkTest` and `scripts/paired-bench.sh`.
+
+### Core pipeline and retention (`-PcoreOnly -Pbench=true :core:jvmTest`)
+
+| Row | Benchmark | What it measures | Gate vs report | Current head |
+| --- | --- | --- | --- | --- |
+| Row 1 | `CoreTokenPerfTest` | End-to-end live 11-char token through router, `ThreadOwner`, and `ThreadPresenter` on a 3,000-row thread | Gates on 0 store writes, 0 mid-stream derives, 1 final derive, and catastrophe bounds (100/150 µs, 4,096 B/token) | burst p50 4.7 µs, paced p50 4.3 µs, 3,776 B/token |
+| Row 2 | `CoreTokenPerfTest` | Credit-2 backpressure with 120 Hz frame reporter on rich 20 KB reply and 16 KB open code fence | Gates on 1 derive before final, 0 errors/faults | 221 patches (rich), 181 patches (fence) |
+| Row 3 | `PresenterBenchTest` | Incremental decode + reduce + present of one tool item appended to 3,000 rows | Reports p50/p90/min and allocation; gates row key equivalence vs cold present | p50 302.6 µs, alloc 107.4 KB |
+| Row 4 | `PresenterBenchTest` | Cold present of 3,000 rows plus default 16-row markdown window | Reports p50/p90/min and allocation; gates exact window parse coverage | p50 2,098.3 µs, alloc 2,830.6 KB |
+| Row 7 | `RetentionBenchTest` | Live JVM heap delta across 2 hosts and 6 threads of 3,000 rich rows (1 foreground, 5 retained) after 3 forced GCs | Gates on reported <= 16 MB, markdown <= 864 KB, measured within 1.25x + 2 MB of reported, 0 overflows | 11.93 MB measured (12.10 MB reported, 157 KB markdown) |
+| Codec | `CodecPerfTest` | Raw `FrameSlicer` + `ThreadStreamCodec` + `ThreadReducer` throughput on heavy snapshots and 3,000-row deltas | Report-only microbenchmark | see `-Pbench=true` output |
+| Budgets | `DecodeBudgetTest`, `BlobFormatPerfTest` | Snapshot decode allocation <= 4 B per JSON byte; binary blob decode faster than JSON | Gated in `-Pbench=true` (excluded from default unit test run to avoid JIT version flakes) | pass |
+
+### Paired sync and stream gate (`scripts/paired-bench.sh`)
+
+Compares two commits (or `WORKTREE` against a base commit) in alternating worker runs across 3 network profiles (`wifi-lan`, `wifi-lan+host`, `wan-relay+host`) covering 12 gated sync scenarios (`S1_cold_start_noop`, `S1_aged`, `S2` through `S10`) plus `S11_stream_20kb` (row 1b paced streaming).
+
+- **Transport parity:** `BenchClient` uses `OkHttpTransport.noDelay()` (matching production `Platform.kt`).
+- **Timer precision:** `TcpShapingProxy`, `SeededT3Server`, `SyncBenchmarkTest`, and `BenchClient` use hybrid park + spin waits (1.5 ms spin tail) and run `placementProbe()` before `touchDown`, eliminating macOS timer-coalescing bias between worker PIDs.
+- **Client-only allocations:** `SyncBenchmarkTest` sums `ThreadMXBean.getThreadAllocatedBytes` excluding server, shaping proxy, probe, and JVM system threads (and subtracts synchronous server frame-emit allocations in `S11`).
+- **Gate rules:**
+  - Timing (`fp`, `live`, `sqlMs`) fails only when the paired median delta exceeds `max(5% * ref, floor, T995 * SE)` (floors: `0.50 ms` for `fp` and `sqlMs`, `1.50 ms` for `live`; `3%` / `0.25 ms` for `S11`) AND at least 75% of matched pairs regressed in the same direction.
+  - Client allocation fails when `cand > ref + max(5% * ref, 0.15 MB)`.
+  - Wire bytes fail when `cand > ref * 1.01 + 16 B`.
+  - Exact count gates enforce `tcp`, `rpcs`, `streams`, `sqlWrites`, `sqlTxns`, and `decoded`.
+- **Gate proof:** Verified at this head with A/A (`RESULT: PASS`, 0/36 gated cells failing; row 1b `6.504` vs `6.597 ms`, client alloc `10.22` vs `10.13 MB`) and 5 targeted sabotage checks (+4 ms `S1` live, +0.25 MB `S3` client alloc, +1 `S1` SQL write, +2% `S3` wire bytes, +2 ms `S11` live — all 5 failed loudly on the exact regressed cell).
 
 ## Reproduce
 
-From the harness checkout:
+### Core gates and JVM benchmarks
 
 ```sh
-PERF_APK_DIR=<dir with native.apk, nitro.apk> PERF_APPS="nitro native" PERF_ROUNDS=2 \
-  PERF_RECORDER=scrcpy PERF_SCRCPY_SERVER=<scrcpy-server-v5.1> scripts/perf/phone-run.sh
+cd apps/android-native
+export HEAVY_LOCK=/path/to/heavy.lock
+scripts/gates.sh
+scripts/paired-bench.sh <base-sha> WORKTREE --rounds 5
 ```
 
-Build `native.apk` with `-PfastClient=real -PlaunchAutomation=true -PbenchBuild=true`. That build has test-only switches, so never ship it.
+### Build benchmark APK and run device harness
+
+From `apps/android-native`:
+
+```sh
+JAVA_HOME=/opt/homebrew/opt/openjdk@17 lockf -k "$HEAVY_LOCK" \
+  ./gradlew :app:assembleRelease -PfastClient=real -PlaunchAutomation=true -PbenchBuild=true
+```
+
+From the `perf/harness` checkout:
+
+```sh
+# 3-round alternating A/B gate on phone (default: -m speed-profile via .dm)
+scripts/perf/ab-run.sh --target phone \
+  --base /path/native-base.apk --candidate /path/native-candidate.apk --out /path/out-phone
+
+# 3-round alternating A/B gate on emulator
+PERF_HEAVY_LOCK="$HEAVY_LOCK" scripts/perf/ab-run.sh --target emulator \
+  --base /path/native-base.apk --candidate /path/native-candidate.apk --out /path/out-emu
+```
+
+Benchmark APKs enable `LAUNCH_AUTOMATION` and `BENCH_BUILD` (`PerfMarks`). Never ship them; build shipping APKs with `-PfastClient=real` alone.
+
+### Regenerate baseline and startup profiles (on a connected device)
+
+```sh
+JAVA_HOME=/opt/homebrew/opt/openjdk@17 lockf -k "$HEAVY_LOCK" \
+  ./gradlew :app:generateReleaseBaselineProfile -PfastClient=real \
+    -Pbaseline.pairingUrl=<url> -Pbaseline.threadUri=<uri> -Pbaseline.streamControlUrl=<url>
+```

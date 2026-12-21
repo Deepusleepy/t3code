@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 import java.util.zip.Deflater
 import java.util.zip.GZIPOutputStream
 import java.util.zip.Inflater
@@ -1133,13 +1134,13 @@ class SeededT3Server(
       synchronized(this) {
         val currentSeq = appSequence
         if (afterSeq != null && afterSeq == currentSeq) {
-          if (simulateHostLatency) Thread.sleep(4)
+          if (simulateHostLatency) preciseSleepMs(4)
           val vals = ArrayList<JsonElement>()
           if (wantMarker) vals.add(JsonObject(mapOf("kind" to JsonPrimitive("synchronized"), "throughSequence" to JsonPrimitive(currentSeq))))
           return listOf(vals)
         }
         if (afterSeq != null && afterSeq < currentSeq && afterSeq >= changeLogMinSequence - 1 && (currentSeq - afterSeq) <= 512) {
-          if (simulateHostLatency) Thread.sleep(5)
+          if (simulateHostLatency) preciseSleepMs(5)
           val touched = LinkedHashMap<String, Long>()
           for ((seq, tid) in shellChangeLog) if (seq > afterSeq) touched[tid] = seq
           val vals = ArrayList<JsonElement>()
@@ -1161,7 +1162,7 @@ class SeededT3Server(
         }
         if (simulateHostLatency) {
           val trimmed = omitIdleSubagents && omitOlderSettled
-          Thread.sleep(if (trimmed) 12 else 350)
+          preciseSleepMs(if (trimmed) 12 else 350)
         }
         val selectedActive = ArrayList<JsonObject>()
         val settledAll = ArrayList<JsonObject>()
@@ -1278,7 +1279,7 @@ class SeededT3Server(
     synchronized(this) {
       val t = threadData[threadId] ?: error("unknown thread $threadId")
       if (afterSeq != null && afterSeq == t.sequence) {
-        if (simulateHostLatency) Thread.sleep(2)
+        if (simulateHostLatency) preciseSleepMs(2)
         return if (wantMarker) listOf(JsonObject(mapOf("kind" to JsonPrimitive("synchronized")))) else emptyList()
       }
       if (afterSeq != null && afterSeq < t.sequence) {
@@ -1286,7 +1287,7 @@ class SeededT3Server(
         if (missed.isNotEmpty() && missed.size <= 128) {
           val rawBytes = missed.sumOf { it.second.toString().length }
           if (rawBytes <= 1_048_576) {
-            if (simulateHostLatency) Thread.sleep(3)
+            if (simulateHostLatency) preciseSleepMs(3)
             val out = ArrayList<JsonElement>(missed.size + 1)
             for ((_, ev) in missed) out.add(ev)
             if (wantMarker) out.add(JsonObject(mapOf("kind" to JsonPrimitive("synchronized"))))
@@ -1296,7 +1297,7 @@ class SeededT3Server(
       }
 
       if (simulateHostLatency) {
-        Thread.sleep(if (acceptDeferredWork && acceptDeferredTurns) 22 else 110)
+        preciseSleepMs(if (acceptDeferredWork && acceptDeferredTurns) 22 else 110)
       }
 
       val allItems = t.turnItems
@@ -1520,7 +1521,7 @@ class SeededT3Server(
         return pageObj
       }
 
-      if (simulateHostLatency) Thread.sleep(if (deferWork) 25 else 180)
+      if (simulateHostLatency) preciseSleepMs(if (deferWork) 25 else 180)
       val beforeOrd = cursor.removePrefix("cursor:").toLongOrNull() ?: return null
       val olderAll = t.turnItems.filter { (it.long("ordinal") ?: 0L) < beforeOrd }
       val userIndices = olderAll.indices.filter { olderAll[it].string("type") == "user_message" }
@@ -2222,6 +2223,17 @@ class SeededT3Server(
 
   companion object {
     const val DERIVE_THREAD = "t-derive-3000"
+    private const val SPIN_TAIL_NS = 1_500_000L
+
+    private fun preciseSleepMs(ms: Long) {
+      val deadlineNs = System.nanoTime() + ms * 1_000_000L
+      while (true) {
+        val rem = deadlineNs - System.nanoTime()
+        if (rem <= 0L) return
+        if (rem > SPIN_TAIL_NS) LockSupport.parkNanos(rem - SPIN_TAIL_NS)
+        else Thread.onSpinWait()
+      }
+    }
 
     /** Before every seeded thread's first activity. */
     const val UNREAD_VISIT = "2025-12-14T00:00:00.000Z"

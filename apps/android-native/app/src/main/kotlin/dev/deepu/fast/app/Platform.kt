@@ -7,8 +7,11 @@ import android.util.Log
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import dev.deepu.fast.app.data.KeystoreLegacyCredentials
 import dev.deepu.fast.app.data.KeystoreSecretVault
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.OkHttpTransport
+import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
@@ -69,7 +72,7 @@ fun corePlatform(
 }
 
 fun realCore(app: Application): T3Core {
-  val transport = OkHttpTransport.noDelay()
+  val transport = LazyTransport()
   val databases = app.getDatabasePath("user.db").parentFile ?: app.filesDir
   return T3Core(
     corePlatform(
@@ -82,6 +85,15 @@ fun realCore(app: Application): T3Core {
       scope = coreScope(),
     )
   )
+}
+
+private class LazyTransport : HttpTransport, WireSocketFactory {
+  private val delegate by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { OkHttpTransport.noDelay() }
+
+  override suspend fun execute(request: HttpRequest): HttpResponse = delegate.execute(request)
+
+  override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket =
+    delegate.open(url, headers, listener)
 }
 
 private fun benchSockets(delegate: WireSocketFactory): WireSocketFactory {
