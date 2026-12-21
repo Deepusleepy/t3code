@@ -17,6 +17,7 @@ import dev.deepu.fast.core.lane.wire.ForceStopThread
 import dev.deepu.fast.core.lane.wire.ForceStopped
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.lane.wire.RenameThread
+import dev.deepu.fast.core.lane.wire.RetryPreparedRun
 import dev.deepu.fast.core.lane.wire.UnarchiveThread
 import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
@@ -44,6 +45,9 @@ sealed interface ThreadCommand {
 
   /** [run] is the run the user saw ignore Stop; the host refuses once a newer run has started. */
   data class ForceStop(val run: RunId?) : ThreadCommand
+
+  /** Prepares the workspace of [run] again and then starts it with its own first message. The host refuses while the run is under way. */
+  data class RetrySetup(val run: RunId) : ThreadCommand
 }
 
 @JvmInline value class ActionId(val value: String)
@@ -66,8 +70,8 @@ sealed interface ActionPhase {
 
   /**
    * The row is back as the host has it. [message] is the host's own words when it refused. Retry after a refusal sends a new
-   * command, since the host answers a command it already refused the same way again; otherwise it sends the same command, which
-   * the host never applies twice.
+   * command, since the host answers a command it already refused the same way again. So does a setup retry, which the host only
+   * takes from a run whose setup ended. Otherwise it sends the same command, which the host never applies twice.
    */
   data class Failed(val reason: ActionFailure, val message: String?) : ActionPhase
 
@@ -130,6 +134,9 @@ class ActionsModel internal constructor(val actions: List<ActionState>, internal
     return last
   }
 
+  /** The latest try to set up [run]'s workspace again that is still going or did not go through. */
+  fun retrySetup(ref: ThreadRef, run: RunId): ActionState? = actions.lastOrNull { it.ref == ref && it.command == ThreadCommand.RetrySetup(run) }
+
   internal fun listPatches(env: EnvironmentId): List<RowPatch> = pending.mapNotNull { if (it.env == env) it.patch else null }
 }
 
@@ -190,7 +197,7 @@ internal class ThreadActions(
     val host = hostOf(state.ref.environmentId) ?: return
     if (state.command is ThreadCommand.ForceStop && !host.canForceStop()) return
     book.update { ActionsModel(it.actions.filter { action -> action.id != id }, it.pending) }
-    val commandId = if (failed.reason == ActionFailure.Refused) newId() else state.commandId
+    val commandId = if (failed.reason == ActionFailure.Refused || state.command is ThreadCommand.RetrySetup) newId() else state.commandId
     send(state.copy(phase = ActionPhase.Sending, commandId = commandId), host, sentBefore = failed.reason == ActionFailure.Unconfirmed || failed.reason == ActionFailure.Unreadable)
   }
 
@@ -259,6 +266,7 @@ internal class ThreadActions(
         ThreadCommand.Unarchive -> port.command(PlainRpcs.unarchiveThread, UnarchiveThread(id, thread), sentBefore)
         ThreadCommand.Delete -> port.command(PlainRpcs.deleteThread, DeleteThread(id, thread), sentBefore)
         is ThreadCommand.Rename -> port.command(PlainRpcs.renameThread, RenameThread(id, thread, title = command.title), sentBefore)
+        is ThreadCommand.RetrySetup -> port.command(PlainRpcs.retryPreparedRun, RetryPreparedRun(id, thread, command.run), sentBefore)
         is ThreadCommand.ForceStop -> port.call(PlainRpcs.forceStopThread, ForceStopThread(thread, command.run), sentBefore)
       }
     return when (outcome) {
@@ -297,7 +305,7 @@ internal class ThreadActions(
         ThreadCommand.Unarchive -> Effects(archived?.let(RowEffect::Show), RowEffect.Hide)
         ThreadCommand.Delete -> Effects(RowEffect.Hide, RowEffect.Hide)
         is ThreadCommand.Rename -> Effects(RowEffect.Title(command.title), RowEffect.Title(command.title))
-        is ThreadCommand.ForceStop -> Effects(null, null)
+        is ThreadCommand.ForceStop, is ThreadCommand.RetrySetup -> Effects(null, null)
       }
 
     fun stopOutcome(outcome: ForceStopOutcome): StopOutcome =

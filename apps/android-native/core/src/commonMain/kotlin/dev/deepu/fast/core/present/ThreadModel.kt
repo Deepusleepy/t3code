@@ -24,6 +24,7 @@ class ThreadModel internal constructor(
   val composer: ComposerModel,
   val operations: List<OperationModel>,
   val queue: QueueModel,
+  val setup: SetupModel?,
   internal val owner: Any,
   internal val proof: VisitProof?,
 ) {
@@ -60,6 +61,26 @@ enum class OlderHistory { None, Available, Loading, Failed }
  */
 @ConsistentCopyVisibility
 data class StopControl internal constructor(val run: RunId, val startedAtEpochMs: Long?, val operation: OperationModel?, val unresponsive: Boolean = false)
+
+/** The workspace the host prepares for [run] before its agent starts. [worktree] is false when the host checks the project's own checkout. */
+data class SetupModel(val run: RunId, val stage: SetupStage, val worktree: Boolean)
+
+enum class SetupStage {
+  Preparing,
+
+  /** The agent runs. The project's setup script may still be going, or may have failed. */
+  Started,
+
+  /** Preparing failed and the agent never ran. The host can try the same message again. */
+  Failed,
+
+  /** The user stopped it before the agent ran. The host can try the same message again. */
+  Stopped,
+  ;
+
+  val canRetry: Boolean
+    get() = this == Failed || this == Stopped
+}
 
 /** [releasesHeld] is how many held queued messages a send starts too: the host lets the held queue go with the next message the user sends. */
 @ConsistentCopyVisibility

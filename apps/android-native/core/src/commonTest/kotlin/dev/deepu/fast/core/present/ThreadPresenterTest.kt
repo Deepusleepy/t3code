@@ -515,4 +515,38 @@ class ThreadPresenterTest {
     assertEquals("user u0", model.rows.filterIsInstance<UserMessageRow>().single().text)
     assertKeysUnique(model)
   }
+
+  private fun setupOf(run: String, items: String = ""): SetupModel? =
+    ThreadPresenter().present(view(TypedFeed.inline("""{"runs": [$run], "items": [{"id": "u0", "runId": "r0", "type": "user_message", "messageId": "um-r0", "text": "A", "at": 0}$items]}""")), emptyList(), PROJ, emptyList()).setup
+
+  private val worktree = """"workspacePreparation": {"type": "worktree", "baseRef": "main"}"""
+
+  private fun preparation(status: String) = """, {"id": "p0", "runId": "r0", "type": "command_execution", "input": "Preparing workspace", "status": "$status", "at": 0}"""
+
+  private fun preparationError(status: String) =
+    """, {"id": "e0", "runId": "r0", "type": "error", "status": "$status", "failure": {"class": "unknown", "message": "Couldn't fetch main", "code": "workspace_preparation_failed"}, "at": 1}"""
+
+  @Test
+  fun aPreparingRunSaysWhatIsBeingSetUp() {
+    val run = RunId("r0")
+    assertEquals(SetupModel(run, SetupStage.Preparing, worktree = true), setupOf("""{"id": "r0", "ordinal": 1, "status": "preparing", $worktree}""", preparation("running")))
+    assertEquals(SetupModel(run, SetupStage.Preparing, worktree = false), setupOf("""{"id": "r0", "ordinal": 1, "status": "preparing", "workspacePreparation": {"type": "root"}}"""))
+    assertEquals(SetupModel(run, SetupStage.Started, worktree = true), setupOf("""{"id": "r0", "ordinal": 1, "status": "running", "startedAt": 5, $worktree}"""))
+    assertNull(setupOf("""{"id": "r0", "ordinal": 1, "status": "running", "startedAt": 5}"""))
+    assertNull(setupOf("""{"id": "r0", "ordinal": 1, "status": "completed", "startedAt": 5, "completedAt": 9, $worktree}"""))
+  }
+
+  @Test
+  fun onlyASetupTheHostCanRunAgainOffersIt() {
+    val run = RunId("r0")
+    val failed = """{"id": "r0", "ordinal": 1, "status": "failed", "completedAt": 9, $worktree}"""
+    assertEquals(SetupModel(run, SetupStage.Failed, worktree = true), setupOf(failed, preparation("failed") + preparationError("failed")))
+    assertNull(setupOf(failed), "the agent failed, not its setup")
+    assertNull(setupOf(failed, preparationError("cancelled")), "an earlier try's error is no longer the run's end")
+    val stopped = """{"id": "r0", "ordinal": 1, "status": "interrupted", "completedAt": 9, $worktree}"""
+    assertEquals(SetupModel(run, SetupStage.Stopped, worktree = true), setupOf(stopped, preparation("interrupted")))
+    assertNull(setupOf("""{"id": "r0", "ordinal": 1, "status": "interrupted", "startedAt": 5, "completedAt": 9, $worktree}""", preparation("interrupted")), "the agent had started")
+    assertNull(setupOf("""{"id": "r0", "ordinal": 1, "status": "interrupted", "completedAt": 9, "workspacePreparation": {"type": "root"}}""", preparation("interrupted")))
+    assertNull(setupOf("$failed, {\"id\": \"r1\", \"ordinal\": 2, \"status\": \"running\", \"startedAt\": 20}", preparationError("failed")), "a later run is under way")
+  }
 }

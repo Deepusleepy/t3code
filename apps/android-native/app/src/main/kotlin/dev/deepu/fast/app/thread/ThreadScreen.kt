@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.LocalPictures
@@ -161,6 +162,7 @@ fun ThreadScreen(
           BottomPanels(
             model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
             attachments = attachments,
+            setup = model.setup?.let { setup -> { maxHeight -> SetupCard(core, route.ref, setup, maxHeight) } },
           )
         }
         PresentedMark(handle, model, fronts)
@@ -214,6 +216,7 @@ private fun BottomPanels(
   claims: IntState,
   transcript: TranscriptHandle,
   attachments: Boolean,
+  setup: (@Composable (maxHeight: Dp) -> Unit)?,
 ) {
   countComposition("BottomPanels")
   val theme = Fast.theme
@@ -228,6 +231,9 @@ private fun BottomPanels(
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
+    if (setup != null) {
+      Box(Modifier.padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap)) { setup(if (card != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel) }
+    }
     val queued = queue.messages.isNotEmpty() || queue.resume != null
     if (card != null || operations.isNotEmpty() || queued) {
       Column(

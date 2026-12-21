@@ -247,6 +247,7 @@ class FakeWorld(
       when (command.string("type")) {
         "message.dispatch" -> reply(world, command.string("messageId") ?: return, command.string("text").orEmpty(), attachments.claim(world.id, command["attachments"]))
         "run.interrupt" -> interrupt(world)
+        "prepared-run.retry" -> prepare(world, command.string("runId") ?: return, error = null)
         "runtime-request.respond" -> answered(world, command.string("requestId") ?: return)
         "thread.visit" -> {
           world.lastVisitedAt = command.string("visitedAt") ?: world.lastVisitedAt
@@ -318,6 +319,26 @@ class FakeWorld(
         pace()
         synchronized(this@FakeWorld) { finish(world, run, turn, userMessage, assistant, item, ordinal, at, text, "completed") }
       }
+  }
+
+  /** Starts a turn on [threadId] whose worktree the host cannot make. A retry of its run leaves it preparing. */
+  fun failSetup(threadId: String, error: String) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      prepare(world, "${world.id}-run-${world.runs.size + 1}", error)
+    }
+
+  private fun prepare(world: World, run: String, error: String?) {
+    val held = world.runs.firstOrNull { it.string("id") == run }
+    val ordinal = (held?.get("ordinal") as? JsonPrimitive)?.longOrNull ?: (world.runs.size + 1L)
+    val at = now()
+    val prepared = run(run, world.id, ordinal, if (error == null) "preparing" else "failed", at, "${world.id}-um-$ordinal", at.takeIf { error != null })
+    val strategy = obj("type" to str("worktree"), "baseRef" to str("main"))
+    record(world, if (held == null) "run.created" else "run.updated", JsonObject(prepared + mapOf("startedAt" to JsonNull, "workspacePreparation" to strategy)))
+    val item = "${world.id}-se-$ordinal"
+    val place = world.items.firstOrNull { it.string("id") == item }?.let { (it["ordinal"] as JsonPrimitive).longOrNull } ?: (world.items.size + 1L)
+    record(world, "turn-item.updated", setupErrorItem(item, world.id, run, error ?: "Retried", if (error == null) "cancelled" else "failed", place, at))
+    shellChanged(world)
   }
 
   /**
@@ -679,6 +700,14 @@ class FakeWorld(
         "status" to str("completed"), "title" to JsonNull, "startedAt" to str(at), "completedAt" to str(at), "updatedAt" to str(at),
         "createdBy" to str("user"), "creationSource" to str("mobile"), "type" to str("user_message"), "messageId" to str(message),
         "text" to str(text), "attachments" to attachments, "inputIntent" to str("turn_start"),
+      )
+
+    private fun setupErrorItem(id: String, thread: String, run: String, message: String, status: String, ordinal: Long, at: String) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to JsonNull, "providerTurnId" to JsonNull,
+        "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal), "status" to str(status), "title" to JsonNull,
+        "startedAt" to str(at), "completedAt" to str(at), "updatedAt" to str(at), "type" to str("error"),
+        "failure" to obj("class" to str("unknown"), "message" to str(message), "code" to str("workspace_preparation_failed")),
       )
 
     private fun assistantItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String, streaming: Boolean) =

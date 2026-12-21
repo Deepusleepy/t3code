@@ -33,6 +33,8 @@ import dev.deepu.fast.core.present.derive.Activity
 import dev.deepu.fast.core.present.derive.FeedDeriver
 import dev.deepu.fast.core.present.derive.RequestCards
 import dev.deepu.fast.core.present.derive.RowFactory
+import dev.deepu.fast.core.present.derive.WORKSPACE_PREPARATION_FAILURE_CODE
+import dev.deepu.fast.core.present.derive.WORKSPACE_PREPARATION_INPUT
 import dev.deepu.fast.core.present.derive.msOrNull
 
 internal sealed interface PresentStep {
@@ -361,7 +363,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     if (next === rows) return null
     rows = next
     patches++
-    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, prior.queue, owner, proofOf(view))
+    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, prior.queue, prior.setup, owner, proofOf(view))
     last = model
     if (unreportedCount == unreported.size) unreported = unreported.copyOf(unreportedCount * 2)
     unreported[unreportedCount++] = model.revision
@@ -529,7 +531,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val prior = last ?: return null
     if (next === rows) return null
     rows = next
-    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, prior.queue, owner, prior.proof)
+    val model = ThreadModel(Revisions.next(), prior.status, prior.header, next, prior.older, prior.stop, prior.requests, prior.composer, prior.operations, prior.queue, prior.setup, owner, prior.proof)
     last = model
     return model
   }
@@ -610,13 +612,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         composer = composer(status, state, paused),
         operations = operations,
         queue = queue,
+        setup = if (shows) setup(state!!) else null,
         owner = owner,
         proof = proofOf(view),
       )
     val prior = last
     if (prior != null && same(prior, model)) return prior
     val published =
-      ThreadModel(Revisions.next(), model.status, model.header, model.rows, model.older, model.stop, model.requests, model.composer, model.operations, model.queue, owner, model.proof)
+      ThreadModel(Revisions.next(), model.status, model.header, model.rows, model.older, model.stop, model.requests, model.composer, model.operations, model.queue, model.setup, owner, model.proof)
     last = published
     return published
   }
@@ -699,7 +702,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   private fun same(a: ThreadModel, b: ThreadModel): Boolean =
     a.status == b.status && a.header == b.header && a.rows === b.rows && a.older == b.older && a.stop == b.stop && a.requests === b.requests &&
-      a.composer == b.composer && a.operations == b.operations && a.queue == b.queue && sameProof(a.proof, b.proof)
+      a.composer == b.composer && a.operations == b.operations && a.queue == b.queue && a.setup == b.setup && sameProof(a.proof, b.proof)
 
   private fun sameProof(a: VisitProof?, b: VisitProof?): Boolean =
     a === b || (a != null && b != null && a.session == b.session && a.activityAt == b.activityAt && a.completedRun == b.completedRun && a.completedAt == b.completedAt)
@@ -920,6 +923,32 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return StopControl(run.id, run.startedAt.msOrNull(), byRun[run.id.value], unresponsive(state.items, run.id))
   }
 
+  private fun setup(state: ThreadState): SetupModel? {
+    summarizeRuns(state.runs)
+    val executing = summaryExecuting
+    if (executing != null) {
+      return when {
+        executing.status == RunStatus.Preparing -> SetupModel(executing.id, SetupStage.Preparing, executing.preparesWorktree)
+        executing.preparesWorktree -> SetupModel(executing.id, SetupStage.Started, worktree = true)
+        else -> null
+      }
+    }
+    val ended = proofCompleted ?: return null
+    val stage =
+      when {
+        ended.status == RunStatus.Failed -> SetupStage.Failed
+        ended.status == RunStatus.Interrupted && ended.preparesWorktree && !ended.startedAt.isPresent -> SetupStage.Stopped
+        else -> return null
+      }
+    var endedInSetup = false
+    state.items.forEach { item -> if (item.header.runId == ended.id && item.endsSetup(stage)) endedInSetup = true }
+    return if (endedInSetup) SetupModel(ended.id, stage, ended.preparesWorktree) else null
+  }
+
+  private fun TurnItem.endsSetup(stage: SetupStage): Boolean =
+    if (stage == SetupStage.Failed) this is TurnItem.Error && header.status == ItemStatus.Failed && code == WORKSPACE_PREPARATION_FAILURE_CODE
+    else this is TurnItem.CommandExecution && header.status == ItemStatus.Interrupted && input == WORKSPACE_PREPARATION_INPUT
+
   private fun unresponsive(items: RecordMap<TurnItem>, run: RunId): Boolean {
     if (items === interruptItems && run == interruptRun) return interruptUnresponsive
     var latest: TurnItem.RunInterruptRequest? = null
@@ -1015,13 +1044,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     private val UNAVAILABLE = ComposerModel(SendOffer.Unavailable)
 
     fun ended(prior: ThreadModel): ThreadModel =
-      ThreadModel(Revisions.next(), ThreadStatus.Unpaired, prior.header, prior.rows, OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, prior.owner, null)
+      ThreadModel(Revisions.next(), ThreadStatus.Unpaired, prior.header, prior.rows, OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, prior.owner, null)
 
     fun unbound(status: ThreadStatus): ThreadModel =
-      ThreadModel(Revisions.next(), status, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, Any(), null)
+      ThreadModel(Revisions.next(), status, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), UNAVAILABLE, emptyList(), QueueModel.EMPTY, null, Any(), null)
 
     fun opening(owner: Any): ThreadModel =
-      ThreadModel(0, ThreadStatus.Opening, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), SEND, emptyList(), QueueModel.EMPTY, owner, null)
+      ThreadModel(0, ThreadStatus.Opening, NO_HEADER, emptyList(), OlderHistory.None, null, emptyList(), SEND, emptyList(), QueueModel.EMPTY, null, owner, null)
 
     fun status(freshness: Freshness, state: ThreadState?): ThreadStatus =
       when (freshness) {

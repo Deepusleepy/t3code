@@ -50,6 +50,8 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.setup.SetupProgress
+import dev.deepu.fast.core.setup.worktreeSetup
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
@@ -71,6 +73,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -256,6 +259,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun retryAction(id: ActionId) = threadActions.value.retry(id)
 
   override fun dismissAction(id: ActionId) = threadActions.value.dismiss(id)
+
+  override fun worktreeSetup(ref: ThreadRef): Flow<SetupProgress?> {
+    val port = port(ref.environmentId) ?: return flowOf(null)
+    return worktreeSetup(port.sessions, ref.threadId) { platform.onError(it) }.flowOn(platform.dispatchers.registry)
+  }
 
   override fun archived(environment: EnvironmentId): ArchivedHandle {
     if (startups.value !is Startup.Ready) return ClosedArchived(ArchivedState.Loading)

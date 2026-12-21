@@ -21,6 +21,7 @@ object ActionWords {
       ThreadCommand.Delete -> "Deleted" + quoted(title)
       is ThreadCommand.Rename -> "Renamed to “${command.title}”"
       is ThreadCommand.ForceStop -> "Force stopped"
+      is ThreadCommand.RetrySetup -> "Setting up again"
     }
 
   private fun sending(command: ThreadCommand): String =
@@ -30,6 +31,7 @@ object ActionWords {
       ThreadCommand.Delete -> "Deleting"
       is ThreadCommand.Rename -> "Renaming"
       is ThreadCommand.ForceStop -> "Force stopping"
+      is ThreadCommand.RetrySetup -> "Retrying setup of"
     }
 
   private fun verb(command: ThreadCommand): String =
@@ -39,6 +41,7 @@ object ActionWords {
       ThreadCommand.Delete -> "delete"
       is ThreadCommand.Rename -> "rename"
       is ThreadCommand.ForceStop -> "force stop"
+      is ThreadCommand.RetrySetup -> "retry setup of"
     }
 
   private fun reason(failed: ActionPhase.Failed): String =

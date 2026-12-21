@@ -97,6 +97,7 @@ object TypedFeed {
     put("completedAt", stamp(shorthand, "completedAt"))
     shorthand["queuePosition"]?.let { put("queuePosition", it) }
     shorthand["queueHeld"]?.let { put("queueHeld", it) }
+    shorthand["workspacePreparation"]?.let { put("workspacePreparation", it) }
   }
 
   private fun request(shorthand: JsonObject): JsonObject = buildJsonObject {
