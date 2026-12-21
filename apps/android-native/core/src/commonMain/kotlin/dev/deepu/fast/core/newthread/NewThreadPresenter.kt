@@ -322,7 +322,7 @@ internal object NewThreadPresenter {
     val model = modelOf(draft.model, draft.lastModel, providers, own, facts?.defaults)
     val provider = if (model != null) providers.firstOrNull { it.instanceId == model.instanceId } else null
     val runtimes = runtimesOf(provider, ceiling)
-    val runtime = draft.runtime?.takeIf { allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, runtimes)
+    val runtime = draft.runtime?.takeIf { allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, offeredRuntimes(provider))
     val workspaces = workspacesOf(project, facts, index)
     val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
     val followsDefaults = draft.workspace == null && worktreeOffered && chosen?.isScratch == false
@@ -409,11 +409,12 @@ internal object NewThreadPresenter {
     return if (facts.isLegacy && !legacy && provider.driver != ANTIGRAVITY) null else ModelPick(instanceId, model)
   }
 
-  private fun defaultRuntime(wanted: RuntimeMode?, ceiling: RuntimeMode?, runtimes: List<RuntimeMode>): RuntimeMode {
+  private fun defaultRuntime(wanted: RuntimeMode?, ceiling: RuntimeMode?, offered: List<RuntimeMode>): RuntimeMode {
     val asked = wanted ?: RuntimeMode.FullAccess
-    val offered = ALL_RUNTIMES.filter { it in runtimes && allows(ceiling, it) }
-    if (!allows(ceiling, asked)) return offered.lastOrNull() ?: ceiling ?: asked
-    return if (asked in offered) asked else offered.firstOrNull() ?: asked
+    val supported = ALL_RUNTIMES.filter { it in offered }
+    val compatible = if (asked in supported) asked else supported.firstOrNull() ?: asked
+    if (allows(ceiling, compatible)) return compatible
+    return supported.lastOrNull { allows(ceiling, it) } ?: ceiling ?: compatible
   }
 
   private fun allows(ceiling: RuntimeMode?, mode: RuntimeMode): Boolean = ceiling == null || rank(mode) <= rank(ceiling)

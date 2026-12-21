@@ -337,8 +337,9 @@ internal class Launcher(
         revision = before.draft.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), model = null, runtime = null, plan = null, workspace = null,
         text = joinWritten(before.draft.text, before.incoming), sent = null,
       )
-    claim = claimOf(target, launch)
-    images.sent(attempt.images)
+    val made = claimOf(target, launch)
+    claim = made
+    made?.let { images.sent(it, attempt.images) }
     val stored = write(next)
     val started =
       end(attempt) { now ->

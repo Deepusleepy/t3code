@@ -145,8 +145,9 @@ class LauncherTest {
 
     override fun unkeep() = Unit
 
-    override fun sent(ids: List<String>) {
-      tray.value = tray.value.copy(images = tray.value.images.filterNot { it.id in ids })
+    override suspend fun sent(claim: LaunchClaim, ids: List<String>) {
+      val refs = (outcome as? UploadOutcome.Uploaded)?.refs.orEmpty()
+      tray.value = tray.value.copy(images = tray.value.images.filterNot { it.id in ids || refs[it.id]?.id in claim.uploadIds })
     }
 
     override suspend fun claimed() {
@@ -835,11 +836,14 @@ class LauncherTest {
   }
 
   @Test
-  fun aDefaultAbovePolicyTakesTheBroadestAllowedAccessAndOneTheProviderLacksTakesItsNarrowest() = runTest {
+  fun aModeTheProviderLacksTakesItsNarrowestAndOneAbovePolicyTakesTheBroadestAllowed() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online))
     rig.facts { it.copy(defaults = it.defaults.copy(runtimeMode = RuntimeMode.FullAccess), maxRuntime = RuntimeMode.Auto) }
     val handle = rig.launcher.open()
     assertEquals(RuntimeMode.AutoAcceptEdits, handle.model.value.runtime)
+    rig.facts { it.copy(defaults = it.defaults.copy(runtimeMode = RuntimeMode.Auto), maxRuntime = RuntimeMode.AutoAcceptEdits) }
+    runCurrent()
+    assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.runtime)
     rig.facts { it.copy(defaults = it.defaults.copy(runtimeMode = RuntimeMode.Auto), maxRuntime = null) }
     handle.edit("Fall back as the official app does")
     runCurrent()
