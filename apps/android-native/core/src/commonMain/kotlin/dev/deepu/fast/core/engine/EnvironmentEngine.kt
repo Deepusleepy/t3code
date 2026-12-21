@@ -926,14 +926,6 @@ private constructor(
     val dropCount = (retained.size - keep).coerceAtLeast(0)
     for (index in 0 until dropCount) evict(retained[index].owner.thread)
     for (index in dropCount until retained.size) retained[index].owner.trimPresentation()
-    if (pressure == MemoryPressure.Low && !inFront) {
-      for (entry in residents.values) {
-        if (entry.owner.isLeased) {
-          entry.owner.trimPresentation()
-          entry.owner.trim(bounds.minThreadBytes)
-        }
-      }
-    }
     reconcile(trim = false)
   }
 

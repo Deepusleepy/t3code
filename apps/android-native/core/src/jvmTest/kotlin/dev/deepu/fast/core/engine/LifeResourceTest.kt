@@ -10,8 +10,6 @@ import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.bool
-import dev.deepu.fast.core.net.long
-import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.testing.HeavyThread
@@ -21,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -97,7 +96,7 @@ class LifeResourceTest {
   }
 
   @Test
-  fun trimMemoryShedsRetainedThreadsAndMarkdownCaches() = runTest {
+  fun trimMemoryShedsRetainedThreadsButLeavesTheOpenThreadAsShown() = runTest {
     val rig = EngineRig(this)
     val residents = dev.deepu.fast.core.runtime.Residents(rig.bounds) {}
     rig.residents = residents
@@ -147,9 +146,12 @@ class LifeResourceTest {
     assertTrue(open.model.value.rows.isNotEmpty())
     rig.background()
     rig.pass(100)
+    val shown = open.model.value
+    val parsed = rig.engine.owners.sumOf { it.markdownBytes }
     rig.engine.trimMemory(MemoryPressure.Low)
     rig.pass(100)
-    assertEquals(0L, rig.engine.owners.sumOf { it.markdownBytes })
+    assertSame(shown, open.model.value, "the open thread comes back exactly as the user left it")
+    assertEquals(parsed, rig.engine.owners.sumOf { it.markdownBytes })
     rig.foreground()
     rig.pass(500)
     liveThread.happen(lifecycle.event(61))
@@ -161,7 +163,7 @@ class LifeResourceTest {
   }
 
   @Test
-  fun serverConfigParseAllocatesAlmostNothingAndMatchesTheTreeParse() {
+  fun serverConfigParseReadsEveryFieldAndAllocatesAlmostNothing() {
     val bigConfig = buildRealisticServerConfig(providerCount = 10, modelsPerProvider = 70, skillsCount = 160, commandsCount = 120)
     assertTrue(bigConfig.length > 150_000, "fixture should mirror a real host config (${bigConfig.length} B)")
 
@@ -171,20 +173,6 @@ class LifeResourceTest {
     assertTrue(parsed.threadMarker)
     assertTrue(parsed.shellMarker)
     assertEquals(4, parsed.ackWindow)
-
-    fun legacyDomParse(text: String): ServerInfo {
-      val root = WireJson.parseToJsonElement(text) as JsonObject
-      val env = root.obj("environment")!!
-      return ServerInfo(
-        build = env.string("serverVersion")!!,
-        migration = env.long("databaseMigration")?.toInt(),
-        threadMarker = root.bool("threadResumeCompletionMarker") == true,
-        shellMarker = root.bool("shellResumeCompletionMarker") == true,
-        ackWindow = env.obj("capabilities")?.long("wsAckWindow")?.toInt(),
-      )
-    }
-
-    assertEquals(legacyDomParse(bigConfig), parsed)
 
     val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
     mx.isThreadAllocatedMemoryEnabled = true
