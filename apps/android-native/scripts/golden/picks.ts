@@ -1,6 +1,7 @@
 // The plain lane's wire types. Each type names the upstream schema it narrows and the fields this
 // client reads or sends; plain.ts emits the Kotlin type, reader, writer and golden fixture from it.
-// A path step ending in [] walks into an array. `as` overrides a field the schema leaves untyped.
+// A path step ending in [] walks into an array, one ending in {} into a record's values. `as` overrides a
+// field the schema leaves untyped. `present` lists optional nullable fields whose explicit null is a value.
 
 export type TypePick = {
   schema: [rpc: string, side: "payload" | "success"];
@@ -8,6 +9,7 @@ export type TypePick = {
   fields: string[] | "all";
   names?: Record<string, string>;
   as?: Record<string, "string" | "raw">;
+  present?: string[];
   seed: unknown;
 };
 
@@ -23,6 +25,7 @@ export const ids: Record<string, string> = {
 export const enums: Record<string, string> = {
   runtimeMode: "RuntimeMode",
   defaultRuntimeMode: "RuntimeMode",
+  maxRuntimeMode: "RuntimeMode",
   supportedRuntimeModes: "RuntimeMode",
   interactionMode: "InteractionMode",
   creationSource: "CreationSource",
@@ -187,6 +190,14 @@ export const types: Record<string, TypePick> = {
       "settings.defaultModelSelection.options",
       "settings.defaultRuntimeMode",
       "settings.defaultThreadEnvMode",
+      "settings.projectSettingsOverrides{}.defaultModelSelection.instanceId",
+      "settings.projectSettingsOverrides{}.defaultModelSelection.model",
+      "settings.projectSettingsOverrides{}.defaultModelSelection.options",
+      "settings.projectSettingsOverrides{}.defaultRuntimeMode",
+      "settings.projectSettingsOverrides{}.defaultThreadEnvMode",
+      "settings.projectSettingsOverrides{}.providerInstances{}.enabled",
+      "managedPolicy.limits.maxRuntimeMode",
+      "newProjectsRoot",
       "directEndpoints[].kind",
       "directEndpoints[].httpBaseUrl",
     ],
@@ -197,6 +208,11 @@ export const types: Record<string, TypePick> = {
       "providers[].models[]": "HostModel",
       settings: "HostSettings",
       "settings.defaultModelSelection": "ModelPick",
+      "settings.projectSettingsOverrides{}": "ProjectOverrides",
+      "settings.projectSettingsOverrides{}.defaultModelSelection": "ModelPick",
+      "settings.projectSettingsOverrides{}.providerInstances{}": "ProjectProvider",
+      managedPolicy: "HostPolicy",
+      "managedPolicy.limits": "HostLimits",
       "directEndpoints[]": "DirectEndpoint",
     },
     as: {
@@ -204,8 +220,13 @@ export const types: Record<string, TypePick> = {
       "settings.defaultModelSelection.model": "string",
       "settings.defaultModelSelection.options": "raw",
       "settings.defaultThreadEnvMode": "string",
+      "settings.projectSettingsOverrides{}.defaultModelSelection.instanceId": "string",
+      "settings.projectSettingsOverrides{}.defaultModelSelection.model": "string",
+      "settings.projectSettingsOverrides{}.defaultModelSelection.options": "raw",
+      "settings.projectSettingsOverrides{}.defaultThreadEnvMode": "string",
       "providers[].driver": "string",
     },
+    present: ["settings.projectSettingsOverrides{}.defaultModelSelection"],
     seed: "config",
   },
 };

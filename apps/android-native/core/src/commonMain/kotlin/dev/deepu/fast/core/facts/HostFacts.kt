@@ -7,6 +7,7 @@ import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.lane.wire.EndpointKind
 import dev.deepu.fast.core.lane.wire.HostConfig
+import dev.deepu.fast.core.lane.wire.ProjectOverrides
 import dev.deepu.fast.core.lane.wire.ProviderAvailability
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 
@@ -20,6 +21,12 @@ data class HostFacts(
   val serverVersion: String,
   val providers: List<ProviderFacts>,
   val defaults: LaunchDefaults,
+  /** What each project sets for itself over [defaults], by project id. */
+  val projectDefaults: Map<ProjectId, ProjectDefaults>,
+  /** The broadest access an administrator lets any thread run in, or null for no limit. */
+  val maxRuntime: RuntimeMode?,
+  /** Where the host makes new projects. A project folder right inside it starts local until its first thread. */
+  val newProjectsRoot: String?,
   val projects: List<ProjectFacts>,
   val routes: List<RouteHint>,
   val abilities: HostAbilities,
@@ -28,23 +35,42 @@ data class HostFacts(
   val live: Boolean,
 )
 
-/** [usable] is false for a provider that is off, not installed or says it is unavailable; [unavailableReason] says why when the host did. */
+/**
+ * [enabled] is the provider's on switch, which a project can flip for itself. [ready] is false for a provider that is not
+ * installed or says it is unavailable; [unavailableReason] says why when the host did.
+ */
 data class ProviderFacts(
   val instanceId: String,
   val driver: String,
   val label: String,
-  val usable: Boolean,
+  val enabled: Boolean,
+  val ready: Boolean,
   val unavailableReason: String?,
   /** Empty when the host did not narrow them. */
   val runtimeModes: List<RuntimeMode>,
   val offersPlanMode: Boolean,
   val models: List<ModelFacts>,
-)
+) {
+  val usable: Boolean get() = enabled && ready
+}
 
 data class ModelFacts(val slug: String, val label: String, val shortLabel: String?, val group: String?, val isDefault: Boolean, val isLegacy: Boolean, val isCustom: Boolean)
 
 /** What a new thread starts with unless the user picks otherwise. Null where the host set nothing. */
 data class LaunchDefaults(val instanceId: String?, val model: String?, val runtimeMode: RuntimeMode?, val worktree: Boolean?)
+
+/**
+ * One project's own new-thread settings. A null field follows the host's. [setsModel] is true when the project names its
+ * own default model, and then a null [instanceId] means the project has none. [providers] turns providers on or off here.
+ */
+data class ProjectDefaults(
+  val setsModel: Boolean,
+  val instanceId: String?,
+  val model: String?,
+  val runtimeMode: RuntimeMode?,
+  val worktree: Boolean?,
+  val providers: Map<String, Boolean>,
+)
 
 data class ProjectFacts(val id: ProjectId, val title: String, val workspaceRoot: String)
 
@@ -74,7 +100,8 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
           instanceId = provider.instanceId,
           driver = provider.driver,
           label = provider.displayName ?: provider.instanceId,
-          usable = provider.enabled && provider.installed && provider.availability != ProviderAvailability.Unavailable,
+          enabled = provider.enabled,
+          ready = provider.installed && provider.availability != ProviderAvailability.Unavailable,
           unavailableReason = provider.unavailableReason,
           runtimeModes = provider.supportedRuntimeModes.map(::runtimeMode),
           offersPlanMode = provider.showInteractionModeToggle ?: true,
@@ -88,6 +115,9 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
         runtimeMode = settings.defaultRuntimeMode?.let(::runtimeMode),
         worktree = settings.defaultThreadEnvMode?.let { it == "worktree" },
       ),
+    projectDefaults = projectDefaultsOf(settings.projectSettingsOverrides),
+    maxRuntime = managedPolicy?.limits?.maxRuntimeMode?.let(::runtimeMode)?.takeIf { it != RuntimeMode.Unknown },
+    newProjectsRoot = newProjectsRoot,
     projects = projectsOf(projects),
     routes = directEndpoints.mapNotNull { endpoint -> routeKind(endpoint.kind)?.let { RouteHint(it, endpoint.httpBaseUrl) } },
     abilities =
@@ -103,6 +133,26 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
     scratchRoot = scratchWorkspaceRoot,
     live = live,
   )
+}
+
+private fun projectDefaultsOf(overrides: Map<String, ProjectOverrides>): Map<ProjectId, ProjectDefaults> {
+  if (overrides.isEmpty()) return emptyMap()
+  val out = HashMap<ProjectId, ProjectDefaults>(overrides.size * 2)
+  for ((id, entry) in overrides) {
+    val model = entry.defaultModelSelection
+    val providers = HashMap<String, Boolean>(entry.providerInstances.size * 2)
+    for ((instance, override) in entry.providerInstances) override.enabled?.let { providers[instance] = it }
+    out[ProjectId(id)] =
+      ProjectDefaults(
+        setsModel = model != null,
+        instanceId = model?.value?.instanceId,
+        model = model?.value?.model,
+        runtimeMode = entry.defaultRuntimeMode?.let(::runtimeMode)?.takeIf { it != RuntimeMode.Unknown },
+        worktree = entry.defaultThreadEnvMode?.let { it == "worktree" },
+        providers = providers,
+      )
+  }
+  return out
 }
 
 internal fun projectsOf(projects: RecordMap<Project>?): List<ProjectFacts> {

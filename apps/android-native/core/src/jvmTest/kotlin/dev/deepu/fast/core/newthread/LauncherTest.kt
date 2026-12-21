@@ -2,12 +2,14 @@ package dev.deepu.fast.core.newthread
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.LinkState
@@ -30,6 +32,7 @@ import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RpcFailed
+import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
@@ -52,6 +55,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LauncherTest {
@@ -104,11 +109,11 @@ class LauncherTest {
     }
   }
 
-  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null) {
+  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null, config: String = Golden.text("plain/HostConfig")) {
     val ports = links.keys.associateWith { Host(it) }
     val sessions = ports.mapValues { MutableStateFlow<SessionPort?>(it.value) }
     val hosts = MutableStateFlow(links.map { (id, link) -> EnvironmentModel(id, id.value, "http://${id.value}", link) })
-    val facts = MutableStateFlow(links.keys.associateWith(::factsOf))
+    val facts = MutableStateFlow(links.keys.associateWith { factsOf(it, config) })
     val shells = shell?.let { MutableStateFlow(ShellView(1, it, ViewSource.Live, Freshness.Current)) }
     val disk = Disk().also { it.stored = stored }
     val errors = ArrayList<Throwable>()
@@ -134,7 +139,14 @@ class LauncherTest {
     }
   }
 
-  private fun factsOf(id: EnvironmentId): HostFacts = HostConfig.read(JsonReader(Golden.text("plain/HostConfig"))).facts(id, null, live = true)
+  private fun factsOf(id: EnvironmentId, config: String): HostFacts = HostConfig.read(JsonReader(config)).facts(id, null, live = true)
+
+  /** The golden host config with [settings] merged into its settings and [top] into the config itself. */
+  private fun configWith(settings: String = "{}", top: String = "{}"): String {
+    val base = Golden.json("plain/HostConfig")
+    val merged = JsonObject(base.getValue("settings").jsonObject + WireJson.parseToJsonElement(settings).jsonObject)
+    return JsonObject(base + WireJson.parseToJsonElement(top).jsonObject + ("settings" to merged)).toString()
+  }
 
   private val repo = ProjectId("p-repo")
 
@@ -442,6 +454,86 @@ class LauncherTest {
     startAsShown(handle, handle.model.value, "Plan the migration")
     rig.pass()
     assertEquals(listOf(WireInteractionMode.Default), port.launches().map { it.interactionMode })
+  }
+
+  @Test
+  fun aFullAccessThreadInTheProjectDoesNotMakeANewThreadFullAccess() = runTest {
+    val full = summary(ThreadId("t-full"), repo, "codex", "gpt-5.4", Timestamp(9), Timestamp.None, runtime = RuntimeMode.FullAccess)
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell.copy(threads = RecordMap.empty<ThreadSummary>().put(full.id.value, full)))
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    rig.pass()
+    assertEquals(ProjectPick.Existing(repo), handle.model.value.project)
+    assertEquals(RuntimeMode.AutoAcceptEdits, handle.model.value.runtime)
+    handle.pickRuntime(RuntimeMode.FullAccess)
+    handle.edit("Clean up the build")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertEquals(listOf(WireRuntimeMode.FullAccess), port.launches().map { it.runtimeMode })
+    assertEquals(RuntimeMode.AutoAcceptEdits, handle.model.value.runtime)
+  }
+
+  @Test
+  fun theProjectsOwnDefaultsWinOverTheHosts() = runTest {
+    val own = """{"defaultModelSelection":{"instanceId":"claude","model":"opus"},"defaultRuntimeMode":"approval-required","defaultThreadEnvMode":"local","providerInstances":{"claude":{"enabled":true}}}"""
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = configWith(settings = """{"projectSettingsOverrides":{"p-repo":$own}}"""))
+    val handle = rig.launcher.open()
+    rig.pass()
+    val model = handle.model.value
+    assertEquals(ProjectPick.Existing(repo), model.project)
+    assertEquals(ModelPick("claude", "opus"), model.model)
+    assertEquals(RuntimeMode.ApprovalRequired, model.runtime)
+    assertEquals(WorkspaceMode.Local, model.workspace)
+  }
+
+  @Test
+  fun anAccessThePolicyDeniesFallsBackToTheDefault() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), config = configWith(top = """{"managedPolicy":{"organization":"Example Corp","lockedSettings":[],"limits":{"maxRuntimeMode":"auto"}}}"""))
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    handle.pickRuntime(RuntimeMode.FullAccess)
+    handle.edit("Stay inside the policy")
+    rig.pass()
+    assertEquals(RuntimeMode.AutoAcceptEdits, handle.model.value.runtime)
+    assertEquals(listOf(RuntimeMode.ApprovalRequired, RuntimeMode.AutoAcceptEdits), handle.model.value.runtimes)
+    handle.start()
+    rig.pass()
+    assertEquals(listOf(WireRuntimeMode.AutoAcceptEdits), port.launches().map { it.runtimeMode })
+  }
+
+  @Test
+  fun theModelLastPickedOnThisDeviceIsTheDefaultWhereNeitherProjectNorHostNamesOneButNeverALegacyModel() = runTest {
+    val config = configWith(settings = """{"defaultModelSelection":null,"projectSettingsOverrides":{"p-repo":{"providerInstances":{"claude":{"enabled":true}}}}}""")
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online), shell = repoShell, config = config)
+    val handle = rig.launcher.open()
+    rig.pass()
+    handle.pickModel(ModelPick("claude", "opus"))
+    rig.pass()
+    handle.pickHost(b)
+    rig.pass()
+    assertEquals(ProjectPick.Existing(repo), handle.model.value.project)
+    assertEquals(ModelPick("claude", "opus"), handle.model.value.model)
+    handle.pickModel(ModelPick("codex", "gpt-5.3"))
+    rig.pass()
+    handle.pickHost(a)
+    rig.pass()
+    assertEquals(ModelPick("codex", "gpt-5.4"), handle.model.value.model)
+  }
+
+  @Test
+  fun aProjectTheHostJustMadeInItsProjectsFolderStartsLocalUntilItHasAThread() = runTest {
+    val made = ProjectId("p-made")
+    val shell = ShellState(RecordMap.empty<Project>().put(made.value, Project(made, "Made", "/Users/dev/Projects/made", RawJson("{}"), Timestamp(1), Timestamp(1))), RecordMap.empty(), null, emptyMap(), Seq.None)
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = shell)
+    val handle = rig.launcher.open()
+    rig.pass()
+    assertEquals(ProjectPick.Existing(made), handle.model.value.project)
+    assertEquals(WorkspaceMode.Local, handle.model.value.workspace)
+    val first = summary(ThreadId("t-first"), made, "codex", "gpt-5.4", Timestamp(2), Timestamp.None)
+    assertNotNull(rig.shells).value = ShellView(2, shell.copy(threads = RecordMap.empty<ThreadSummary>().put(first.id.value, first)), ViewSource.Live, Freshness.Current)
+    rig.pass()
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
   }
 
   @Test

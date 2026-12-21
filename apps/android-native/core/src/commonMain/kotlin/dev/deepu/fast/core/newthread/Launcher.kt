@@ -238,7 +238,11 @@ internal class Launcher(
     val started =
       end(attempt) { now ->
         val current = now.draft
-        val next = fresh(current).copy(revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), text = joinWritten(current.text, now.incoming), sent = null)
+        val next =
+          fresh(current).copy(
+            revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), model = null, runtime = null, plan = null, workspace = null,
+            text = joinWritten(current.text, now.incoming), sent = null,
+          )
         State(next, LaunchPhase.Started(ThreadRef(target, reply.threadId)))
       } ?: return
     reply.projection?.let { seedLaunch(target, reply.threadId, it) }
@@ -326,7 +330,7 @@ internal class Launcher(
   }
 
   private fun initial(stored: StoredLaunchDraft?, registered: Set<EnvironmentId>?): State {
-    if (stored == null) return State(Draft(0, null, null, null, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null), LaunchPhase.Editing)
+    if (stored == null) return State(Draft(0, null, null, null, null, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null), LaunchPhase.Editing)
     val sent =
       stored.sent?.let { text ->
         try {
@@ -342,6 +346,7 @@ internal class Launcher(
         environment = stored.environment?.let(::EnvironmentId),
         project = if (stored.scratch) ProjectPick.Scratch else stored.project?.let { ProjectPick.Existing(ProjectId(it)) },
         model = if (stored.instanceId != null && stored.model != null) ModelPick(stored.instanceId, stored.model) else null,
+        lastModel = if (stored.lastInstanceId != null && stored.lastModel != null) ModelPick(stored.lastInstanceId, stored.lastModel) else null,
         runtime = stored.runtime?.let { name -> RuntimeMode.entries.firstOrNull { it.name == name } },
         plan = stored.plan,
         workspace = stored.workspace?.let { name -> WorkspaceMode.entries.firstOrNull { it.name == name } },
@@ -364,6 +369,8 @@ internal class Launcher(
       scratch = project == ProjectPick.Scratch,
       instanceId = model?.instanceId,
       model = model?.model,
+      lastInstanceId = lastModel?.instanceId,
+      lastModel = lastModel?.model,
       runtime = runtime?.name,
       plan = plan,
       workspace = workspace?.name,
@@ -436,7 +443,7 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override fun pickProject(pick: ProjectPick) = change { it.copy(environment = models.value.host, project = pick) }
 
-  override fun pickModel(pick: ModelPick) = change { it.copy(environment = models.value.host, model = pick) }
+  override fun pickModel(pick: ModelPick) = change { it.copy(environment = models.value.host, model = pick, lastModel = pick) }
 
   override fun pickRuntime(mode: RuntimeMode) = change { it.copy(environment = it.environment ?: models.value.host, runtime = mode) }
 
