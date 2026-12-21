@@ -72,7 +72,6 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     return sorted
   }
 
-  /** A row for a thread outside the list, such as an archived one. */
   fun rowOf(summary: ThreadSummary, projectTitle: String, nowMs: Long): ThreadListRow = row(summary, projectTitle, false, nowMs)
 
   private fun byThread(patches: List<RowPatch>, cursor: Seq): Map<String, List<RowPatch>>? {

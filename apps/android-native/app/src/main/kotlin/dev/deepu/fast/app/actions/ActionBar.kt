@@ -30,7 +30,6 @@ import kotlinx.coroutines.delay
 
 class Issued(val id: ActionId, val ref: ThreadRef, val command: ThreadCommand, val title: String?)
 
-/** The last action this screen asked for, so its success can say so and offer the way back. */
 @Stable
 class ActionNotes(private val core: T3Core) {
   var issued by mutableStateOf<Issued?>(null)

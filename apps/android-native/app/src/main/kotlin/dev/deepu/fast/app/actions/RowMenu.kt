@@ -41,7 +41,6 @@ import dev.deepu.fast.core.present.ThreadListRow
 
 private enum class MenuStep { Choose, Rename, ConfirmDelete }
 
-/** Long-press menu for one row. [archived] rows offer Restore instead of Archive. */
 @Composable
 fun RowMenu(row: ThreadListRow, archived: Boolean, onPick: (ThreadCommand) -> Unit, onClose: () -> Unit) {
   val theme = Fast.theme

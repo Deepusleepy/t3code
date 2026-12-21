@@ -327,7 +327,6 @@ private constructor(
   val list: StateFlow<ThreadListModel>
     get() = shellOwner.list
 
-  /** Thread actions' row effects changed. The list reads the latest set through [read] when it next presents. */
   internal fun rowPatches(read: () -> List<RowPatch>) = shellOwner.rowPatches(read)
 
   /** The local outcome of every message and control of this grant. */

@@ -41,7 +41,6 @@ import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.T3Core
 
-/** Every paired host's archived threads. Tap a row to restore, rename or delete it. */
 @Composable
 fun ArchivedScreen(core: T3Core, onBack: () -> Unit) {
   val theme = Fast.theme

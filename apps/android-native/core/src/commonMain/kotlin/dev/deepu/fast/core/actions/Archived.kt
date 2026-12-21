@@ -150,7 +150,6 @@ internal class LiveArchived(
   private fun archivedAt(summary: ThreadSummary): Long = summary.archivedAt.msOrNull() ?: Long.MAX_VALUE
 }
 
-/** For a host that is not open: nothing to list, and it says why. */
 internal class ClosedArchived(state: ArchivedState) : ArchivedHandle {
   override val model: StateFlow<ArchivedModel> = MutableStateFlow(ArchivedModel(emptyList(), state)).asStateFlow()
 

@@ -116,10 +116,8 @@ class ActionsModel internal constructor(val actions: List<ActionState>, internal
 
 internal class Effects(val list: RowEffect?, val archive: RowEffect?)
 
-/** One action's hold on the rows: [patch] until the shell reaches it, [archive] until the host answers. [since] is the shell cursor when it was sent. */
 internal class Pending(val action: ActionId, val env: EnvironmentId, val thread: ThreadId, val patch: RowPatch?, val archive: RowEffect?, val since: Seq)
 
-/** An open Archived list, told when an action the host accepted changes it. */
 internal interface ArchivedSink {
   val env: EnvironmentId
 
@@ -176,7 +174,6 @@ internal class ThreadActions(private val scope: CoroutineScope, private val host
     book.update { model -> if (model.of(id)?.phase == ActionPhase.Sending) model else ActionsModel(model.actions.filter { it.id != id }, model.pending) }
   }
 
-  /** The host is gone: its actions and row effects go with it. */
   fun forget(env: EnvironmentId) {
     jobs.value[env]?.cancel()
     jobs.update { it - env }

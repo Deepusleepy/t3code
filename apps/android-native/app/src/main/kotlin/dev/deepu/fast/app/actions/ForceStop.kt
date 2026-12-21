@@ -11,7 +11,6 @@ import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.runtime.T3Core
 
-/** What the composer says about force stop: the last result for this thread, and whether it can ask the host now. */
 @Immutable
 class ForceStopOffer(val note: String?, val ask: (() -> Unit)?, val dismiss: (() -> Unit)?)
 
