@@ -22,7 +22,7 @@ class BaselineProfileGenerator {
   fun generateStartup() {
     val args = InstrumentationRegistry.getArguments()
     val pairingUrl = args.getString("pairingUrl")
-    var paired = pairingUrl.isNullOrBlank()
+    if (!pairingUrl.isNullOrBlank()) pairOnce(pairingUrl)
 
     rule.collect(
       packageName = PACKAGE_NAME,
@@ -30,11 +30,6 @@ class BaselineProfileGenerator {
       maxIterations = 5,
       stableIterations = 2,
     ) {
-      if (!paired) {
-        pair(device, pairingUrl!!)
-        paired = true
-      }
-
       killProcess()
       pressHome()
       startActivityAndWait()
@@ -53,7 +48,7 @@ class BaselineProfileGenerator {
     check(fakeClient || !streamControlUrl.isNullOrBlank()) {
       "A real client streams only through streamControlUrl; typing into the composer would send a real turn"
     }
-    var paired = pairingUrl.isNullOrBlank()
+    if (!pairingUrl.isNullOrBlank()) pairOnce(pairingUrl)
 
     rule.collect(
       packageName = PACKAGE_NAME,
@@ -61,11 +56,6 @@ class BaselineProfileGenerator {
       maxIterations = 5,
       stableIterations = 2,
     ) {
-      if (!paired) {
-        pair(device, pairingUrl!!)
-        paired = true
-      }
-
       killProcess()
       pressHome()
       startActivityAndWait()
@@ -112,12 +102,16 @@ class BaselineProfileGenerator {
     }
   }
 
-  private fun androidx.benchmark.macro.MacrobenchmarkScope.pair(device: UiDevice, pairingUrl: String) {
-    val pairLink = "deepufast://connections/new?pairingUrl=${Uri.encode(pairingUrl)}"
-    openDeepLink(pairLink)
-    check(device.wait(Until.hasObject(By.text("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
-    Thread.sleep(1_000)
-    killProcess()
+  private fun pairOnce(pairingUrl: String) {
+    val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    context.startActivity(checkNotNull(context.packageManager.getLaunchIntentForPackage(PACKAGE_NAME)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    if (!device.wait(Until.hasObject(By.text("New thread")), 5_000)) {
+      openDeepLink("deepufast://connections/new?pairingUrl=${Uri.encode(pairingUrl)}")
+      check(device.wait(Until.hasObject(By.text("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
+      Thread.sleep(1_000)
+    }
+    device.executeShellCommand("am force-stop $PACKAGE_NAME")
   }
 
   private fun openDeepLink(uri: String) {
