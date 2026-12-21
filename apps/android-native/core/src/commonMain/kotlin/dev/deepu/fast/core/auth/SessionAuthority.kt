@@ -15,6 +15,8 @@ import dev.deepu.fast.core.wire.WireFault
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -24,7 +26,7 @@ internal class SessionAuthority(
   private val origin: Origin,
   private val grant: Grant,
   private val warmed: suspend () -> Unit,
-) : HttpTransport {
+) {
   private class Access(val credential: Credential, val proofs: Proofs, val hash: String) {
     suspend fun headers(method: String, url: String) =
       listOf("Authorization" to "DPoP ${credential.accessToken}", "DPoP" to proofs.sign(method, url, hash))
@@ -38,7 +40,7 @@ internal class SessionAuthority(
 
   private val lock = Mutex()
   private var current: Access? = null
-  private var useTicket = false
+  private val ticketRoutes = mutableSetOf<Origin>()
   private val ref = registration.credential
   private val env = registration.owner.env
 
@@ -68,64 +70,89 @@ internal class SessionAuthority(
     return remember(credential, Proofs(key, platform.nowMs, platform.newId))
   }
 
-  private suspend fun access(rejected: Access? = null): Access = lock.withLock {
-    if (refusal.isCompleted) throw ConnectFailure(ConnectFailureKind.Unauthorized)
-    val active = current ?: load()
-    if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
-    val response = platform.http.execute(exchangeRequest(origin, active.credential.accessToken, active.proofs, pairing = false))
-    if (response.code == 401 || response.code == 403) signedOut(response.refusal())
-    if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
-    val next = try {
-      response.credential(env, origin, ref.key, platform.nowMs())
-    } catch (_: IllegalArgumentException) {
-      signedOut(SignOutReason.Refused)
-    }
-    platform.vault.write(ref, Credential.encodeJson(next))
-    remember(next, active.proofs)
+  suspend fun verify(target: Origin, valid: () -> Boolean = { true }): Verified {
+    if (!origin.allows(target)) throw Downgrade()
+    lock.withLock { current ?: load() }
+    if (EnvironmentHttp(platform.http).discover(target).environmentId != env.value) throw WrongHost()
+    return Verified(target, valid)
   }
 
-  override suspend fun execute(request: HttpRequest): HttpResponse {
-    require(request.url.startsWith(origin.value + "/"))
-    suspend fun send(active: Access) = platform.http.execute(request.copy(headers = request.headers + active.headers(request.method, request.url)))
-    return try {
-      val active = access()
-      val first = send(active)
-      if (first.code != 401) return first
-      val reason = first.refusal()
-      if (reason == SignOutReason.Revoked || reason == SignOutReason.ClockSkew) signedOut(reason)
-      val second = send(access(active))
-      if (second.code == 401) signedOut(second.refusal())
-      second
-    } catch (_: ProofKeyLost) {
-      signedOut(SignOutReason.KeyLost)
-    }
-  }
+  inner class Verified(val target: Origin, private val valid: () -> Boolean) : HttpTransport {
+    val unauthorized get() = this@SessionAuthority.unauthorized
 
-  suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort {
-    require(url.startsWith(origin.webSocketBase + "/"))
-    try {
-      if (!useTicket) {
-        val active = access()
-        try {
-          return open(url, active.headers("GET", url))
-        } catch (failure: ConnectFailure) {
-          if (failure.kind != ConnectFailureKind.Unauthorized) throw failure
-        }
-      }
-      val endpoint = origin.value + "/api/auth/websocket-ticket"
-      val rpc = execute(HttpRequest("POST", "$endpoint/rpc"))
-      val response = if (rpc.code == 404) execute(HttpRequest("POST", endpoint)) else rpc
-      if (response.code == 403) signedOut(SignOutReason.Refused)
+    private suspend fun checkRoute() {
+      currentCoroutineContext().ensureActive()
+      if (!valid()) throw ConnectFailure(ConnectFailureKind.Unreachable)
+    }
+
+    private suspend fun send(request: HttpRequest): HttpResponse {
+      checkRoute()
+      require(request.url.startsWith(target.value + "/"))
+      return platform.http.execute(request)
+    }
+
+    private suspend fun access(rejected: Access? = null): Access = lock.withLock {
+      if (refusal.isCompleted) throw ConnectFailure(ConnectFailureKind.Unauthorized)
+      val active = current ?: load()
+      if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
+      val response = send(exchangeRequest(target, active.credential.accessToken, active.proofs, pairing = false))
+      if (response.code == 401 || response.code == 403) signedOut(response.refusal())
       if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
-      val ticket = response.field("ticket")?.takeIf { it.isNotBlank() } ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
-      val proof = access().proofs.sign("GET", url, hash(ticket))
-      val target = url + "&wsTicket=" + PairingLinks.formEncode(ticket) + "&dpop=" + proof
-      return open(target, emptyList()).also { useTicket = true }
-    } catch (_: ProofKeyLost) {
-      signedOut(SignOutReason.KeyLost)
-    } catch (failure: ConnectFailure) {
-      if (failure.kind == ConnectFailureKind.Unauthorized) signedOut(SignOutReason.Refused)
-      throw failure
+      val next = try {
+        response.credential(env, origin, ref.key, platform.nowMs())
+      } catch (_: IllegalArgumentException) {
+        signedOut(SignOutReason.Refused)
+      }
+      platform.vault.write(ref, Credential.encodeJson(next))
+      remember(next, active.proofs)
+    }
+
+    override suspend fun execute(request: HttpRequest): HttpResponse {
+      require(request.url.startsWith(target.value + "/"))
+      suspend fun send(active: Access) = send(request.copy(headers = request.headers + active.headers(request.method, request.url)))
+      return try {
+        val active = access()
+        val first = send(active)
+        if (first.code != 401) return first
+        val reason = first.refusal()
+        if (reason == SignOutReason.Revoked || reason == SignOutReason.ClockSkew) signedOut(reason)
+        val second = send(access(active))
+        if (second.code == 401) signedOut(second.refusal())
+        second
+      } catch (_: ProofKeyLost) {
+        signedOut(SignOutReason.KeyLost)
+      }
+    }
+
+    suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort {
+      require(url.startsWith(target.webSocketBase + "/"))
+      try {
+        if (target !in ticketRoutes) {
+          val active = access()
+          try {
+            val headers = active.headers("GET", url)
+            checkRoute()
+            return open(url, headers)
+          } catch (failure: ConnectFailure) {
+            if (failure.kind != ConnectFailureKind.Unauthorized) throw failure
+          }
+        }
+        val endpoint = target.value + "/api/auth/websocket-ticket"
+        val rpc = execute(HttpRequest("POST", "$endpoint/rpc"))
+        val response = if (rpc.code == 404) execute(HttpRequest("POST", endpoint)) else rpc
+        if (response.code == 403) signedOut(SignOutReason.Refused)
+        if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
+        val ticket = response.field("ticket")?.takeIf { it.isNotBlank() } ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+        val proof = access().proofs.sign("GET", url, hash(ticket))
+        val ticketUrl = url + "&wsTicket=" + PairingLinks.formEncode(ticket) + "&dpop=" + proof
+        checkRoute()
+        return open(ticketUrl, emptyList()).also { ticketRoutes.add(target) }
+      } catch (_: ProofKeyLost) {
+        signedOut(SignOutReason.KeyLost)
+      } catch (failure: ConnectFailure) {
+        if (failure.kind == ConnectFailureKind.Unauthorized) signedOut(SignOutReason.Refused)
+        throw failure
+      }
     }
   }
 }

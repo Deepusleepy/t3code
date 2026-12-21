@@ -58,6 +58,113 @@ class T3CoreTest {
 
   private fun CoreRig.openConnections(): Int = host.connections.count { it.open }
 
+  private val descriptor = HttpResponse(200, """{"environmentId":"${FakeWorld.ENVIRONMENT}","label":"host","orchestrationProtocolVersion":2}""")
+
+  @Test
+  fun handoffChecksIdentityBeforeRenewalAndRemembersTheWinnerAcrossRestarts() = runTest {
+    val rig = paired()
+    val routes = checkNotNull(rig.core.host(env))
+    val tunnel = "https://away.example"
+    val lan = FakeWorld.ORIGIN
+    routes.addRoute(tunnel)
+    rig.pass()
+    assertEquals(listOf(lan, tunnel), routes.model.value.routes.map { it.origin })
+    val visits = mutableListOf<String>()
+    rig.host.onHttp { request ->
+      visits.add(request.url)
+      when {
+        request.url.startsWith(lan) -> HttpResponse(200, """{"environmentId":"other","label":"other","orchestrationProtocolVersion":2}""")
+        request.url.endsWith("/oauth/token") -> HttpResponse(200, """{"access_token":"renewed","token_type":"DPoP","expires_in":3600}""")
+        else -> descriptor
+      }
+    }
+    rig.wallAheadMs += 3_600_000
+    rig.core.network(NetworkEvent.Available)
+    rig.pass()
+    val path = "/.well-known/t3/environment"
+    assertEquals(listOf(lan + path, tunnel + path, "$tunnel/oauth/token"), visits)
+    assertEquals(tunnel, routes.model.value.activeOrigin)
+    assertEquals(RouteState.WrongHost, routes.model.value.routes.first().state)
+    assertEquals(tunnel, rig.core.environments.value.single().origin)
+    assertTrue(rig.host.connections.last().url.startsWith("wss://away.example/"))
+    assertEquals(1, rig.openConnections())
+    visits.clear()
+    rig.restart()
+    rig.pass()
+    assertEquals(listOf(tunnel + path), visits)
+    assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
+    val restored = checkNotNull(rig.core.host(env))
+    rig.host.onHttp { descriptor }
+    restored.removeRoute(tunnel)
+    rig.pass()
+    assertEquals(lan, restored.model.value.activeOrigin)
+    assertEquals(1, rig.openConnections())
+    restored.removeRoute(lan)
+    rig.pass()
+    assertEquals(RouteEdit.LastRoute, restored.model.value.edit)
+    rig.restart()
+    rig.pass()
+    assertEquals(listOf(lan), rig.core.host(env)!!.model.value.routes.map { it.origin })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun httpsGrantBlocksDowngradesEvenAfterItsOriginalRouteIsRemoved() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    val original = "https://desktop.test"
+    assertIs<PairResult.Paired>(rig.core.pair(FakeWorld.PAIRING_LINK.replace(FakeWorld.ORIGIN, original)))
+    rig.pass()
+    val handle = checkNotNull(rig.core.host(env))
+    val visits = mutableListOf<HttpRequest>()
+    rig.host.onHttp {
+      visits.add(it)
+      if (it.url.startsWith("https://other.")) HttpResponse(200, """{"environmentId":"other","label":"other","orchestrationProtocolVersion":2}""") else descriptor
+    }
+    for (bad in listOf("http://192.168.1.2", "http://100.64.0.4", "http://tail.ts.net.example", "http://[fd7a:115c:a1e1::1]")) {
+      handle.addRoute(bad)
+      rig.pass()
+      assertEquals(RouteEdit.WouldDowngrade, handle.model.value.edit)
+    }
+    assertTrue(visits.isEmpty())
+    handle.addRoute("https://other.test")
+    rig.pass()
+    assertEquals(RouteEdit.WrongHost, handle.model.value.edit)
+    assertTrue(visits.single().headers.isEmpty() && visits.single().body == null)
+    val tail = "http://laptop.private.ts.net:3773"
+    handle.addRoute(tail)
+    rig.pass()
+    handle.removeRoute(original)
+    rig.pass()
+    assertEquals(tail, handle.model.value.activeOrigin)
+    rig.restart()
+    rig.pass()
+    val again = checkNotNull(rig.core.host(env))
+    assertEquals(tail, again.model.value.activeOrigin)
+    again.addRoute("http://192.168.1.2")
+    rig.pass()
+    assertEquals(RouteEdit.WouldDowngrade, again.model.value.edit)
+    assertEquals(listOf(tail), again.model.value.routes.map { it.origin })
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun reusedLanAddressNeverReceivesRenewalOrUpgrade() = runTest {
+    val rig = paired()
+    rig.wallAheadMs += 3_600_000
+    val requests = mutableListOf<HttpRequest>()
+    rig.host.onHttp {
+      requests.add(it)
+      HttpResponse(200, """{"environmentId":"other","label":"other","orchestrationProtocolVersion":2}""")
+    }
+    rig.restart()
+    rig.pass()
+    assertEquals(listOf("${FakeWorld.ORIGIN}/.well-known/t3/environment"), requests.map { it.url })
+    assertTrue(requests.single().headers.isEmpty() && requests.single().body == null)
+    assertEquals(1, rig.host.connections.size)
+    assertEquals(LinkStatus.Offline, rig.core.environments.value.single().link)
+  }
+
   @Test
   fun anExpiredAccessTokenReconnectsWithThePairedKey() = runTest {
     val rig = paired()
@@ -118,7 +225,7 @@ class T3CoreTest {
     rig.host.faults.httpDown = false
     rig.pass(60_000)
     assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
-    rig.host.onHttp { HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
+    rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
     rig.wallAheadMs += 3_600_000
     rig.restart()
     rig.pass()
@@ -136,7 +243,8 @@ class T3CoreTest {
     val origin = Origin.parse(FakeWorld.ORIGIN)!!
     val platform = rig.platform(backgroundScope)
     val authority = SessionAuthority(platform, registration, origin, Grant()) {}
-    val connector = WireConnector(rig.host, origin, authority, backgroundScope, platform.elapsedMs)
+    val route = authority.verify(origin)
+    val connector = WireConnector(rig.host, origin, route, backgroundScope, platform.elapsedMs)
     val link = Link(connector, rig.bounds, platform.elapsedMs, backgroundScope, object : LinkEvents {
       override fun up(session: SessionPort) = Unit
       override fun down(session: SessionPort) = Unit
@@ -144,8 +252,8 @@ class T3CoreTest {
     link.start()
     rig.pass()
     assertEquals(LinkState.Online, link.state.value)
-    rig.host.onHttp { HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
-    assertFailsWith<ConnectFailure> { authority.execute(HttpRequest("GET", "${FakeWorld.ORIGIN}/history")) }
+    rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
+    assertFailsWith<ConnectFailure> { route.execute(HttpRequest("GET", "${FakeWorld.ORIGIN}/history")) }
     rig.pass()
     assertEquals(LinkState.Unauthorized, link.state.value)
     assertEquals(0, rig.openConnections())
@@ -157,6 +265,7 @@ class T3CoreTest {
     val ref = rig.vault.secrets.keys.single { !it.key.startsWith("dpop.") }
     val registration = Registration(Owner(env, 1), "host", FakeWorld.ORIGIN, "{}", ref, 1)
     val authority = SessionAuthority(rig.platform(backgroundScope), registration, Origin.parse(FakeWorld.ORIGIN)!!, Grant()) {}
+    val route = authority.verify(Origin.parse(FakeWorld.ORIGIN)!!)
     val proofs = mutableSetOf<String>()
     var exchanges = 0
     var retried = 0
@@ -176,7 +285,7 @@ class T3CoreTest {
         else -> HttpResponse(401, """{"reason":"invalid_credential"}""")
       }
     }
-    val requests = List(4) { async { authority.execute(HttpRequest("GET", "${FakeWorld.ORIGIN}/history?cursor=$it")) } }
+    val requests = List(4) { async { route.execute(HttpRequest("GET", "${FakeWorld.ORIGIN}/history?cursor=$it")) } }
     for (request in requests) assertEquals(200, request.await().code)
     assertEquals(1, exchanges)
     assertEquals(4, retried)
@@ -188,6 +297,7 @@ class T3CoreTest {
     val proofs = mutableSetOf<String>()
     var tickets = 0
     rig.host.onHttp { request ->
+      if (request.url.endsWith("/environment")) return@onHttp descriptor
       assertTrue(proofs.add(request.headers.toMap().getValue("DPoP")))
       if (request.url.endsWith("/rpc")) HttpResponse(404, "")
       else {

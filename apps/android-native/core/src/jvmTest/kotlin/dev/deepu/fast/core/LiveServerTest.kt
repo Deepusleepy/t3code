@@ -287,6 +287,16 @@ class LiveServerTest {
       assertEquals(3, sockets.opened.get())
       assertEquals(2, exchanges.get())
       report.appendLine("Stripped upgrade headers and reconnected with a proof-bound RPC ticket.")
+      stripHeaders.set(false)
+      val route = checkNotNull(client.host(client.environments.value.single().id))
+      val alternate = "http://localhost:$port"
+      route.addRoute(alternate)
+      route.model.await("verified alternate") { it.routes.any { row -> row.origin == alternate } }
+      route.removeRoute(origin)
+      client.environments.await("alternate header upgrade") { it.singleOrNull()?.let { host -> host.origin == alternate && host.link == LinkStatus.Online } == true }
+      assertEquals(4, sockets.opened.get())
+      assertEquals(2, exchanges.get())
+      report.appendLine("Switched to a verified second origin with one header upgrade and no new exchange.")
       client.reset()
     } finally {
       server.descendants().forEach(spawned::add)

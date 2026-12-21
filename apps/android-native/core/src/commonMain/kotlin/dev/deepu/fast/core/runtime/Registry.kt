@@ -17,11 +17,10 @@ import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.engine.CacheFeed
 import dev.deepu.fast.core.engine.EngineConfig
 import dev.deepu.fast.core.engine.EnvironmentEngine
-import dev.deepu.fast.core.engine.HttpFillPort
+import dev.deepu.fast.core.engine.HostRoutes
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
-import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -52,7 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?, val auth: SessionAuthority? = null)
+internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?, val auth: SessionAuthority? = null, val routes: HostRoutes? = null)
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
 class StreamFaultError internal constructor(val environment: EnvironmentId, val stream: StreamKey, val fault: StreamFault) : Exception("${environment.value} $stream: $fault")
@@ -118,12 +117,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun network(event: NetworkEvent) {
     val available = event == NetworkEvent.Available
     networkAvailable.store(available)
-    for (host in hosts.value.byEnv.values) host.engine?.networkChanged(available)
+    for (host in hosts.value.byEnv.values) {
+      host.routes?.invalidate()
+      host.engine?.networkChanged(available)
+    }
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
     for (host in hosts.value.byEnv.values) host.engine?.trimMemory(pressure)
   }
+
+  override fun host(environment: EnvironmentId): HostHandle? = hosts.value.byEnv[environment]?.routes
 
   override fun thread(ref: ThreadRef): ThreadHandle {
     if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)
@@ -229,14 +233,18 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
       val grant = Grant()
       val auth = SessionAuthority(platform, registration, origin, grant) { warmed.load()?.join() }
+      val routes = HostRoutes(registration, auth, storage.user, platform, scope) {
+        val active = hosts.value.byEnv[env]?.engine
+        if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged(true)
+      }
       val engine =
         EnvironmentEngine.open(
           EngineConfig(
             owner = registration.owner,
             storage = storage,
             cacheFeed = feed,
-            connector = WireConnector(platform.sockets, origin, auth, scope, platform.elapsedMs),
-            fills = HttpFillPort(auth, origin),
+            connector = routes,
+            fills = routes,
             scope = scope,
             dispatchers = platform.dispatchers.engine,
             nowMs = platform.nowMs,
@@ -252,7 +260,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             grant = grant,
           )
         )
-      Host(env, registration.label, registration.origin, engine, auth)
+      Host(env, registration.label, registration.origin, engine, auth, routes)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Throwable) {
@@ -424,7 +432,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         link is LinkState.Offline -> LinkStatus.Offline
         else -> LinkStatus.Failed
       }
-      return EnvironmentModel(host.env, host.label, host.origin, status, session)
+      return EnvironmentModel(host.env, host.label, host.routes?.model?.value?.activeOrigin ?: host.routes?.model?.value?.routes?.firstOrNull()?.origin ?: host.origin, status, session)
     }
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)

@@ -40,6 +40,8 @@ interface T3Core {
    */
   fun thread(ref: ThreadRef): ThreadHandle
 
+  fun host(environment: EnvironmentId): HostHandle? = null
+
   fun prefetch(ref: ThreadRef) = Unit
 
   fun cancelPrefetch(ref: ThreadRef) = Unit

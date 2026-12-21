@@ -15,7 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 internal class WireConnector(
   private val factory: WireSocketFactory,
   private val origin: Origin,
-  private val authority: SessionAuthority?,
+  private val authority: SessionAuthority.Verified?,
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
   private val liveness: Liveness = Liveness(),
