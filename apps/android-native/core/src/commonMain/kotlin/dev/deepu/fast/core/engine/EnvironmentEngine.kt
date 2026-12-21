@@ -29,6 +29,7 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.runtime.Front
+import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.Residents
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
@@ -207,6 +208,10 @@ private constructor(
     class Released(val owner: ThreadOwner) : Call
 
     data object Lifecycle : Call
+
+    class Network(val available: Boolean) : Call
+
+    class TrimMemory(val pressure: MemoryPressure) : Call
 
     data object Shed : Call
 
@@ -487,6 +492,14 @@ private constructor(
     mailbox.post(Call.Lifecycle)
   }
 
+  internal fun networkChanged(available: Boolean) {
+    mailbox.post(Call.Network(available))
+  }
+
+  internal fun trimMemory(pressure: MemoryPressure) {
+    mailbox.post(Call.TrimMemory(pressure))
+  }
+
   internal val owners: Collection<ThreadOwner>
     get() = threads.load()?.values.orEmpty()
 
@@ -566,6 +579,8 @@ private constructor(
         val now = config.front()
         if (now.inFront) cameToFront(now.epoch) else leftFront()
       }
+      is Call.Network -> networkChangedOnTurn(call.available)
+      is Call.TrimMemory -> trimMemoryOnTurn(call.pressure)
       Call.Shed -> reconcile(trim = false)
       is Call.FromOwner -> fromOwner(call.message)
       is Call.FromCache -> fromCache(call.event)
@@ -812,8 +827,9 @@ private constructor(
     epoch++
     session = opened
     info = null
+    opened.setBackground(!inFront)
     outbox.connect(opened.commands, epoch)
-    shellOwner.attach(opened, epoch, null)
+    if (inFront) shellOwner.attach(opened, epoch, null)
     reconcile(trim = false)
     offTurn({
       opened.close()
@@ -848,6 +864,8 @@ private constructor(
     if (!inFront) return
     inFront = false
     cancelPrefetch()
+    session?.setBackground(true)
+    shellOwner.detach()
     shellOwner.flush()
     for (entry in residents.values) entry.owner.flush()
     reconcile(trim = false)
@@ -870,12 +888,48 @@ private constructor(
     grace?.cancel()
     grace = null
     val held = session
+    held?.setBackground(false)
+    if (held != null) shellOwner.attach(held, epoch, info)
     when {
       !wire.isRunning -> wire.start()
       held == null -> wire.hurry()
       probing !== held -> {
         probing = held
         offTurn { Call.Probed(held, held.probe(bounds.probeMs)) }
+      }
+    }
+    reconcile(trim = false)
+  }
+
+  private fun networkChangedOnTurn(available: Boolean) {
+    if (closing) return
+    wire.setNetwork(available)
+    if (!available || !inFront) return
+    val held = session
+    when {
+      !wire.isRunning -> wire.start()
+      held == null -> wire.hurry()
+      probing !== held -> {
+        probing = held
+        offTurn { Call.Probed(held, held.probe(bounds.probeMs)) }
+      }
+    }
+  }
+
+  private fun trimMemoryOnTurn(pressure: MemoryPressure) {
+    if (closing) return
+    cancelPrefetch()
+    val retained = residents.values.filter { level(it) == DemandLevel.Retained }.sortedBy { it.idleSinceMs }
+    val keep = if (pressure == MemoryPressure.Background) 1 else 0
+    val dropCount = (retained.size - keep).coerceAtLeast(0)
+    for (index in 0 until dropCount) evict(retained[index].owner.thread)
+    for (index in dropCount until retained.size) retained[index].owner.trimPresentation()
+    if (pressure == MemoryPressure.Low && !inFront) {
+      for (entry in residents.values) {
+        if (entry.owner.isLeased) {
+          entry.owner.trimPresentation()
+          entry.owner.trim(bounds.minThreadBytes)
+        }
       }
     }
     reconcile(trim = false)

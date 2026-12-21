@@ -41,10 +41,10 @@ class GoldenWireTest {
     assertIs<ServerFrame.Pong>(array[0])
     assertEquals("6", (array[1] as ServerFrame.Chunk).requestId)
     val nullExit = RpcFrames.parse(Golden.text("framing/exit-success-null")).single() as ServerFrame.Exit
-    assertEquals(JsonNull, (nullExit.result as ExitResult.Success).value)
+    assertEquals("null", (nullExit.result as ExitResult.Success).raw)
     val typed = RpcFrames.parse(Golden.text("framing/exit-typed-encoded")).single() as ServerFrame.Exit
     val fail = (typed.result as ExitResult.Failure).causes.single() as FailureCause.Fail
-    assertEquals("OrchestrationV2DispatchCommandError", (fail.error as JsonObject).string("_tag"))
+    assertEquals("OrchestrationV2DispatchCommandError", fail.tag)
     val die = RpcFrames.parse(Golden.text("framing/exit-die")).single() as ServerFrame.Exit
     assertIs<FailureCause.Die>((die.result as ExitResult.Failure).causes.single())
     val interrupt = RpcFrames.parse(Golden.text("framing/exit-interrupt")).single() as ServerFrame.Exit
@@ -55,27 +55,28 @@ class GoldenWireTest {
   @Test
   fun escapedTextAndSurrogatesSurviveDecoding() {
     val chunk = RpcFrames.parse(Golden.text("framing/chunk-escaped-text")).single() as ServerFrame.Chunk
-    val first = (chunk.values[0] as JsonObject).string("chunk")!!
+    val values = WireJson.parseToJsonElement(chunk.valuesRaw) as kotlinx.serialization.json.JsonArray
+    val first = (values[0] as JsonObject).string("chunk")!!
     assertTrue(first.contains("\"") && first.contains("\\") && first.contains("😀") && first.contains("漢字"))
-    assertEquals(first.length.toLong(), (chunk.values[1] as JsonObject)["offset"].toString().toLong())
+    assertEquals(first.length.toLong(), (values[1] as JsonObject)["offset"].toString().toLong())
   }
 
   @Test
   fun clientRequestsMatchOurEncoder() {
     val expected = Golden.json("detail/request-bounded")
-    val ours = WireJson.parseToJsonElement(RpcFrames.request(expected.string("id")!!, expected.string("tag")!!, expected.obj("payload")!!)) as JsonObject
+    val ours = WireJson.parseToJsonElement(RpcFrames.request(expected.string("id")!!, expected.string("tag")!!, expected.obj("payload")!!.toString())) as JsonObject
     assertEquals(expected, ours)
   }
 
   @Test
   fun discoveryAndTokenDecode() {
-    val descriptor = WireJson.decodeFromString(EnvironmentDescriptor.serializer(), Golden.text("auth/descriptor"))
+    val descriptor = EnvironmentDescriptor.decodeJson(Golden.text("auth/descriptor"))
     assertEquals(2, descriptor.orchestrationProtocolVersion)
     assertTrue(descriptor.capability("threadStop"))
-    val legacy = WireJson.decodeFromString(EnvironmentDescriptor.serializer(), Golden.text("auth/descriptor-legacy"))
+    val legacy = EnvironmentDescriptor.decodeJson(Golden.text("auth/descriptor-legacy"))
     assertEquals(1, legacy.orchestrationProtocolVersion)
     assertFalse(legacy.capability("threadStop"))
-    val bearer = WireJson.decodeFromString(AccessTokenResult.serializer(), Golden.text("auth/token-bearer"))
+    val bearer = AccessTokenResult.decodeJson(Golden.text("auth/token-bearer"))
     assertEquals("Bearer", bearer.tokenType)
     assertEquals(2_592_000, bearer.expiresInSeconds)
   }

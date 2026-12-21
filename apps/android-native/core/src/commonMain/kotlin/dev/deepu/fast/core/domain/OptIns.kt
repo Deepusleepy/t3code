@@ -21,7 +21,7 @@ enum class OptIn(val wireKey: String, val stream: OptInStream, val support: OptI
   CompactTurnItems("acceptCompactTurnItems", OptInStream.Thread, OptInSupport.Lossless),
   DedupedBodies("acceptDedupedBodies", OptInStream.Thread, OptInSupport.Lossless),
   ThreadCompactIds("acceptCompactIds", OptInStream.Thread, OptInSupport.Lossless),
-  CompactItemBodies("acceptCompactItemBodies", OptInStream.Thread, OptInSupport.Partial),
+  CompactItemBodies("acceptCompactItemBodies", OptInStream.Thread, OptInSupport.Supported),
   DeferredWork("acceptDeferredWork", OptInStream.Thread, OptInSupport.Partial),
   DeferredTurns("acceptDeferredTurns", OptInStream.Thread, OptInSupport.Partial),
   HistoryGap("acceptHistoryGap", OptInStream.Thread, OptInSupport.Partial),
@@ -30,7 +30,7 @@ enum class OptIn(val wireKey: String, val stream: OptInStream, val support: OptI
   CompactShell("compactShell", OptInStream.Shell, OptInSupport.Lossless),
   ShellCompactIds("compactIds", OptInStream.Shell, OptInSupport.Lossless),
   OmitOlderSettled("omitOlderSettled", OptInStream.Shell, OptInSupport.Partial),
-  OmitIdleSubagents("omitIdleSubagents", OptInStream.Shell, OptInSupport.Partial);
+  OmitIdleSubagents("omitIdleSubagents", OptInStream.Shell, OptInSupport.Supported);
 
   val bit: Int
     get() = 1 shl ordinal

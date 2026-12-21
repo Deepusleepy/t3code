@@ -268,6 +268,28 @@ internal class MarkdownWindow {
     return out
   }
 
+  fun clear(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
+    laneAsked = null
+    laneLineage = false
+    laneAppended = 0
+    sliced = ""
+    slicedText = null
+    wanted = emptySet()
+    var out = rows
+    if (entries.isNotEmpty()) {
+      for ((key, entry) in entries) if (entry is Entry.Parsed) out = strip(out, index, key)
+      entries.clear()
+      entriesBytes = 0L
+      parsedCount = 0
+    }
+    val streamingRow = streamingKey
+    if (streamingRow != null) {
+      dropStreaming()
+      out = strip(out, index, streamingRow)
+    }
+    return out
+  }
+
   fun retireParse(key: String, source: TextChunks) {
     if (laneAsked?.key == key && laneAsked?.source === source) {
       laneAsked = null

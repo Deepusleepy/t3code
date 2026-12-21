@@ -4,7 +4,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.domain.Seq
-import kotlinx.serialization.json.JsonPrimitive
+import dev.deepu.fast.core.wire.JsonWriter
 
 internal object SubscribeWire {
   const val THREAD = "orchestration.subscribeThread"
@@ -14,7 +14,8 @@ internal object SubscribeWire {
 
   fun thread(thread: ThreadId, after: Seq, optIns: OptInSet): String =
     buildString(192) {
-      append("{\"threadId\":").append(JsonPrimitive(thread.value).toString())
+      append("{\"threadId\":")
+      JsonWriter.quote(this, thread.value)
       if (after.isKnown) append(",\"afterSequence\":").append(after.value)
       flags(OptInStream.Thread, optIns)
       append('}')
@@ -33,6 +34,7 @@ internal object SubscribeWire {
       append("/api/orchestration/threads/").append(encodeSegment(thread.value)).append("/history?cursor=").append(encodeSegment(cursor)).append("&view=activity")
       if (OptIn.ThreadCompactIds in optIns) append("&compactIds=1")
       if (OptIn.DedupedBodies in optIns) append("&dedupeBodies=1")
+      if (OptIn.CompactItemBodies in optIns) append("&compactItemBodies=1")
     }
 
   private fun StringBuilder.flags(stream: OptInStream, optIns: OptInSet) {

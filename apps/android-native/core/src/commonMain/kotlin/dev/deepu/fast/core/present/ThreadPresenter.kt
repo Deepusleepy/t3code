@@ -89,6 +89,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var windowMoved = false
   private var windowTrimmed = false
   private var retained = false
+  private var trimmed = false
 
   var lane: (LaneParse) -> Unit = {}
 
@@ -130,6 +131,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   private val hasCredit: Boolean
     get() = unreportedCount < unpresentedPatches
+
+  val isCreditBlocked: Boolean
+    get() = dirtyCount > 0 && !hasCredit
+
+  fun refillCredit() {
+    if (unreportedCount >= unpresentedPatches) unreportedCount = (unpresentedPatches - 1).coerceAtLeast(0)
+  }
 
   fun invalidate() {
     needsDerive = true
@@ -234,7 +242,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     project: String?,
     refusals: List<OperationModel>,
   ): PresentStep {
-    if (!leased) {
+    if (!leased || trimmed) {
       val freshness = view.freshness
       if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) {
         return PresentStep.Publish(present(view, receipts, project, refusals))
@@ -389,6 +397,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   fun viewport(first: String, last: String, state: ThreadState?): Boolean {
+    if (trimmed) {
+      trimmed = false
+      needsDerive = true
+    }
     ensureLookups(state?.items)
     val moved = window.viewport(first, last, index)
     if (moved) windowMoved = true
@@ -402,7 +414,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, view: ThreadView, leased: Boolean): ThreadModel? {
-    if (!leased) {
+    if (!leased || trimmed) {
       window.retireParse(key, source)
       return null
     }
@@ -439,6 +451,32 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return republish(next)
   }
 
+  fun trimCaches(): ThreadModel? {
+    trimmed = true
+    val hadLane = window.lanePending()
+    val beforeBytes = window.bytes
+    val next = window.clear(rows, index)
+    windowTrimmed = windowTrimmed || next !== rows || hadLane || window.bytes != beforeBytes
+    deriver = FeedDeriver()
+    index = HashMap()
+    itemSlots = HashMap()
+    foldedItems = HashSet()
+    derivedTimeline = null
+    lastMessageTarget = null
+    lastMessageRow = UNSLOTTED_ROW
+    lastItemTarget = null
+    lastItemSlot = null
+    clearDirty()
+    return republish(next)
+  }
+
+  fun cameToFront() {
+    if (!trimmed) return
+    trimmed = false
+    windowTrimmed = false
+    needsDerive = true
+  }
+
   private fun foldedMessagesAlsoShown(): HashSet<String> {
     val kept = HashSet<String>()
     if (foldedMessages.isEmpty()) return kept
@@ -453,7 +491,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     retained = false
     window.caps = WindowCaps.Foreground
     resetCredit()
-    if (stale || last == null) {
+    if (trimmed || stale || last == null) {
+      trimmed = false
       needsDerive = true
       windowTrimmed = false
     } else {

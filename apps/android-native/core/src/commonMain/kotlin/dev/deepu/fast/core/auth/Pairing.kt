@@ -4,31 +4,153 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.TransportUnreachable
-import dev.deepu.fast.core.net.WireJson
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
+import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.JsonWriter
+import dev.deepu.fast.core.wire.KeyTable
+import dev.deepu.fast.core.wire.WireFault
+import dev.deepu.fast.core.wire.readMembers
 
 const val ORCHESTRATION_PROTOCOL = 2
 
-@Serializable
 data class EnvironmentDescriptor(
   val environmentId: String,
   val label: String,
   val serverVersion: String? = null,
   val orchestrationProtocolVersion: Int = 1,
-  val capabilities: JsonObject = JsonObject(emptyMap()),
+  val capabilities: Map<String, String> = emptyMap(),
 ) {
-  fun capability(name: String): Boolean = (capabilities[name] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+  fun capability(name: String): Boolean = capabilities[name] == "true"
+
+  fun capabilityInt(name: String): Int? = capabilities[name]?.toIntOrNull()
+
+  companion object {
+    fun encodeJson(d: EnvironmentDescriptor): String =
+      buildString(256) {
+        append("{\"environmentId\":")
+        JsonWriter.quote(this, d.environmentId)
+        append(",\"label\":")
+        JsonWriter.quote(this, d.label)
+        if (d.serverVersion != null) {
+          append(",\"serverVersion\":")
+          JsonWriter.quote(this, d.serverVersion)
+        }
+        append(",\"orchestrationProtocolVersion\":")
+        append(d.orchestrationProtocolVersion)
+        append(",\"capabilities\":{")
+        var first = true
+        for ((k, v) in d.capabilities) {
+          if (!first) append(',')
+          first = false
+          JsonWriter.quote(this, k)
+          append(':')
+          append(v)
+        }
+        append("}}")
+      }
+
+    fun decodeJson(text: String): EnvironmentDescriptor {
+      val r = JsonReader(text)
+      var id = ""
+      var label = ""
+      var serverVersion: String? = null
+      var protocolVersion = 1
+      var capabilities: Map<String, String> = emptyMap()
+      r.readMembers(DescriptorKeys) { key ->
+        when (key) {
+          DescriptorKeys.environmentId -> id = r.readString()
+          DescriptorKeys.label -> label = r.readString()
+          DescriptorKeys.serverVersion -> serverVersion = r.readStringOrNull()
+          DescriptorKeys.orchestrationProtocolVersion -> protocolVersion = r.readInt()
+          DescriptorKeys.capabilities -> {
+            if (r.readNull()) {
+              capabilities = emptyMap()
+            } else {
+              val map = LinkedHashMap<String, String>()
+              r.beginObject()
+              while (true) {
+                val capKey = r.nextKeyString() ?: break
+                map[capKey] = r.readRaw()
+              }
+              capabilities = map
+            }
+          }
+        }
+      }
+      r.expectEnd()
+      return EnvironmentDescriptor(id, label, serverVersion, protocolVersion, capabilities)
+    }
+
+    fun ackWindowOf(descriptorJson: String): Int {
+      return try {
+        val r = JsonReader(descriptorJson)
+        var ackWindow: Int? = null
+        r.readMembers(AckWindowRootKeys) { key ->
+          if (key == AckWindowRootKeys.capabilities && r.isObject()) {
+            r.readMembers(AckWindowCapKeys) { cap ->
+              if (cap == AckWindowCapKeys.wsAckWindow && r.isNumber()) ackWindow = r.readInt()
+              else r.skipValue()
+            }
+          } else {
+            r.skipValue()
+          }
+        }
+        ackWindow ?: 1
+      } catch (_: WireFault) {
+        1
+      }
+    }
+  }
 }
 
-@Serializable
 data class AccessTokenResult(
-  @SerialName("access_token") val accessToken: String,
-  @SerialName("token_type") val tokenType: String,
-  @SerialName("expires_in") val expiresInSeconds: Long,
+  val accessToken: String,
+  val tokenType: String,
+  val expiresInSeconds: Long,
   val scope: String? = null,
-)
+) {
+  companion object {
+    fun decodeJson(text: String): AccessTokenResult {
+      val r = JsonReader(text)
+      var accessToken = ""
+      var tokenType = ""
+      var expiresIn = 0L
+      var scope: String? = null
+      r.readMembers(TokenResultKeys) { key ->
+        when (key) {
+          TokenResultKeys.accessToken -> accessToken = r.readString()
+          TokenResultKeys.tokenType -> tokenType = r.readString()
+          TokenResultKeys.expiresIn -> expiresIn = r.readLong()
+          TokenResultKeys.scope -> scope = r.readStringOrNull()
+        }
+      }
+      r.expectEnd()
+      return AccessTokenResult(accessToken, tokenType, expiresIn, scope)
+    }
+  }
+}
+
+private object DescriptorKeys : KeyTable("descriptor") {
+  val environmentId = required("environmentId")
+  val label = required("label")
+  val serverVersion = key("serverVersion")
+  val orchestrationProtocolVersion = key("orchestrationProtocolVersion")
+  val capabilities = key("capabilities")
+}
+
+private object AckWindowRootKeys : KeyTable("descriptor") {
+  val capabilities = key("capabilities")
+}
+
+private object AckWindowCapKeys : KeyTable("capabilities") {
+  val wsAckWindow = key("wsAckWindow")
+}
+
+private object TokenResultKeys : KeyTable("token") {
+  val accessToken = required("access_token")
+  val tokenType = required("token_type")
+  val expiresIn = required("expires_in")
+  val scope = key("scope")
+}
 
 enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }
 
@@ -51,7 +173,7 @@ class EnvironmentHttp(private val http: HttpTransport) {
     if (response.code != 200) throw PairingFailed(PairFailure.Unreachable, "Discovery returned HTTP ${response.code}")
     val descriptor =
       try {
-        WireJson.decodeFromString(EnvironmentDescriptor.serializer(), response.body)
+        EnvironmentDescriptor.decodeJson(response.body)
       } catch (error: Exception) {
         throw PairingFailed(PairFailure.Unreachable, "Not a compatible host")
       }
@@ -85,8 +207,8 @@ class EnvironmentHttp(private val http: HttpTransport) {
     if (response.code != 200) throw PairingFailed(PairFailure.Unknown, "Token exchange returned HTTP ${response.code}")
     val token =
       try {
-        WireJson.decodeFromString(AccessTokenResult.serializer(), response.body)
-      } catch (error: IllegalArgumentException) {
+        AccessTokenResult.decodeJson(response.body)
+      } catch (error: Exception) {
         throw PairingFailed(PairFailure.Unknown, "Host returned an unreadable token")
       }
     if (!token.tokenType.equals("Bearer", ignoreCase = true)) {

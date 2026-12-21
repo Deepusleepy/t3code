@@ -47,6 +47,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -83,6 +84,10 @@ internal sealed interface ThreadMessage {
   data object WriteLost : ThreadMessage
 
   class Trim(val targetBytes: Long) : ThreadMessage
+
+  data object TrimPresentation : ThreadMessage
+
+  data object CreditRefill : ThreadMessage
 
   class Receipts(val receipts: Map<OperationId, Receipt>) : ThreadMessage
 
@@ -193,6 +198,7 @@ internal class ThreadOwner(
   private var reportedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
   private var flushAsked = false
+  private var creditRefill: Job? = null
 
   init {
     if (initialPaint != null) {
@@ -306,6 +312,10 @@ internal class ThreadOwner(
     post(ThreadMessage.Trim(targetBytes))
   }
 
+  fun trimPresentation() {
+    post(ThreadMessage.TrimPresentation)
+  }
+
   fun receipts(receipts: Map<OperationId, Receipt>) {
     post(ThreadMessage.Receipts(receipts))
   }
@@ -353,11 +363,16 @@ internal class ThreadOwner(
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
+        creditRefill?.cancel()
+        creditRefill = null
         presenter?.presented(message.revision)
         visits.presented(message.proof, message.visible, message.front, message.lease)
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
-      is ThreadMessage.Front -> visits.cameToFront(message.epoch)
+      is ThreadMessage.Front -> {
+        visits.cameToFront(message.epoch)
+        presenter?.cameToFront()
+      }
       is ThreadMessage.Viewport -> if (isLeased) presenter?.viewport(message.first, message.last, published.value.state)
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)
       is ThreadMessage.Parsed -> {
@@ -407,6 +422,17 @@ internal class ThreadOwner(
       ThreadMessage.Flush -> flushAsked = true
       ThreadMessage.WriteLost -> writes.lost()
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
+      ThreadMessage.TrimPresentation -> {
+        val held = presenter
+        if (held != null) {
+          publish(held.trimCaches())
+          reportPresentedBytes(held, force = true)
+        }
+      }
+      ThreadMessage.CreditRefill -> {
+        creditRefill = null
+        presenter?.refillCredit()
+      }
       is ThreadMessage.Receipts -> followReceipts(message.receipts)
       is ThreadMessage.Retire -> endAfterTurn(message)
     }
@@ -414,6 +440,8 @@ internal class ThreadOwner(
 
   override fun finish(message: ThreadMessage) {
     if (message !is ThreadMessage.Retire) return
+    creditRefill?.cancel()
+    creditRefill = null
     publish(ThreadPresenter.ended(models.value))
     dropStream()
     if (message.unwritten == Unwritten.Drop) writes.dropped()
@@ -519,6 +547,18 @@ internal class ThreadOwner(
       }
       PresentStep.DeferToPool -> if (!presentAsked) presentAsked = post(ThreadMessage.Present)
       PresentStep.Unchanged -> Unit
+    }
+    if (isLeased && held.isCreditBlocked && parts.bounds.creditRefillMs > 0) {
+      if (creditRefill == null) {
+        if (inPlace) {
+          if (!presentAsked) presentAsked = post(ThreadMessage.Present)
+        } else {
+          creditRefill = postLater(parts.bounds.creditRefillMs, ThreadMessage.CreditRefill)
+        }
+      }
+    } else if (creditRefill != null) {
+      creditRefill?.cancel()
+      creditRefill = null
     }
   }
 

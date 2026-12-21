@@ -1,8 +1,9 @@
 package dev.deepu.fast.app.data
 
-import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.SecretVault
+import dev.deepu.fast.core.wire.JsonWriter
+import dev.deepu.fast.core.wire.WireFault
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -10,8 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
 
 /**
  * Every secret in one sealed file, decrypted once and then served from memory. A read that fails
@@ -74,14 +73,16 @@ class SealedSecretVault(
 
   private fun decode(plain: ByteArray): Map<String, String> =
     try {
-      WireJson.decodeFromString(serializer, plain.decodeToString())
+      JsonWriter.decodeStringMap(plain.decodeToString())
+    } catch (unreadable: WireFault) {
+      throw UnusableSecrets(unreadable)
     } catch (unreadable: IllegalArgumentException) {
       throw UnusableSecrets(unreadable)
     }
 
   private suspend fun persist(next: Map<String, String>) {
     withContext(Dispatchers.IO) {
-      val sealed = sealer.seal(WireJson.encodeToString(serializer, next).encodeToByteArray())
+      val sealed = sealer.seal(JsonWriter.encodeStringMap(next).encodeToByteArray())
       val temp = temp()
       FileOutputStream(temp).use {
         it.write(sealed)
@@ -96,9 +97,5 @@ class SealedSecretVault(
 
   private fun deleteFile(target: File) {
     if (target.exists() && !target.delete()) throw IOException("Could not delete ${target.name}")
-  }
-
-  private companion object {
-    val serializer = MapSerializer(String.serializer(), String.serializer())
   }
 }

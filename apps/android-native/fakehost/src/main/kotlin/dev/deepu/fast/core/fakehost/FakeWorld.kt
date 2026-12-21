@@ -2,7 +2,6 @@ package dev.deepu.fast.core.fakehost
 
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
-import dev.deepu.fast.core.net.string
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job

@@ -7,9 +7,7 @@ import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RequestNotSent
 import dev.deepu.fast.core.net.RpcFailed
-import dev.deepu.fast.core.net.string
 import kotlinx.coroutines.Deferred
-import kotlinx.serialization.json.JsonObject
 
 sealed interface DispatchOutcome {
   data object Accepted : DispatchOutcome
@@ -144,11 +142,9 @@ internal fun isProvenRefusal(failed: RpcFailed): Boolean {
 }
 
 internal fun refusalTag(failed: RpcFailed): String {
-  val error = failed.typedError ?: return ""
-  val tag = error.string("_tag").orEmpty()
+  val tag = failed.errorTag ?: return ""
   if (tag != DISPATCH_FAILURE_TAG) return tag
-  val cause = error["cause"] as? JsonObject ?: return tag
-  return cause.string("_tag") ?: cause.string("name") ?: tag
+  return failed.errorCauseTag ?: tag
 }
 
 private const val DISPATCH_FAILURE_TAG = "OrchestrationV2DispatchCommandError"

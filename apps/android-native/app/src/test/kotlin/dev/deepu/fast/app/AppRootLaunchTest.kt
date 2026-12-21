@@ -119,7 +119,7 @@ class AppRootLaunchTest {
     compose.waitForIdle()
     compose.mainClock.autoAdvance = false
 
-    host.faults.delay(WAIT_MS) { it.tag == "Chunk" && seededRef.threadId.value in it.text }
+    host.faults.delay(WAIT_MS) { it.tag == "Chunk" }
     compose.onNode(hasText(title)).performTouchInput {
       down(center)
       advanceEventTime(10)

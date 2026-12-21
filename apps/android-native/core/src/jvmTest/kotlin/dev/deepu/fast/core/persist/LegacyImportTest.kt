@@ -57,7 +57,7 @@ class LegacyImportTest {
       assertEquals(LegacyImportResult.Imported(hosts = 1, messages = 1, unverified = 2, needPairing = 0), storage.importLegacy(::exists, secrets), "schema $schema")
       val host = assertNotNull(storage.user.registration(e1))
       assertEquals("Desk" to 11L, host.label to host.addedAtMs)
-      assertEquals(desk, WireJson.decodeFromString(Credential.serializer(), assertNotNull(vault.read(host.credential))), "schema $schema: the secret reads back through the new vault")
+      assertEquals(desk, Credential.decodeJson(assertNotNull(vault.read(host.credential))), "schema $schema: the secret reads back through the new vault")
       val imported = storage.user.operations(e1)
       assertEquals(listOf("c-pending", "c-rejected", "c-decision"), imported.map { it.commandId })
       val queuedDecision = imported.last()

@@ -25,6 +25,8 @@ internal class Link(private val connector: SessionConnector, private val bounds:
   val state: StateFlow<LinkState> = published.asStateFlow()
 
   @Volatile var ackWindow: Lazy<Int> = lazyOf(1)
+  @Volatile private var networkAvailable = true
+  @Volatile private var networkBecameAvailable = false
 
   val isRunning: Boolean
     get() = job?.isActive == true
@@ -39,6 +41,13 @@ internal class Link(private val connector: SessionConnector, private val bounds:
     published.value = LinkState.Offline("paused in the background", null)
   }
 
+  fun setNetwork(available: Boolean) {
+    val changed = networkAvailable != available
+    networkAvailable = available
+    if (available) networkBecameAvailable = true
+    if (changed || available) hurried.trySend(Unit)
+  }
+
   fun hurry() {
     hurried.trySend(Unit)
   }
@@ -46,6 +55,13 @@ internal class Link(private val connector: SessionConnector, private val bounds:
   private suspend fun run() {
     var failures = 0
     while (true) {
+      if (!networkAvailable) {
+        published.value = LinkState.Offline("no network", null)
+        hurried.receive()
+        while (!networkAvailable) hurried.receive()
+        failures = 0
+        networkBecameAvailable = false
+      }
       published.value = LinkState.Connecting
       var reason = "unreachable"
       val opened =
@@ -68,6 +84,7 @@ internal class Link(private val connector: SessionConnector, private val bounds:
       } else {
         val upAtMs = nowMs()
         hurried.tryReceive()
+        networkBecameAvailable = false
         published.value = LinkState.Online
         events.up(opened)
         try {
@@ -77,6 +94,11 @@ internal class Link(private val connector: SessionConnector, private val bounds:
           events.down(opened)
         }
         failures = if (nowMs() - upAtMs >= bounds.healthyMs) 0 else failures + 1
+      }
+      if (!networkAvailable) continue
+      if (networkBecameAvailable) {
+        networkBecameAvailable = false
+        failures = 0
       }
       val waitMs = if (failures == 0 || hurried.tryReceive().isSuccess) 0 else minOf(bounds.connectBaseMs shl minOf(failures - 1, 16), bounds.connectMaxMs)
       published.value = LinkState.Offline(reason, waitMs)
