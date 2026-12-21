@@ -22,7 +22,6 @@ internal object PlainRpcs {
   val forceStopThread = Rpc("orchestration.forceStopThread", ForceStopThread::write, ForceStopped::read)
   val launchThread = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read)
   val ensureScratch = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read)
-  val getConfig = Rpc("server.getConfig", NO_PAYLOAD, HostConfig::read)
 }
 
 internal data class Dispatched(
