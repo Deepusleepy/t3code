@@ -114,9 +114,14 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
           summary != null -> {
             val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
             val snoozedUntil = summary.snoozedUntil.msOrNull()
+            if (snoozedUntil != null && snoozedUntil > nowMs && !isIndefiniteSnooze(snoozedUntil) && (nextFlipAtMs == null || snoozedUntil < nextFlipAtMs!!)) nextFlipAtMs = snoozedUntil
             val woke = snoozedUntil != null && snoozedUntil <= nowMs
-            if (prior != null && prior.summary === summary && prior.projectTitle == projectTitle && !prior.unsent && prior.woke == woke && prior.patches == mine) prior
-            else Held(summary, projectTitle, false, woke, mine, row(summary, projectTitle, false, nowMs).patchedBy(mine))
+            if (prior != null && prior.summary === summary && prior.projectTitle == projectTitle && !prior.unsent && prior.woke == woke) {
+              if (prior.patches == mine) prior
+              else Held(summary, projectTitle, false, woke, mine, prior.row.repatched(summary.title, mine))
+            } else {
+              Held(summary, projectTitle, false, woke, mine, row(summary, projectTitle, false, nowMs).patchedBy(mine))
+            }
           }
           mine != null -> {
             val show = mine.firstNotNullOfOrNull { (it.effect as? RowEffect.Show)?.summary }
@@ -188,6 +193,13 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     if (mine == null) return this
     val title = mine.lastOrNull { it.effect is RowEffect.Title }?.let { (it.effect as RowEffect.Title).title } ?: title
     return copy(title = title, pending = mine.any { !it.accepted })
+  }
+
+  private fun ThreadListRow.repatched(baseTitle: String?, mine: List<RowPatch>?): ThreadListRow {
+    if (mine == null) return if (title == baseTitle && !pending) this else copy(title = baseTitle, pending = false)
+    val nextTitle = mine.lastOrNull { it.effect is RowEffect.Title }?.let { (it.effect as RowEffect.Title).title } ?: baseTitle
+    val nextPending = mine.any { !it.accepted }
+    return if (title == nextTitle && pending == nextPending) this else copy(title = nextTitle, pending = nextPending)
   }
 
   private fun isUnsent(receipt: Receipt): Boolean =

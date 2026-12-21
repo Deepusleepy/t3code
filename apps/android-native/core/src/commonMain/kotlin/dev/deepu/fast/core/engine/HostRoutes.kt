@@ -202,7 +202,7 @@ internal class HostRoutes(
   private suspend fun race(attempt: Attempt, routes: List<HostRoute>, ackWindow: Int): Won = coroutineScope {
     val winner = CompletableDeferred<Won>()
     val jobs = ArrayList<Job>(routes.size)
-    var unauthorized: ConnectFailure? = null
+    val unauthorized = AtomicReference<ConnectFailure?>(null)
     val launcher =
       launch {
         for ((index, route) in routes.withIndex()) {
@@ -220,7 +220,7 @@ internal class HostRoutes(
                 val won = dial(attempt, route, timeout, alternatives = true, ackWindow)
                 if (won != null && !winner.complete(won)) won.session.close()
               } catch (failure: ConnectFailure) {
-                if (failure.kind == ConnectFailureKind.Unauthorized) unauthorized = failure
+                if (failure.kind == ConnectFailureKind.Unauthorized) unauthorized.store(failure)
               } finally {
                 finished.complete(Unit)
               }
@@ -232,7 +232,7 @@ internal class HostRoutes(
           }
         }
         for (job in jobs) job.join()
-        if (!winner.isCompleted) winner.completeExceptionally(unauthorized ?: ConnectFailure(ConnectFailureKind.Unreachable))
+        if (!winner.isCompleted) winner.completeExceptionally(unauthorized.load() ?: ConnectFailure(ConnectFailureKind.Unreachable))
       }
     try {
       winner.await()
