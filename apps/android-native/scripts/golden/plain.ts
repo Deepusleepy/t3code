@@ -538,7 +538,7 @@ for (const [name, { def, schema, side, full }] of roots) {
   );
 }
 
-const rpcLines = Object.entries<any>(rpcs).map(([name, rpc]) => {
+const rpcLines = Object.entries<any>(rpcs).flatMap(([name, rpc]) => {
   if (!WsRpcGroup.requests.get(rpc.tag)) fail("unknown rpc " + rpc.tag);
   const payload = rpc.payload
     ? (defs.get(rpc.payload) ?? fail(name + ": no type " + rpc.payload))
@@ -563,7 +563,7 @@ const rpcLines = Object.entries<any>(rpcs).map(([name, rpc]) => {
       success.name +
       "::read) }",
   ];
-}).flat();
+});
 
 const idImports = (text: string) =>
   [...new Set<string>(Object.values(ids))]
