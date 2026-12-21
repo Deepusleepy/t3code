@@ -84,8 +84,7 @@ class ImagesTest {
       )
     )
 
-  private fun launchedAttachments(request: JsonObject): List<String> =
-    ((request["initialMessage"] as JsonObject)["attachments"] as JsonArray).map { ((it as JsonObject)["id"] as JsonPrimitive).content }
+  private fun launchedAttachments(request: JsonObject): List<JsonObject> = ((request["initialMessage"] as JsonObject)["attachments"] as JsonArray).map { it as JsonObject }
 
   @Test
   fun anImageSentFromTheComposerReachesTheHostByteForByteAndAnotherDeviceFetchesTheSameBytes() = runTest {
@@ -107,7 +106,7 @@ class ImagesTest {
     val row = screen.model.rows.filterIsInstance<UserMessageRow>().last()
     assertEquals(listOf(stored.id), row.attachments.map { it.id })
 
-    val elsewhere = async { core.core.imageFile(env, ImageRef("from-another-device", 0, stored.id)) }
+    val elsewhere = async { core.core.imageFile(env, ImageRef("from-another-device", stored.id, stored.name, stored.mimeType, stored.bytes.size.toLong())) }
     core.pass()
     val fetched = assertNotNull(elsewhere.await())
     assertTrue(fetched.path.startsWith(rig.cache.path))
@@ -281,7 +280,7 @@ class ImagesTest {
     assertEquals(listOf("kept.png"), next.model.value.images.map { it.name })
     val launched = core.host.requestsFor(FakeWorld.LAUNCH).last().payload
     val messageId = ((launched["initialMessage"] as JsonObject)["messageId"] as JsonPrimitive).content
-    val shown = async { core.core.imageFile(env, ImageRef(messageId, 0, launchedAttachments(launched).single())) }
+    val shown = async { core.core.imageFile(env, launchedAttachments(launched).single().let { ImageRef(messageId, it.string("id")!!, it.string("name")!!, it.string("mimeType")!!, (it["sizeBytes"] as JsonPrimitive).content.toLong()) }) }
     core.pass()
     assertTrue(assertNotNull(shown.await()).path.startsWith(rig.own.path))
   }

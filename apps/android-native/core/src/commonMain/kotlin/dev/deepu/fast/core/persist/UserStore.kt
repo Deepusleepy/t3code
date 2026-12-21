@@ -626,8 +626,11 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  internal suspend fun sentImage(env: EnvironmentId, messageId: String, index: Int): LocalImage? =
-    onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND ord = ?", env.value, messageId, index, row = ::image) }
+  /** The one image this device sent in [messageId] with this name, type and size, or null when none or several match. */
+  internal suspend fun sentImage(env: EnvironmentId, messageId: String, name: String, mimeType: String, sizeBytes: Long): LocalImage? =
+    onStore {
+      query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND name = ? AND mime = ? AND size = ? LIMIT 2", env.value, messageId, name, mimeType, sizeBytes, row = ::image).singleOrNull()
+    }
 
   internal suspend fun image(id: String): LocalImage? = onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE id = ?", id, row = ::image) }
 

@@ -209,6 +209,8 @@ class WarmHandlesTest {
 
     override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef) = error("not called")
 
+    override suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef) = error("not called")
+
     override fun rename(environment: EnvironmentId, nickname: String?) = error("not called")
 
     override fun prefetch(ref: ThreadRef) = Unit

@@ -206,7 +206,7 @@ sealed interface Delivery {
   data class Pending internal constructor(val operation: OperationModel, val target: SendTarget, val targetLabel: String?) : Delivery
 }
 
-data class AttachmentChip(val id: String, val name: String, val mimeType: String, val isImage: Boolean)
+data class AttachmentChip(val id: String, val name: String, val mimeType: String, val isImage: Boolean, val sizeBytes: Long)
 
 sealed interface SendTarget {
   data object Auto : SendTarget

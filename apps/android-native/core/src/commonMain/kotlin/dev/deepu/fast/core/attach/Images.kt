@@ -68,8 +68,11 @@ sealed interface ImageSlot {
   data class Sent(val env: EnvironmentId, val messageId: String) : ImageSlot
 }
 
-/** One image of a message as the transcript shows it: its place in the message and the host's id for it. */
-data class ImageRef(val messageId: String, val index: Int, val attachmentId: String)
+/**
+ * One image of a message as the transcript shows it: the host's id for it and what the host says it is. A host gives an
+ * upload a new id when a message takes it, so a copy this device sent is known by its name, type and exact size instead.
+ */
+data class ImageRef(val messageId: String, val attachmentId: String, val name: String, val mimeType: String, val sizeBytes: Long)
 
 /** A file that shows an image. [thumbPath] is a small copy when this device made one. */
 data class ImageFile(val path: String, val thumbPath: String?)

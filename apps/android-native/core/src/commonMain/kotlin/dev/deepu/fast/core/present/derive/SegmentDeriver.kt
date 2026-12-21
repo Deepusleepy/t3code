@@ -585,7 +585,7 @@ internal class SegmentDeriver(
       user.modelSwitchTo?.let { emit(rows.divider("model-switch:$messageId", DividerKind.ModelSwitch, FeedLabel.SwitchedTo(it), false, false), foldKey) }
       val header = user.header
       val delivery = if (header.status == ItemStatus.Failed) Delivery.Failed else Delivery.Sent
-      val attachments = if (user.attachments.isEmpty()) emptyList() else user.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.isImage) }
+      val attachments = if (user.attachments.isEmpty()) emptyList() else user.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.isImage, it.sizeBytes) }
       emit(rows.user(user.messageId, user.text, attachments, header.startedAtMs ?: header.updatedAtMs ?: 0L, delivery), foldKey)
       return
     }

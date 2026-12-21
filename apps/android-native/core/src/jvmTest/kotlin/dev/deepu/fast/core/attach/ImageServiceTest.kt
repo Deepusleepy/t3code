@@ -43,6 +43,7 @@ class ImageServiceTest {
   private val env = EnvironmentId("e1")
   private val thread = ThreadId("t1")
   private val composer = ImageSlot.Composer(env, thread)
+  private val theirs = ImageRef("theirs", "e1-other", "photo.png", "image/png", 10)
 
   private class Host : SessionPort {
     val tags = ArrayList<String>()
@@ -116,19 +117,26 @@ class ImageServiceTest {
   private inner class Rig(val test: TestScope, val storage: Storage, val disk: Disk = Disk()) {
     val host = Host()
     private var ids = 0
+    private var files = 0
     val images = ImageService({ storage.user }, disk, { HostPort(kotlinx.coroutines.flow.MutableStateFlow(host), kotlinx.coroutines.flow.MutableStateFlow(LinkState.Online), {}) }, { "http://h" }, test.backgroundScope, { test.testScheduler.currentTime }, { "${++ids}" }, {})
 
-    fun prepared(name: String): ImageSource {
-      val path = "own/$name"
+    fun prepared(name: String, size: Long = 10): ImageSource {
+      val path = "own/${++files}-$name"
       disk.files += path
       disk.files += "$path.thumb"
-      return ImageSource { PreparedImage(path, "$path.thumb", name, "image/png", 10, 4, 4) }
+      return ImageSource { PreparedImage(path, "$path.thumb", name, "image/png", size, 4, 4) }
     }
 
-    fun attach(slot: ImageSlot, name: String = "a.png"): LocalImage {
-      images.take(listOf(prepared(name))) { slot }
+    fun attach(slot: ImageSlot, name: String = "a.png", size: Long = 10): LocalImage {
+      images.take(listOf(prepared(name, size))) { slot }
       test.runCurrent()
-      return images.tray(slot).value.images.last()
+      return shown(slot).images.last()
+    }
+
+    fun shown(slot: ImageSlot): HeldImages {
+      val hold = images.open(slot)
+      test.runCurrent()
+      return hold.images.value.also { hold.close() }
     }
 
     fun mints(): Int = host.tags.count { it == "attachments.createUploadUrl" }
@@ -196,13 +204,13 @@ class ImageServiceTest {
     val picked = List(5) { index -> rig.prepared("p$index.png").let { source -> ImageSource { made++; gate.await(); source.prepare() } } }
     val intake = rig.images.take(picked) { composer }
     runCurrent()
-    val waiting = rig.images.tray(composer).value
+    val waiting = rig.shown(composer)
     assertEquals(2, waiting.preparing)
     assertEquals(0, waiting.room)
     gate.complete(Unit)
     assertEquals(Intake(added = 2, noRoom = 3, notKept = 0, unusable = 0), intake.await())
     assertEquals(2, made)
-    val held = rig.images.tray(composer).value
+    val held = rig.shown(composer)
     assertEquals(ImageRules.MAX_PER_MESSAGE, held.images.size)
     assertEquals(0, held.preparing)
     assertEquals(listOf("p0.png", "p1.png"), held.images.takeLast(2).map { it.name })
@@ -210,7 +218,7 @@ class ImageServiceTest {
     val first = held.images.first()
     rig.images.detach(composer, first.id)
     runCurrent()
-    assertEquals(ImageRules.MAX_PER_MESSAGE - 1, rig.images.tray(composer).value.images.size)
+    assertEquals(ImageRules.MAX_PER_MESSAGE - 1, rig.shown(composer).images.size)
     assertEquals(false, rig.disk.exists(first.path))
   }
 
@@ -220,7 +228,7 @@ class ImageServiceTest {
     rig.disk.files += listOf("own/huge.png", "own/huge.png.thumb")
     val huge = ImageSource { PreparedImage("own/huge.png", "own/huge.png.thumb", "huge.png", "image/png", ImageRules.MAX_BYTES + 1, 4, 4) }
     assertEquals(Intake(added = 0, noRoom = 0, notKept = 0, unusable = 1), rig.images.take(listOf(huge)) { composer }.await())
-    assertEquals(HeldImages.NONE, rig.images.tray(composer).value)
+    assertEquals(HeldImages.NONE, rig.shown(composer))
     assertEquals(emptySet(), rig.disk.files)
   }
 
@@ -229,7 +237,7 @@ class ImageServiceTest {
     val before = rig()
     val image = before.attach(composer)
     val after = Rig(this, before.storage, before.disk)
-    val tray = after.images.tray(composer)
+    val tray = after.images.open(composer).images
     runCurrent()
     assertEquals(listOf(image), tray.value.images)
   }
@@ -245,22 +253,98 @@ class ImageServiceTest {
     assertIs<SubmitResult.Submitted>(sent)
     rig.images.settle(composer, listOf(image.id))
     runCurrent()
-    assertEquals(emptyList(), rig.images.tray(composer).value.images)
-    assertEquals(ImageFile(image.path, image.thumbPath), rig.images.file(env, ImageRef("m1", 0, "e1-claimed")))
+    assertEquals(emptyList(), rig.shown(composer).images)
+    assertEquals(ImageFile(image.path, image.thumbPath), rig.images.file(env, ImageRef("m1", "e1-claimed", image.name, image.mimeType, image.sizeBytes)))
     assertEquals(emptyList(), rig.disk.gets)
 
     rig.disk.fetched = CompletableDeferred()
-    val asks = List(3) { async { rig.images.file(env, ImageRef("theirs", 0, "e1-other")) } }
+    val asks = List(3) { async { rig.images.file(env, theirs) } }
     runCurrent()
     rig.disk.fetched.complete(Unit)
     val files = asks.map { it.await() }
     assertEquals(1, rig.disk.gets.size)
     assertEquals(setOf(ImageFile("cache/${ImageService.cacheName(env, "e1-other")}", null)), files.toSet())
-    assertNotNull(rig.images.file(env, ImageRef("theirs", 0, "e1-other")))
+    assertNotNull(rig.images.file(env, theirs))
     assertEquals(1, rig.disk.gets.size)
 
     outbox.discard(dev.deepu.fast.core.outbox.Seen(OperationId("op"), outbox.receipts.first { OperationId("op") in it }.getValue(OperationId("op")).attempt)).await()
     assertNull(rig.storage.user.image(image.id))
     outbox.close()
+  }
+
+  @Test
+  fun aSentImageAnotherDeviceRemovedFromItsQueuedMessageNeverShowsInThePlaceOfTheOneThatMovedUp() = runTest {
+    val rig = rig()
+    val a = rig.attach(composer, "image.jpg", 100)
+    val b = rig.attach(composer, "image.jpg", 200)
+    val gen = rig.storage.user.registration(env)!!.owner.gen
+    val outbox = Outbox.open(rig.storage.hold(Owner(env, gen)), rig.storage.user, backgroundScope, { testScheduler.currentTime }, {}, { _, _ -> GateAnswer.Go })
+    val refs = listOf(a, b).map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
+    assertIs<SubmitResult.Submitted>(outbox.send(OperationId("op"), "m1", MessageCommand(thread, "", refs, SendMode.Queue), 1).await())
+    rig.images.settle(composer, listOf(a.id, b.id))
+    runCurrent()
+
+    assertEquals(ImageFile(b.path, b.thumbPath), rig.images.file(env, ImageRef("m1", "e1-b", b.name, b.mimeType, b.sizeBytes)))
+    outbox.close()
+  }
+
+  @Test
+  fun aPhotoStillBeingMadeReadyWhenTheDraftIsClearedNeverLandsInTheNextDraft() = runTest {
+    val rig = rig()
+    val gate = CompletableDeferred<Unit>()
+    val late = rig.prepared("late.png").let { source -> ImageSource { gate.await(); source.prepare() } }
+    val intake = rig.images.launch.take(listOf(late)) { true }
+    runCurrent()
+    assertEquals(1, rig.images.launch.tray.value.preparing)
+    rig.images.launch.discarded()
+    runCurrent()
+    gate.complete(Unit)
+    assertEquals(Intake(added = 0, noRoom = 0, notKept = 1, unusable = 0), intake.await())
+    runCurrent()
+    assertEquals(emptyList(), rig.images.launch.tray.value.images)
+    assertEquals(emptyList(), rig.storage.user.images(ImageSlot.Launch))
+    assertEquals(emptySet(), rig.disk.files.filter { "late" in it }.toSet())
+  }
+
+  @Test
+  fun aDownloadThatFinishesAfterTheHostIsForgottenLeavesNothingBehindAndShowsNothing() = runTest {
+    val rig = rig()
+    rig.disk.fetched = CompletableDeferred()
+    val shown = async { rig.images.file(env, theirs) }
+    runCurrent()
+    rig.images.forget(env)
+    rig.disk.fetched.complete(Unit)
+    assertNull(shown.await())
+    assertEquals(emptySet(), rig.disk.files.filter { it.startsWith("cache/") }.toSet())
+  }
+
+  @Test
+  fun aFetchedFileThatCannotBeShownIsFetchedAgainOnTheNextAsk() = runTest {
+    val rig = rig()
+    val bad = assertNotNull(rig.images.file(env, theirs))
+    rig.images.unreadable(env, theirs)
+    assertEquals(bad, rig.images.file(env, theirs))
+    assertEquals(2, rig.disk.gets.size)
+  }
+
+  @Test
+  fun anEmptyComposerNoLongerOnScreenLeavesNothingHeldAndOneWithImagesShowsThemAtOnceWhenOpenedAgain() = runTest {
+    val rig = rig()
+    val held = rig.images.traysHeld
+    val glance = rig.images.open(ImageSlot.Composer(env, ThreadId("t2")))
+    runCurrent()
+    glance.close()
+    assertEquals(held, rig.images.traysHeld)
+
+    val screen = rig.images.open(composer)
+    val image = rig.attach(composer)
+    screen.close()
+    runCurrent()
+    val again = rig.images.open(composer)
+    assertEquals(listOf(image), again.images.value.images)
+    rig.images.detach(composer, image.id)
+    runCurrent()
+    again.close()
+    assertEquals(held, rig.images.traysHeld)
   }
 }

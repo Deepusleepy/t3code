@@ -225,7 +225,7 @@ enum class MessageRole {
   Unknown,
 }
 
-data class Attachment(val id: String, val name: String, val mimeType: String, val isImage: Boolean)
+data class Attachment(val id: String, val name: String, val mimeType: String, val isImage: Boolean, val sizeBytes: Long)
 
 class Message private constructor(
   private val flags: Int,

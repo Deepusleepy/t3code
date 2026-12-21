@@ -83,6 +83,9 @@ interface T3Core {
    */
   suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile?
 
+  /** The file [imageFile] gave for [ref] could not be shown, so the next ask fetches the image again. Never throws. */
+  suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef)
+
   /**
    * Main-safe, returns at once. Names [environment] on this device only; [EnvironmentModel.label]
    * shows it right away and it outlives pairing again. Null or blank goes back to the host's own label.

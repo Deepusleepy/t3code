@@ -245,6 +245,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return guarded { images.file(environment, ref) }
   }
 
+  override suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef) {
+    val images = stores.load()?.images ?: return
+    guarded { images.unreadable(environment, ref) }
+  }
+
   private fun originOf(env: EnvironmentId): String? {
     val host = hosts.value.byEnv[env] ?: return null
     val routes = host.routes?.model?.value

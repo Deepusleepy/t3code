@@ -236,9 +236,10 @@ internal object AttachmentKeys : KeyTable("attachment") {
   val name = required("name")
   val mimeType = required("mimeType")
   val type = required("type")
+  val sizeBytes = required("sizeBytes")
 
   init {
-    skip("fullSizeBytes", "sizeBytes", "source")
+    skip("fullSizeBytes", "source")
   }
 }
 
@@ -554,15 +555,17 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
       var name = ""
       var mimeType = ""
       var image = false
+      var sizeBytes = 0L
       r.readMembers(AttachmentKeys) { key ->
         when (key) {
           AttachmentKeys.id -> id = r.readString()
           AttachmentKeys.name -> name = r.readString()
           AttachmentKeys.mimeType -> mimeType = pooled()
           AttachmentKeys.type -> image = WireTokens.image.readFrom(r)
+          AttachmentKeys.sizeBytes -> sizeBytes = r.readLong()
         }
       }
-      (out ?: ArrayList<Attachment>().also { out = it }).add(Attachment(id, name, mimeType, image))
+      (out ?: ArrayList<Attachment>().also { out = it }).add(Attachment(id, name, mimeType, image, sizeBytes))
     }
     return out ?: emptyList()
   }
