@@ -205,7 +205,7 @@ class ImagesTest {
   }
 
   @Test
-  fun aStartedLaunchsImagesNeverShowInTheNextDraftWhileStorageKeepsRefusingToMoveThem() = runTest {
+  fun aStartedLaunchsImagesNeverShowInTheNextDraftWhileStorageKeepsFailingToReadOrMoveThem() = runTest {
     val rig = rig()
     val core = rig.core
     val handle = core.core.newThread()
@@ -213,7 +213,10 @@ class ImagesTest {
     core.pass()
     handle.edit("With a picture")
     core.pass()
-    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("UPDATE images SET kind = ") } }
+    core.world.launchScript = {
+      core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("UPDATE images SET kind = ") || "FROM images" in sql } }
+      null
+    }
     handle.start(handle.model.value, "With a picture")
     core.until(handle) { it.phase is LaunchPhase.Started }
     core.pass(5_000)

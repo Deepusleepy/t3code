@@ -195,7 +195,8 @@ internal class ImageService(
       override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome =
         if (ids.isEmpty()) UploadOutcome.Uploaded(emptyMap()) else this@ImageService.upload(env, ids)
 
-      override suspend fun sent(claim: LaunchClaim) {
+      override suspend fun sent(claim: LaunchClaim, ids: List<String>) {
+        if (ids.isNotEmpty()) return hide(ImageSlot.Launch, ids)
         written(ImageSlot.Launch) { user, tray ->
           val stored = user.storedImages(tray.state.value.loaded.orEmpty().map { it.id })
           val taken = stored.values.filter { held -> held.upload?.let { it.env == claim.env && it.id in claim.uploadIds } == true }.map { it.image.id }

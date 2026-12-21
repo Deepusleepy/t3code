@@ -145,9 +145,9 @@ class LauncherTest {
 
     override fun unkeep() = Unit
 
-    override suspend fun sent(claim: LaunchClaim) {
+    override suspend fun sent(claim: LaunchClaim, ids: List<String>) {
       val refs = (outcome as? UploadOutcome.Uploaded)?.refs.orEmpty()
-      tray.value = tray.value.copy(images = tray.value.images.filterNot { refs[it.id]?.id in claim.uploadIds })
+      tray.value = tray.value.copy(images = tray.value.images.filterNot { it.id in ids || refs[it.id]?.id in claim.uploadIds })
     }
 
     override suspend fun claimed() {

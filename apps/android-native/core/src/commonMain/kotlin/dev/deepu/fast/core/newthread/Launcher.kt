@@ -339,7 +339,7 @@ internal class Launcher(
       )
     val made = claimOf(target, launch)
     claim = made
-    made?.let { images.sent(it) }
+    made?.let { images.sent(it, attempt.images) }
     val stored = write(next)
     val started =
       end(attempt) { now ->
