@@ -699,17 +699,17 @@ class LauncherTest {
   }
 
   @Test
-  fun theDefaultUsesTheBroadestOfferedAccessWithinThePolicyAndSavedMode() = runTest {
+  fun aDefaultAbovePolicyTakesTheBroadestAllowedAccessAndOneTheProviderLacksTakesItsNarrowest() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online))
     rig.facts { it.copy(defaults = it.defaults.copy(runtimeMode = RuntimeMode.FullAccess), maxRuntime = RuntimeMode.Auto) }
     val handle = rig.launcher.open()
     assertEquals(RuntimeMode.AutoAcceptEdits, handle.model.value.runtime)
     rig.facts { it.copy(defaults = it.defaults.copy(runtimeMode = RuntimeMode.Auto), maxRuntime = null) }
-    handle.edit("Stay within the saved access")
+    handle.edit("Fall back as the official app does")
     runCurrent()
     handle.start()
     runCurrent()
-    assertEquals(WireRuntimeMode.AutoAcceptEdits, rig.ports.getValue(a).launches().single().runtimeMode)
+    assertEquals(WireRuntimeMode.ApprovalRequired, rig.ports.getValue(a).launches().single().runtimeMode)
   }
 
   @Test

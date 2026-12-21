@@ -177,7 +177,7 @@ internal class Resolved(
   val workspaces: List<WorkspaceMode>,
   /** Choices the user holds that the host no longer offers. They are never swapped for another; Start waits for a new pick. */
   val unsupported: Set<StartBlocker>,
-  /** The project whose t3.json sets the workspace, when neither the project nor the host does. */
+  /** The root of the project whose t3.json sets the workspace, when neither the project nor the host does. */
   val fileRoot: String? = null,
 )
 
@@ -372,8 +372,9 @@ internal object NewThreadPresenter {
 
   private fun defaultRuntime(wanted: RuntimeMode?, ceiling: RuntimeMode?, runtimes: List<RuntimeMode>): RuntimeMode {
     val asked = wanted ?: RuntimeMode.FullAccess
-    val mode = if (ceiling != null && !allows(ceiling, asked)) ceiling else asked
-    return if (mode in runtimes) mode else ALL_RUNTIMES.lastOrNull { allows(mode, it) && it in runtimes } ?: mode
+    val offered = ALL_RUNTIMES.filter { it in runtimes && allows(ceiling, it) }
+    if (!allows(ceiling, asked)) return offered.lastOrNull() ?: ceiling ?: asked
+    return if (asked in offered) asked else offered.firstOrNull() ?: asked
   }
 
   private fun allows(ceiling: RuntimeMode?, mode: RuntimeMode): Boolean = ceiling == null || rank(mode) <= rank(ceiling)
