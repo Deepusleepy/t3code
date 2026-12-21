@@ -14,8 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
  * so a screen draws it before any socket opens.
  *
  * Once the user writes, the host, project, model and the other choices the screen shows are held as
- * picked: a host coming online or a default changing never moves the draft. [start] launches only
- * what [model] shows; if the destination moved after that, nothing is sent and the phase says so.
+ * picked: a host coming online or a default changing never moves the draft. A held access, Plan first
+ * or workspace the host stops offering is never swapped for another; it blocks Start until the user
+ * picks again. [start] launches only what the screen drew; if the destination moved after that,
+ * nothing is sent and the phase says so.
  *
  * [start] launches the thread with ids the draft minted once. From the moment a launch may have left
  * the device until the host answers, the draft is [NewThreadModel.locked]: picks and [edit] change
@@ -44,8 +46,11 @@ interface NewThreadHandle {
   /** Adds text another app shared after the draft's text. While a launch is locked or starting it is kept in [NewThreadModel.kept] instead and never sent with it. */
   fun receive(shared: String)
 
-  /** Applied only while [NewThreadModel.canStart]. A tap while starting does nothing. */
-  fun start()
+  /**
+   * The Start tap. [seen] is the model the screen drew and [text] the field's text, read together at the tap. [text] becomes
+   * the draft's text; the launch goes out only while [seen] can start and shows exactly where it would go.
+   */
+  fun start(seen: NewThreadModel, text: String)
 
   /** Leaves a locked launch behind: new ids, the same text and picks, editable again. A thread the earlier launch made on the host stays there. */
   fun editAgain()
@@ -100,7 +105,7 @@ data class ModelPick(val instanceId: String, val model: String)
 
 enum class WorkspaceMode { Local, NewWorktree }
 
-enum class StartBlocker { NoHost, HostOffline, NeedsPairing, NoProject, NoModel, EmptyMessage }
+enum class StartBlocker { NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported, EmptyMessage }
 
 sealed interface LaunchPhase {
   data object Editing : LaunchPhase
@@ -124,7 +129,7 @@ enum class LaunchFailure {
   /** This device could not store the launch before sending it, so nothing was sent. */
   NotSaved,
 
-  /** This device's grant may not start threads. Nothing was sent. */
+  /** This device's grant may not start threads. */
   NotPermitted,
 
   /** The host answered no. It may have made part of the thread; trying again finishes or repeats the same launch. */

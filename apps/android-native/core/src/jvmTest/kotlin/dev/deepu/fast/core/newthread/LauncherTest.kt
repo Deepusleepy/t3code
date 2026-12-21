@@ -1,19 +1,34 @@
 package dev.deepu.fast.core.newthread
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.domain.RecordMap
+import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.ServerInfo
 import dev.deepu.fast.core.engine.SessionLoss
 import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.engine.StreamHandle
 import dev.deepu.fast.core.engine.StreamSink
+import dev.deepu.fast.core.engine.ViewSource
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.facts.facts
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.wire.HostConfig
+import dev.deepu.fast.core.lane.wire.InteractionMode as WireInteractionMode
 import dev.deepu.fast.core.lane.wire.LaunchThread
+import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
+import dev.deepu.fast.core.lane.wire.WorkspaceKind
 import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
+import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RpcFailed
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.persist.StoredLaunchDraft
@@ -89,18 +104,25 @@ class LauncherTest {
     }
   }
 
-  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null) {
+  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null) {
     val ports = links.keys.associateWith { Host(it) }
+    val sessions = ports.mapValues { MutableStateFlow<SessionPort?>(it.value) }
     val hosts = MutableStateFlow(links.map { (id, link) -> EnvironmentModel(id, id.value, "http://${id.value}", link) })
+    val facts = MutableStateFlow(links.keys.associateWith(::factsOf))
+    private val shells = shell?.let { MutableStateFlow(ShellView(1, it, ViewSource.Live, Freshness.Current)) }
     val disk = Disk().also { it.stored = stored }
     val errors = ArrayList<Throwable>()
     private var ids = 0
     val launcher =
       Launcher(
         test.backgroundScope, stored, links.keys, { draft -> disk.save(draft) },
-        { id -> ports[id]?.let { HostPort(MutableStateFlow(it), MutableStateFlow(LinkState.Online), {}) } },
-        hosts, MutableStateFlow(links.keys.associateWith(::factsOf)), { null }, { "id-${++ids}" }, 400, errors::add,
+        { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
+        hosts, facts, { shells }, { "id-${++ids}" }, 400, errors::add,
       )
+
+    fun facts(change: (HostFacts) -> HostFacts) {
+      facts.value = facts.value.mapValues { change(it.value) }
+    }
 
     fun link(id: EnvironmentId, link: LinkStatus) {
       hosts.value = hosts.value.map { if (it.id == id) it.copy(link = link) else it }
@@ -113,6 +135,15 @@ class LauncherTest {
   }
 
   private fun factsOf(id: EnvironmentId): HostFacts = HostConfig.read(JsonReader(Golden.text("plain/HostConfig"))).facts(id, null, live = true)
+
+  private val repo = ProjectId("p-repo")
+
+  private val repoShell =
+    ShellState(RecordMap.empty<Project>().put(repo.value, Project(repo, "App", "/work/app", RawJson("{}"), Timestamp(1), Timestamp(1))), RecordMap.empty(), null, emptyMap(), Seq.None)
+
+  private fun startAsShown(handle: NewThreadHandle, seen: NewThreadModel, text: String) = handle.start(seen, text)
+
+  private fun NewThreadHandle.start() = start(model.value, model.value.text)
 
   private fun refusal(): Nothing =
     throw RpcFailed("orchestration.launchThread", ExitResult.Failure(listOf(FailureCause.Fail("OrchestrationV2ThreadLaunchError", null, """{"_tag":"OrchestrationV2ThreadLaunchError","message":"No."}"""))))
@@ -135,22 +166,30 @@ class LauncherTest {
   }
 
   @Test
-  fun startSendsNothingWhenTheDestinationMovedAfterTheScreenShowedIt() = runTest {
+  fun startLaunchesWhereTheScreenDrewItAndNothingWhenThePicksMovedAfterTheDraw() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Offline, b to LinkStatus.Online))
     val handle = rig.launcher.open()
     handle.receive("Shared from another app")
-    assertEquals(b, handle.model.value.host)
+    val seen = handle.model.value
+    assertEquals(b, seen.host)
     rig.link(a, LinkStatus.Online)
-    handle.start()
-    rig.pass()
-    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
-    assertTrue(rig.ports.values.all { it.calls.isEmpty() })
-    assertEquals(a, handle.model.value.host)
-    handle.start()
+    startAsShown(handle, seen, "Shared from another app")
     rig.pass()
     assertIs<LaunchPhase.Started>(handle.model.value.phase)
-    assertEquals(1, rig.ports.getValue(a).launches().size)
-    assertTrue(rig.ports.getValue(b).calls.isEmpty())
+    assertEquals(1, rig.ports.getValue(b).launches().size)
+    assertTrue(rig.ports.getValue(a).calls.isEmpty())
+    val next = rig.launcher.open()
+    next.edit("Second thread")
+    rig.pass()
+    val drawn = next.model.value
+    assertEquals(b, drawn.host)
+    rig.launcher.open().pickHost(a)
+    startAsShown(next, drawn, "Second thread")
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), next.model.value.phase)
+    assertEquals(a, next.model.value.host)
+    assertTrue(rig.ports.getValue(a).calls.isEmpty())
+    assertEquals(1, rig.ports.getValue(b).launches().size)
   }
 
   @Test
@@ -270,5 +309,121 @@ class LauncherTest {
     assertIs<LaunchPhase.Started>(handle.model.value.phase)
     assertEquals(listOf("First thread", "First thread"), port.launches().map { it.initialMessage?.text })
     assertEquals("Shared later", rig.launcher.open().model.value.text)
+  }
+
+  @Test
+  fun aPinnedWorktreeTheHostStoppedOfferingBlocksStartUntilTheUserPicksAWorkspace() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val port = rig.ports.getValue(a)
+    val first = rig.launcher.open()
+    rig.pass()
+    first.pickProject(ProjectPick.Existing(repo))
+    first.pickWorkspace(WorkspaceMode.NewWorktree)
+    first.edit("Refactor in a worktree")
+    first.close()
+    rig.pass(1_000)
+    rig.facts { it.copy(abilities = it.abilities.copy(worktreeWithoutBaseRef = false)) }
+    val handle = rig.launcher.open()
+    rig.pass()
+    val seen = handle.model.value
+    startAsShown(handle, seen, "Refactor in a worktree")
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    assertTrue(StartBlocker.WorkspaceUnsupported in handle.model.value.blockers)
+    handle.pickWorkspace(WorkspaceMode.Local)
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Refactor in a worktree")
+    rig.pass()
+    assertEquals(listOf(WorkspaceKind.Root), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aWorktreeThatLosesSupportBetweenRenderAndTapSendsNothing() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val handle = rig.launcher.open()
+    rig.pass()
+    handle.pickProject(ProjectPick.Existing(repo))
+    handle.pickWorkspace(WorkspaceMode.NewWorktree)
+    handle.edit("Refactor in a worktree")
+    rig.pass()
+    val seen = handle.model.value
+    assertEquals(WorkspaceMode.NewWorktree, seen.workspace)
+    assertTrue(seen.canStart)
+    rig.facts { it.copy(abilities = it.abilities.copy(worktreeWithoutBaseRef = false)) }
+    startAsShown(handle, seen, "Refactor in a worktree")
+    rig.pass()
+    assertTrue(rig.ports.getValue(a).launches().isEmpty())
+    assertTrue(StartBlocker.WorkspaceUnsupported in handle.model.value.blockers)
+  }
+
+  @Test
+  fun aPinnedAccessTheModelStoppedOfferingIsNeverWidened() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    handle.pickRuntime(RuntimeMode.ApprovalRequired)
+    handle.edit("Ask before editing")
+    rig.pass()
+    rig.facts { facts -> facts.copy(providers = facts.providers.map { it.copy(runtimeModes = listOf(RuntimeMode.FullAccess)) }) }
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Ask before editing")
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.runtime)
+    assertTrue(StartBlocker.RuntimeUnsupported in handle.model.value.blockers)
+    handle.pickRuntime(RuntimeMode.FullAccess)
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Ask before editing")
+    rig.pass()
+    assertEquals(listOf(WireRuntimeMode.FullAccess), port.launches().map { it.runtimeMode })
+  }
+
+  @Test
+  fun aPinnedPlanFirstTheModelStoppedOfferingIsNeverDropped() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    handle.pickPlan(true)
+    handle.edit("Plan the migration")
+    rig.pass()
+    rig.facts { facts -> facts.copy(providers = facts.providers.map { it.copy(offersPlanMode = false) }) }
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Plan the migration")
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    assertTrue(handle.model.value.plan)
+    assertTrue(StartBlocker.PlanUnsupported in handle.model.value.blockers)
+    handle.pickPlan(false)
+    rig.pass()
+    startAsShown(handle, handle.model.value, "Plan the migration")
+    rig.pass()
+    assertEquals(listOf(WireInteractionMode.Default), port.launches().map { it.interactionMode })
+  }
+
+  @Test
+  fun aLostReplyStaysUnconfirmedWhenTheRetryCannotReachTheHost() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val port = rig.ports.getValue(a)
+    val answer = port.launched
+    port.launched = { throw ReplyTimeout("orchestration.launchThread") }
+    val handle = rig.launcher.open()
+    handle.edit("Ship it once")
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, null), handle.model.value.phase)
+    rig.sessions.getValue(a).value = null
+    rig.link(a, LinkStatus.Connecting)
+    handle.start()
+    rig.pass(11_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, null), handle.model.value.phase)
+    assertTrue(handle.model.value.locked)
+    rig.sessions.getValue(a).value = port
+    rig.link(a, LinkStatus.Online)
+    port.launched = answer
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(1, port.launches().map { it.commandId }.toSet().size)
   }
 }

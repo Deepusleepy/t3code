@@ -44,6 +44,9 @@ internal sealed interface Outcome<out R> {
  * the host deduplicates by command id, so it sends the same text once more when the socket is lost
  * or the reply never comes. A request that never left is tried once more on the next session either
  * way. Replies are read on the socket's reader. Nothing is queued, cached or kept past the call.
+ *
+ * `sentBefore` is true when an earlier try of the same request may have reached the host. Then a
+ * try that cannot leave is [Outcome.Unconfirmed], never [Outcome.Offline], since the host may have acted.
  */
 internal class HostPort(
   private val sessions: StateFlow<SessionPort?>,
@@ -51,14 +54,14 @@ internal class HostPort(
   private val hurry: () -> Unit,
   private val waitMs: Long = 10_000,
 ) {
-  suspend fun <P, R> call(rpc: Rpc<P, R>, payload: P): Outcome<R> = send(rpc, rpc.encode(payload), resends = 0)
+  suspend fun <P, R> call(rpc: Rpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 0, sentBefore)
 
-  suspend fun <P, R> command(rpc: CommandRpc<P, R>, payload: P): Outcome<R> = send(rpc, rpc.encode(payload), resends = 1)
+  suspend fun <P, R> command(rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 1, sentBefore)
 
-  private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int): Outcome<R> {
+  private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean): Outcome<R> {
     var left = resends
     var unsent = 1
-    var mayHaveLeft = false
+    var mayHaveLeft = sentBefore
     while (true) {
       val session =
         session()
