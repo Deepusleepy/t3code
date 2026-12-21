@@ -15739,7 +15739,6 @@ SPLdev/deepu/fast/core/engine/WireSession;->access$setWatch$p(Ldev/deepu/fast/co
 SPLdev/deepu/fast/core/engine/WireSession;->access$take(Ldev/deepu/fast/core/engine/WireSession;Ljava/util/concurrent/atomic/AtomicReference;Ljava/lang/String;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/engine/WireSession;->access$watchLiveness(Ldev/deepu/fast/core/engine/WireSession;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/engine/WireSession;->askConfig(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/engine/WireSession;->call(Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/engine/WireSession;->end(Ldev/deepu/fast/core/engine/SessionLoss;)V
 SPLdev/deepu/fast/core/engine/WireSession;->getCommands()Ldev/deepu/fast/core/outbox/CommandPort;
 SPLdev/deepu/fast/core/engine/WireSession;->getEnded()Lkotlinx/coroutines/Deferred;
@@ -17589,7 +17588,6 @@ SPLdev/deepu/fast/core/runtime/Registry;->access$getModels$p(Ldev/deepu/fast/cor
 SPLdev/deepu/fast/core/runtime/Registry;->access$getPlatform$p(Ldev/deepu/fast/core/runtime/Registry;)Ldev/deepu/fast/core/runtime/CorePlatform;
 SPLdev/deepu/fast/core/runtime/Registry;->access$getWarmed$p(Ldev/deepu/fast/core/runtime/Registry;)Ljava/util/concurrent/atomic/AtomicReference;
 SPLdev/deepu/fast/core/runtime/Registry;->access$guarded(Ldev/deepu/fast/core/runtime/Registry;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry;->access$install(Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/persist/Registration;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry;->access$linked(Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/runtime/Hosts;)Lkotlinx/coroutines/flow/Flow;
 SPLdev/deepu/fast/core/runtime/Registry;->access$merged(Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/runtime/Hosts;)Lkotlinx/coroutines/flow/Flow;
 PLdev/deepu/fast/core/runtime/Registry;->access$paired(Ldev/deepu/fast/core/runtime/Registry;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -17599,8 +17597,6 @@ SPLdev/deepu/fast/core/runtime/Registry;->getEnvironments()Lkotlinx/coroutines/f
 SPLdev/deepu/fast/core/runtime/Registry;->getStartup()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->getThreads()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->guarded(Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-PLdev/deepu/fast/core/runtime/Registry;->install$default(Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/persist/Registration;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry;->install(Ldev/deepu/fast/core/persist/Registration;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry;->lifecycle(Ldev/deepu/fast/core/runtime/AppLifecycle;)V
 SPLdev/deepu/fast/core/runtime/Registry;->linked(Ldev/deepu/fast/core/runtime/Hosts;)Lkotlinx/coroutines/flow/Flow;
 SPLdev/deepu/fast/core/runtime/Registry;->merged(Ldev/deepu/fast/core/runtime/Hosts;)Lkotlinx/coroutines/flow/Flow;
