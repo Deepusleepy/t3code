@@ -24,14 +24,14 @@ internal object SameRow {
       is ReasoningRow ->
         b is ReasoningRow && a.text === b.text && a.preview == b.preview && a.streaming == b.streaming && a.summary == b.summary && a.itemId == b.itemId
       is UserMessageRow ->
-        b is UserMessageRow && a.messageId == b.messageId && a.text == b.text && a.attachments == b.attachments && a.sentAtEpochMs == b.sentAtEpochMs && a.delivery == b.delivery
+        b is UserMessageRow && a.messageId == b.messageId && a.text == b.text && a.attachments == b.attachments && a.sentAtEpochMs == b.sentAtEpochMs && a.delivery == b.delivery && a.author == b.author
       is RunFoldRow ->
         b is RunFoldRow && a.runId == b.runId && a.kind == b.kind && a.startedAtEpochMs == b.startedAtEpochMs &&
           a.endedAtEpochMs == b.endedAtEpochMs && a.hiddenRowCount == b.hiddenRowCount && a.agentCount == b.agentCount && a.open == b.open
       is WorkGroupRow -> b is WorkGroupRow && a.summary == b.summary && a.live == b.live && a.failed == b.failed && a.entries == b.entries
       is SubagentRow ->
         b is SubagentRow && a.itemId == b.itemId && a.title == b.title && a.providerInstanceId == b.providerInstanceId && a.status == b.status &&
-          a.startedAtEpochMs == b.startedAtEpochMs && a.endedAtEpochMs == b.endedAtEpochMs
+          a.startedAtEpochMs == b.startedAtEpochMs && a.endedAtEpochMs == b.endedAtEpochMs && a.childThreadId == b.childThreadId
       is ErrorRow ->
         b is ErrorRow && a.itemId == b.itemId && a.failureClass == b.failureClass && a.message == b.message && a.atEpochMs == b.atEpochMs
       is NoticeRow -> b is NoticeRow && a.itemId == b.itemId && a.level == b.level && a.text == b.text
@@ -50,7 +50,7 @@ internal object SameRow {
       is UserMessageRow -> row.withFold(foldKey)
       is RunFoldRow -> RunFoldRow(row.key, foldKey, row.runId, row.kind, row.startedAtEpochMs, row.endedAtEpochMs, hidden ?: row.hiddenRowCount, row.agentCount, row.open)
       is WorkGroupRow -> WorkGroupRow(row.key, foldKey, row.summary, row.live, row.failed, row.entries)
-      is SubagentRow -> SubagentRow(row.key, foldKey, row.itemId, row.title, row.providerInstanceId, row.status, row.startedAtEpochMs, row.endedAtEpochMs)
+      is SubagentRow -> SubagentRow(row.key, foldKey, row.itemId, row.title, row.providerInstanceId, row.status, row.startedAtEpochMs, row.endedAtEpochMs, row.childThreadId)
       is ErrorRow -> ErrorRow(row.key, foldKey, row.itemId, row.failureClass, row.message, row.atEpochMs)
       is NoticeRow -> NoticeRow(row.key, foldKey, row.itemId, row.level, row.text)
       is DividerRow -> DividerRow(row.key, foldKey, row.kind, row.label, row.active, row.failed)

@@ -47,6 +47,8 @@ class FakeWorld(
     var activeRun: String? = null
     var reply: Job? = null
     var lastText = ""
+    var parent: String? = null
+    var byProvider = false
   }
 
   private val threads = LinkedHashMap<String, World>()
@@ -54,6 +56,9 @@ class FakeWorld(
   private val shellStreams = ArrayList<HostStream>()
   private val shellLog = ArrayList<Pair<Long, String>>()
   private val withheldCards = HashSet<String>()
+  private val settledUnseen = HashSet<String>()
+  private val refusedOnce = HashSet<String>()
+  private val unreadable = HashSet<String>()
   private var sequence = 0L
   private var issued = 0
   private var clock = 0L
@@ -82,7 +87,7 @@ class FakeWorld(
     host.onStream(THREAD) { stream -> subscribeThread(stream) }
     host.onCall(ARCHIVED) { Reply.Success(archivedSnapshot()) }
     host.onCall(FORCE_STOP) { request -> forceStop(request.payload.string("threadId")) }
-    ledger = CommandLedger(host) { request -> command(request.payload); null }
+    ledger = CommandLedger(host) { request -> refused(request) ?: null.also { command(request.payload) } }
     ledger.stamp = { synchronized(this) { sequence } }
     host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
     attachments.register(host)
@@ -231,6 +236,10 @@ class FakeWorld(
         stream.fail(obj("_tag" to str("OrchestrationV2ThreadNotFoundError"), "message" to str("No thread $id")))
         return@synchronized
       }
+      if (id in unreadable) {
+        stream.fail(obj("_tag" to str("EnvironmentAuthorizationError"), "message" to str("No access to $id")))
+        return@synchronized
+      }
       threadStreams.removeAll { !it.second.open }
       threadStreams += world.id to stream
       val after = (stream.request.payload["afterSequence"] as? JsonPrimitive)?.longOrNull
@@ -321,6 +330,15 @@ class FakeWorld(
       }
   }
 
+  /** Makes [threadId] a subagent of [parent], one its provider runs by itself when [byProvider]. */
+  fun nest(threadId: String, parent: String, byProvider: Boolean = false) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      world.parent = parent
+      world.byProvider = byProvider
+      shellChanged(world)
+    }
+
   /** Starts a turn on [threadId] whose worktree the host cannot make, and returns its run. A retry of that run leaves it preparing. */
   fun failSetup(threadId: String, error: String): String =
     synchronized(this) {
@@ -381,8 +399,11 @@ class FakeWorld(
     return run to at
   }
 
-  /** Queues one message per entry of [texts] on [threadId], each behind the last, all paused when [paused]. */
-  fun queue(threadId: String, texts: List<String>, paused: Boolean) =
+  /**
+   * Queues one message per entry of [texts] on [threadId], each behind the last, all paused when [paused].
+   * [author] is the message fields that name a sender. A queued message has no turn item until its run starts.
+   */
+  fun queue(threadId: String, texts: List<String>, paused: Boolean, author: JsonObject = JsonObject(emptyMap())) =
     synchronized(this) {
       val world = threads.getValue(threadId)
       for ((position, text) in texts.withIndex()) {
@@ -390,8 +411,9 @@ class FakeWorld(
         val at = now()
         val run = "${world.id}-run-$turn"
         val userMessage = "${world.id}-um-$turn"
-        record(world, "message.updated", message(userMessage, world.id, run, "user", text, false, at))
-        record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + mapOf("queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(paused))))
+        val queued = mapOf("startedAt" to JsonNull, "queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(paused))
+        record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + queued))
+        record(world, "message.updated", JsonObject(message(userMessage, world.id, run, "user", text, false, at) + author))
       }
       shellChanged(world)
     }
@@ -410,8 +432,27 @@ class FakeWorld(
   /** The host settles [requestId] on its own, as when it is answered elsewhere. */
   fun resolve(threadId: String, requestId: String) = synchronized(this) { answered(threads.getValue(threadId), requestId) }
 
+  /** Another device answers [requestId], and clients hear of it only once one of them answers it too. The host refuses that answer. */
+  fun resolveUnseen(requestId: String) = synchronized(this) { settledUnseen += requestId }
+
+  /** The host refuses the next answer to [requestId] and keeps the request pending. */
+  fun refuseOnce(requestId: String) = synchronized(this) { refusedOnce += requestId }
+
+  /** The client may no longer read [threadId]: every later subscribe to it is refused. */
+  fun revokeRead(threadId: String) = synchronized(this) { unreadable += threadId }
+
+  private fun refused(request: ClientRequest): Reply.Fail? =
+    synchronized(this) {
+      val id = request.payload.string("requestId") ?: return null
+      if (refusedOnce.remove(id)) return CommandLedger.refusal(request)
+      if (!settledUnseen.remove(id)) return null
+      threads[request.payload.string("threadId")]?.let { answered(it, id) }
+      ledger.refuseAnswered(request)
+    }
+
   private fun answered(world: World, id: String) {
     record(world, "runtime-request.updated", request(id, "resolved", now()))
+    shellChanged(world)
   }
 
   private fun interrupt(world: World) {
@@ -501,15 +542,24 @@ class FakeWorld(
       Reply.Success(obj("outcome" to str("killed"), "sharedWithThreadIds" to EMPTY))
     }
 
+  private fun lineage(world: World): JsonObject =
+    obj("parentThreadId" to (world.parent?.let(::str) ?: JsonNull), "relationshipToParent" to if (world.parent == null) JsonNull else str("subagent"), "rootThreadId" to str(world.parent ?: world.id))
+
+  private fun pendingRequest(world: World): JsonElement {
+    val pending = world.requests.filter { it.string("status") == "pending" }
+    val request = pending.lastOrNull { it.string("kind") != "user_input" } ?: pending.lastOrNull() ?: return JsonNull
+    return obj("id" to request.getValue("id"), "kind" to request.getValue("kind"), "createdAt" to request.getValue("createdAt"), "blocking" to JsonPrimitive(true))
+  }
+
   private fun shellThread(world: World): JsonObject {
     val latest = world.runs.lastOrNull()
     val preparing = latest?.takeIf { it.string("status") == "preparing" }?.string("id")
     val running = world.activeRun != null || preparing != null
     return obj(
-      "createdBy" to str("user"), "creationSource" to str("mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
+      "createdBy" to str(if (world.parent == null) "user" else "agent"), "creationSource" to str(if (world.byProvider) "provider" else if (world.parent != null) "mcp" else "mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
       "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
       "runtimeMode" to str("full-access"), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to JsonNull,
-      "lineage" to obj("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to str(world.id)),
+      "lineage" to lineage(world),
       "forkedFrom" to JsonNull, "activeProviderThreadId" to JsonNull,
       "latestRunId" to (latest?.get("id") ?: JsonNull),
       "latestRunRequestedAt" to str(world.updatedAt), "latestRunStartedAt" to str(world.updatedAt),
@@ -521,7 +571,7 @@ class FakeWorld(
       "blockedOnThreadWait" to JsonPrimitive(false),
       "status" to str(if (preparing != null) "preparing" else if (running) "running" else if (latest?.string("status") == "failed") "failed" else "idle"),
       "lastError" to JsonNull, "lastErrorClass" to JsonNull, "lastErrorCode" to JsonNull, "usageLimitResetAt" to JsonNull,
-      "pendingRuntimeRequest" to JsonNull, "pendingGuestMessageCount" to JsonPrimitive(0),
+      "pendingRuntimeRequest" to pendingRequest(world), "pendingGuestMessageCount" to JsonPrimitive(0),
       "latestVisibleMessage" to obj("role" to str("assistant"), "text" to str(world.lastText.take(160))),
       "latestUserMessageAt" to str(world.updatedAt), "latestUserAuthoredMessageAt" to str(world.updatedAt),
       "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(emptyList()), "providerInstanceHistory" to JsonArray(emptyList()),
@@ -543,7 +593,7 @@ class FakeWorld(
         "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to str("codex"),
         "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")), "runtimeMode" to str("full-access"), "interactionMode" to str("default"),
         "branch" to str("main"), "worktreePath" to JsonNull, "activeProviderThreadId" to JsonNull,
-        "lineage" to obj("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to str(world.id)),
+        "lineage" to lineage(world),
         "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
         "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
       )

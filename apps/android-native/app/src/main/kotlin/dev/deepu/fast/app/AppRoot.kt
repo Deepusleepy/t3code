@@ -229,6 +229,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
             onOpenUnsupported = openUnsupported,
+            onOpenThread = openThread,
           )
         is Route.NewThread ->
           NewThreadScreen(

@@ -21,13 +21,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import dev.deepu.fast.app.PerfMarks
+import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.PerfMarks
-import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
@@ -93,6 +97,16 @@ fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) 
       onTap = { onOpen(ref) },
     )
   }
+
+fun Modifier.opensThread(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit): Modifier =
+  semantics(mergeDescendants = true) {
+    role = Role.Button
+    onClick {
+      onOpen(ref)
+      true
+    }
+  }
+    .openGesture(ref, warm, onOpen)
 
 fun ThreadListRow.displayTitle(): String = title ?: previewText ?: "Unconfirmed message"
 

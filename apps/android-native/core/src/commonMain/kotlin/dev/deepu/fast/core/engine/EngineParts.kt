@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.runtime.Front
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -83,7 +84,9 @@ class ThreadView internal constructor(
   internal val currentOn: Long,
 )
 
-class ShellView(val revision: Long, val state: ShellState?, val source: ViewSource, val freshness: Freshness)
+class ShellView internal constructor(val revision: Long, val state: ShellState?, val source: ViewSource, val freshness: Freshness, internal val asks: ChildAsks) {
+  constructor(revision: Long, state: ShellState?, source: ViewSource, freshness: Freshness) : this(revision, state, source, freshness, ChildAsks.Empty)
+}
 
 sealed interface LinkState {
   data object Connecting : LinkState
