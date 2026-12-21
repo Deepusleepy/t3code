@@ -100,6 +100,7 @@ private constructor(
   val cacheEvents: CacheEventStream,
   abandoned: List<CredentialRef>,
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
+  startupFacts: Map<EnvironmentId, String>,
 ) {
   companion object {
     /**
@@ -157,7 +158,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.operations)
+      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.operations, startup.facts)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -208,6 +209,7 @@ private constructor(
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
   private val abandoned = AtomicReference(abandoned)
   private val startupOperations = AtomicReference(startupOperations)
+  private val startupFacts = AtomicReference(startupFacts)
 
   /** Revisions for every cache change of this process. They outlive a cache that is thrown away and reopened. */
   val cacheRevisions = CacheRevisions()
@@ -216,6 +218,8 @@ private constructor(
     private set
 
   internal fun takeOperationsReadAtOpen(): Map<EnvironmentId, List<StoredOperation>> = startupOperations.exchange(emptyMap())
+
+  internal fun takeFactsReadAtOpen(): Map<EnvironmentId, String> = startupFacts.exchange(emptyMap())
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at

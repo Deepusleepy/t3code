@@ -23,6 +23,9 @@ import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.engine.WireConnector
+import dev.deepu.fast.core.facts.FactsFeed
+import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -49,11 +52,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
+internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?, val port: HostPort? = null, val facts: FactsFeed? = null, val feeding: Job? = null)
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
 class StreamFaultError internal constructor(val environment: EnvironmentId, val stream: StreamKey, val fault: StreamFault) : Exception("${environment.value} $stream: $fault")
@@ -82,10 +86,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
   private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
+  private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
 
   override val startup: StateFlow<Startup> = startups.asStateFlow()
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
   override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
+  override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = factsByEnv.asStateFlow()
+
+  /** [env]'s plain lane, or null while it has no engine. */
+  internal fun port(env: EnvironmentId): HostPort? = hosts.value.byEnv[env]?.port
 
   internal val engines: List<EnvironmentEngine>
     get() = hosts.value.byEnv.values.mapNotNull { it.engine }
@@ -190,6 +199,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         return
       }
     val readAtOpen = storage.takeOperationsReadAtOpen()
+    val factsAtOpen = storage.takeFactsReadAtOpen()
     val registrations =
       try {
         storage.user.registrations()
@@ -205,11 +215,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val installed =
       when (registrations.size) {
         0 -> emptyList()
-        1 -> listOf(install(registrations[0], storage, feed, readAtOpen[registrations[0].owner.env]))
-        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen[registration.owner.env]) } }.awaitAll()
+        1 -> listOf(install(registrations[0], storage, feed, readAtOpen[registrations[0].owner.env], factsAtOpen[registrations[0].owner.env]))
+        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen[registration.owner.env], factsAtOpen[registration.owner.env]) } }.awaitAll()
       }
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
+    for (host in installed) host.facts?.publish()
     swap(installed.associateBy { it.env })
     for (host in installed) host.engine?.let { engine ->
       if (!networkAvailable.load()) engine.networkChanged(false)
@@ -223,7 +234,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
   }
 
-  private suspend fun install(registration: Registration, storage: Storage, feed: CacheFeed, readAtOpen: List<StoredOperation>? = null): Host {
+  private suspend fun install(registration: Registration, storage: Storage, feed: CacheFeed, readAtOpen: List<StoredOperation>? = null, factsAtOpen: String? = null): Host {
     val env = registration.owner.env
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
@@ -252,7 +263,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             grant = grant,
           )
         )
-      Host(env, registration.label, registration.origin, engine)
+      val facts = FactsFeed(env, engine.sessions, engine.shell, factsByEnv, { storage.user.facts(env) }, { storage.user.saveFacts(registration.owner, it) }, platform.onError)
+      Host(env, registration.label, registration.origin, engine, HostPort(engine.sessions, engine.link, engine::hurry), facts, facts.start(scope, factsAtOpen))
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Throwable) {
@@ -379,8 +391,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
   private fun swap(byEnv: Map<EnvironmentId, Host>) {
+    val before = hosts.value.byEnv
     val next = Hosts(hosts.value.generation + 1, byEnv)
     hosts.value = next
+    for (old in before.values) if (byEnv[old.env] !== old) old.feeding?.cancel()
+    factsByEnv.update { all -> if (all.keys.all(byEnv::containsKey)) all else all.filterKeys(byEnv::containsKey) }
     publish(merge(byEnv.values.mapNotNull { it.engine?.list?.value?.rows }))
     models.value = byEnv.values.map { model(it, it.engine?.link?.value) }
   }

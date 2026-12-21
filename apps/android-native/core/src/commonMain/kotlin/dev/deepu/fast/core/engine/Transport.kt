@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.outbox.CommandPort
+import dev.deepu.fast.core.wire.JsonReader
 import kotlinx.coroutines.Deferred
 
 /** Why a host ended a stream with a failure. */
@@ -59,6 +60,14 @@ interface SessionPort {
 
   /** Puts the subscribe on the wire before it returns. [payload] is the request's JSON object as text. */
   fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle
+
+  /**
+   * One request and its one reply. [payload] is the request's JSON object as text; [read] reads the
+   * success value on the socket's reader. Throws what the session throws: [dev.deepu.fast.core.net.RequestNotSent]
+   * when nothing left, [dev.deepu.fast.core.net.ConnectionLost] or [dev.deepu.fast.core.net.ReplyTimeout] when no
+   * answer came, [dev.deepu.fast.core.net.RpcFailed] when the host answered with a failure.
+   */
+  suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T
 
   /** True when the host answered anything within [timeoutMs] of an app-level ping. */
   suspend fun probe(timeoutMs: Long): Boolean

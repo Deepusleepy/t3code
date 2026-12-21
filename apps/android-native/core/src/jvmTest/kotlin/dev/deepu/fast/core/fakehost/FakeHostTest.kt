@@ -65,7 +65,7 @@ class FakeHostTest {
     return out
   }
 
-  private suspend fun WireSession.call(tag: String, payload: JsonObject) = call(tag, payload.toString())
+  private suspend fun WireSession.call(tag: String, payload: JsonObject) = call(tag, payload.toString()) { it.readRaw() }
 
   private val snapshot =
     json("""{"kind":"snapshot","snapshotSequence":4,"projection":{"thread":{"id":"t1","projectId":"p1","title":"x"},"runs":[{"id":"r1","threadId":"t1","attemptIds":["a1"]}],"turnItems":[{"id":"i1","runId":"r1","item":{"id":"i1","messageId":"m1"}}]}}""")

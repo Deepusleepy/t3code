@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.net.ConnectionLost
 import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
@@ -136,6 +137,15 @@ private constructor(
 
     internal fun serverInfo(configJson: String): ServerInfo = readServerInfo(JsonReader(configJson))
 
+    /** Reads the reply twice in place: once for the engine, once for host facts. Facts that cannot be read never cost the engine its session. */
+    internal fun readConfig(r: JsonReader): ServerInfo {
+      r.peek()
+      val start = r.pos
+      val info = readServerInfo(r)
+      info.config = runCatching { HostConfig.read(JsonReader(r.text, start, r.pos)) }
+      return info
+    }
+
     internal fun readServerInfo(r: JsonReader): ServerInfo {
       if (!r.isObject()) throw WireFault("server config is not an object")
       var hasEnvironment = false
@@ -196,7 +206,7 @@ private constructor(
 
   private suspend fun askConfig() {
     try {
-      val sent = write(SubscribeWire.CONFIG, "{}", ::readServerInfo)
+      val sent = write(SubscribeWire.CONFIG, "{}", ::readConfig)
         ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null))
       config.complete(reply(sent))
     } catch (cancelled: CancellationException) {
@@ -257,9 +267,8 @@ private constructor(
     end(SessionLoss("closed by the client"))
   }
 
-  /** One unary call. [payload] is the request's JSON object as text; returns the raw JSON reply value. */
-  suspend fun call(tag: String, payload: String): String =
-    reply(write(tag, payload) { it.readRaw() } ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+  override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T =
+    reply(write(tag, payload, read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
 
   private fun <T> write(tag: String, payload: String, parseSuccess: (JsonReader) -> T): Sent<T>? {
     val id = nextId()

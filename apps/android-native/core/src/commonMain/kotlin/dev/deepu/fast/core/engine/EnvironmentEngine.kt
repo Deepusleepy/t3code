@@ -47,6 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -286,6 +287,7 @@ private constructor(
   private val forbidden = AtomicReference<Set<ThreadId>>(emptySet())
   private var awaited: Set<ThreadId> = emptySet()
   private var session: SessionPort? = null
+  private val live = MutableStateFlow<SessionPort?>(null)
   private var epoch = NO_EPOCH
   private var info: ServerInfo? = null
   private var probing: SessionPort? = null
@@ -312,6 +314,13 @@ private constructor(
 
   val link: StateFlow<LinkState>
     get() = wire.state
+
+  /** The socket the engine is on, for requests outside the sync engine. Null between sessions. */
+  internal val sessions: StateFlow<SessionPort?>
+    get() = live
+
+  /** Asks the link to connect now instead of after its backoff. */
+  internal fun hurry() = wire.hurry()
 
   /** This host's thread list, with a row for every unsent message even where the list has no thread. */
   val list: StateFlow<ThreadListModel>
@@ -826,6 +835,7 @@ private constructor(
   private fun sessionUp(opened: SessionPort) {
     epoch++
     session = opened
+    live.value = opened
     info = null
     opened.setBackground(!inFront)
     outbox.connect(opened.commands, epoch)
@@ -851,6 +861,7 @@ private constructor(
   private fun sessionDown(closed: SessionPort) {
     if (session !== closed) return
     session = null
+    live.value = null
     info = null
     outbox.disconnect()
     shellOwner.sessionLost(epoch)
