@@ -71,6 +71,15 @@ class ListPresenterBenchTest {
       report(label, samples)
     }
 
+    run {
+      val presenter = ThreadListPresenter(env, "Dev")
+      var step = 0
+      repeat(WARMUP) { presenter.present(state, emptyList(), NOW, if (step++ % 2 == 0) patches else emptyList()) }
+      val samples = ArrayList<Sample>()
+      repeat(SAMPLES) { samples += measure { presenter.present(state, emptyList(), NOW, if (step++ % 2 == 0) patches else emptyList()).size.toLong() } }
+      report("list patch toggle $THREADS rows, 3 actions", samples)
+    }
+
     File("build/bench").mkdirs()
     File("build/bench/list.txt").writeText(lines.joinToString("\n", postfix = "\n"))
   }

@@ -61,29 +61,35 @@ abstract class KeyTable(private val label: String = "") {
 
   internal fun find(text: String, start: Int, end: Int, hash: Int): Int {
     val built = index ?: Index(names).also { index = it }
-    var slot = hash and built.mask
+    val slots = built.slots
+    val keys = built.keys
+    val mask = built.mask
+    val len = end - start
+    var slot = hash and mask
     while (true) {
-      val candidate = built.slots[slot]
-      if (candidate == EMPTY) return JsonReader.UNKNOWN
-      val name = names[candidate]
-      if (name.length == end - start && text.regionMatches(start, name, 0, name.length)) return candidate
-      slot = (slot + 1) and built.mask
+      val name = keys[slot] ?: return JsonReader.UNKNOWN
+      if (name.length == len && text.regionMatches(start, name, 0, len)) return slots[slot]
+      slot = (slot + 1) and mask
     }
   }
 
   private class Index(names: List<String>) {
     val mask: Int
     val slots: IntArray
+    val keys: Array<String?>
 
     init {
       var capacity = 4
       while (capacity < names.size * 2) capacity = capacity shl 1
       mask = capacity - 1
       slots = IntArray(capacity) { EMPTY }
+      keys = arrayOfNulls(capacity)
       for (position in names.indices) {
-        var slot = hashOf(names[position]) and mask
+        val name = names[position]
+        var slot = hashOf(name) and mask
         while (slots[slot] != EMPTY) slot = (slot + 1) and mask
         slots[slot] = position
+        keys[slot] = name
       }
     }
   }
@@ -178,7 +184,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
 
   private var start: Int = start
   private var openers = CharArray(16)
-  private var scratch = StringBuilder(256)
+  private var scratch: StringBuilder? = null
 
   fun reset(text: String, start: Int = 0, end: Int = text.length) {
     this.text = text
@@ -190,7 +196,10 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   /** Drops the text so an idle reader does not keep the last frame alive. */
   fun release() {
     reset("")
-    if (scratch.capacity() > SCRATCH_LIMIT) scratch = StringBuilder(256) else scratch.setLength(0)
+    val held = scratch
+    if (held != null) {
+      if (held.capacity() > SCRATCH_LIMIT) scratch = null else held.setLength(0)
+    }
   }
 
   fun fail(message: String): Nothing = throw WireFault("$message at $pos")
@@ -199,13 +208,17 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
     val text = text
     val limit = limit
     var index = pos
-    while (index < limit) {
-      val char = text[index]
-      if (char != ' ' && char != '\n' && char != '\r' && char != '\t') {
-        pos = index
-        return char.code
+    if (index < limit) {
+      val first = text[index]
+      if (first > ' ') return first.code
+      while (index < limit) {
+        val char = text[index]
+        if (char != ' ' && char != '\n' && char != '\r' && char != '\t') {
+          pos = index
+          return char.code
+        }
+        index++
       }
-      index++
     }
     pos = index
     return END_OF_TEXT
@@ -311,6 +324,16 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
 
   private fun stepPastSeparator(open: Char, close: Char): Int {
     val char = skipWhitespace()
+    val p = pos
+    if (char == ','.code && p > start) {
+      val prev = text[p - 1]
+      if (prev > ' ' && prev != open) {
+        pos = p + 1
+        val next = skipWhitespace()
+        if (next == close.code || next == ','.code) fail("expected value")
+        return next
+      }
+    }
     val first = previousSignificant() == open.code
     if (first) {
       if (char == ','.code) fail("expected value")
@@ -374,6 +397,8 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   /** A JSON integer. A fraction, or a value past the range of a Long, is a fault; `3.0` and `2.5e2` are whole and read. */
   fun readLong(): Long {
     skipWhitespace()
+    val text = text
+    val limit = limit
     val start = pos
     var index = start
     val negative = index < limit && text[index] == '-'
@@ -437,6 +462,8 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
 
   fun readString(): String {
     if (skipWhitespace() != '"'.code) fail("expected string")
+    val text = text
+    val limit = limit
     val start = pos + 1
     var index = start
     while (true) {
@@ -456,6 +483,8 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   /** Reads a string through [pool], so repeated values share one object. */
   fun readPooled(pool: StringPool): String {
     if (skipWhitespace() != '"'.code) fail("expected string")
+    val text = text
+    val limit = limit
     val start = pos + 1
     var index = start
     var hash = 0
@@ -473,7 +502,7 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   }
 
   private fun readEscaped(start: Int, firstEscape: Int): String {
-    val out = scratch
+    val out = scratch ?: StringBuilder(256).also { scratch = it }
     out.setLength(0)
     out.append(text, start, firstEscape)
     var index = firstEscape
@@ -515,6 +544,8 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
   /** The index in [tokens] of the next string, or [UNKNOWN]. Consumes the string either way. */
   fun readToken(tokens: KeyTable): Int {
     if (skipWhitespace() != '"'.code) fail("expected string")
+    val text = text
+    val limit = limit
     val start = pos + 1
     var index = start
     var hash = 0
@@ -605,20 +636,22 @@ class JsonReader(text: String = "", start: Int = 0, end: Int = text.length) {
         index = stringEnd(text, index, limit)
         continue
       }
-      if (char == '{' || char == '[') {
-        if (depth == openers.size) {
-          openers = openers.copyOf(depth * 2)
-          this.openers = openers
-        }
-        openers[depth++] = char
-      } else if (char == '}' || char == ']') {
-        if (openers[--depth] != (if (char == '}') '{' else '[')) {
-          pos = index
-          fail("mismatched bracket")
-        }
-        if (depth == 0) {
-          pos = index + 1
-          return
+      if (char >= '[') {
+        if (char == '{' || char == '[') {
+          if (depth == openers.size) {
+            openers = openers.copyOf(depth * 2)
+            this.openers = openers
+          }
+          openers[depth++] = char
+        } else if (char == '}' || char == ']') {
+          if (openers[--depth] != (if (char == '}') '{' else '[')) {
+            pos = index
+            fail("mismatched bracket")
+          }
+          if (depth == 0) {
+            pos = index + 1
+            return
+          }
         }
       }
       index++

@@ -6,16 +6,23 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.KeyTable
+import dev.deepu.fast.core.wire.ThreadStreamCodec
+import dev.deepu.fast.core.wire.readMembers
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
@@ -51,11 +58,20 @@ internal class Launcher(
   private val newId: () -> String,
   private val saveDelayMs: Long,
   private val onError: (Throwable) -> Unit,
+  private val seedLaunch: (EnvironmentId, ThreadId, ThreadState) -> Unit = { _, _, _ -> },
 ) {
   class State(val draft: Draft, val phase: LaunchPhase)
 
   private val states = MutableStateFlow(initial(stored))
   private val dirty = Channel<Unit>(Channel.CONFLATED)
+  @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
+
+  private fun indexOf(state: ShellState?): ShellIndex? {
+    if (state == null) return null
+    val held = cachedIndex
+    if (held != null && held.first === state) return held.second
+    return ShellIndex.of(state).also { cachedIndex = state to it }
+  }
 
   val state: StateFlow<State> = states.asStateFlow()
 
@@ -82,23 +98,18 @@ internal class Launcher(
     val now = states.value
     val all = hosts.value
     val host = NewThreadPresenter.hostOf(now.draft, all)
-    return NewThreadPresenter.present(now.draft, now.phase, all, host?.let { facts.value[it.id] }, host?.let { shell(it.id)?.value?.state }?.let(ShellIndex::of))
+    return NewThreadPresenter.present(now.draft, now.phase, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }))
   }
 
   /** Keeps [target] equal to the model until the returned job is cancelled. The shell is indexed once per shell state, not per keystroke. */
   fun follow(target: MutableStateFlow<NewThreadModel>): Job =
     scope.launch {
-      var indexed: Pair<ShellState, ShellIndex>? = null
       val selected =
         combine(states, hosts) { now, all -> NewThreadPresenter.hostOf(now.draft, all)?.id?.let(shell) }.distinctUntilChanged { a, b -> a === b }
       val shells = selected.flatMapLatest { views -> views?.map { it.state } ?: flowOf(null) }.distinctUntilChanged { a, b -> a === b }
       combine(states, hosts, facts, shells) { now, all, known, held ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
-        val index =
-          held?.let { state ->
-            indexed?.takeIf { it.first === state }?.second ?: ShellIndex.of(state).also { indexed = state to it }
-          }
-        NewThreadPresenter.present(now.draft, now.phase, all, host?.let { known[it.id] }, index)
+        NewThreadPresenter.present(now.draft, now.phase, all, host?.let { known[it.id] }, indexOf(held))
       }.collect { target.value = it }
     }
 
@@ -119,9 +130,10 @@ internal class Launcher(
     val all = hosts.value
     val host = NewThreadPresenter.hostOf(now.draft, all) ?: return
     val known = facts.value[host.id]
-    val index = shell(host.id)?.value?.state?.let(ShellIndex::of)
-    if (!NewThreadPresenter.present(now.draft, now.phase, all, known, index).canStart) return
+    val index = indexOf(shell(host.id)?.value?.state)
     val resolved = NewThreadPresenter.resolve(now.draft, all, known, index)
+    val text = now.draft.sent?.initialMessage?.text ?: now.draft.text
+    if (!NewThreadPresenter.canStart(resolved, text, now.phase)) return
     if (!states.compareAndSet(now, State(now.draft, LaunchPhase.Starting))) return
     scope.launch { launch(host.id, now.draft, resolved) }
   }
@@ -179,11 +191,12 @@ internal class Launcher(
           write(locked)
           built
         }
-    val outcome = lane.call(PlainRpcs.launchThread, launch)
+    val outcome = lane.call(LAUNCH_WITH_PROJECTION, launch)
     if (outcome !is Outcome.Offline && outcome !is Outcome.NotPermitted) mayHaveLeft = true
     val current = states.value.draft
     when (outcome) {
       is Outcome.Ok -> {
+        outcome.value.projection?.let { seedLaunch(env, outcome.value.threadId, it) }
         val next = fresh(current).copy(revision = current.revision + 1, environment = env, project = ProjectPick.Existing(launch.projectId), text = "", sent = null)
         states.value = State(next, LaunchPhase.Started(ThreadRef(env, outcome.value.threadId)))
         write(next)
@@ -272,6 +285,52 @@ internal class Launcher(
       messageId = messageId.value,
       sent = sent?.let { StringBuilder(512).also(it::write).toString() },
     )
+
+  private class LaunchedReply(val threadId: ThreadId, val projection: ThreadState?)
+
+  private object LaunchedKeys : KeyTable("LaunchedReply") {
+    val threadId = key("threadId")
+    val resumed = key("resumed")
+    val sequence = key("sequence")
+    val projection = key("projection")
+  }
+
+  private companion object {
+    val LAUNCH_WITH_PROJECTION =
+      Rpc(PlainRpcs.launchThread.tag, LaunchThread::write) { r ->
+        var threadId: ThreadId? = null
+        var resumed: Boolean? = null
+        var sequence: Long? = null
+        var projStart = -1
+        var projEnd = -1
+        r.readMembers(LaunchedKeys) { key ->
+          when (key) {
+            LaunchedKeys.threadId -> threadId = ThreadId(r.readString())
+            LaunchedKeys.resumed -> resumed = r.readBoolean()
+            LaunchedKeys.sequence -> sequence = if (r.readNull()) null else r.readLong()
+            LaunchedKeys.projection -> {
+              if (r.isObject()) {
+                projStart = r.pos
+                r.skipValue()
+                projEnd = r.pos
+              } else {
+                r.skipValue()
+              }
+            }
+            else -> r.skipValue()
+          }
+        }
+        val id = threadId ?: r.fail("missing Launched.threadId")
+        resumed ?: r.fail("missing Launched.resumed")
+        val projection =
+          if (projStart >= 0 && projEnd > projStart) {
+            runCatching { ThreadStreamCodec(id).decodeProjection(r.text, projStart, projEnd, sequence?.let(::Seq) ?: Seq.None) }.getOrNull()
+          } else {
+            null
+          }
+        LaunchedReply(id, projection)
+      }
+  }
 }
 
 @OptIn(ExperimentalAtomicApi::class)

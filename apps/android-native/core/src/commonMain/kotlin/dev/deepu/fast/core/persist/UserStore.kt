@@ -264,12 +264,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun readStartup(): UserStartup {
     val meta = sql.query("SELECT key, value FROM meta") { it.getText(0) to it.getLong(1) }.toMap()
-    val registrations = sql.registeredHosts()
+    val (registrations, facts) = sql.startupRegistrations()
     val staged = sql.query("SELECT credential FROM orphan_credentials") { CredentialRef(it.getText(0)) }
-    val operations = HashMap<EnvironmentId, MutableList<StoredOperation>>(registrations.size * 2)
+    val operations = HashMap<EnvironmentId, List<StoredOperation>>(registrations.size * 2)
     if (registrations.isNotEmpty()) {
-      for (reg in registrations) operations[reg.owner.env] = ArrayList()
-      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op -> operations.getOrPut(op.env) { ArrayList() }.add(op) }
+      for (reg in registrations) operations[reg.owner.env] = emptyList()
+      sql.query("SELECT $OPERATION_COLUMNS FROM outbox ORDER BY seq", row = ::operation).forEach { op ->
+        val held = operations[op.env]
+        val list = if (held is ArrayList<StoredOperation>) held else ArrayList<StoredOperation>(4).also { operations[op.env] = it }
+        list.add(op)
+      }
     }
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
@@ -277,9 +281,24 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registrations = registrations,
       staged = staged,
       operations = operations,
-      facts = if (registrations.isEmpty()) emptyMap() else sql.query("SELECT env, facts FROM registrations WHERE facts IS NOT NULL") { EnvironmentId(it.getText(0)) to it.getText(1) }.toMap(),
+      facts = facts,
       launchDraft = sql.queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft),
     )
+  }
+
+  private fun Sql.startupRegistrations(): Pair<List<Registration>, Map<EnvironmentId, String>> {
+    val regs = ArrayList<Registration>()
+    var facts: HashMap<EnvironmentId, String>? = null
+    query("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname, facts FROM registrations ORDER BY added_at, env") { row ->
+      val reg = registration(row)
+      regs.add(reg)
+      if (!row.isNull(10)) {
+        val map = facts ?: HashMap<EnvironmentId, String>().also { facts = it }
+        map[reg.owner.env] = row.getText(10)
+      }
+    }
+    registered.store(regs)
+    return regs to (facts ?: emptyMap())
   }
 
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }

@@ -106,6 +106,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val networkAvailable = AtomicBoolean(true)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
+  private val warmedKeys = AtomicReference<Job?>(null)
   private val vault = PairedVault(platform.vault, platform.proofKeys)
   private val http = EnvironmentHttp(platform.http)
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
@@ -263,6 +264,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
     val warm = scope.launch { guarded { platform.vault.warm() } }
     warmed.store(warm)
+    warmedKeys.store(scope.launch { guarded { platform.proofKeys.warm() } })
     val storesJob = SupervisorJob(job)
     val storesScope = CoroutineScope(scope.coroutineContext + storesJob)
     val storage =
@@ -293,7 +295,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       Launcher(
         storesScope, storage.launchDraftAtOpen, { draft -> storage.user.saveLaunchDraft(draft) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
         platform.newId, platform.bounds.draftSaveMs, platform.onError,
-      )
+      ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
     stores.store(Stores(storage, drafts, launcher, feed, storesJob))
     val installed =
       when (registrations.size) {
@@ -319,7 +321,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
       val grant = Grant()
-      val auth = SessionAuthority(platform, registration, origin, grant) { warmed.load()?.join() }
+      val auth = SessionAuthority(platform, registration, origin, grant) {
+        warmed.load()?.join()
+        warmedKeys.load()?.join()
+      }
       val routes = HostRoutes(registration, auth, storage.user, platform, scope) {
         val active = hosts.value.byEnv[env]?.engine
         if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged()

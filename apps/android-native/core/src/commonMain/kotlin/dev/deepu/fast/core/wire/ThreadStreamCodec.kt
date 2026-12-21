@@ -264,6 +264,17 @@ class ThreadStreamCodec(private val threadId: ThreadId) {
     }
   }
 
+  /** Decodes a standalone `OrchestrationV2ThreadProjection` (such as from `orchestration.launchThread`). */
+  fun decodeProjection(text: String, start: Int = 0, end: Int = text.length, sequence: Seq = Seq.None): ThreadState {
+    val r = reader
+    r.reset(text, start, end)
+    try {
+      return projection(envelope(null, StringPool(256, grow = true)), sequence, olderCursor = null, watermark = ThreadState.NO_WATERMARK, omitsLocalVisible = false)
+    } finally {
+      r.release()
+    }
+  }
+
   private fun value(): ThreadStreamValue {
     val r = reader
     var kind = ABSENT

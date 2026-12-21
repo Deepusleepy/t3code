@@ -72,6 +72,7 @@ class FormLedger(private val faultsBeforeDisable: Int = 2) {
 data class ServerInfo(val build: String, val migration: Int?, val threadMarker: Boolean, val shellMarker: Boolean, val ackWindow: Int?) {
   /** The same reply read for host facts, or why it could not be. Set once, before the info is published. */
   internal var config: Result<HostConfig>? = null
+  internal var environmentId: String? = null
 }
 
 /**

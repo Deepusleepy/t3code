@@ -372,6 +372,15 @@ private constructor(
     if (prefetched.compareAndSet(current, null)) current.cancel()
   }
 
+  internal fun seedPaint(thread: ThreadId, state: ThreadState) {
+    if (shutdown.load() != null || state.meta.id != thread) return
+    val current = threads.load() ?: return
+    if (thread in current || thread in forbidden.load()) return
+    val slot = PrefetchedPaint(thread)
+    slot.completePrepared(preparePaint(thread, state, slot.modelOwner))
+    prefetched.exchange(slot)?.cancel()
+  }
+
   private fun takePrefetch(thread: ThreadId): PrefetchedPaint? {
     val current = prefetched.load() ?: return null
     if (current.thread != thread) return null

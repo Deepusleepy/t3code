@@ -111,7 +111,14 @@ class FakeWorld(
     }
 
   private fun launchReply(threadId: String, resumed: Boolean): Reply =
-    Reply.Success(obj("threadId" to str(threadId), "projection" to obj(), "resumed" to JsonPrimitive(resumed), "sequence" to JsonPrimitive(sequence)))
+    Reply.Success(
+      obj(
+        "threadId" to str(threadId),
+        "projection" to (threads[threadId]?.let(::projection) ?: obj()),
+        "resumed" to JsonPrimitive(resumed),
+        "sequence" to JsonPrimitive(sequence),
+      )
+    )
 
   val threadIds: List<String>
     get() = synchronized(this) { threads.keys.toList() }
@@ -485,7 +492,7 @@ class FakeWorld(
     )
   }
 
-  private fun snapshot(world: World): JsonObject {
+  private fun projection(world: World): JsonObject {
     val items = world.items.filter { it.string("requestId") !in withheldCards }
     val visible = items.mapIndexed { index, item ->
       obj("position" to JsonPrimitive(index), "visibility" to str("local"), "sourceThreadId" to str(world.id), "sourceItemId" to item.getValue("id"), "item" to item)
@@ -499,19 +506,20 @@ class FakeWorld(
         "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
         "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
       )
-    val projection =
-      obj(
-        "thread" to thread, "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
-        "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
-        "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(items),
-        "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
-        "visibleTurnItems" to JsonArray(visible), "updatedAt" to str(world.updatedAt),
-      )
     return obj(
-      "kind" to str("snapshot"), "snapshotSequence" to JsonPrimitive(world.sequence), "projection" to projection,
-      "historyCursor" to JsonNull, "hasMoreHistory" to JsonPrimitive(false), "latestLocalTurnOrdinal" to JsonPrimitive(world.items.size.toLong()),
+      "thread" to thread, "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
+      "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
+      "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(items),
+      "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
+      "visibleTurnItems" to JsonArray(visible), "updatedAt" to str(world.updatedAt),
     )
   }
+
+  private fun snapshot(world: World): JsonObject =
+    obj(
+      "kind" to str("snapshot"), "snapshotSequence" to JsonPrimitive(world.sequence), "projection" to projection(world),
+      "historyCursor" to JsonNull, "hasMoreHistory" to JsonPrimitive(false), "latestLocalTurnOrdinal" to JsonPrimitive(world.items.size.toLong()),
+    )
 
   private fun now(): String = time(LIVE_OFFSET_MS + ++clock * 1_000)
 

@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -195,7 +196,7 @@ private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle
     )
     val message = if (asked) HostWords.edit(host.edit) else null
     if (message != null) Txt(message, theme.type.footnote, if (HostWords.editFailed(host.edit)) theme.colors.dangerForeground else theme.colors.foregroundMuted)
-    val suggestions = facts?.let { host.suggestions(it.routes) }.orEmpty()
+    val suggestions = remember(host, facts?.routes) { facts?.let { host.suggestions(it.routes) }.orEmpty() }
     if (suggestions.isNotEmpty()) {
       Txt("The host also says it answers at", theme.type.labelMedium, theme.colors.foregroundTertiary)
       for (hint in suggestions) {
