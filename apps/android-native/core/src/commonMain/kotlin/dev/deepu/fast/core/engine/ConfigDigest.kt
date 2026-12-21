@@ -27,7 +27,8 @@ internal data class CachedConfig(
 
   fun encodeJson(): String =
     buildString(160) {
-      append("{\"d\":")
+      append("{\"v\":").append(SCHEMA)
+      append(",\"d\":")
       JsonWriter.quote(this, digest)
       append(",\"e\":")
       JsonWriter.quote(this, environmentId)
@@ -42,9 +43,12 @@ internal data class CachedConfig(
     }
 
   companion object {
+    const val SCHEMA = 2
+
     fun decodeJson(text: String): CachedConfig? =
       try {
         val r = JsonReader(text)
+        var version = 0
         var digest: String? = null
         var envId: String? = null
         var build: String? = null
@@ -55,6 +59,7 @@ internal data class CachedConfig(
         var hasFacts = false
         r.readMembers(Keys) { key ->
           when (key) {
+            Keys.v -> version = if (r.isNumber()) r.readInt() else 0.also { r.skipValue() }
             Keys.d -> digest = r.readString()
             Keys.e -> envId = r.readString()
             Keys.b -> build = r.readString()
@@ -66,15 +71,19 @@ internal data class CachedConfig(
             else -> r.skipValue()
           }
         }
-        val d = digest?.takeIf { it.isNotEmpty() } ?: return null
-        val e = envId?.takeIf { it.isNotEmpty() } ?: return null
-        val b = build?.takeIf { it.isNotEmpty() } ?: return null
-        CachedConfig(d, e, b, migration, threadMarker, shellMarker, ackWindow, hasFacts)
+        if (version != SCHEMA) null
+        else {
+          val d = digest?.takeIf { it.isNotEmpty() }
+          val e = envId?.takeIf { it.isNotEmpty() }
+          val b = build?.takeIf { it.isNotEmpty() }
+          if (d != null && e != null && b != null) CachedConfig(d, e, b, migration, threadMarker, shellMarker, ackWindow, hasFacts) else null
+        }
       } catch (_: RuntimeException) {
         null
       }
 
     private object Keys : KeyTable("cachedConfig") {
+      val v = key("v")
       val d = required("d")
       val e = required("e")
       val b = required("b")

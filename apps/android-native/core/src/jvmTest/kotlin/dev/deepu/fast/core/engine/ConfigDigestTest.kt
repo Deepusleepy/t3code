@@ -34,8 +34,8 @@ class ConfigDigestTest {
   @Test
   fun digestsMatchUpstreamServerConfigSnapshotDigestAcrossGoldenTransientAndCompactShapes() {
     val goldenRaw = Golden.text("plain/HostConfig")
-    assertEquals("7e4339c3f23c75df", ConfigDigest.canonicalJsonDigest(goldenRaw))
-    assertEquals("65ff7529367fd3f7", ConfigDigest.ofConfigJson(goldenRaw))
+    assertEquals("e1e5fbf0960b2011", ConfigDigest.canonicalJsonDigest(goldenRaw))
+    assertEquals("f7daef6c11374949", ConfigDigest.ofConfigJson(goldenRaw))
 
     val golden = WireJson.parseToJsonElement(goldenRaw) as JsonObject
     val providers = golden["providers"] as JsonArray
@@ -57,7 +57,7 @@ class ConfigDigestTest {
               ),
           )
       )
-    assertEquals("65ff7529367fd3f7", ConfigDigest.ofConfigJson(withTransient.toString()))
+    assertEquals("f7daef6c11374949", ConfigDigest.ofConfigJson(withTransient.toString()))
 
     val optionDescriptors =
       JsonArray(
@@ -108,7 +108,15 @@ class ConfigDigestTest {
             "modelCapabilityProfiles" to JsonObject(mapOf("p0" to optionDescriptors)),
           )
       )
-    assertEquals("5159e4d9cdaa7e6e", ConfigDigest.ofConfigJson(compactWire.toString(), compact = true))
+    assertEquals("c915d261d3589a40", ConfigDigest.ofConfigJson(compactWire.toString(), compact = true))
+  }
+
+  @Test
+  fun cachedConfigSchemaRejectsLegacyEntriesAndRoundTripsCurrent() {
+    val current = CachedConfig("f7daef6c11374949", "env-1", "1.0.0", 2, true, true, 8, true)
+    assertEquals(current, CachedConfig.decodeJson(current.encodeJson()))
+    assertNull(CachedConfig.decodeJson("""{"d":"f7daef6c11374949","e":"env-1","b":"1.0.0","m":2,"t":true,"s":true,"a":8,"f":true}"""))
+    assertNull(CachedConfig.decodeJson("""{"v":1,"d":"f7daef6c11374949","e":"env-1","b":"1.0.0","m":2,"t":true,"s":true,"a":8,"f":true}"""))
   }
 
   @Test

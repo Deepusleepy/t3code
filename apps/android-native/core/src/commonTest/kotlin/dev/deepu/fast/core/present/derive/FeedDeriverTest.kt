@@ -333,6 +333,36 @@ class FeedDeriverTest {
   }
 
   @Test
+  fun separateEqualStatesReuseSettledRowsAcrossDistinctBlobsWithoutStalingStreamingItems() {
+    val settledRoot = fixture("settled-turn.json")
+    val deriver = FeedDeriver()
+    val first = deriver.derive(TypedFeed.state(settledRoot))
+    val second = deriver.derive(TypedFeed.state(settledRoot))
+    assertEquals(first.size, second.size)
+    for (i in first.indices) assertSame(first[i], second[i], "settled row ${first[i].key} should reuse across decoded blobs")
+
+    val liveRoot = fixture("live-turn.json")
+    val streamingItem = buildJsonObject {
+      put("id", JsonPrimitive("i4"))
+      put("runId", JsonPrimitive("r1"))
+      put("type", JsonPrimitive("assistant_message"))
+      put("messageId", JsonPrimitive("m2"))
+      put("text", JsonPrimitive("Streaming chunk"))
+      put("streaming", JsonPrimitive(true))
+      put("status", JsonPrimitive("running"))
+    }
+    val liveWithStreaming = JsonObject(liveRoot + ("items" to JsonArray(liveRoot.getValue("items").jsonArray + streamingItem)))
+    val liveDeriver = FeedDeriver()
+    val liveFirst = liveDeriver.derive(TypedFeed.state(liveWithStreaming))
+    val liveSecond = liveDeriver.derive(TypedFeed.state(liveWithStreaming))
+    val updatedStreaming = JsonObject(streamingItem + ("text" to JsonPrimitive("Streaming chunk + more")))
+    val liveThird = liveDeriver.derive(TypedFeed.state(JsonObject(liveRoot + ("items" to JsonArray(liveRoot.getValue("items").jsonArray + updatedStreaming)))))
+    assertEquals("Streaming chunk", assertIs<AssistantMessageRow>(liveSecond.last()).text.toString())
+    assertEquals("Streaming chunk + more", assertIs<AssistantMessageRow>(liveThird.last()).text.toString())
+    assertSame(liveFirst.first(), liveSecond.first())
+  }
+
+  @Test
   fun appendsAndEditsDerivedOneAtATimeMatchAWholeDerive() {
     var state = TypedFeed.load("live-turn.json")
     val deriver = FeedDeriver()

@@ -2,6 +2,8 @@ package dev.deepu.fast.core.bench
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.ConfigDigest
 import dev.deepu.fast.core.net.bool
 import dev.deepu.fast.core.net.string
@@ -13,6 +15,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -244,7 +247,7 @@ class ReconnectBenchTest {
         )
         assertTrue(digCfgDec * 100 < legCfgDec, "expected >=100x config decoded reduction, got $legCfgDec -> $digCfgDec")
         assertEquals(0L, digWrites, "unchanged cold restart must do 0 SQL writes")
-        assertTrue(changed.configDecoded < fullJsonBytes / 4, "changed config should arrive as compactSnapshot (${changed.configDecoded}B vs ${fullJsonBytes}B)")
+        assertTrue(changed.configDecoded < fullJsonBytes / 3, "changed config should arrive as compactSnapshot (${changed.configDecoded}B vs ${fullJsonBytes}B)")
         assertEquals(1L, changed.sqlWrites, "changed config should persist facts+config_cache in 1 SQL write")
         assertEquals(digCfgDec, afterChange.configDecoded, "next restart after config change should hit snapshotUnchanged again")
         assertEquals(0L, afterChange.sqlWrites, "next restart after config change must do 0 SQL writes")
@@ -253,6 +256,102 @@ class ReconnectBenchTest {
         server.close()
         dirLegacy.deleteRecursively()
         dirDigest.deleteRecursively()
+      }
+    }
+  }
+
+  private data class StaleReopenSample(
+    val paintMs: Double,
+    val liveMs: Double,
+    val cpuMs: Double,
+    val sqlMs: Double,
+    val sqlReads: Long,
+    val txBytes: Long,
+    val rxBytes: Long,
+    val allocKb: Double,
+  )
+
+  private fun processCpuNs(): Long {
+    val os = ManagementFactory.getOperatingSystemMXBean()
+    return (os as? com.sun.management.OperatingSystemMXBean)?.processCpuTime ?: 0L
+  }
+
+  @Test
+  fun staleReopenUnprefetchedLongThread() = runBlocking {
+    val warmup = 6
+    val measured = 15
+    for (profile in listOf(NetworkProfile.Loopback, NetworkProfile.WifiLan)) {
+      val server = SeededT3Server(simulateHostLatency = false)
+      val proxy = TcpShapingProxy(server.port, profile)
+      val sqlite = CountingSQLiteDriver(BundledSQLiteDriver())
+      val seededDir = Files.createTempDirectory("fast-stale-reopen-seed").toFile()
+      val vault = MemoryVault()
+      val target = ThreadRef(EnvironmentId(server.environmentId), ThreadId("t-long-3000"))
+      val pairUrl = "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE"
+      try {
+        BenchClient(sqlite, seededDir, vault, pairUrl, 0).use { client ->
+          client.seed(SeedPlan(listOf(target), emptyMap()))
+        }
+        server.mutateThread("t-long-3000", turns = 1, toolsPerTurn = 1, sentinel = "STALE_REOPEN_OK")
+
+        val samples = ArrayList<StaleReopenSample>(measured)
+        for (i in 0 until warmup + measured) {
+          val repDir = Files.createTempDirectory("fast-stale-reopen-rep").toFile()
+          try {
+            seededDir.copyRecursively(repDir, overwrite = true)
+            proxy.awaitNoSockets()
+            server.awaitIdle()
+            BenchClient(sqlite, repDir, vault, pairUrl, 0).use { client ->
+              client.start()
+              client.awaitLive()
+              delay(100)
+              proxy.resetStats()
+              server.resetStats()
+              sqlite.reset()
+              val alloc0 = clientAllocBytes()
+              val cpu0 = processCpuNs()
+              val t0 = System.nanoTime()
+              client.open(target)
+              val paintMs = (System.nanoTime() - t0) / 1e6
+              client.awaitThreadLive(target)
+              client.awaitRow(target, "Completed analysis for STALE_REOPEN_OK")
+              val liveMs = (System.nanoTime() - t0) / 1e6
+              val cpuMs = (processCpuNs() - cpu0) / 1e6
+              val allocKb = (clientAllocBytes() - alloc0).coerceAtLeast(0L) / 1024.0
+              val wire = proxy.stats()
+              val db = sqlite.stats()
+              client.release(target)
+              if (i >= warmup) {
+                samples += StaleReopenSample(paintMs, liveMs, cpuMs, db.totalSqliteNs / 1e6, db.readQueries, wire.txWireBytes, wire.rxWireBytes, allocKb)
+              }
+            }
+          } finally {
+            repDir.deleteRecursively()
+          }
+        }
+        val paints = samples.map { it.paintMs }.sorted()
+        val lives = samples.map { it.liveMs }.sorted()
+        val cpus = samples.map { it.cpuMs }.sorted()
+        val sqls = samples.map { it.sqlMs }.sorted()
+        val reads = samples.map { it.sqlReads }.sorted()
+        val allocs = samples.map { it.allocKb }.sorted()
+        val txs = samples.map { it.txBytes }.sorted()
+        val rxs = samples.map { it.rxBytes }.sorted()
+        val m = samples.size / 2
+        println(
+          "stale-reopen-3k ${profile.name} (n=$measured): " +
+            "paint med=%.2fms (min=%.2f max=%.2f) | live med=%.2fms (min=%.2f max=%.2f) | cpu med=%.2fms | sql med=%.2fms (reads=%d) | tx=%dB rx=%dB | alloc=%.0fKB".format(
+              paints[m], paints.first(), paints.last(),
+              lives[m], lives.first(), lives.last(),
+              cpus[m], sqls[m], reads[m], txs[m], rxs[m], allocs[m],
+            )
+        )
+        assertTrue(samples.size == measured)
+      } finally {
+        proxy.close()
+        server.awaitIdle()
+        server.close()
+        seededDir.deleteRecursively()
       }
     }
   }

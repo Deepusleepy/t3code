@@ -243,8 +243,8 @@ internal class FeedDeriver {
     val known = slotByItem[id]
     val slot =
       when {
-        positional != null && positional.item === item && positional.ref == ref -> positional
-        known != null && known.item === item && known.ref == ref -> known
+        positional != null && positional.ref == ref && sameItem(positional.item, item) -> positional
+        known != null && known.ref == ref && sameItem(known.item, item) -> known
         else -> Slot(ref, item)
       }
     if (known !== slot) {
@@ -254,6 +254,20 @@ internal class FeedDeriver {
     slot.index = index
     return slot
   }
+
+  private fun sameItem(prior: TurnItem, current: TurnItem): Boolean {
+    if (prior === current) return true
+    if (isStreaming(prior) || isStreaming(current)) return false
+    return prior == current
+  }
+
+  private fun isStreaming(item: TurnItem): Boolean =
+    when (item) {
+      is TurnItem.AssistantMessage -> item.streaming
+      is TurnItem.Reasoning -> item.streaming
+      is TurnItem.ProposedPlan -> item.streaming
+      else -> false
+    }
 
   private fun latestRunOf(state: ThreadState): Run? {
     var best: Run? = null
