@@ -246,6 +246,34 @@ export const types: Record<string, TypePick> = {
     present: ["settings.projectSettingsOverrides{}.defaultModelSelection"],
     seed: "config",
   },
+  UploadSlotQuery: {
+    schema: ["attachments.createUploadUrl", "payload"],
+    variant: "image",
+    fields: ["name", "mimeType", "sizeBytes"],
+    as: { mimeType: "string" },
+    seed: { type: "image", name: "shot.jpg", mimeType: "image/jpeg", sizeBytes: 182044 },
+  },
+  UploadSlot: {
+    schema: ["attachments.createUploadUrl", "success"],
+    fields: ["attachmentId", "relativeUrl"],
+    seed: {
+      attachmentId: "pending-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11",
+      relativeUrl: "/api/attachments/upload/eyJ2IjoxfQ.c2ln",
+      expiresAt: 1798012800000,
+    },
+  },
+  AttachmentUrlQuery: {
+    schema: ["assets.createUrl", "payload"],
+    fields: ["resource._tag", "resource.attachmentId"],
+    names: { resource: "AttachmentResource" },
+    as: { "resource._tag": "string" },
+    seed: { resource: { _tag: "attachment", attachmentId: "t1-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11" } },
+  },
+  AssetUrl: {
+    schema: ["assets.createUrl", "success"],
+    fields: ["relativeUrl"],
+    seed: { relativeUrl: "/api/assets/eyJ2IjoxfQ.c2ln/shot.jpg", expiresAt: 1798012800000 },
+  },
 };
 
 export type RpcPick = { tag: string; payload: string | null; success: string };
@@ -278,6 +306,12 @@ export const rpcs: Record<string, RpcPick> = {
   },
   launchThread: { tag: "orchestration.launchThread", payload: "LaunchThread", success: "Launched" },
   ensureScratch: { tag: "projects.ensureScratch", payload: null, success: "ScratchProject" },
+  createUploadSlot: {
+    tag: "attachments.createUploadUrl",
+    payload: "UploadSlotQuery",
+    success: "UploadSlot",
+  },
+  attachmentUrl: { tag: "assets.createUrl", payload: "AttachmentUrlQuery", success: "AssetUrl" },
   readProjectFile: {
     tag: "projects.readFile",
     payload: "ReadProjectFile",

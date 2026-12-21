@@ -1,11 +1,14 @@
 package dev.deepu.fast.app
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
+import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -21,6 +24,8 @@ data class LaunchRequest(
   val shared: String? = null,
   /** True when [shared] was cut to [SHARE_LIMIT] characters. */
   val sharedCut: Boolean = false,
+  /** Images another app shared, readable while this activity holds the share. */
+  val sharedImages: List<Uri> = emptyList(),
 ) {
   companion object {
     const val EXTRA_OPEN_THREAD = "open"
@@ -36,11 +41,13 @@ data class LaunchRequest(
         if (BuildConfig.LAUNCH_AUTOMATION) {
           LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
         } else LaunchRequest(seq)
-      if (intent?.action == Intent.ACTION_SEND) {
-        val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))?.takeIf { it.isNotBlank() } ?: return base
-        if (text.length <= SHARE_LIMIT) return base.copy(shared = text.toString())
+      if (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE) {
+        val images = imagesOf(intent)
+        val withImages = if (images.isEmpty()) base else base.copy(sharedImages = images)
+        val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))?.takeIf { it.isNotBlank() } ?: return withImages
+        if (text.length <= SHARE_LIMIT) return withImages.copy(shared = text.toString())
         val end = if (Character.isHighSurrogate(text[SHARE_LIMIT - 1])) SHARE_LIMIT - 1 else SHARE_LIMIT
-        return base.copy(shared = text.subSequence(0, end).toString(), sharedCut = true)
+        return withImages.copy(shared = text.subSequence(0, end).toString(), sharedCut = true)
       }
       val uri = intent?.data ?: return base
       if (uri.scheme == PAIRING_SCHEME) return if (uri.host == "pair") base.copy(pairingUrl = uri.getQueryParameter("pairingUrl")) else base
@@ -56,6 +63,21 @@ data class LaunchRequest(
   }
 }
 
+private fun imagesOf(intent: Intent): List<Uri> {
+  if (intent.type?.startsWith("image/") != true) return emptyList()
+  val uris =
+    if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+      else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+    } else {
+      listOfNotNull(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+      )
+    }
+  return uris.orEmpty().filterNotNull()
+}
+
 class MainActivity : ComponentActivity() {
   private val launches = MutableStateFlow(LaunchRequest(0))
 
@@ -66,7 +88,7 @@ class MainActivity : ComponentActivity() {
     val app = application as FastApp
     launches.value =
       if (savedInstanceState == null) LaunchRequest.from(intent, 1) else LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
-    setContent { FastThemeProvider { FastAppRoot(app.core, app.pairings, app.activities.fronts, launches) } }
+    setContent { FastThemeProvider { CompositionLocalProvider(LocalPictures provides app.pictures) { FastAppRoot(app.core, app.pairings, app.activities.fronts, launches) } } }
   }
 
   override fun reportFullyDrawn() {

@@ -12,8 +12,12 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
+import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.facts.HostFacts
-import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
@@ -131,7 +135,14 @@ class WarmHandlesTest {
     override val unclaimed: StateFlow<Int>
       get() = error("not read")
 
-    override fun send(text: String, shown: ComposerModel, attachments: List<AttachmentRef>): OperationId? = null
+    override val images: StateFlow<HeldImages>
+      get() = error("not read")
+
+    override fun attach(images: List<ImageSource>): Deferred<Intake> = error("not called")
+
+    override fun detach(id: String) = Unit
+
+    override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 
     override fun act(action: ThreadAction) = Unit
 
@@ -195,6 +206,8 @@ class WarmHandlesTest {
     override fun newThread() = error("not called")
 
     override fun host(environment: EnvironmentId) = error("not called")
+
+    override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef) = error("not called")
 
     override fun rename(environment: EnvironmentId, nickname: String?) = error("not called")
 

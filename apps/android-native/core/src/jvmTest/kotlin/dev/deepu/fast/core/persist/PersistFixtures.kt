@@ -30,6 +30,9 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
 
   /** The failure the next statement whose SQL it matches throws instead of running. Cleared once used. */
   var failStatement: ((sql: String) -> Throwable?)? = null
+
+  /** The failure every statement whose SQL it matches throws instead of running, until cleared. */
+  var failEvery: ((sql: String) -> Throwable?)? = null
   private val writeVerbs = listOf("INSERT", "UPDATE", "DELETE", "REPLACE")
 
   override fun open(fileName: String): SQLiteConnection {
@@ -57,6 +60,10 @@ class CountingDriver(private val delegate: SQLiteDriver = BundledSQLiteDriver())
               synchronized(this@CountingDriver) {
                 failStatement?.invoke(sql)?.let {
                   failStatement = null
+                  counted = false
+                  throw it
+                }
+                failEvery?.invoke(sql)?.let {
                   counted = false
                   throw it
                 }

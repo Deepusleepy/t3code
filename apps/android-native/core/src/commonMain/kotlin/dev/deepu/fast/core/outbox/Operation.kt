@@ -79,7 +79,7 @@ sealed interface SubmitResult {
   /** A second tap on a revision already submitted. [id] is the first submission. */
   data class Duplicate(val id: OperationId) : SubmitResult
 
-  /** A revision older than the last one sent. Nothing was written. */
+  /** A revision older than the last one sent, or images its composer no longer holds. Nothing was written. */
   data object Stale : SubmitResult
 
   /** The environment is not paired, or was paired again since the grant this was sent through. Nothing was written. */

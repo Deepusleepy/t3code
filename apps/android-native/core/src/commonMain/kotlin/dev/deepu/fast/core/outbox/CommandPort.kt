@@ -67,6 +67,33 @@ enum class WaitReason {
 
   /** Sending it would start paused messages the user was never shown. A tap sends it anyway. */
   WouldStartPaused,
+
+  /** Its images are on their way to the host. It leaves once every one is there. */
+  Uploading,
+
+  /** One of its images can never reach the host as it is. Nothing of the message left; a tap tries the images again. */
+  UploadFailed,
+}
+
+/** What became of uploading a message's images. */
+sealed interface UploadOutcome {
+  /** Every image is on the host. [refs] names each by its local id. */
+  data class Uploaded(val refs: Map<String, AttachmentRef>) : UploadOutcome
+
+  /** Nothing says they cannot go; they are tried again later. */
+  data object Later : UploadOutcome
+
+  /** An image is gone from this device or the host refused it. [reason] says which. */
+  data class Refused(val reason: String) : UploadOutcome
+}
+
+/** Puts a message's images on the host before the message leaves. [images] are local ids in the message's order. */
+fun interface Uploader {
+  suspend fun upload(thread: ThreadId, images: List<String>): UploadOutcome
+
+  companion object {
+    val NONE = Uploader { _, _ -> UploadOutcome.Refused("NoUploads") }
+  }
 }
 
 /**

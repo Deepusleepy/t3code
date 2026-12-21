@@ -11,6 +11,9 @@ import dev.deepu.fast.core.actions.ClosedArchived
 import dev.deepu.fast.core.actions.LiveArchived
 import dev.deepu.fast.core.actions.ThreadActions
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.attach.ImageFile
+import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageService
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
@@ -37,6 +40,7 @@ import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.newthread.EndedNewThread
 import dev.deepu.fast.core.newthread.Launcher
 import dev.deepu.fast.core.newthread.NewThreadHandle
+import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -100,6 +104,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val drafts: Drafts,
     val feed: CacheFeed,
     val job: CompletableJob,
+    val images: ImageService,
     makeLauncher: () -> Launcher,
   ) {
     private val heldLauncher = lazy(LazyThreadSafetyMode.SYNCHRONIZED, makeLauncher)
@@ -213,7 +218,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       bind.slot.unbind()
       return ended(ref, ThreadStatus.Unpaired)
     }
-    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images) { factsByEnv.value[ref.environmentId]?.abilities?.attachments == true }
   }
 
   override fun newThread(): NewThreadHandle {
@@ -228,6 +233,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun cancelPrefetch(ref: ThreadRef) {
     hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
+  }
+
+  override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
+    val images = stores.load()?.images ?: return null
+    return guarded { images.file(environment, ref) }
+  }
+
+  private fun originOf(env: EnvironmentId): String? {
+    val host = hosts.value.byEnv[env] ?: return null
+    val routes = host.routes?.model?.value
+    return routes?.activeOrigin ?: routes?.routes?.firstOrNull()?.origin ?: host.origin
   }
 
   override fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? = threadActions.value.perform(ref, command)
@@ -308,11 +324,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val registrations = read.orEmpty()
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
+    val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
     stores.store(
-      Stores(storage, drafts, feed, storesJob) {
+      Stores(storage, drafts, feed, storesJob, images) {
         Launcher(
-          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft -> storage.user.saveLaunchDraft(draft) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
-          platform.newId, platform.bounds.draftSaveMs, platform.onError,
+          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim -> storage.user.saveLaunchDraft(draft, claim) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+          platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
     )
@@ -331,6 +348,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     storesScope.launch {
       warm.join()
       guarded { storage.releaseAbandoned() }
+      guarded { images.sweep() }
     }
   }
 
@@ -341,6 +359,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     readAtOpen: List<StoredOperation>? = null,
   ): Host {
     val env = registration.owner.env
+    val images = stores.load()?.images
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
       val grant = Grant()
@@ -373,6 +392,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             operationsReadAtOpen = readAtOpen,
             grant = grant,
             network = networkAvailable::load,
+            uploader = images?.uploader(env) ?: Uploader.NONE,
           )
         )
       Host(env, registration.label, registration.origin, engine, auth, routes, MutableStateFlow(registration.nickname))
@@ -478,6 +498,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     swap(hosts.value.byEnv - env)
     held.storage.forgetHost(env, launch)
+    guarded { held.images.forget(env) }
   }
 
   private suspend fun wiped() {
@@ -493,7 +514,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             if (threadActions.isInitialized()) threadActions.value.forget(host.env)
           }
           swap(emptyMap())
-          held.storage.fullReset(platform.fileExists, platform.onError)
+          held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)
         } finally {
           held.job.cancel()
         }
@@ -508,7 +529,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     boot()
   }
 
-  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.onError)
+  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.blobs, platform.onError)
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 

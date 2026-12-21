@@ -5,6 +5,9 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.LaunchImages
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
@@ -18,6 +21,9 @@ import dev.deepu.fast.core.lane.Rpc
 import dev.deepu.fast.core.lane.wire.LaunchThread
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.lane.wire.ReadProjectFile
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.UploadOutcome
+import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
@@ -28,7 +34,9 @@ import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -41,6 +49,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -56,7 +65,7 @@ internal class Launcher(
   private val scope: CoroutineScope,
   stored: StoredLaunchDraft?,
   registered: Set<EnvironmentId>?,
-  private val save: suspend (StoredLaunchDraft) -> Boolean,
+  private val save: suspend (StoredLaunchDraft, LaunchClaim?) -> Boolean,
   private val port: (EnvironmentId) -> HostPort?,
   private val hosts: StateFlow<List<EnvironmentModel>>,
   private val facts: StateFlow<Map<EnvironmentId, HostFacts>>,
@@ -64,10 +73,11 @@ internal class Launcher(
   private val newId: () -> String,
   private val saveDelayMs: Long,
   private val onError: (Throwable) -> Unit,
+  val images: LaunchImages = LaunchImages.None,
   private val seedLaunch: (EnvironmentId, ThreadId, ThreadState) -> Unit = { _, _, _ -> },
 ) {
-  /** One tap of Start, bound to the host it launches on. Only its own replies may settle the draft. */
-  class Attempt(val environment: EnvironmentId)
+  /** One tap of Start, bound to the host it launches on and the draft images the screen showed. Only its own replies may settle the draft. */
+  class Attempt(val environment: EnvironmentId, val images: List<String>)
 
   /** [attempt] is set exactly while [phase] is Starting. [incoming] is text shared while it is, added to the draft when it ends. */
   class State(val draft: Draft, val phase: LaunchPhase, val attempt: Attempt? = null, val incoming: String = "")
@@ -78,6 +88,9 @@ internal class Launcher(
   private val files = MutableStateFlow<Map<EnvironmentId, Map<ProjectId, FileRead>>>(emptyMap())
   @Volatile private var screens = 0
   @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
+
+  /** A started launch whose images the store has not moved to its first message yet. Every save carries it until one lands. */
+  @Volatile private var claim: LaunchClaim? = null
 
   private fun indexOf(state: ShellState?): ShellIndex? {
     if (state == null) return null
@@ -96,7 +109,13 @@ internal class Launcher(
         write(states.value.draft)
       }
     }
+    scope.launch {
+      combine(states.map(::isOpen).distinctUntilChanged(), images.kept.map { it.images.isNotEmpty() }.distinctUntilChanged()) { open, kept -> open && kept }
+        .collect { join -> if (join) images.unkeep() }
+    }
   }
+
+  private fun isOpen(state: State): Boolean = state.phase != LaunchPhase.Starting && state.draft.sent == null
 
   fun open(): NewThreadHandle {
     screens++
@@ -112,7 +131,7 @@ internal class Launcher(
   fun present(now: State = states.value): NewThreadModel {
     val all = hosts.value
     val host = NewThreadPresenter.hostOf(now.draft, all)
-    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }), filesOf(host?.id))
+    return NewThreadPresenter.present(now.draft, now.phase, now.incoming, all, host?.let { facts.value[it.id] }, indexOf(host?.let { shell(it.id)?.value?.state }), images.tray.value, images.kept.value, filesOf(host?.id))
   }
 
   private fun filesOf(environment: EnvironmentId?): Map<ProjectId, FileRead> = environment?.let { files.value[it] }.orEmpty()
@@ -160,12 +179,14 @@ internal class Launcher(
       val shells = selected.flatMapLatest { (id, views, sessions) ->
         combine(views ?: flowOf(null), sessions ?: flowOf(null)) { view, session -> HostShell(id, view?.state, session) }
       }.distinctUntilChanged { a, b -> a.environment == b.environment && a.state === b.state && a.session === b.session }
-      combine(states, hosts, facts, shells, files) { now, all, known, held, read ->
+      val pictures = combine(images.tray, images.kept) { shown, kept -> shown to kept }
+      val extras = combine(files, pictures) { read, shown -> read to shown }
+      combine(states, hosts, facts, shells, extras) { now, all, known, held, (read, shown) ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
         if (host?.id != held.environment || states.value !== now) return@combine null
         val hostFacts = host?.let { known[it.id] }
         val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, indexOf(held.state), host?.let { read[it.id] }.orEmpty())
-        val model = NewThreadPresenter.show(now.draft, now.phase, now.incoming, all, hostFacts, resolved)
+        val model = NewThreadPresenter.show(now.draft, now.phase, now.incoming, all, hostFacts, resolved, shown.first, shown.second)
         if (states.value !== now) return@combine null
         target.value = model
         val project = resolved.project as? ProjectPick.Existing
@@ -215,8 +236,9 @@ internal class Launcher(
   }
 
   /**
-   * Launches [text] only to what [seen], the model the screen drew, shows. The text is kept as the draft either way. When the
-   * destination moved after the screen drew it, nothing is sent and the draft says so; while a choice is blocked nothing is sent.
+   * Launches [text] and the images [seen], the model the screen drew, shows, only to what it shows. The text is kept as the draft
+   * either way, and an image that arrived after the draw stays for the next draft. When the destination moved after the screen
+   * drew it, nothing is sent and the draft says so; while a choice is blocked nothing is sent.
    */
   fun start(seen: NewThreadModel, text: String) {
     while (true) {
@@ -225,17 +247,22 @@ internal class Launcher(
       val locked = now.draft.sent
       val draft = if (locked != null) now.draft else NewThreadPresenter.edited(now.draft, seen, text).let { if (it == now.draft) now.draft else it.copy(revision = now.draft.revision + 1) }
       val all = hosts.value
+      val held = images.tray.value
+      val drawn = seen.images.mapTo(HashSet()) { it.id }
+      val shown = held.images.filter { it.id in drawn }
+      val preparing = held.preparing + images.kept.value.preparing
       val startable =
         NewThreadPresenter.hostOf(draft, all)?.let { host ->
-          NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state), filesOf(host.id))
-            .takeIf { NewThreadPresenter.canStart(it, locked?.initialMessage?.text ?: draft.text, now.phase) }
+          val known = facts.value[host.id]
+          NewThreadPresenter.resolve(draft, all, known, indexOf(shell(host.id)?.value?.state), filesOf(host.id))
+            .takeIf { NewThreadPresenter.canStart(draft, it, shown, preparing, known, now.phase) }
             ?.let { host.id to it }
         }
       val next =
         when {
           startable == null -> State(draft, now.phase)
           locked == null && !NewThreadPresenter.shows(seen, startable.second) -> State(draft, LaunchPhase.Failed(LaunchFailure.Changed, null))
-          else -> State(draft, LaunchPhase.Starting, Attempt(startable.first))
+          else -> State(draft, LaunchPhase.Starting, Attempt(startable.first, if (locked == null) shown.map { it.id } else emptyList()))
         }
       if (next.draft === now.draft && next.phase == now.phase) return
       if (!states.compareAndSet(now, next)) continue
@@ -247,9 +274,17 @@ internal class Launcher(
     }
   }
 
-  fun editAgain() = leave { draft -> draft.copy(text = joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }
+  fun editAgain() {
+    if (leave { draft -> draft.copy(text = joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }) images.reopened()
+  }
 
-  fun discard() = leave { draft -> draft.copy(text = "") }
+  fun discard() {
+    if (leave { draft -> draft.copy(text = "") }) images.discarded()
+  }
+
+  /** Whether the draft's images may change now: not while a launch is out or locked. */
+  val imagesOpen: Boolean
+    get() = states.value.let { it.phase != LaunchPhase.Starting && it.draft.sent == null }
 
   /**
    * A forgotten host takes its picks, any launch locked to it and any attempt starting on it. The text stays as an
@@ -272,14 +307,15 @@ internal class Launcher(
     scope.launch { write(states.value.draft) }
   }
 
-  private fun leave(edit: (Draft) -> Draft) {
+  private fun leave(edit: (Draft) -> Draft): Boolean {
     while (true) {
       val now = states.value
-      if (now.phase == LaunchPhase.Starting) return
+      if (now.phase == LaunchPhase.Starting) return false
       val next = fresh(edit(now.draft)).copy(revision = now.draft.revision + 1, sent = null)
       if (states.compareAndSet(now, State(next, LaunchPhase.Editing))) break
     }
     dirty.trySend(Unit)
+    return true
   }
 
   private suspend fun launch(attempt: Attempt, draft: Draft, resolved: Resolved) {
@@ -294,18 +330,29 @@ internal class Launcher(
       return finish(attempt, draft, failed(outcome), left)
     }
     val reply = outcome.value
+    val before = states.value
+    if (before.attempt !== attempt) return
+    val next =
+      fresh(before.draft).copy(
+        revision = before.draft.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), model = null, runtime = null, plan = null, workspace = null,
+        text = joinWritten(before.draft.text, before.incoming), sent = null,
+      )
+    claim = claimOf(target, launch)
+    images.sent(attempt.images)
+    val stored = write(next)
     val started =
       end(attempt) { now ->
-        val current = now.draft
-        val next =
-          fresh(current).copy(
-            revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), model = null, runtime = null, plan = null, workspace = null,
-            text = joinWritten(current.text, now.incoming), sent = null,
-          )
-        State(next, LaunchPhase.Started(ThreadRef(target, reply.threadId)))
+        State(if (now.incoming == before.incoming) next else next.copy(text = joinWritten(now.draft.text, now.incoming)), LaunchPhase.Started(ThreadRef(target, reply.threadId)))
       } ?: return
+    if (!stored || started.draft !== next) dirty.trySend(Unit)
     reply.projection?.let { seedLaunch(target, reply.threadId, it) }
-    write(started.draft)
+  }
+
+  private fun claimOf(target: EnvironmentId, launch: LaunchThread): LaunchClaim? {
+    val first = launch.initialMessage ?: return null
+    val messageId = first.messageId ?: return null
+    val uploads = CommandWire.attachmentList(first.attachments).map { it.id }
+    return if (uploads.isEmpty()) null else LaunchClaim(target, messageId.value, uploads)
   }
 
   /** Builds the launch, locks the draft on it and stores exactly that. Null when nothing may be sent. */
@@ -320,12 +367,19 @@ internal class Launcher(
           }
         null -> return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
       }
-    val built = NewThreadPresenter.launchOf(draft, resolved, projectId) ?: return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
+    val attachments =
+      when (val uploaded = images.upload(attempt.environment, attempt.images)) {
+        is UploadOutcome.Uploaded -> uploaded.refs.values.toList()
+        UploadOutcome.Later -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.ImagesNotUploaded, null), left = false) }
+        is UploadOutcome.Refused -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.ImageRefused, uploaded.reason), left = false) }
+      }
+    if (states.value.attempt !== attempt) return null
+    val built = NewThreadPresenter.launchOf(draft, resolved, projectId, attachments) ?: return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
     val locked = draft.copy(environment = attempt.environment, revision = draft.revision + 1, text = "", sent = built)
     end(attempt) { now -> State(locked, LaunchPhase.Starting, attempt, now.incoming) } ?: return null
     val stored =
       try {
-        save(locked.stored())
+        save(locked.stored(), null)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
@@ -378,14 +432,20 @@ internal class Launcher(
 
   private fun fresh(draft: Draft): Draft = draft.copy(threadId = ThreadId(newId()), commandId = newId(), messageId = MessageId(newId()))
 
-  private suspend fun write(draft: Draft) {
+  private suspend fun write(draft: Draft): Boolean {
+    val moving = claim
     try {
-      save(draft.stored())
+      save(draft.stored(), moving)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
       onError(failure)
+      return false
     }
+    if (moving == null) return true
+    if (claim === moving) claim = null
+    images.claimed()
+    return true
   }
 
   private fun initial(stored: StoredLaunchDraft?, registered: Set<EnvironmentId>?): State {
@@ -498,6 +558,13 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override val model: StateFlow<NewThreadModel> = models.asStateFlow()
 
+  override fun attach(images: List<ImageSource>): Deferred<Intake> =
+    if (open.load()) launcher.images.take(images) { launcher.imagesOpen } else CompletableDeferred(Intake(0, images.size, 0))
+
+  override fun detach(id: String) {
+    if (open.load()) launcher.images.detach(id) { launcher.imagesOpen }
+  }
+
   override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else launcher.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null)) }
 
   override fun pickProject(pick: ProjectPick) = change { it.copy(environment = models.value.host, project = pick) }
@@ -562,10 +629,16 @@ internal class EndedNewThread : NewThreadHandle {
     MutableStateFlow(
       NewThreadModel(
         hosts = emptyList(), host = null, projects = emptyList(), project = null, providers = emptyList(), model = null, runtimes = emptyList(), runtime = RuntimeMode.FullAccess,
-        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", kept = "", locked = false, phase = LaunchPhase.Editing,
+        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", images = emptyList(), preparing = 0, takesImages = false, kept = "",
+        keptImages = 0, locked = false,
+        phase = LaunchPhase.Editing,
         blockers = setOf(StartBlocker.NoHost), factsLive = false,
       )
     ).asStateFlow()
+
+  override fun attach(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake(0, images.size, 0))
+
+  override fun detach(id: String) = Unit
 
   override fun pickHost(environment: EnvironmentId) = Unit
 
