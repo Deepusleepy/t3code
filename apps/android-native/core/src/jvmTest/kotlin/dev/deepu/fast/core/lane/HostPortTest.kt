@@ -80,6 +80,19 @@ class HostPortTest {
   }
 
   @Test
+  fun aCommandThatLeftAndLostItsReplyStaysUnconfirmedWhenNoSessionComesBack() = runTest {
+    val (rig, port) = paired()
+    val lostOn = rig.host.connections.last().index
+    rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    val pending = archive(port, "c-gone")
+    rig.pass(50)
+    rig.host.refuseUpgrades = 503
+    rig.host.connections.last().kill()
+    assertEquals(Outcome.Unconfirmed, rig.finish(pending))
+    assertEquals(1, rig.dispatches().size)
+  }
+
+  @Test
   fun aCallWhoseReplyIsLostIsNotSentAgain() = runTest {
     val (rig, port) = paired()
     rig.host.onCall(PlainRpcs.forceStopThread.tag) { Reply.Success(JsonObject(mapOf("outcome" to JsonPrimitive("killed"), "sharedWithThreadIds" to JsonArray(emptyList())))) }

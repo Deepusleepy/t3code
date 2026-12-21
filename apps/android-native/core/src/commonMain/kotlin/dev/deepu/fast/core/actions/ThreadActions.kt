@@ -20,6 +20,7 @@ import dev.deepu.fast.core.lane.wire.RenameThread
 import dev.deepu.fast.core.lane.wire.UnarchiveThread
 import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
+import dev.deepu.fast.core.present.StopControl
 import kotlin.jvm.JvmInline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -63,7 +64,11 @@ sealed interface ActionPhase {
   /** The row already shows the result and carries a pending mark. */
   data object Sending : ActionPhase
 
-  /** The row is back as the host has it. [message] is the host's own words when it refused. Retry sends the same command, which the host never applies twice. */
+  /**
+   * The row is back as the host has it. [message] is the host's own words when it refused. Retry after a refusal sends a new
+   * command, since the host answers a command it already refused the same way again; otherwise it sends the same command, which
+   * the host never applies twice.
+   */
   data class Failed(val reason: ActionFailure, val message: String?) : ActionPhase
 
   /** What force stop did, for the user to read. [sharedWith] counts the other threads the agent process still works for. */
@@ -110,6 +115,20 @@ enum class StopOutcome {
 /** Thread actions in flight, failed, or with a result to read. A plain success leaves the list at once. */
 class ActionsModel internal constructor(val actions: List<ActionState>, internal val pending: List<Pending>) {
   fun of(id: ActionId): ActionState? = actions.firstOrNull { it.id == id }
+
+  /**
+   * The latest force stop on [ref] that still says something about [live], the thread's running turn. A result about an
+   * earlier turn, or a finished stop the live turn has since contradicted (Stop failed, or it still is not responding), yields
+   * to the live state, so the newest note wins.
+   */
+  fun forceStop(ref: ThreadRef, live: StopControl?): ActionState? {
+    val last = actions.lastOrNull { it.ref == ref && it.command is ThreadCommand.ForceStop } ?: return null
+    if (live == null || last.phase == ActionPhase.Sending) return last
+    val run = (last.command as ThreadCommand.ForceStop).run
+    if (run != null && run != live.run) return null
+    if (last.phase is ActionPhase.Stopped && (live.unresponsive || live.operation?.canRetry == true)) return null
+    return last
+  }
 
   internal fun listPatches(env: EnvironmentId): List<RowPatch> = pending.mapNotNull { if (it.env == env) it.patch else null }
 }
@@ -163,11 +182,12 @@ internal class ThreadActions(private val scope: CoroutineScope, private val host
 
   fun retry(id: ActionId) {
     val state = book.value.of(id) ?: return
-    if (state.phase !is ActionPhase.Failed) return
+    val failed = state.phase as? ActionPhase.Failed ?: return
     val host = hostOf(state.ref.environmentId) ?: return
     if (state.command is ThreadCommand.ForceStop && !host.canForceStop()) return
     book.update { ActionsModel(it.actions.filter { action -> action.id != id }, it.pending) }
-    send(state.copy(phase = ActionPhase.Sending), host)
+    val commandId = if (failed.reason == ActionFailure.Refused) newId() else state.commandId
+    send(state.copy(phase = ActionPhase.Sending, commandId = commandId), host)
   }
 
   fun dismiss(id: ActionId) {

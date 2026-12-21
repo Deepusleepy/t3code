@@ -280,20 +280,21 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       }
     val readAtOpen = storage.takeOperationsReadAtOpen()
     val factsAtOpen = storage.takeFactsReadAtOpen()
-    val registrations =
+    val read =
       try {
         storage.user.registrations()
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Throwable) {
         platform.onError(failure)
-        emptyList()
+        null
       }
+    val registrations = read.orEmpty()
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
     val launcher =
       Launcher(
-        storesScope, storage.launchDraftAtOpen, { draft -> storage.user.saveLaunchDraft(draft) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+        storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft -> storage.user.saveLaunchDraft(draft) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
         platform.newId, platform.bounds.draftSaveMs, platform.onError,
       ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
     stores.store(Stores(storage, drafts, launcher, feed, storesJob))
@@ -438,11 +439,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private suspend fun forgotten(env: EnvironmentId) {
     val held = stores.load() ?: return
     for (slot in held.drafts.close(env)) slot.end()
-    held.launcher.hostGone(env)
+    val launch = held.launcher.hostGone(env)
     hosts.value.byEnv[env]?.engine?.close()
     threadActions.forget(env)
     swap(hosts.value.byEnv - env)
-    held.storage.forgetHost(env)
+    held.storage.forgetHost(env, launch)
   }
 
   private suspend fun wiped() {

@@ -29,11 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,26 +77,31 @@ class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState) : Re
 }
 
 @Composable
-fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, onBack: () -> Unit, onStarted: (ThreadRef) -> Unit) {
+fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, shares: SharedText, onBack: () -> Unit, onStarted: (ThreadRef) -> Unit) {
   val open = remember(route.id) { core.newThread().let { OpenNewThread(it, TextFieldState(it.model.value.text)) } }
   val handle = open.handle
   val field = open.field
   val model by handle.model.collectAsStateWithLifecycle()
-  var sharedTaken by rememberSaveable(route.id) { mutableStateOf(false) }
   val currentStarted by rememberUpdatedState(onStarted)
   LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
   LaunchedEffect(handle) {
-    val shared = route.shared
-    if (shared == null || sharedTaken) return@LaunchedEffect
-    handle.model.first { !it.locked && it.phase != LaunchPhase.Starting }
-    val current = field.text.toString()
-    field.setTextAndPlaceCursorAtEnd(if (current.isBlank()) shared else current.trimEnd() + "\n\n" + shared)
-    sharedTaken = true
+    var busy = handle.model.value.busy
+    handle.model.collect { now ->
+      if (busy && !now.busy && now.phase !is LaunchPhase.Started) field.setTextAndPlaceCursorAtEnd(now.text)
+      busy = now.busy
+    }
   }
   LaunchedEffect(handle) {
-    val started = handle.model.first { it.phase is LaunchPhase.Started }.phase as LaunchPhase.Started
+    shares.take().collect { shared ->
+      val now = handle.model.value
+      if (now.busy) handle.receive(shared) else field.setTextAndPlaceCursorAtEnd(joinShared(field.text.toString(), shared))
+    }
+  }
+  LaunchedEffect(handle) {
+    val done = handle.model.first { it.phase is LaunchPhase.Started }
+    val started = done.phase as LaunchPhase.Started
     open.launched = true
-    field.clearText()
+    field.setTextAndPlaceCursorAtEnd(done.text)
     warm.press(started.ref)
     warm.held(started.ref)?.let { thread -> withTimeoutOrNull(FIRST_MESSAGE_WAIT_MS) { thread.model.first { it.rows.isNotEmpty() } } }
     currentStarted(started.ref)
@@ -147,6 +149,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
           val shape = theme.radius.fieldShape
           if (model.locked) {
             Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
+            if (model.kept.isNotBlank()) Txt("Shared text is kept for your next thread. Edit adds it to this one.", type.footnote, colors.foregroundMuted, maxLines = 2)
           } else {
             BasicTextField(
               state = field,
@@ -226,7 +229,7 @@ private fun NewThreadPickers(
     modifier.verticalScroll(rememberScrollState()).padding(theme.space.gutter),
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
   ) {
-    if (hosts.size > 1) {
+    if (hosts.size > 1 || (host == null && hosts.isNotEmpty())) {
       Section("Host") { for (each in hosts) Choice(each.label, each.id == host, enabled) { handle.pickHost(each.id) } }
     }
     Section("Project") { for (each in projects) Choice(each.title, each.pick == project, enabled) { handle.pickProject(each.pick) } }
@@ -267,7 +270,7 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
   val colors = theme.colors
   val shape = theme.radius.buttonShape
   PressFade(
-    onClick = { if (!selected) onClick() },
+    onClick = onClick,
     enabled = enabled,
     label = label,
     modifier =
@@ -294,6 +297,8 @@ private fun noteOf(model: NewThreadModel): String? {
     is LaunchPhase.Failed ->
       return when (phase.reason) {
         LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
+        LaunchFailure.Changed -> "The host, project or model changed just before Start. Nothing was sent. Check them and tap Start again."
+        LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
         LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
         LaunchFailure.Refused -> (phase.message ?: "The host refused to start the thread.") + " Try again sends the same request."
         LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
@@ -304,11 +309,27 @@ private fun noteOf(model: NewThreadModel): String? {
   }
   val blocker = model.blockers.firstOrNull { it != StartBlocker.EmptyMessage } ?: return if (model.factsLive || model.providers.isEmpty()) null else "Models as the host last listed them."
   return when (blocker) {
-    StartBlocker.NoHost -> "Pair a host to start threads."
+    StartBlocker.NoHost -> if (model.hosts.isEmpty()) "Pair a host to start threads." else "Pick a host for this thread."
     StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
     StartBlocker.NeedsPairing -> "This host needs pairing again. Your draft is kept."
-    StartBlocker.NoProject -> "This host has no projects yet."
-    StartBlocker.NoModel -> "No usable model on this host yet."
+    StartBlocker.NoProject -> if (model.projects.isEmpty()) "This host has no projects yet." else "The project you picked is gone. Pick a project."
+    StartBlocker.NoModel -> if (model.providers.none { it.usable }) "No usable model on this host yet." else "The model you picked can't be used now. Pick a model."
     StartBlocker.EmptyMessage -> null
   }
 }
+
+/** Text another app shared, waiting for the open new-thread screen. Each piece is handed out once. */
+class SharedText {
+  private val pending = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+
+  fun offer(text: String) {
+    pending.trySend(text)
+  }
+
+  fun take(): kotlinx.coroutines.flow.Flow<String> = kotlinx.coroutines.flow.flow { for (text in pending) emit(text) }
+}
+
+private val NewThreadModel.busy: Boolean
+  get() = locked || phase == LaunchPhase.Starting
+
+fun joinShared(current: String, shared: String): String = if (current.isBlank()) shared else current.trimEnd() + "\n\n" + shared

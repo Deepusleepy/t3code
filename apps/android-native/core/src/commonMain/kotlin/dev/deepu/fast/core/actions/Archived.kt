@@ -57,7 +57,8 @@ internal class LiveArchived(
   scope: CoroutineScope,
   private val nowMs: () -> Long,
 ) : ArchivedHandle, ArchivedSink {
-  private class Base(val threads: Map<String, ThreadSummary>, val projects: Map<String, String>, val state: ArchivedState, val message: String?)
+  /** [landed] is what the host accepted while a read was out, applied again over that read's answer, which may predate it. */
+  private class Base(val threads: Map<String, ThreadSummary>, val projects: Map<String, String>, val state: ArchivedState, val message: String?, val landed: List<Pair<String, RowEffect>> = emptyList())
 
   private val job = SupervisorJob(scope.coroutineContext[Job])
   private val scope = CoroutineScope(scope.coroutineContext + job)
@@ -86,6 +87,7 @@ internal class LiveArchived(
               val snapshot = outcome.value
               val threads = LinkedHashMap<String, ThreadSummary>()
               snapshot.threads.forEach { threads[it.id.value] = it }
+              for ((thread, effect) in prior.landed) apply(threads, thread, effect)
               val projects = HashMap<String, String>()
               snapshot.projects.forEach { projects[it.id.value] = it.title }
               Base(threads, projects, ArchivedState.Ready, null)
@@ -108,12 +110,17 @@ internal class LiveArchived(
   override fun accepted(thread: ThreadId, effect: RowEffect) {
     base.update { prior ->
       val threads = LinkedHashMap(prior.threads)
-      when (effect) {
-        RowEffect.Hide -> threads.remove(thread.value)
-        is RowEffect.Title -> threads[thread.value]?.let { threads[thread.value] = it.copy(title = effect.title) }
-        is RowEffect.Show -> threads[thread.value] = effect.summary
-      }
-      Base(threads, prior.projects, prior.state, prior.message)
+      apply(threads, thread.value, effect)
+      val landed = if (prior.state == ArchivedState.Loading) prior.landed + (thread.value to effect) else prior.landed
+      Base(threads, prior.projects, prior.state, prior.message, landed)
+    }
+  }
+
+  private fun apply(threads: MutableMap<String, ThreadSummary>, thread: String, effect: RowEffect) {
+    when (effect) {
+      RowEffect.Hide -> threads.remove(thread)
+      is RowEffect.Title -> threads[thread]?.let { threads[thread] = it.copy(title = effect.title) }
+      is RowEffect.Show -> threads[thread] = effect.summary
     }
   }
 

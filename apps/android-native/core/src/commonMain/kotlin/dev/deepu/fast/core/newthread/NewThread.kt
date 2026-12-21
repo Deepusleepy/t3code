@@ -13,10 +13,15 @@ import kotlinx.coroutines.flow.StateFlow
  * Every handle shows the same draft. Its first [model] is built from what this device already holds,
  * so a screen draws it before any socket opens.
  *
+ * Once the user writes, the host, project, model and the other choices the screen shows are held as
+ * picked: a host coming online or a default changing never moves the draft. [start] launches only
+ * what [model] shows; if the destination moved after that, nothing is sent and the phase says so.
+ *
  * [start] launches the thread with ids the draft minted once. From the moment a launch may have left
  * the device until the host answers, the draft is [NewThreadModel.locked]: picks and [edit] change
- * nothing, and [start] sends the same launch again, which the host recognizes, so a lost reply never
- * makes two threads. [editAgain] unlocks it with new ids for a different launch.
+ * nothing, and [start] sends the same launch again to the same host, which recognizes it, so a lost
+ * reply never makes two threads. [editAgain] unlocks it with new ids for a different launch. The
+ * launch is stored on this device before it is sent; when that fails nothing is sent.
  */
 interface NewThreadHandle {
   val model: StateFlow<NewThreadModel>
@@ -35,6 +40,9 @@ interface NewThreadHandle {
 
   /** The field's text, saved as the draft. */
   fun edit(text: String)
+
+  /** Adds text another app shared after the draft's text. While a launch is locked or starting it is kept in [NewThreadModel.kept] instead and never sent with it. */
+  fun receive(shared: String)
 
   /** Applied only while [NewThreadModel.canStart]. A tap while starting does nothing. */
   fun start()
@@ -66,6 +74,8 @@ data class NewThreadModel(
   val workspace: WorkspaceMode,
   /** The stored draft text. A field takes it when it opens; it does not need to follow it after. */
   val text: String,
+  /** Text that arrived while the launch is locked or starting. It becomes the next draft's text, or joins [text] on [NewThreadHandle.editAgain]. */
+  val kept: String,
   val locked: Boolean,
   val phase: LaunchPhase,
   /** Why [start] would do nothing right now. Empty when it would launch. */
@@ -107,6 +117,12 @@ sealed interface LaunchPhase {
 enum class LaunchFailure {
   /** Nothing left this device. */
   Offline,
+
+  /** The host, project or another choice changed after the screen showed it. Nothing was sent. */
+  Changed,
+
+  /** This device could not store the launch before sending it, so nothing was sent. */
+  NotSaved,
 
   /** This device's grant may not start threads. Nothing was sent. */
   NotPermitted,

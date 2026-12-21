@@ -18,7 +18,7 @@ class ForceStopOffer(val note: String?, val ask: (() -> Unit)?, val dismiss: (()
 fun forceStopOffer(core: T3Core, ref: ThreadRef, stop: StopControl?): ForceStopOffer {
   val actions by core.actions.collectAsStateWithLifecycle()
   val facts by core.facts.collectAsStateWithLifecycle()
-  val last = actions.actions.lastOrNull { it.ref == ref && it.command is ThreadCommand.ForceStop }
+  val last = actions.forceStop(ref, stop)
   val sending = last?.phase == ActionPhase.Sending
   val canAsk = stop?.unresponsive == true && !sending && facts[ref.environmentId]?.abilities?.forceStop == true
   val note = last?.let(ActionWords::line)

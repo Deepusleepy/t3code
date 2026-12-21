@@ -276,14 +276,15 @@ private constructor(
     }
 
   /**
-   * Forgets one host: its registration, drafts, outbox, cache and secret. Throws when its cache rows
+   * Forgets one host: its registration, drafts, outbox, cache and secret. [launch] replaces a launch draft
+   * that was on the host in the same transaction as the registration. Throws when its cache rows
    * could not be deleted; they already read as gone and are deleted with the next write or at the
    * next open, and calling this again retries at once.
    */
-  suspend fun forgetHost(env: EnvironmentId) =
+  suspend fun forgetHost(env: EnvironmentId, launch: StoredLaunchDraft? = null) =
     lifecycle.withLock {
       revoke(env)
-      val cleared = cache.retire(env, belowGen = user.forget(env))
+      val cleared = cache.retire(env, belowGen = user.forget(env, launch))
       releaseOrphans()
       cleared.await()
     }

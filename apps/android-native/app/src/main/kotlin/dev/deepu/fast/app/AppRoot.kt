@@ -1,5 +1,6 @@
 package dev.deepu.fast.app
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
@@ -38,6 +39,7 @@ import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
+import dev.deepu.fast.app.newthread.SharedText
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.settings.HostScreen
@@ -94,6 +96,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
     }
   var pendingSend by rememberSaveable(saver = PendingSend.Saver) { mutableStateOf(startThread?.let { PendingSend.of(it, initial.autoSend) }) }
   var awaited by rememberSaveable(saver = AwaitedThread.Saver) { mutableStateOf(null) }
+  var newThreadAfterPair by rememberSaveable { mutableStateOf(false) }
+  val shares = remember { SharedText() }
+  val intakeContext = LocalContext.current
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make -> stack.replaceAll(make).forEach(holder::removeState) }
   val openThread: (ThreadRef) -> Unit = { ref ->
@@ -111,7 +116,15 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   LaunchedEffect(Unit) {
     snapshotFlow { stack.routes.singleOrNull() is Route.Pair }
       .combine(core.environments) { lonePair, environments -> lonePair && environments.isNotEmpty() }
-      .collect { paired -> if (paired) replaceAll { id -> Route.Home(id) } }
+      .collect { paired ->
+        if (paired) {
+          replaceAll { id -> Route.Home(id) }
+          if (newThreadAfterPair) {
+            newThreadAfterPair = false
+            stack.push { id -> Route.NewThread(id) }
+          }
+        }
+      }
   }
   LaunchedEffect(Unit) {
     launches.collect { request ->
@@ -123,8 +136,21 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
         if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
         else stack.push { id -> Route.Pair(id, pairingUrl) }
       } else if (shared != null) {
-        if (core.environments.value.isEmpty()) stack.push { id -> Route.Pair(id) }
-        else stack.push { id -> Route.NewThread(id, shared) }
+        if (request.sharedCut) Toast.makeText(intakeContext, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
+        if (stack.top is Route.NewThread) {
+          shares.offer(shared)
+        } else {
+          core.newThread().apply {
+            receive(shared)
+            close()
+          }
+          if (core.environments.value.isNotEmpty()) {
+            stack.push { id -> Route.NewThread(id) }
+          } else {
+            newThreadAfterPair = true
+            if (stack.top !is Route.Pair) stack.push { id -> Route.Pair(id) }
+          }
+        }
       } else {
         val link = AwaitedThread.of(request) ?: return@collect
         val thread = link.destination(core.environments.value)
@@ -161,7 +187,15 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             pairings,
             initialLink = route.link,
             pairImmediately = BuildConfig.LAUNCH_AUTOMATION && route.link != null,
-            onPaired = { if (stack.top == route) replaceAll { id -> Route.Home(id) } },
+            onPaired = {
+              if (stack.top == route) {
+                replaceAll { id -> Route.Home(id) }
+                if (newThreadAfterPair) {
+                  newThreadAfterPair = false
+                  stack.push { id -> Route.NewThread(id) }
+                }
+              }
+            },
             onBack = if (stack.routes.size > 1) pop else null,
           )
         is Route.Home ->
@@ -192,6 +226,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             core,
             warm,
             route,
+            shares,
             onBack = pop,
             onStarted = { ref ->
               if (stack.top == route) {

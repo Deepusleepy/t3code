@@ -303,15 +303,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
 
-  /** Stores [draft] only when its revision is above the stored one, so a late save never undoes a newer one. */
-  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft): Boolean =
-    onStore {
-      update(
-        "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent WHERE excluded.revision > launch_draft.revision",
-        draft.revision, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace,
-        draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent,
-      ) > 0
-    }
+  /** True once [draft] is what is stored. A late save of an older revision changes nothing and is false; one revision is only ever one draft. */
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft): Boolean = onStore { storeLaunchDraft(draft) }
 
   /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
   suspend fun facts(env: EnvironmentId): String? = onStore { queryOne("SELECT facts FROM registrations WHERE env = ?", env.value) { it.text(0) } }
@@ -356,10 +349,12 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
-  internal suspend fun forget(env: EnvironmentId): Long =
+  /** Forgets [env]'s registration, drafts and outbox at once, storing [launch] in place of a launch draft that was on it. */
+  internal suspend fun forget(env: EnvironmentId, launch: StoredLaunchDraft? = null): Long =
     changingRegistrations {
       transaction {
         val registration = registrationOf(env)
+        if (launch != null) storeLaunchDraft(launch)
         exec("DELETE FROM registrations WHERE env = ?", env.value)
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
@@ -531,6 +526,13 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     queryOne("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname FROM registrations WHERE env = ?", env.value, row = ::registration)
 
   private fun Sql.operationOf(id: OperationId): StoredOperation? = queryOne("SELECT $OPERATION_COLUMNS FROM outbox WHERE op = ?", id.value, row = ::operation)
+
+  private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft): Boolean =
+    update(
+      "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent WHERE excluded.revision >= launch_draft.revision",
+      draft.revision, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace,
+      draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent,
+    ) > 0
 
   private fun launchDraft(row: SQLiteStatement) =
     StoredLaunchDraft(

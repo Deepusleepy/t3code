@@ -240,5 +240,4 @@ export const rpcs: Record<string, RpcPick> = {
   },
   launchThread: { tag: "orchestration.launchThread", payload: "LaunchThread", success: "Launched" },
   ensureScratch: { tag: "projects.ensureScratch", payload: null, success: "ScratchProject" },
-  getConfig: { tag: "server.getConfig", payload: null, success: "HostConfig" },
 };
