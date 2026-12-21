@@ -36,6 +36,7 @@ import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.newthread.NewThreadScreen
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.Fast
@@ -113,9 +114,13 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       if (request.seq <= handled) return@collect
       handled = request.seq
       val pairingUrl = request.pairingUrl
+      val shared = request.shared
       if (pairingUrl != null) {
         if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
         else stack.push { id -> Route.Pair(id, pairingUrl) }
+      } else if (shared != null) {
+        if (core.environments.value.isEmpty()) stack.push { id -> Route.Pair(id) }
+        else stack.push { id -> Route.NewThread(id, shared) }
       } else {
         val link = AwaitedThread.of(request) ?: return@collect
         val thread = link.destination(core.environments.value)
@@ -163,6 +168,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onOpen = openThread,
             onOpenUnsupported = openUnsupported,
             onPair = { stack.push { id -> Route.Pair(id) } },
+            onNewThread = { stack.push { id -> Route.NewThread(id) } },
           )
         is Route.Thread ->
           ThreadScreen(
@@ -174,6 +180,19 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
             onOpenUnsupported = openUnsupported,
+          )
+        is Route.NewThread ->
+          NewThreadScreen(
+            core,
+            warm,
+            route,
+            onBack = pop,
+            onStarted = { ref ->
+              if (stack.top == route) {
+                pop()
+                openThread(ref)
+              }
+            },
           )
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
         is Route.HostNotPaired -> HostNotPairedScreen(onBack = pop)

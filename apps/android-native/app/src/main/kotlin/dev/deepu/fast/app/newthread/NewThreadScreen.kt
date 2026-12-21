@@ -1,0 +1,265 @@
+package dev.deepu.fast.app.newthread
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.ui.ButtonTone
+import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.PressFade
+import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.newthread.LaunchFailure
+import dev.deepu.fast.core.newthread.LaunchPhase
+import dev.deepu.fast.core.newthread.ModelPick
+import dev.deepu.fast.core.newthread.NewThreadHandle
+import dev.deepu.fast.core.newthread.NewThreadModel
+import dev.deepu.fast.core.newthread.StartBlocker
+import dev.deepu.fast.core.newthread.WorkspaceMode
+import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * The new-thread draft and its field. When the screen leaves, the field's last text goes to the
+ * draft before the handle closes, unless the draft was just launched and is a fresh one.
+ */
+class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState) : RememberObserver {
+  var launched = false
+
+  override fun onRemembered() = Unit
+
+  override fun onForgotten() {
+    if (!launched && !handle.model.value.locked) handle.edit(field.text.toString())
+    handle.close()
+  }
+
+  override fun onAbandoned() = handle.close()
+}
+
+@Composable
+fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, onBack: () -> Unit, onStarted: (ThreadRef) -> Unit) {
+  val open = remember(route.id) { core.newThread().let { OpenNewThread(it, TextFieldState(it.model.value.text)) } }
+  val handle = open.handle
+  val field = open.field
+  val model by handle.model.collectAsStateWithLifecycle()
+  var sharedTaken by rememberSaveable(route.id) { mutableStateOf(false) }
+  val currentStarted by rememberUpdatedState(onStarted)
+  LaunchedEffect(handle) { snapshotFlow { field.text.toString() }.collect(handle::edit) }
+  LaunchedEffect(handle) {
+    val shared = route.shared
+    if (shared == null || sharedTaken) return@LaunchedEffect
+    handle.model.first { !it.locked && it.phase != LaunchPhase.Starting }
+    val current = field.text.toString()
+    field.setTextAndPlaceCursorAtEnd(if (current.isBlank()) shared else current.trimEnd() + "\n\n" + shared)
+    sharedTaken = true
+  }
+  LaunchedEffect(handle) {
+    val started = handle.model.first { it.phase is LaunchPhase.Started }.phase as LaunchPhase.Started
+    open.launched = true
+    field.clearText()
+    warm.press(started.ref)
+    warm.held(started.ref)?.let { thread -> withTimeoutOrNull(FIRST_MESSAGE_WAIT_MS) { thread.model.first { it.rows.isNotEmpty() } } }
+    currentStarted(started.ref)
+  }
+  NewThreadContent(model, field, handle, onBack)
+}
+
+private const val FIRST_MESSAGE_WAIT_MS = 1_500L
+
+@Composable
+private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, onBack: () -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  val host = model.hosts.firstOrNull { it.id == model.host }
+  Column(Modifier.fillMaxSize().background(colors.header)) {
+    AppBar(title = "New thread", subtitle = host?.label, onBack = onBack)
+    Box(
+      Modifier.weight(1f).fillMaxWidth().background(colors.screen).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+      contentAlignment = Alignment.TopCenter,
+    ) {
+      Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth()) {
+        Column(
+          Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(theme.space.gutter),
+          verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
+        ) {
+          val enabled = !model.locked && model.phase != LaunchPhase.Starting
+          if (model.hosts.size > 1) {
+            Section("Host") { for (each in model.hosts) Choice(each.label, each.id == model.host, enabled) { handle.pickHost(each.id) } }
+          }
+          Section("Project") { for (project in model.projects) Choice(project.title, project.pick == model.project, enabled) { handle.pickProject(project.pick) } }
+          for (provider in model.providers) {
+            Section(provider.label + if (provider.usable) "" else " · " + (provider.unavailableReason ?: "unavailable")) {
+              for (each in provider.models) {
+                val pick = ModelPick(provider.instanceId, each.slug)
+                Choice(each.shortLabel ?: each.label, pick == model.model, enabled && provider.usable) { handle.pickModel(pick) }
+              }
+            }
+          }
+          Section("Access") { for (mode in model.runtimes) Choice(runtimeLabel(mode), mode == model.runtime, enabled) { handle.pickRuntime(mode) } }
+          if (model.canPlan) Section("Plan first") { Choice(if (model.plan) "On" else "Off", model.plan, enabled) { handle.pickPlan(!model.plan) } }
+          if (model.workspaces.size > 1) {
+            Section("Workspace") {
+              for (mode in model.workspaces) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == model.workspace, enabled) { handle.pickWorkspace(mode) }
+            }
+          }
+          val note = noteOf(model)
+          if (note != null) Txt(note, type.footnote, if (model.phase is LaunchPhase.Failed) colors.dangerForeground else colors.foregroundMuted)
+        }
+        Column(Modifier.fillMaxWidth().background(colors.composerPanel).padding(theme.space.gutter), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+          val shape = theme.radius.fieldShape
+          if (model.locked) {
+            Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
+          } else {
+            BasicTextField(
+              state = field,
+              enabled = model.phase != LaunchPhase.Starting,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(min = theme.size.composerRow)
+                  .background(colors.composerSurface, shape)
+                  .border(theme.size.hairline, colors.composerBorder, shape)
+                  .padding(theme.space.cardPad),
+              textStyle = theme.composerTextStyle,
+              cursorBrush = theme.cursorBrush,
+              lineLimits = TextFieldLineLimits.MultiLine(2, theme.size.composerMaxLines),
+              keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+              decorator = { inner ->
+                Box {
+                  if (field.text.isEmpty()) Txt("What should the agent do?", type.body, colors.placeholder, maxLines = 1)
+                  inner()
+                }
+              },
+            )
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+            if (model.locked && model.phase != LaunchPhase.Starting) {
+              FastButton("Edit", ButtonTone.Secondary, onClick = handle::editAgain)
+            } else if (!model.locked && field.text.isNotEmpty() && model.phase != LaunchPhase.Starting) {
+              FastButton("Clear", ButtonTone.Secondary, onClick = {
+                field.clearText()
+                handle.discard()
+              })
+            }
+            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank())
+            FastButton(
+              when {
+                model.phase == LaunchPhase.Starting || model.phase is LaunchPhase.Started -> "Starting…"
+                model.locked -> "Try again"
+                else -> "Start"
+              },
+              ButtonTone.Primary,
+              enabled = startable,
+              modifier = Modifier.weight(1f),
+              onClick = {
+                if (!model.locked) handle.edit(field.text.toString())
+                handle.start()
+              },
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun Section(title: String, choices: @Composable () -> Unit) {
+  val theme = Fast.theme
+  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
+    Txt(title, theme.type.labelMedium, theme.colors.foregroundMuted, maxLines = 1)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) { choices() }
+  }
+}
+
+@Composable
+private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val shape = theme.radius.buttonShape
+  PressFade(
+    onClick = onClick,
+    enabled = enabled && !selected,
+    label = label,
+    modifier =
+      Modifier.heightIn(min = theme.size.buttonMinHeight)
+        .background(if (selected) colors.primary else colors.card, shape)
+        .border(theme.size.hairline, if (selected) colors.primary else colors.border, shape)
+        .padding(horizontal = theme.space.cardPad),
+  ) {
+    Txt(label, theme.type.footnoteMedium, if (selected) colors.primaryForeground else if (enabled) colors.foreground else colors.foregroundTertiary, maxLines = 1)
+  }
+}
+
+private fun runtimeLabel(mode: RuntimeMode): String =
+  when (mode) {
+    RuntimeMode.ApprovalRequired -> "Ask first"
+    RuntimeMode.AutoAcceptEdits -> "Accept edits"
+    RuntimeMode.Auto -> "Auto"
+    RuntimeMode.FullAccess, RuntimeMode.Unknown -> "Full access"
+  }
+
+private fun noteOf(model: NewThreadModel): String? {
+  when (val phase = model.phase) {
+    is LaunchPhase.Failed ->
+      return when (phase.reason) {
+        LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
+        LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
+        LaunchFailure.Refused -> (phase.message ?: "The host refused to start the thread.") + " Try again sends the same request."
+        LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
+        LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
+      }
+    LaunchPhase.Starting, is LaunchPhase.Started -> return null
+    LaunchPhase.Editing -> Unit
+  }
+  val blocker = model.blockers.firstOrNull { it != StartBlocker.EmptyMessage } ?: return if (model.factsLive || model.providers.isEmpty()) null else "Models as the host last listed them."
+  return when (blocker) {
+    StartBlocker.NoHost -> "Pair a host to start threads."
+    StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
+    StartBlocker.NeedsPairing -> "This host needs pairing again. Your draft is kept."
+    StartBlocker.NoProject -> "This host has no projects yet."
+    StartBlocker.NoModel -> "No usable model on this host yet."
+    StartBlocker.EmptyMessage -> null
+  }
+}
