@@ -158,6 +158,8 @@ internal class Resolved(
   val provider: ProviderFacts?,
   val runtimes: List<RuntimeMode>,
   val workspaces: List<WorkspaceMode>,
+  /** Choices the user holds that the host no longer offers. They are never swapped for another; Start waits for a new pick. */
+  val unsupported: Set<StartBlocker>,
 )
 
 internal object NewThreadPresenter {
@@ -171,6 +173,25 @@ internal object NewThreadPresenter {
   fun hostOf(draft: Draft, hosts: List<EnvironmentModel>): EnvironmentModel? {
     val picked = draft.environment ?: return hosts.firstOrNull { it.link == LinkStatus.Online } ?: hosts.firstOrNull()
     return hosts.firstOrNull { it.id == picked }
+  }
+
+  /**
+   * The draft as Start or a keystroke leaves it: [text], and once it is not blank every destination [seen] showed and the
+   * user left to the defaults, held as chosen, so the launch goes where the text was written.
+   */
+  fun edited(draft: Draft, seen: NewThreadModel, text: String): Draft {
+    if (text.isBlank()) return draft.copy(text = text)
+    val host = seen.host ?: return draft.copy(text = text)
+    if (draft.environment != null && draft.environment != host) return draft.copy(text = text)
+    return draft.copy(
+      environment = host,
+      project = draft.project ?: seen.project,
+      model = draft.model ?: seen.model,
+      runtime = draft.runtime ?: seen.runtime,
+      plan = draft.plan ?: seen.plan,
+      workspace = draft.workspace ?: seen.workspace,
+      text = text,
+    )
   }
 
   /** True when [seen] shows exactly the destination [resolved] would launch to. */
@@ -232,6 +253,7 @@ internal object NewThreadPresenter {
         provider = provider,
         runtimes = runtimesOf(provider),
         workspaces = workspacesOf(project, facts, index),
+        unsupported = emptySet(),
       )
     }
     val project = projectOf(draft.project, projectChoices, facts?.scratchRoot)
@@ -240,17 +262,25 @@ internal object NewThreadPresenter {
     val provider = if (model != null) providers.firstOrNull { it.instanceId == model.instanceId } else null
     val runtimes = runtimesOf(provider)
     val runtime =
-      draft.runtime?.takeIf { it in runtimes }
+      draft.runtime
         ?: recent?.runtimeMode?.takeIf { it in runtimes }
         ?: facts?.defaults?.runtimeMode?.takeIf { it in runtimes }
         ?: RuntimeMode.FullAccess.takeIf { it in runtimes }
         ?: runtimes.first()
     val workspaces = workspacesOf(project, facts, index)
-    val workspace =
-      draft.workspace?.takeIf { it in workspaces }
-        ?: WorkspaceMode.NewWorktree.takeIf { facts?.defaults?.worktree == true && it in workspaces }
-        ?: WorkspaceMode.Local
-    return Resolved(host, project, model, runtime, plan = provider?.offersPlanMode == true && draft.plan == true, workspace, projectChoices, provider, runtimes, workspaces)
+    val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { facts?.defaults?.worktree == true && it in workspaces } ?: WorkspaceMode.Local
+    val plan = draft.plan == true
+    val unsupported = unsupportedOf(runtime in runtimes, !plan || provider == null || provider.offersPlanMode, workspace in workspaces)
+    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, provider, runtimes, workspaces, unsupported)
+  }
+
+  private fun unsupportedOf(runtime: Boolean, plan: Boolean, workspace: Boolean): Set<StartBlocker> {
+    if (runtime && plan && workspace) return emptySet()
+    val out = HashSet<StartBlocker>(4)
+    if (!runtime) out += StartBlocker.RuntimeUnsupported
+    if (!plan) out += StartBlocker.PlanUnsupported
+    if (!workspace) out += StartBlocker.WorkspaceUnsupported
+    return out
   }
 
   /** The launch a tap sends now into [projectId], or null while there is no model or no text. */
@@ -336,8 +366,8 @@ internal object NewThreadPresenter {
     val noProject = resolved.project == null
     val noModel = resolved.model == null
     val emptyMessage = text.isBlank()
-    if (hostBlocker == null && !noProject && !noModel) return if (emptyMessage) EMPTY_MESSAGE_ONLY else emptySet()
-    val out = HashSet<StartBlocker>(4)
+    if (hostBlocker == null && !noProject && !noModel && resolved.unsupported.isEmpty()) return if (emptyMessage) EMPTY_MESSAGE_ONLY else emptySet()
+    val out = HashSet<StartBlocker>(resolved.unsupported)
     if (hostBlocker != null) out += hostBlocker
     if (noProject) out += StartBlocker.NoProject
     if (noModel) out += StartBlocker.NoModel

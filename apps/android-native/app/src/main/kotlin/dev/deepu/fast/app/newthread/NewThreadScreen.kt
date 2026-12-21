@@ -191,10 +191,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
               ButtonTone.Primary,
               enabled = startable,
               modifier = Modifier.weight(1f),
-              onClick = {
-                if (!model.locked) handle.edit(field.text.toString())
-                handle.start()
-              },
+              onClick = { handle.start(model, field.text.toString()) },
             )
           }
         }
@@ -241,14 +238,19 @@ private fun NewThreadPickers(
         }
       }
     }
-    Section("Access") { for (mode in runtimes) Choice(runtimeLabel(mode), mode == runtime, enabled) { handle.pickRuntime(mode) } }
-    if (canPlan) Section("Plan first") {
-      Choice("Off", !plan, enabled) { handle.pickPlan(false) }
-      Choice("On", plan, enabled) { handle.pickPlan(true) }
+    Section("Access") {
+      if (runtime !in runtimes) Choice(runtimeLabel(runtime), selected = true, enabled = false) {}
+      for (mode in runtimes) Choice(runtimeLabel(mode), mode == runtime, enabled) { handle.pickRuntime(mode) }
     }
-    if (workspaces.size > 1) {
+    if (canPlan || plan) Section("Plan first") {
+      Choice("Off", !plan, enabled) { handle.pickPlan(false) }
+      Choice("On", plan, enabled && canPlan) { handle.pickPlan(true) }
+    }
+    if (workspaces.size > 1 || workspace !in workspaces) {
       Section("Workspace") {
-        for (mode in workspaces) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == workspace, enabled) { handle.pickWorkspace(mode) }
+        for (mode in WorkspaceMode.entries) {
+          if (mode in workspaces || mode == workspace) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == workspace, enabled && mode in workspaces) { handle.pickWorkspace(mode) }
+        }
       }
     }
     if (note != null) Txt(note, theme.type.footnote, if (failed) colors.dangerForeground else colors.foregroundMuted)
@@ -307,13 +309,16 @@ private fun noteOf(model: NewThreadModel): String? {
     LaunchPhase.Starting, is LaunchPhase.Started -> return null
     LaunchPhase.Editing -> Unit
   }
-  val blocker = model.blockers.firstOrNull { it != StartBlocker.EmptyMessage } ?: return if (model.factsLive || model.providers.isEmpty()) null else "Models as the host last listed them."
+  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it in model.blockers } ?: return if (model.factsLive || model.providers.isEmpty()) null else "Models as the host last listed them."
   return when (blocker) {
     StartBlocker.NoHost -> if (model.hosts.isEmpty()) "Pair a host to start threads." else "Pick a host for this thread."
     StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
     StartBlocker.NeedsPairing -> "This host needs pairing again. Your draft is kept."
     StartBlocker.NoProject -> if (model.projects.isEmpty()) "This host has no projects yet." else "The project you picked is gone. Pick a project."
     StartBlocker.NoModel -> if (model.providers.none { it.usable }) "No usable model on this host yet." else "The model you picked can't be used now. Pick a model."
+    StartBlocker.RuntimeUnsupported -> "This model no longer offers the access you picked. Pick the access to start with."
+    StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."
+    StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
     StartBlocker.EmptyMessage -> null
   }
 }

@@ -148,24 +148,37 @@ internal class Launcher(
     }
   }
 
-  /** Launches only what [seen] shows. When the destination moved after the screen drew it, nothing is sent and the draft says so. */
-  fun start(seen: NewThreadModel) {
-    val now = states.value
-    if (now.phase == LaunchPhase.Starting) return
-    val all = hosts.value
-    val host = NewThreadPresenter.hostOf(now.draft, all) ?: return
-    val known = facts.value[host.id]
-    val index = indexOf(shell(host.id)?.value?.state)
-    val resolved = NewThreadPresenter.resolve(now.draft, all, known, index)
-    val text = now.draft.sent?.initialMessage?.text ?: now.draft.text
-    if (!NewThreadPresenter.canStart(resolved, text, now.phase)) return
-    if (now.draft.sent == null && !NewThreadPresenter.shows(seen, resolved)) {
-      states.compareAndSet(now, State(now.draft, LaunchPhase.Failed(LaunchFailure.Changed, null)))
+  /**
+   * Launches [text] only to what [seen], the model the screen drew, shows. The text is kept as the draft either way. When the
+   * destination moved after the screen drew it, nothing is sent and the draft says so; while a choice is blocked nothing is sent.
+   */
+  fun start(seen: NewThreadModel, text: String) {
+    while (true) {
+      val now = states.value
+      if (now.phase == LaunchPhase.Starting) return
+      val locked = now.draft.sent
+      val draft = if (locked != null) now.draft else NewThreadPresenter.edited(now.draft, seen, text).let { if (it == now.draft) now.draft else it.copy(revision = now.draft.revision + 1) }
+      val all = hosts.value
+      val startable =
+        NewThreadPresenter.hostOf(draft, all)?.let { host ->
+          NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state))
+            .takeIf { NewThreadPresenter.canStart(it, locked?.initialMessage?.text ?: draft.text, now.phase) }
+            ?.let { host.id to it }
+        }
+      val next =
+        when {
+          startable == null -> State(draft, now.phase)
+          locked == null && !NewThreadPresenter.shows(seen, startable.second) -> State(draft, LaunchPhase.Failed(LaunchFailure.Changed, null))
+          else -> State(draft, LaunchPhase.Starting, Attempt(startable.first))
+        }
+      if (next.draft === now.draft && next.phase == now.phase) return
+      if (!states.compareAndSet(now, next)) continue
+      if (next.draft !== now.draft) dirty.trySend(Unit)
+      val attempt = next.attempt ?: return
+      val resolved = startable?.second ?: return
+      scope.launch { launch(attempt, draft, resolved) }
       return
     }
-    val attempt = Attempt(host.id)
-    if (!states.compareAndSet(now, State(now.draft, LaunchPhase.Starting, attempt))) return
-    scope.launch { launch(attempt, now.draft, resolved) }
   }
 
   fun editAgain() = leave { draft -> draft.copy(text = join(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }
@@ -204,10 +217,11 @@ internal class Launcher(
 
   private suspend fun launch(attempt: Attempt, draft: Draft, resolved: Resolved) {
     val target = attempt.environment
-    val lane = port(target) ?: return finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.Offline, null), left = draft.sent != null)
+    val sentBefore = draft.sent != null
+    val lane = port(target) ?: return finish(attempt, draft, failed(if (sentBefore) Outcome.Unconfirmed else Outcome.Offline), left = sentBefore)
     val launch = draft.sent ?: lock(attempt, lane, draft, resolved) ?: return
     if (states.value.attempt !== attempt) return
-    val outcome = lane.call(LAUNCH_WITH_PROJECTION, launch)
+    val outcome = lane.call(LAUNCH_WITH_PROJECTION, launch, sentBefore)
     if (outcome !is Outcome.Ok) {
       val left = draft.sent != null || (outcome !is Outcome.Offline && outcome !is Outcome.NotPermitted)
       return finish(attempt, draft, failed(outcome), left)
@@ -430,7 +444,7 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override fun pickWorkspace(mode: WorkspaceMode) = change { it.copy(environment = it.environment ?: models.value.host, workspace = mode) }
 
-  override fun edit(text: String) = change { draft -> if (text.isBlank()) draft.copy(text = text) else pinned(draft).copy(text = text) }
+  override fun edit(text: String) = change { draft -> NewThreadPresenter.edited(draft, models.value, text) }
 
   override fun receive(shared: String) {
     if (!open.load()) return
@@ -438,9 +452,9 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
     sync()
   }
 
-  override fun start() {
+  override fun start(seen: NewThreadModel, text: String) {
     if (!open.load()) return
-    launcher.start(models.value)
+    launcher.start(seen, text)
     sync()
   }
 
@@ -458,21 +472,6 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override fun close() {
     if (open.exchange(false)) following.cancel()
-  }
-
-  /** The draft with every destination the screen shows and the user left to the defaults held as chosen, so the launch goes where the text was written. */
-  private fun pinned(draft: Draft): Draft {
-    val seen = models.value
-    val host = seen.host ?: return draft
-    if (draft.environment != null && draft.environment != host) return draft
-    return draft.copy(
-      environment = host,
-      project = draft.project ?: seen.project,
-      model = draft.model ?: seen.model,
-      runtime = draft.runtime ?: seen.runtime,
-      plan = draft.plan ?: seen.plan,
-      workspace = draft.workspace ?: seen.workspace,
-    )
   }
 
   private fun change(block: (Draft) -> Draft) {
@@ -518,7 +517,7 @@ internal class EndedNewThread : NewThreadHandle {
 
   override fun receive(shared: String) = Unit
 
-  override fun start() = Unit
+  override fun start(seen: NewThreadModel, text: String) = Unit
 
   override fun editAgain() = Unit
 

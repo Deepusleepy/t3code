@@ -191,7 +191,7 @@ internal class ThreadActions(
     if (state.command is ThreadCommand.ForceStop && !host.canForceStop()) return
     book.update { ActionsModel(it.actions.filter { action -> action.id != id }, it.pending) }
     val commandId = if (failed.reason == ActionFailure.Refused) newId() else state.commandId
-    send(state.copy(phase = ActionPhase.Sending, commandId = commandId), host)
+    send(state.copy(phase = ActionPhase.Sending, commandId = commandId), host, sentBefore = failed.reason == ActionFailure.Unconfirmed || failed.reason == ActionFailure.Unreadable)
   }
 
   fun dismiss(id: ActionId) {
@@ -208,14 +208,14 @@ internal class ThreadActions(
 
   fun close(sink: ArchivedSink) = sinks.update { it - sink }
 
-  private fun send(state: ActionState, host: ActionHost) {
+  private fun send(state: ActionState, host: ActionHost, sentBefore: Boolean = false) {
     val env = state.ref.environmentId
     val since = host.engine.shell.value.state?.cursor ?: Seq.None
     val patch = state.effects.list?.let { RowPatch(state.ref.threadId, it, null) }
     book.update { ActionsModel(it.actions + state, if (patch == null && state.effects.archive == null) it.pending else it.pending + Pending(state.id, env, state.ref.threadId, patch, state.effects.archive, since)) }
     nudge(env)
     scope.launch(jobOf(env)) {
-      when (val result = result(state, host.port)) {
+      when (val result = result(state, host.port, sentBefore)) {
         is Result.Accepted -> accepted(state, host, result.sequence, since)
         is Result.Ended -> ended(state, result.phase)
       }
@@ -250,16 +250,16 @@ internal class ThreadActions(
     nudge(state.ref.environmentId)
   }
 
-  private suspend fun result(state: ActionState, port: HostPort): Result {
+  private suspend fun result(state: ActionState, port: HostPort, sentBefore: Boolean): Result {
     val thread = state.ref.threadId
     val id = state.commandId
     val outcome: Outcome<Any> =
       when (val command = state.command) {
-        ThreadCommand.Archive -> port.command(PlainRpcs.archiveThread, ArchiveThread(id, thread))
-        ThreadCommand.Unarchive -> port.command(PlainRpcs.unarchiveThread, UnarchiveThread(id, thread))
-        ThreadCommand.Delete -> port.command(PlainRpcs.deleteThread, DeleteThread(id, thread))
-        is ThreadCommand.Rename -> port.command(PlainRpcs.renameThread, RenameThread(id, thread, title = command.title))
-        is ThreadCommand.ForceStop -> port.call(PlainRpcs.forceStopThread, ForceStopThread(thread, command.run))
+        ThreadCommand.Archive -> port.command(PlainRpcs.archiveThread, ArchiveThread(id, thread), sentBefore)
+        ThreadCommand.Unarchive -> port.command(PlainRpcs.unarchiveThread, UnarchiveThread(id, thread), sentBefore)
+        ThreadCommand.Delete -> port.command(PlainRpcs.deleteThread, DeleteThread(id, thread), sentBefore)
+        is ThreadCommand.Rename -> port.command(PlainRpcs.renameThread, RenameThread(id, thread, title = command.title), sentBefore)
+        is ThreadCommand.ForceStop -> port.call(PlainRpcs.forceStopThread, ForceStopThread(thread, command.run), sentBefore)
       }
     return when (outcome) {
       is Outcome.Ok ->

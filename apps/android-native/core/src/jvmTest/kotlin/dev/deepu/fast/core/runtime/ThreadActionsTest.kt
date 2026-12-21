@@ -257,4 +257,27 @@ class ThreadActionsTest {
     assertTrue(rig.core.actions.value.actions.isEmpty())
     rig.assertQuiet()
   }
+
+  @Test
+  fun aDeleteWhoseReplyWasLostStaysUnconfirmedWhenItsRetryCannotReachTheHost() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val lostOn = rig.host.connections.last().index
+    rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Delete))
+    rig.pass(50)
+    rig.host.refuseUpgrades = 503
+    rig.host.connections.last().kill()
+    rig.pass(11_000)
+    assertEquals(ActionPhase.Failed(ActionFailure.Unconfirmed, null), rig.core.actions.value.of(id)?.phase)
+    rig.core.retryAction(id)
+    rig.pass(11_000)
+    assertEquals(ActionPhase.Failed(ActionFailure.Unconfirmed, null), rig.core.actions.value.of(id)?.phase)
+    rig.host.refuseUpgrades = null
+    rig.core.retryAction(id)
+    rig.pass(11_000)
+    assertNull(rig.core.actions.value.of(id))
+    assertNull(rig.row(ref))
+    assertEquals(listOf("thread.delete"), rig.committed())
+  }
 }

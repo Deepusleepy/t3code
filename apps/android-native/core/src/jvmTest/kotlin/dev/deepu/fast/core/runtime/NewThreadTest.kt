@@ -38,6 +38,8 @@ class NewThreadTest {
     return rig
   }
 
+  private fun NewThreadHandle.start() = start(model.value, model.value.text)
+
   private fun CoreRig.launches(): List<ClientRequest> = host.requestsFor(FakeWorld.LAUNCH)
 
   private fun CoreRig.until(handle: NewThreadHandle, limitMs: Long = 60_000, done: (NewThreadModel) -> Boolean): NewThreadModel {
