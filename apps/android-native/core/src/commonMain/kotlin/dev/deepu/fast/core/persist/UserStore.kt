@@ -174,6 +174,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       try {
         sql.queryOne("PRAGMA busy_timeout=5000") {}
         sql.script("PRAGMA synchronous=FULL")
+        sql.queryOne("PRAGMA journal_size_limit=${CacheStore.WAL_KEPT_BYTES}") {}
         val version = sql.queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
         if (version < migrations.last().version) sql.queryOne("PRAGMA journal_mode=WAL") {}
         sql.migrate(migrations, version)

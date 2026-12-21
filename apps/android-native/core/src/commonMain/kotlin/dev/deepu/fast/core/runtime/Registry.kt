@@ -152,6 +152,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.async { lifecycleLock.withLock { wiped() } }.await()
   }
 
+  override suspend fun retry() {
+    scope.async { lifecycleLock.withLock { if (startups.value == Startup.Failed(StartupFailure.StorageUnopenable)) boot() } }.await()
+  }
+
   override fun acknowledge(notice: StartupNotice) {
     startups.update { if (it is Startup.Ready && it.notice == notice) Startup.Ready(null) else it }
     if (notice == StartupNotice.LegacyDataUnreadable) {

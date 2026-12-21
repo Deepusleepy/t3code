@@ -394,6 +394,24 @@ class T3CoreTest {
   }
 
   @Test
+  fun aStartThatCouldNotOpenUserDataRetriesWithoutLosingAnything() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Keep this")
+    rig.kill()
+    rig.driver.failStatement = { sql -> if (sql == "PRAGMA synchronous=FULL") IllegalStateException("the disk is busy") else null }
+    val core = rig.start()
+    rig.settle()
+    assertEquals(Startup.Failed(StartupFailure.StorageUnopenable), core.startup.value)
+    val retrying = async { core.retry() }
+    rig.pass()
+    retrying.await()
+    assertEquals(Startup.Ready(null), core.startup.value)
+    assertEquals(listOf(env), core.environments.value.map { it.id })
+    assertEquals("Keep this", rig.stored(ref).first?.text)
+  }
+
+  @Test
   fun resetFromFailedLeavesNoDatabaseNoVaultEntryAndNoLegacyFile() = runTest {
     val rig = paired()
     rig.kill()
