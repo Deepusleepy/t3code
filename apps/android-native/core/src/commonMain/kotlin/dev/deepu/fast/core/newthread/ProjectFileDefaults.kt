@@ -8,22 +8,23 @@ import dev.deepu.fast.core.wire.readMembers
 internal const val PROJECT_FILE = "t3.json"
 
 /**
- * Where a project's t3.json asks new threads to start: true for a new worktree, false for the checkout, null when the file
- * is missing, cut short, unreadable or names neither. T3 Code reads the file leniently, with comments and trailing commas.
+ * Where a project's t3.json asks new threads to start. A missing file, or one without the setting, means the checkout; one cut
+ * short or unreadable is no answer and [FileAnswer.Failed]. T3 Code reads the file leniently, with comments and trailing commas.
  */
-internal fun worktreeOf(file: ProjectFile): Boolean? {
-  if (file.exists == false || file.truncated) return null
+internal fun workspaceAskedBy(file: ProjectFile): FileAnswer {
+  if (file.exists == false) return FileAnswer.Local
+  if (file.truncated) return FileAnswer.Failed
   return try {
     var mode: String? = null
     val reader = JsonReader(lenient(file.contents))
     reader.readMembers(ProjectFileKeys) { key -> if (key == ProjectFileKeys.mode) mode = if (reader.readNull()) null else reader.readString() else reader.skipValue() }
     when (mode) {
-      "worktree" -> true
-      "local" -> false
-      else -> null
+      "worktree" -> FileAnswer.Worktree
+      "local", null -> FileAnswer.Local
+      else -> FileAnswer.Failed
     }
   } catch (_: RuntimeException) {
-    null
+    FileAnswer.Failed
   }
 }
 

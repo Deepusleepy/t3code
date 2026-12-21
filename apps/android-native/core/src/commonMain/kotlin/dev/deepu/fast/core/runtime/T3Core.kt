@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
+import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.setup.SetupProgress
 import kotlinx.coroutines.CoroutineDispatcher
@@ -56,10 +57,11 @@ interface T3Core {
   fun dismissAction(id: ActionId)
 
   /**
-   * What the host says about making [ref]'s worktree, or null until it says something. Cold: it asks only while collected, so
-   * collect it only while [dev.deepu.fast.core.present.ThreadModel.setup] is set.
+   * What the host says about the try at [ref]'s worktree that [setups], the thread's own
+   * [dev.deepu.fast.core.present.ThreadModel.setup], is on, or null until it says something. Cold: it asks only while collected,
+   * and stops asking once that setup has worked and the host has nothing left to send.
    */
-  fun worktreeSetup(ref: ThreadRef): Flow<SetupProgress?>
+  fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?>
 
   /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
   fun archived(environment: EnvironmentId): ArchivedHandle

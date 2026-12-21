@@ -120,6 +120,10 @@ data class NewThreadModel(
 ) {
   val canStart: Boolean
     get() = blockers.isEmpty() && phase != LaunchPhase.Starting
+
+  /** The workspace to show as picked: none while [workspaceDefault] is not settled, since [workspace] is only a stand-in then. */
+  val settledWorkspace: WorkspaceMode?
+    get() = workspace.takeIf { workspaceDefault == WorkspaceDefault.Settled }
 }
 
 data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false)

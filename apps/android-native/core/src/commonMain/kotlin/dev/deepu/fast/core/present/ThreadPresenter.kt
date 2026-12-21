@@ -69,6 +69,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var summaryExecuting: Run? = null
   private var summaryHasActive = false
   private var summaryQueued: List<Run> = emptyList()
+  private var summaryRan: Run? = null
+  private var summaryStopped: Map<RunId, Run> = emptyMap()
+  private var setupRuns: RecordMap<Run>? = null
+  private var setupItems: RecordMap<TurnItem>? = null
+  private var setupEnded: Run? = null
   private var interruptItems: RecordMap<TurnItem>? = null
   private var interruptRun: RunId? = null
   private var interruptUnresponsive = false
@@ -443,6 +448,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     summaryRuns = null
     summaryExecuting = null
     summaryHasActive = false
+    summaryRan = null
+    summaryStopped = emptyMap()
+    setupRuns = null
+    setupItems = null
+    setupEnded = null
     derivedTimeline = null
     lastMessageTarget = null
     lastMessageRow = UNSLOTTED_ROW
@@ -900,7 +910,11 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     var active = false
     var completed: Run? = null
     var queued: ArrayList<Run>? = null
+    var ran: Run? = null
+    var stopped: HashMap<RunId, Run>? = null
     runs.forEach { run ->
+      if (!run.neverStarted && (ran == null || run.ranAfter(ran!!))) ran = run
+      if (run.status == RunStatus.Failed || (run.status == RunStatus.Interrupted && run.preparesWorktree && !run.startedAt.isPresent)) (stopped ?: HashMap<RunId, Run>().also { stopped = it })[run.id] = run
       if (run.status == RunStatus.Queued) (queued ?: ArrayList<Run>().also { queued = it }).add(run)
       if (run.status.isActive) {
         active = true
@@ -913,6 +927,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     summaryExecuting = executing
     summaryHasActive = active
     summaryQueued = queued?.apply { sortWith(QUEUE_ORDER) } ?: emptyList()
+    summaryRan = ran
+    summaryStopped = stopped ?: emptyMap()
     proofRuns = runs
     proofCompleted = completed
   }
@@ -933,20 +949,42 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         else -> null
       }
     }
-    val ended = proofCompleted ?: return null
-    val stage =
-      when {
-        ended.status == RunStatus.Failed -> SetupStage.Failed
-        ended.status == RunStatus.Interrupted && ended.preparesWorktree && !ended.startedAt.isPresent -> SetupStage.Stopped
-        else -> return null
-      }
-    var endedInSetup = false
-    state.items.forEach { item -> if (item.header.runId == ended.id && item.endsSetup(stage)) endedInSetup = true }
-    return if (endedInSetup) SetupModel(ended.id, stage, ended.preparesWorktree) else null
+    if (state.meta.archivedAt.isPresent) return null
+    val ended = endedSetup(state) ?: return null
+    val holdsTheQueue = ended.preparesWorktree && !ended.startedAt.isPresent && state.meta.worktreePath == null
+    if (summaryRan?.id != ended.id && !holdsTheQueue) return null
+    return SetupModel(ended.id, if (ended.status == RunStatus.Failed) SetupStage.Failed else SetupStage.Stopped, ended.preparesWorktree, ended.completedAt.msOrNull())
   }
 
-  private fun TurnItem.endsSetup(stage: SetupStage): Boolean =
-    if (stage == SetupStage.Failed) this is TurnItem.Error && header.status == ItemStatus.Failed && code == WORKSPACE_PREPARATION_FAILURE_CODE
+  /** The latest run the host can set up again. Any run may be it: a later message cancelled in the queue does not replace it. */
+  private fun endedSetup(state: ThreadState): Run? {
+    if (state.runs === setupRuns && state.items === setupItems) return setupEnded
+    var latest: Run? = null
+    if (summaryStopped.isNotEmpty()) {
+      state.items.forEach { item ->
+        val run = item.header.runId?.let(summaryStopped::get)
+        if (run != null && item.endsSetup(run.status) && (latest == null || run.ranAfter(latest!!))) latest = run
+      }
+    }
+    setupRuns = state.runs
+    setupItems = state.items
+    setupEnded = latest
+    return latest
+  }
+
+  private fun workspace(state: ThreadState): ThreadWorkspace {
+    if (state.meta.worktreePath != null) return ThreadWorkspace.Worktree
+    summarizeRuns(state.runs)
+    val run = summaryRan?.takeIf { it.preparesWorktree } ?: return ThreadWorkspace.Checkout
+    return when {
+      run.status.isExecuting -> ThreadWorkspace.WorktreeComing
+      (run.status == RunStatus.Failed || run.status == RunStatus.Interrupted) && !run.startedAt.isPresent -> ThreadWorkspace.WorktreeMissing
+      else -> ThreadWorkspace.Checkout
+    }
+  }
+
+  private fun TurnItem.endsSetup(status: RunStatus): Boolean =
+    if (status == RunStatus.Failed) this is TurnItem.Error && header.status == ItemStatus.Failed && code == WORKSPACE_PREPARATION_FAILURE_CODE
     else this is TurnItem.CommandExecution && header.status == ItemStatus.Interrupted && input == WORKSPACE_PREPARATION_INPUT
 
   private fun unresponsive(items: RecordMap<TurnItem>, run: RunId): Boolean {
@@ -977,7 +1015,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val meta = state?.meta ?: return ThreadHeader("", project?.title, null, null, projectRoot = project?.root)
     return ThreadHeader(
       meta.title, project?.title, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null },
-      projectRoot = project?.root, branch = meta.branch, worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
+      projectRoot = project?.root, branch = meta.branch, workspace = workspace(state), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
     )
   }
 
@@ -1022,6 +1060,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     private val NO_PENDING = Pending(emptyList(), emptyList())
     private val QUEUE_ORDER = compareBy<Run>({ it.queuePosition }, { it.ordinal })
     private const val FOLDED_ROW = -2
+
+    /** Queued messages can run out of order, so the host goes by when a run ended; one still going is the latest. */
+    private fun Run.ranAfter(other: Run): Boolean {
+      val end = completedAt.msOrNull() ?: Long.MAX_VALUE
+      val otherEnd = other.completedAt.msOrNull() ?: Long.MAX_VALUE
+      return if (end == otherEnd) ordinal > other.ordinal else end > otherEnd
+    }
 
     private fun sameIgnoringKey(held: FeedRow, row: FeedRow): Boolean = sameButBlocks(held, row, key = held.key)
 

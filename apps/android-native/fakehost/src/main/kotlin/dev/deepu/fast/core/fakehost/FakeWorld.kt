@@ -321,11 +321,11 @@ class FakeWorld(
       }
   }
 
-  /** Starts a turn on [threadId] whose worktree the host cannot make. A retry of its run leaves it preparing. */
-  fun failSetup(threadId: String, error: String) =
+  /** Starts a turn on [threadId] whose worktree the host cannot make, and returns its run. A retry of that run leaves it preparing. */
+  fun failSetup(threadId: String, error: String): String =
     synchronized(this) {
       val world = threads.getValue(threadId)
-      prepare(world, "${world.id}-run-${world.runs.size + 1}", error)
+      "${world.id}-run-${world.runs.size + 1}".also { prepare(world, it, error) }
     }
 
   private fun prepare(world: World, run: String, error: String?) {
@@ -502,22 +502,24 @@ class FakeWorld(
     }
 
   private fun shellThread(world: World): JsonObject {
-    val running = world.activeRun != null
+    val latest = world.runs.lastOrNull()
+    val preparing = latest?.takeIf { it.string("status") == "preparing" }?.string("id")
+    val running = world.activeRun != null || preparing != null
     return obj(
       "createdBy" to str("user"), "creationSource" to str("mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
       "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
       "runtimeMode" to str("full-access"), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to JsonNull,
       "lineage" to obj("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to str(world.id)),
       "forkedFrom" to JsonNull, "activeProviderThreadId" to JsonNull,
-      "latestRunId" to (world.runs.lastOrNull()?.get("id") ?: JsonNull),
+      "latestRunId" to (latest?.get("id") ?: JsonNull),
       "latestRunRequestedAt" to str(world.updatedAt), "latestRunStartedAt" to str(world.updatedAt),
       "latestRunCompletedAt" to if (running) JsonNull else str(world.updatedAt),
       "latestRunStopRequested" to JsonPrimitive(false), "latestRunBackgroundWake" to JsonPrimitive(false), "latestRunQuiet" to JsonPrimitive(false),
-      "activeRunId" to (world.activeRun?.let(::str) ?: JsonNull),
+      "activeRunId" to ((world.activeRun ?: preparing)?.let(::str) ?: JsonNull),
       "activityRunStartedAt" to if (running) str(world.updatedAt) else JsonNull,
       "activityRunStatus" to if (running) str("running") else JsonNull,
       "blockedOnThreadWait" to JsonPrimitive(false),
-      "status" to str(if (running) "running" else "idle"),
+      "status" to str(if (preparing != null) "preparing" else if (running) "running" else if (latest?.string("status") == "failed") "failed" else "idle"),
       "lastError" to JsonNull, "lastErrorClass" to JsonNull, "lastErrorCode" to JsonNull, "usageLimitResetAt" to JsonNull,
       "pendingRuntimeRequest" to JsonNull, "pendingGuestMessageCount" to JsonPrimitive(0),
       "latestVisibleMessage" to obj("role" to str("assistant"), "text" to str(world.lastText.take(160))),

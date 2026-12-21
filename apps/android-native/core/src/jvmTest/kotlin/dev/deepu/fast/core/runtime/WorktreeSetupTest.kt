@@ -9,7 +9,9 @@ import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.SetupStage
+import dev.deepu.fast.core.setup.SetupPhase
 import dev.deepu.fast.core.setup.SetupProgress
+import dev.deepu.fast.core.setup.SetupStep
 import dev.deepu.fast.core.setup.StepKind
 import dev.deepu.fast.core.setup.StepStatus
 import dev.deepu.fast.core.setup.shown
@@ -21,6 +23,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -38,18 +43,20 @@ class WorktreeSetupTest {
     return rig
   }
 
-  private fun report(phase: String, script: String, percent: Int? = null, tail: String = "", error: String? = null) =
+  private fun report(phase: String, script: String, percent: Int? = null, tail: String = "", error: String? = null, attempt: String = "a") =
     Json.parseToJsonElement(
       """{"threadId":"thread-1","phase":"$phase","startedAt":"2026-12-15T08:00:00.000Z","endedAt":null,"branch":"b","baseRef":"main","worktreePath":"/w",
       "setupScript":{"name":"Install","command":"pnpm i","terminalId":"t"},"stages":[
       {"id":"checkout","status":"running","startedAt":null,"endedAt":null,"percent":$percent,"detail":null,"tail":[]},
       {"id":"setup-script","status":"$script","startedAt":null,"endedAt":null,"percent":null,"detail":null,"tail":[$tail]},
       {"id":"agent","status":"pending","startedAt":null,"endedAt":null,"percent":null,"detail":null,"tail":[]}],
-      "error":${error?.let { "\"$it\"" }},"sequence":1,"attemptId":"a"}""",
+      "error":${error?.let { "\"$it\"" }},"sequence":1,"attemptId":"$attempt"}""",
     )
 
-  private fun TestScope.watch(rig: CoreRig, seen: MutableList<SetupProgress?>): Job =
-    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.core.worktreeSetup(rig.ref(1)).collect { seen += it } }
+  private fun setup(stage: SetupStage, endedAt: Long? = null, run: String = "r") = SetupModel(RunId(run), stage, worktree = true, endedAt)
+
+  private fun TestScope.watch(rig: CoreRig, seen: MutableList<SetupProgress?>, setups: Flow<SetupModel?> = flowOf(setup(SetupStage.Preparing))): Job =
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.core.worktreeSetup(rig.ref(1), setups).collect { seen += it } }
 
   @Test
   fun aWatchedSetupFollowsTheHostAcrossAReconnectAndLeavesWithItsScreen() = runTest {
@@ -97,18 +104,71 @@ class WorktreeSetupTest {
     watch(rig, seen)
     rig.pass(50)
     assertNull(seen.last())
-    assertTrue(seen.any { it != null })
+  }
+
+  @Test
+  fun anOldTrysFailureNeverShowsOnTheNextTry() = runTest {
+    val rig = paired()
+    val streams = ArrayList<HostStream>()
+    rig.host.onStream("subscribeWorktreeSetup") {
+      streams += it
+      it.emit(report("failed", "failed", error = "first"))
+    }
+    val setups = MutableStateFlow(setup(SetupStage.Failed, endedAt = 1))
+    val seen = ArrayList<SetupProgress?>()
+    watch(rig, seen, setups)
+    rig.pass(50)
+    assertEquals("first", seen.last()?.error)
+    setups.value = setup(SetupStage.Preparing)
+    rig.pass(50)
+    assertNull(seen.last())
+    rig.host.killAll()
+    rig.pass(30_000)
+    assertEquals(2, streams.size)
+    setups.value = setup(SetupStage.Failed, endedAt = 2)
+    rig.pass(50)
+    assertNull(seen.last(), "the host sent the first try's report again and has none about the second")
+    streams.last().emit(report("failed", "failed", error = "third", attempt = "b"))
+    rig.pass(50)
+    assertEquals("third", seen.last()?.error)
+    setups.value = setup(SetupStage.Failed, endedAt = 3)
+    rig.pass(50)
+    assertNull(seen.last(), "a try that ended before the screen heard it had begun")
+  }
+
+  @Test
+  fun aSetupThatWorkedIsNoLongerAskedAboutUntilAnotherOneStarts() = runTest {
+    val rig = paired()
+    val streams = ArrayList<HostStream>()
+    rig.host.onStream("subscribeWorktreeSetup") { streams += it }
+    val setups = MutableStateFlow(setup(SetupStage.Preparing))
+    val seen = ArrayList<SetupProgress?>()
+    watch(rig, seen, setups)
+    rig.pass(50)
+    setups.value = setup(SetupStage.Started)
+    streams.single().emit(report("running", "running"))
+    rig.pass(50)
+    assertTrue(streams.single().open, "the setup script still runs")
+    streams.single().emit(report("done", "done"))
+    rig.pass(50)
+    assertTrue(!streams.single().open)
+    rig.host.killAll()
+    rig.pass(30_000)
+    assertEquals(1, streams.size)
+    setups.value = setup(SetupStage.Preparing, run = "r2")
+    rig.pass(50)
+    assertEquals(2, streams.size)
   }
 
   @Test
   fun aReportIsShownOnlyWhileItIsAboutThisTry() {
-    fun setup(stage: SetupStage) = SetupModel(RunId("r"), stage, worktree = true)
-    val running = SetupProgress(running = true, failed = false, emptyList(), null)
-    val failed = SetupProgress(running = false, failed = true, emptyList(), "no")
-    val done = SetupProgress(running = false, failed = false, emptyList(), null)
-    assertEquals(listOf(running, null, null), listOf(running, failed, done).map(setup(SetupStage.Preparing)::shown))
-    assertEquals(listOf(running, failed, null), listOf(running, failed, done).map(setup(SetupStage.Started)::shown))
-    assertEquals(listOf(null, failed, done), listOf(running, failed, done).map(setup(SetupStage.Failed)::shown))
+    val running = SetupProgress(SetupPhase.Running, emptyList(), null, "a")
+    val failed = SetupProgress(SetupPhase.Failed, emptyList(), "no", "a")
+    val done = SetupProgress(SetupPhase.Done, emptyList(), null, "a")
+    val scriptFailed = SetupProgress(SetupPhase.Done, listOf(SetupStep(StepKind.Script, StepStatus.Failed, null, null, null, emptyList())), null, "a")
+    assertEquals(listOf(running, null, null), listOf(running, failed, done).map { setup(SetupStage.Preparing).shown(it) })
+    assertEquals(listOf(running, null, null, scriptFailed), listOf(running, failed, done, scriptFailed).map { setup(SetupStage.Started).shown(it) }, "the agent never starts after a setup that failed")
+    assertEquals(listOf(null, failed, done), listOf(running, failed, done).map { setup(SetupStage.Failed).shown(it) })
   }
 
   @Test
@@ -140,6 +200,7 @@ class WorktreeSetupTest {
     val ref = rig.ref(1)
     val lostOn = rig.host.connections.last().index
     rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    rig.host.faults.drop { it.connection == lostOn && it.text.contains("thread.updated") }
     val id = assertNotNull(rig.core.perform(ref, ThreadCommand.RetrySetup(RunId("run-1"))))
     rig.pass(50)
     rig.host.refuseUpgrades = 503
@@ -151,5 +212,37 @@ class WorktreeSetupTest {
     rig.pass(30_000)
     assertNull(rig.core.actions.value.of(id))
     assertEquals(2, rig.world.ledger.committed.values.count { it.string("type") == "prepared-run.retry" })
+  }
+
+  @Test
+  fun aSetupRetryTheThreadMovedPastLeavesTheActionBar() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    val run = rig.world.failSetup(ref.threadId.value, "Couldn't fetch main")
+    rig.pass()
+    val lostOn = rig.host.connections.last().index
+    rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    rig.host.faults.drop { it.connection == lostOn && it.text.contains("thread.updated") }
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.RetrySetup(RunId(run))))
+    rig.pass(50)
+    rig.host.refuseUpgrades = 503
+    rig.host.connections.last().kill()
+    rig.pass(11_000)
+    assertEquals(ActionPhase.Failed(ActionFailure.Unconfirmed, null), rig.core.actions.value.of(id)?.phase)
+    rig.host.refuseUpgrades = null
+    rig.pass(30_000)
+    assertNull(rig.core.actions.value.of(id), "the host is setting it up")
+  }
+
+  @Test
+  fun aRefusedSetupRetryNeverShowsTheRunsId() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    val run = rig.world.failSetup(ref.threadId.value, "Couldn't fetch main")
+    rig.pass()
+    CommandLedger(rig.host) { CommandLedger.refusal(it, "Run $run has no workspace preparation to retry.") }
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.RetrySetup(RunId(run))))
+    rig.pass()
+    assertEquals(ActionPhase.Failed(ActionFailure.Refused, null), rig.core.actions.value.of(id)?.phase)
   }
 }

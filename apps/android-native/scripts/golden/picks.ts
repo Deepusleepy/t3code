@@ -104,6 +104,7 @@ export const types: Record<string, TypePick> = {
       "stages[].detail",
       "stages[].tail",
       "error",
+      "attemptId",
     ],
     names: {
       phase: "WorktreePhase",

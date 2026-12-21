@@ -516,6 +516,7 @@ internal data class WorktreeSetup(
   val stages: List<WorktreeStage>,
   val setupScript: WorktreeScript? = null,
   val error: String? = null,
+  val attemptId: String? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
@@ -523,6 +524,7 @@ internal data class WorktreeSetup(
     out.key("stages"); out.writeList(stages) { it.write(out) }
     out.key("setupScript"); if (setupScript == null) out.append("null") else setupScript.write(out)
     out.key("error"); if (error == null) out.append("null") else JsonWriter.quote(out, error)
+    if (attemptId != null) { out.key("attemptId"); JsonWriter.quote(out, attemptId) }
     out.append('}')
   }
 
@@ -532,12 +534,14 @@ internal data class WorktreeSetup(
       var stages: List<WorktreeStage>? = null
       var setupScript: WorktreeScript? = null
       var error: String? = null
+      var attemptId: String? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> phase = WorktreePhase.read(r)
           1 -> stages = r.readList { if (r.isObject()) add(WorktreeStage.read(r)) else r.skipValue() }
           2 -> setupScript = if (r.readNull()) null else WorktreeScript.read(r)
           3 -> error = if (r.readNull()) null else r.readString()
+          4 -> attemptId = if (r.readNull()) null else r.readString()
           else -> r.skipValue()
         }
       }
@@ -546,6 +550,7 @@ internal data class WorktreeSetup(
         stages = stages ?: r.fail("missing WorktreeSetup.stages"),
         setupScript = setupScript,
         error = error,
+        attemptId = attemptId,
       )
     }
   }
@@ -556,6 +561,7 @@ internal data class WorktreeSetup(
       key("stages")
       key("setupScript")
       key("error")
+      key("attemptId")
     }
   }
 }

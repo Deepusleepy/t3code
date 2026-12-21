@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.engine.EnvironmentEngine
@@ -217,14 +218,19 @@ internal class ThreadActions(
 
   private fun send(state: ActionState, host: ActionHost, sentBefore: Boolean = false) {
     val env = state.ref.environmentId
-    val since = host.engine.shell.value.state?.cursor ?: Seq.None
+    val shell = host.engine.shell.value.state
+    val since = shell?.cursor ?: Seq.None
+    val listed = shell?.threads?.get(state.ref.threadId.value)
     val patch = state.effects.list?.let { RowPatch(state.ref.threadId, it, null) }
     book.update { ActionsModel(it.actions + state, if (patch == null && state.effects.archive == null) it.pending else it.pending + Pending(state.id, env, state.ref.threadId, patch, state.effects.archive, since)) }
     nudge(env)
     scope.launch(jobOf(env)) {
       when (val result = result(state, host.port, sentBefore)) {
         is Result.Accepted -> accepted(state, host, result.sequence, since)
-        is Result.Ended -> ended(state, result.phase)
+        is Result.Ended -> {
+          ended(state, result.phase)
+          if (state.command is ThreadCommand.RetrySetup) leaveOnceOver(state, state.command.run, result.phase, host, listed)
+        }
       }
     }
   }
@@ -257,6 +263,12 @@ internal class ThreadActions(
     nudge(state.ref.environmentId)
   }
 
+  /** The thread shows how its own setup goes, so a retry that did not go through is worth a line only until the thread moves on. */
+  private suspend fun leaveOnceOver(state: ActionState, run: RunId, phase: ActionPhase, host: ActionHost, listed: ThreadSummary?) {
+    host.engine.shell.first { view -> book.value.of(state.id)?.phase !== phase || view.state?.let { setupOver(it.threads[state.ref.threadId.value], run, listed) } == true }
+    book.update { model -> if (model.of(state.id)?.phase === phase) ActionsModel(model.actions.filter { it.id != state.id }, model.pending) else model }
+  }
+
   private suspend fun result(state: ActionState, port: HostPort, sentBefore: Boolean): Result {
     val thread = state.ref.threadId
     val id = state.commandId
@@ -276,7 +288,7 @@ internal class ThreadActions(
           is ForceStopped -> Result.Ended(ActionPhase.Stopped(stopOutcome(value.outcome), value.sharedWithThreadIds.size))
           else -> Result.Ended(ActionPhase.Failed(ActionFailure.Unreadable, null))
         }
-      is Outcome.Refused -> Result.Ended(ActionPhase.Failed(ActionFailure.Refused, outcome.message))
+      is Outcome.Refused -> Result.Ended(ActionPhase.Failed(ActionFailure.Refused, outcome.message?.takeUnless { state.command is ThreadCommand.RetrySetup && state.command.run.value in it }))
       Outcome.Offline -> Result.Ended(ActionPhase.Failed(ActionFailure.Offline, null))
       Outcome.Unconfirmed -> Result.Ended(ActionPhase.Failed(ActionFailure.Unconfirmed, null))
       Outcome.NotPermitted -> Result.Ended(ActionPhase.Failed(ActionFailure.NotPermitted, null))
@@ -306,6 +318,16 @@ internal class ThreadActions(
         ThreadCommand.Delete -> Effects(RowEffect.Hide, RowEffect.Hide)
         is ThreadCommand.Rename -> Effects(RowEffect.Title(command.title), RowEffect.Title(command.title))
         is ThreadCommand.ForceStop, is ThreadCommand.RetrySetup -> Effects(null, null)
+      }
+
+    /** Whether [now] says the setup of [run] went on, or ended again, since [before], the row when the retry was asked for. */
+    fun setupOver(now: ThreadSummary?, run: RunId, before: ThreadSummary?): Boolean =
+      when {
+        now == null -> before != null
+        now.archivedAt.isPresent || now.activeRunId != null -> true
+        now.latestRunId != run -> false
+        now.status != RunStatus.Failed && now.status != RunStatus.Interrupted -> true
+        else -> before?.latestRunId == run && now.latestRunCompletedAt != before.latestRunCompletedAt
       }
 
     fun stopOutcome(outcome: ForceStopOutcome): StopOutcome =

@@ -17,16 +17,30 @@ import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.WireFault
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
-/** What the host last said about making a thread's worktree. [error] is the host's own words. */
-data class SetupProgress(val running: Boolean, val failed: Boolean, val steps: List<SetupStep>, val error: String?)
+/** What the host last said about making a thread's worktree. [error] is the host's own words. [attempt] names the try, when the host is new enough to. */
+data class SetupProgress(val phase: SetupPhase, val steps: List<SetupStep>, val error: String?, val attempt: String?) {
+  val running: Boolean
+    get() = phase == SetupPhase.Running
+
+  val failed: Boolean
+    get() = phase == SetupPhase.Failed || steps.any { it.status == StepStatus.Failed }
+}
+
+enum class SetupPhase { Running, Done, Failed, Cancelled, Unknown }
 
 /** [name] is the setup script's own name. [percent], [detail] and [tail], the script's last output lines, are the host's. */
 data class SetupStep(val kind: StepKind, val status: StepStatus, val name: String?, val percent: Int?, val detail: String?, val tail: List<String>)
@@ -37,25 +51,55 @@ enum class StepStatus { Pending, Running, Done, Skipped, Warning, Failed, Unknow
 
 /**
  * [progress] when it still says something about this run. While the host prepares, only a running report is about this try: an ended
- * one is from the try before it. Once the agent runs, only a script still going or one that failed is worth a card.
+ * one is from the try before it. Once the agent runs, only a script still going or one that failed is worth a card; a setup that
+ * failed as a whole never got that far, so a report of one is about an earlier try.
  */
 fun SetupModel.shown(progress: SetupProgress?): SetupProgress? =
   when (stage) {
     SetupStage.Preparing -> progress?.takeIf { it.running }
-    SetupStage.Started -> progress?.takeIf { it.running || it.failed }
+    SetupStage.Started -> progress?.takeIf { it.running || (it.phase == SetupPhase.Done && it.failed) }
     SetupStage.Failed, SetupStage.Stopped -> progress?.takeIf { !it.running }
   }
 
 /**
- * Cold. Each collector subscribes on every live session until it leaves, so nothing is asked for while no screen shows a setup.
- * The host forgets a finished setup within a minute; the last finished report stays with the collector.
+ * Cold. Each collector subscribes on every live session until it leaves or the setup worked, so nothing is asked for while no
+ * screen shows a setup. The host forgets a finished setup within a minute; its last report stays with the collector until the
+ * next try begins.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal fun worktreeSetup(sessions: StateFlow<SessionPort?>, thread: ThreadId, onUnreadable: (WireFault) -> Unit): Flow<SetupProgress?> =
-  sessions
-    .flatMapLatest { session -> if (session == null) emptyFlow() else session.reports(thread, onUnreadable) }
-    .scan<SetupProgress?, SetupProgress?>(null) { held, latest -> latest ?: held?.takeIf { !it.running } }
-    .distinctUntilChanged()
+internal fun worktreeSetup(sessions: StateFlow<SessionPort?>, thread: ThreadId, setups: Flow<SetupModel?>, onUnreadable: (WireFault) -> Unit): Flow<SetupProgress?> = flow {
+  coroutineScope {
+    val watched = MutableStateFlow(Watched(null, null, null))
+    launch { setups.filterNotNull().collect { setup -> watched.update { it.on(setup) } } }
+    launch {
+      watched
+        .map { it.over }
+        .distinctUntilChanged()
+        .flatMapLatest { over -> if (over) emptyFlow() else sessions.flatMapLatest { it?.reports(thread, onUnreadable) ?: emptyFlow() } }
+        .collect { report -> watched.update { it.hearing(report) } }
+    }
+    emitAll(watched.map { it.report }.distinctUntilChanged())
+  }
+}
+
+/** [report] is about the try [setup] is on. [spent] names the try before it, whose report the host may still send again. */
+private class Watched(val setup: SetupModel?, val report: SetupProgress?, val spent: String?) {
+  /** The host ends a setup only once its script did, so after the agent started a finished one has nothing left to say. */
+  val over: Boolean
+    get() = setup?.stage == SetupStage.Started && report?.phase == SetupPhase.Done
+
+  fun on(next: SetupModel): Watched {
+    val newTry = setup != null && (next.run != setup.run || (setup.stage.canRetry && next.endedAtEpochMs != setup.endedAtEpochMs))
+    return if (newTry && report != null && !report.running) Watched(next, null, report.attempt) else Watched(next, report, spent)
+  }
+
+  fun hearing(latest: SetupProgress?): Watched =
+    when {
+      latest == null -> Watched(setup, report?.takeIf { !it.running }, spent)
+      latest.attempt != null && latest.attempt == spent -> this
+      else -> Watched(setup, latest, spent)
+    }
+}
 
 private fun SessionPort.reports(thread: ThreadId, onUnreadable: (WireFault) -> Unit): Flow<SetupProgress?> = flow {
   val rpc = PlainRpcs.worktreeSetup
@@ -98,10 +142,17 @@ private fun latestIn(chunk: String): SetupProgress? {
 
 private fun WorktreeSetup.progress(): SetupProgress =
   SetupProgress(
-    running = phase == WorktreePhase.Running,
-    failed = phase == WorktreePhase.Failed || stages.any { it.status == WorktreeStageStatus.Failed },
+    phase =
+      when (phase) {
+        WorktreePhase.Running -> SetupPhase.Running
+        WorktreePhase.Done -> SetupPhase.Done
+        WorktreePhase.Failed -> SetupPhase.Failed
+        WorktreePhase.Cancelled -> SetupPhase.Cancelled
+        WorktreePhase.Unknown -> SetupPhase.Unknown
+      },
     steps = stages.filter { it.id != WorktreeStageId.Agent }.map { it.step(setupScript?.name) },
     error = error,
+    attempt = attemptId,
   )
 
 private fun WorktreeStage.step(scriptName: String?): SetupStep =

@@ -146,6 +146,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
           plan = model.plan,
           workspaces = model.workspaces,
           workspace = model.workspace,
+          settledWorkspace = model.settledWorkspace,
           enabled = enabled,
           note = note,
           handle = handle,
@@ -222,6 +223,7 @@ private fun NewThreadPickers(
   plan: Boolean,
   workspaces: List<WorkspaceMode>,
   workspace: WorkspaceMode,
+  settledWorkspace: WorkspaceMode?,
   enabled: Boolean,
   note: Note?,
   handle: NewThreadHandle,
@@ -261,7 +263,7 @@ private fun NewThreadPickers(
     if (workspaces.size > 1 || workspace !in workspaces) {
       Section("Workspace") {
         for (mode in WorkspaceMode.entries) {
-          if (mode in workspaces || mode == workspace) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == workspace, enabled && mode in workspaces) { handle.pickWorkspace(mode) }
+          if (mode in workspaces || mode == workspace) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == settledWorkspace, enabled && mode in workspaces) { handle.pickWorkspace(mode) }
         }
       }
     }
@@ -365,7 +367,7 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
     StartBlocker.WorkspaceDefaultReading -> "Checking where this project starts threads. Pick a workspace to start now."
-    StartBlocker.WorkspaceDefaultUnreadable -> "Couldn't read this project's t3.json to learn where threads start. Pick a workspace to start."
+    StartBlocker.WorkspaceDefaultUnreadable -> "Couldn't read this project's t3.json to learn where threads start. Pick a workspace to start, or tap the project to read it again."
     StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
     StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
     StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."

@@ -46,6 +46,7 @@ import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.present.Revisions
+import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadPresenter
@@ -260,9 +261,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun dismissAction(id: ActionId) = threadActions.value.dismiss(id)
 
-  override fun worktreeSetup(ref: ThreadRef): Flow<SetupProgress?> {
+  override fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?> {
     val port = port(ref.environmentId) ?: return flowOf(null)
-    return worktreeSetup(port.sessions, ref.threadId) { platform.onError(it) }.flowOn(platform.dispatchers.registry)
+    return worktreeSetup(port.sessions, ref.threadId, setups) { platform.onError(it) }.flowOn(platform.dispatchers.registry)
   }
 
   override fun archived(environment: EnvironmentId): ArchivedHandle {

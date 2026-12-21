@@ -17,6 +17,7 @@ import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.present.WorkAction
 import dev.deepu.fast.core.outbox.WaitReason
 import kotlin.math.roundToLong
@@ -189,18 +190,24 @@ object Words {
     return if (parts.size <= 2) path else "…/" + parts.takeLast(2).joinToString("/")
   }
 
-  /** Where a thread runs, one line: host, folder, branch, checkout or worktree, access and Plan. */
-  fun place(header: ThreadHeader, host: String?): String? {
-    if (header.projectRoot == null && header.runtime == null) return null
-    return listOfNotNull(
-      host,
-      header.projectRoot?.let(::shortPath),
-      header.branch,
-      if (header.runtime == null) null else if (header.worktreePath != null) "Worktree" else "Checkout",
-      header.runtime?.let(::access),
-      "Plan".takeIf { header.plan },
-    ).joinToString(" · ")
-  }
+  /** Where a thread runs, for one line that may be cut at its end: workspace, access and Plan come before the names, which can be long. */
+  fun place(header: ThreadHeader, host: String?): String? =
+    listOfNotNull(runsAs(header), host, header.projectRoot?.let(::shortPath), header.branch).takeIf { header.projectRoot != null || header.runtime != null }?.joinToString(" · ")
+
+  /** All of [place] uncut, one thing a line, with whole paths. */
+  fun placeInFull(header: ThreadHeader, host: String?): String =
+    listOfNotNull(runsAs(header), host?.let { "Host: $it" }, header.projectRoot?.let { "Project: $it" }, header.worktreePath?.let { "Worktree: $it" }, header.branch?.let { "Branch: $it" }).joinToString("\n")
+
+  private fun runsAs(header: ThreadHeader): String? =
+    listOfNotNull(header.workspace?.let(::workspace), header.runtime?.let(::access), "Plan".takeIf { header.plan }).joinToString(" · ").ifEmpty { null }
+
+  private fun workspace(workspace: ThreadWorkspace): String =
+    when (workspace) {
+      ThreadWorkspace.Checkout -> "Checkout"
+      ThreadWorkspace.WorktreeComing -> "New worktree"
+      ThreadWorkspace.WorktreeMissing -> "Worktree not made"
+      ThreadWorkspace.Worktree -> "Worktree"
+    }
 
   fun status(status: ThreadStatus): String? =
     when (status) {

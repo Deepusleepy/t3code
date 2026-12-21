@@ -21,6 +21,7 @@ import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.AppLifecycle
@@ -205,7 +206,7 @@ class WarmHandlesTest {
 
     override fun archived(environment: EnvironmentId) = error("not called")
 
-    override fun worktreeSetup(ref: ThreadRef): Flow<SetupProgress?> = error("not called")
+    override fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?> = error("not called")
 
     override fun newThread() = error("not called")
 

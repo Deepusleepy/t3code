@@ -28,14 +28,16 @@ import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.SetupStage
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadHandle
 import dev.deepu.fast.core.setup.SetupProgress
 import dev.deepu.fast.core.setup.StepStatus
 import dev.deepu.fast.core.setup.shown
+import kotlinx.coroutines.flow.map
 
 /** Reads the host's setup reports only while it is composed. */
 @Composable
-fun SetupCard(core: T3Core, ref: ThreadRef, setup: SetupModel, maxHeight: Dp, modifier: Modifier = Modifier) {
-  val reports = remember(core, ref) { core.worktreeSetup(ref) }
+fun SetupCard(core: T3Core, ref: ThreadRef, handle: ThreadHandle, setup: SetupModel, maxHeight: Dp, modifier: Modifier = Modifier) {
+  val reports = remember(core, ref, handle) { core.worktreeSetup(ref, handle.model.map { it.setup }) }
   val latest by reports.collectAsStateWithLifecycle(null)
   val progress = setup.shown(latest)
   if (setup.stage == SetupStage.Started && progress == null) return

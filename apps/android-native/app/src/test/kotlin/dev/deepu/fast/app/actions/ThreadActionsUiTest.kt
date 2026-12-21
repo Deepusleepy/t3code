@@ -100,6 +100,8 @@ class ThreadActionsUiTest {
     compose.waitUntil(WAIT_MS) { shows(TITLE) }
     compose.onNode(hasText(TITLE)).performClick()
     compose.waitUntil(WAIT_MS) { shows("Worktree setup failed") && shows("Fetch base branch") && shows("network unreachable") }
+    compose.onNode(hasText("Worktree not made", substring = true)).performClick()
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Project: /", substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
     compose.onNode(hasText("Retry")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Setting up worktree…") }

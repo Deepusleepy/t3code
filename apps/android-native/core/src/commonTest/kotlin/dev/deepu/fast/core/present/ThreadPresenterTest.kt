@@ -14,6 +14,7 @@ import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.engine.Changes
 import dev.deepu.fast.core.engine.ControlOutcome
 import dev.deepu.fast.core.engine.Freshness
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.engine.StaleReason
 import dev.deepu.fast.core.engine.ThreadView
 import dev.deepu.fast.core.engine.ViewSource
@@ -516,8 +517,12 @@ class ThreadPresenterTest {
     assertKeysUnique(model)
   }
 
-  private fun setupOf(run: String, items: String = ""): SetupModel? =
-    ThreadPresenter().present(view(TypedFeed.inline("""{"runs": [$run], "items": [{"id": "u0", "runId": "r0", "type": "user_message", "messageId": "um-r0", "text": "A", "at": 0}$items]}""")), emptyList(), PROJ, emptyList()).setup
+  private fun preparedThread(runs: String, items: String = ""): ThreadState =
+    TypedFeed.inline("""{"runs": [$runs], "items": [{"id": "u0", "runId": "r0", "type": "user_message", "messageId": "um-r0", "text": "A", "at": 0}$items]}""").let { it.copy(meta = it.meta.copy(worktreePath = null)) }
+
+  private fun shownOf(state: ThreadState): ThreadModel = ThreadPresenter().present(view(state), emptyList(), PROJ, emptyList())
+
+  private fun setupOf(run: String, items: String = ""): SetupModel? = shownOf(preparedThread(run, items)).setup?.copy(endedAtEpochMs = null)
 
   private val worktree = """"workspacePreparation": {"type": "worktree", "baseRef": "main"}"""
 
@@ -548,5 +553,43 @@ class ThreadPresenterTest {
     assertNull(setupOf("""{"id": "r0", "ordinal": 1, "status": "interrupted", "startedAt": 5, "completedAt": 9, $worktree}""", preparation("interrupted")), "the agent had started")
     assertNull(setupOf("""{"id": "r0", "ordinal": 1, "status": "interrupted", "completedAt": 9, "workspacePreparation": {"type": "root"}}""", preparation("interrupted")))
     assertNull(setupOf("$failed, {\"id\": \"r1\", \"ordinal\": 2, \"status\": \"running\", \"startedAt\": 20}", preparationError("failed")), "a later run is under way")
+  }
+
+  @Test
+  fun cancellingAQueuedFollowUpKeepsTheFailedSetupsRetry() {
+    val run = RunId("r0")
+    val failed = """{"id": "r0", "ordinal": 1, "status": "failed", "completedAt": 9, $worktree}"""
+    val stopped = """{"id": "r0", "ordinal": 1, "status": "interrupted", "completedAt": 9, $worktree}"""
+    fun followUp(cancelledAt: Int) = """{"id": "r1", "ordinal": 2, "status": "cancelled", "completedAt": $cancelledAt}"""
+    for (cancelledAt in listOf(5, 12)) {
+      val state = preparedThread("$failed, ${followUp(cancelledAt)}", preparationError("failed"))
+      for (opened in listOf(state, ModelBlobs.thread.decode(ModelBlobs.thread.encode(state)))) {
+        assertEquals(run to SetupStage.Failed, shownOf(opened).setup?.let { it.run to it.stage }, "cancelled at $cancelledAt")
+      }
+      assertEquals(SetupModel(run, SetupStage.Stopped, worktree = true), setupOf("$stopped, ${followUp(cancelledAt)}", preparation("interrupted")), "cancelled at $cancelledAt")
+    }
+    val ranLater = """{"id": "r1", "ordinal": 2, "status": "completed", "startedAt": 20, "completedAt": 30}"""
+    assertEquals(run, setupOf("$failed, $ranLater", preparationError("failed"))?.run, "without a worktree the host still holds the queue for it")
+    val moved = preparedThread("$failed, $ranLater", preparationError("failed")).let { it.copy(meta = it.meta.copy(worktreePath = "/w")) }
+    assertNull(shownOf(moved).setup, "the thread has a worktree and went on")
+  }
+
+  @Test
+  fun anArchivedThreadOffersNoSetupRetry() {
+    val state = preparedThread("""{"id": "r0", "ordinal": 1, "status": "failed", "completedAt": 9, $worktree}""", preparationError("failed"))
+    assertNull(shownOf(state.copy(meta = state.meta.copy(archivedAt = Timestamp(10)))).setup)
+  }
+
+  @Test
+  fun theHeaderSaysAWorktreeIsComingOrMissingUntilThereIsOne() {
+    fun workspace(runs: String, path: String? = null) = shownOf(preparedThread(runs).let { it.copy(meta = it.meta.copy(worktreePath = path)) }).header.workspace
+    val failed = """{"id": "r0", "ordinal": 1, "status": "failed", "completedAt": 9, $worktree}"""
+    assertEquals(ThreadWorkspace.WorktreeComing, workspace("""{"id": "r0", "ordinal": 1, "status": "preparing", $worktree}"""))
+    assertEquals(ThreadWorkspace.WorktreeMissing, workspace(failed))
+    assertEquals(ThreadWorkspace.WorktreeMissing, workspace("""{"id": "r0", "ordinal": 1, "status": "interrupted", "completedAt": 9, $worktree}"""))
+    assertEquals(ThreadWorkspace.WorktreeMissing, workspace("""$failed, {"id": "r1", "ordinal": 2, "status": "cancelled", "completedAt": 12}"""))
+    assertEquals(ThreadWorkspace.Checkout, workspace("""$failed, {"id": "r1", "ordinal": 2, "status": "completed", "startedAt": 20, "completedAt": 30}"""))
+    assertEquals(ThreadWorkspace.Checkout, workspace("""{"id": "r0", "ordinal": 1, "status": "preparing", "workspacePreparation": {"type": "root"}}"""))
+    assertEquals(ThreadWorkspace.Worktree, workspace(failed, path = "/w"))
   }
 }
