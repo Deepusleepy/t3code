@@ -13350,15 +13350,9 @@ PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->$r8$lambda$aRbSzMLphTMorgzXC6
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->$r8$lambda$l2zAU0Gc_lpzc_mcQy3iRSMqaCQ(Ljava/lang/String;Ldev/deepu/fast/app/theme/FastTheme;ZLdev/deepu/fast/app/theme/FastColors;ZLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->$r8$lambda$vyirvYEQmHJR8rLo-alEpZxF6MU(Ljava/util/List;Ldev/deepu/fast/core/newthread/ProjectPick;ZLdev/deepu/fast/core/newthread/NewThreadHandle;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->$r8$lambda$zfng2jijvwtg29l9-xdfGhqLG1k(ZZLdev/deepu/fast/core/newthread/NewThreadHandle;ZLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->Choice$lambda$58$lambda$57(ZLandroidx/compose/ui/semantics/SemanticsPropertyReceiver;)Lkotlin/Unit;
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->Choice$lambda$59(Ljava/lang/String;Ldev/deepu/fast/app/theme/FastTheme;ZLdev/deepu/fast/app/theme/FastColors;ZLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->Choice(Ljava/lang/String;ZZLkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadContent(Ldev/deepu/fast/core/newthread/NewThreadModel;Landroidx/compose/foundation/text/input/TextFieldState;Ldev/deepu/fast/core/newthread/NewThreadHandle;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadPickers-vvBHz2Q(Ljava/util/List;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/newthread/ProjectPick;Ljava/util/List;Ldev/deepu/fast/core/newthread/ModelPick;Ljava/util/List;Ldev/deepu/fast/core/domain/RuntimeMode;ZZLjava/util/List;Ldev/deepu/fast/core/newthread/WorkspaceMode;ZLdev/deepu/fast/app/newthread/Note;Ldev/deepu/fast/core/newthread/NewThreadHandle;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadPickers_vvBHz2Q$lambda$52$lambda$33(Ljava/util/List;Ldev/deepu/fast/core/newthread/ProjectPick;ZLdev/deepu/fast/core/newthread/NewThreadHandle;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadPickers_vvBHz2Q$lambda$52$lambda$38(Ldev/deepu/fast/core/newthread/ModelPick;Ldev/deepu/fast/core/facts/ProviderFacts;ZLdev/deepu/fast/core/newthread/NewThreadHandle;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadPickers_vvBHz2Q$lambda$52$lambda$43(Ljava/util/List;Ldev/deepu/fast/core/domain/RuntimeMode;ZLdev/deepu/fast/core/newthread/NewThreadHandle;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadPickers_vvBHz2Q$lambda$52$lambda$48(ZZLdev/deepu/fast/core/newthread/NewThreadHandle;ZLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadScreen$lambda$2(Landroidx/compose/runtime/State;)Ldev/deepu/fast/core/newthread/NewThreadModel;
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->NewThreadScreen(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Ldev/deepu/fast/app/nav/Route$NewThread;Ldev/deepu/fast/app/newthread/SharedText;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt;->Section(Ljava/lang/String;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
@@ -13389,9 +13383,6 @@ PLdev/deepu/fast/app/newthread/NewThreadScreenKt$$ExternalSyntheticLambda8;-><in
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt$$ExternalSyntheticLambda8;->invoke(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt$$ExternalSyntheticLambda9;-><init>(ZZLdev/deepu/fast/core/newthread/NewThreadHandle;Z)V
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt$$ExternalSyntheticLambda9;->invoke(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt$NewThreadContent$1$1$1$1$3;-><init>(Landroidx/compose/foundation/text/input/TextFieldState;Ldev/deepu/fast/app/theme/FastType;Ldev/deepu/fast/app/theme/FastColors;)V
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt$NewThreadContent$1$1$1$1$3;->Decoration(Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
-PLdev/deepu/fast/app/newthread/NewThreadScreenKt$NewThreadContent$1$1$1$1$3$$ExternalSyntheticLambda0;-><init>(Ldev/deepu/fast/app/newthread/NewThreadScreenKt$NewThreadContent$1$1$1$1$3;Lkotlin/jvm/functions/Function2;I)V
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt$NewThreadScreen$1$1;->$r8$lambda$pZP-OPKSaxeXmFhM9HwTJ4uOQ5k(Landroidx/compose/foundation/text/input/TextFieldState;)Ljava/lang/String;
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt$NewThreadScreen$1$1;-><init>(Ldev/deepu/fast/core/newthread/NewThreadHandle;Landroidx/compose/foundation/text/input/TextFieldState;Lkotlin/coroutines/Continuation;)V
 PLdev/deepu/fast/app/newthread/NewThreadScreenKt$NewThreadScreen$1$1;->access$invokeSuspend$edit(Ldev/deepu/fast/core/newthread/NewThreadHandle;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -13966,7 +13957,6 @@ PLdev/deepu/fast/app/thread/ThreadScreenKt;-><clinit>()V
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->BottomPanels$lambda$35$lambda$34()Landroidx/compose/runtime/MutableState;
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->BottomPanels$lambda$36(Landroidx/compose/runtime/MutableState;)Ljava/lang/String;
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->BottomPanels$lambda$39$lambda$38(Ldev/deepu/fast/core/present/RequestCard;Landroidx/compose/runtime/MutableState;)Lkotlin/Unit;
-PLdev/deepu/fast/app/thread/ThreadScreenKt;->BottomPanels$lambda$64$lambda$54(Landroidx/compose/runtime/State;)Ldev/deepu/fast/core/attach/HeldImages;
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->BottomPanels(Ljava/util/List;ZLjava/util/List;Ldev/deepu/fast/core/present/QueueModel;Ldev/deepu/fast/core/present/ComposerModel;Ldev/deepu/fast/core/present/StopControl;Ldev/deepu/fast/app/actions/ForceStopOffer;Ldev/deepu/fast/core/runtime/ThreadHandle;Landroidx/compose/foundation/text/input/TextFieldState;Landroidx/compose/runtime/IntState;Ldev/deepu/fast/app/thread/TranscriptHandle;ZLandroidx/compose/runtime/Composer;II)V
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->ScrollToEndButton$lambda$32(Ldev/deepu/fast/app/theme/FastTheme;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->ScrollToEndButton$lambda$33(Ldev/deepu/fast/app/thread/TranscriptHandle;Landroidx/compose/ui/Modifier;ILandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
@@ -13980,10 +13970,7 @@ PLdev/deepu/fast/app/thread/ThreadScreenKt;->ThreadScreen$lambda$28(Ldev/deepu/f
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->ThreadScreen$lambda$3$lambda$2()Ldev/deepu/fast/app/ui/MutableSetHolder;
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->ThreadScreen$lambda$5$lambda$4()Ldev/deepu/fast/app/ui/MutableSetHolder;
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->ThreadScreen(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Ldev/deepu/fast/app/nav/Route$Thread;Landroidx/compose/runtime/IntState;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;I)V
-PLdev/deepu/fast/app/thread/ThreadScreenKt;->rememberPendingCardStates$lambda$67$lambda$66()Ljava/util/Map;
-PLdev/deepu/fast/app/thread/ThreadScreenKt;->rememberPendingCardStates$lambda$71$lambda$70(Ldev/deepu/fast/core/present/RequestCard;Ljava/util/Map;ZLandroidx/compose/runtime/saveable/SaveableStateHolder;Ljava/util/List;)Lkotlin/Unit;
 PLdev/deepu/fast/app/thread/ThreadScreenKt;->rememberPendingCardStates(Ljava/util/List;Ldev/deepu/fast/core/present/RequestCard;ZLandroidx/compose/runtime/Composer;I)Landroidx/compose/runtime/saveable/SaveableStateHolder;
-PLdev/deepu/fast/app/thread/ThreadScreenKt;->requestByKeySaver$lambda$73(Landroidx/compose/runtime/saveable/SaverScope;Ljava/util/Map;)Ljava/util/List;
 PLdev/deepu/fast/app/thread/ThreadScreenKt$$ExternalSyntheticLambda0;-><init>()V
 PLdev/deepu/fast/app/thread/ThreadScreenKt$$ExternalSyntheticLambda0;->invoke()Ljava/lang/Object;
 PLdev/deepu/fast/app/thread/ThreadScreenKt$$ExternalSyntheticLambda10;-><init>(Lkotlin/jvm/functions/Function1;)V
@@ -14221,7 +14208,6 @@ SPLdev/deepu/fast/app/ui/BasicsKt;-><clinit>()V
 PLdev/deepu/fast/app/ui/BasicsKt;->Dot-vJenqF0(JFLandroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
 PLdev/deepu/fast/app/ui/BasicsKt;->EmptyState(Ljava/lang/String;Ljava/lang/String;Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;II)V
 PLdev/deepu/fast/app/ui/BasicsKt;->FastButton$lambda$8(Ljava/lang/String;JLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/ui/BasicsKt;->FastButton(Ljava/lang/String;Ldev/deepu/fast/app/ui/ButtonTone;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;ZLandroidx/compose/runtime/Composer;II)V
 SPLdev/deepu/fast/app/ui/BasicsKt;->IconButton-UAEDBB0(Ldev/deepu/fast/app/theme/Glyph;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;JZFLandroidx/compose/runtime/Composer;II)V
 SPLdev/deepu/fast/app/ui/BasicsKt;->IconButton_UAEDBB0$lambda$6(Ldev/deepu/fast/app/theme/Glyph;JFLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 SPLdev/deepu/fast/app/ui/BasicsKt;->PressFade$lambda$3$lambda$2(Ljava/lang/String;Landroidx/compose/ui/semantics/SemanticsPropertyReceiver;)Lkotlin/Unit;
@@ -14281,11 +14267,6 @@ PLdev/deepu/fast/app/ui/ComposableSingletons$AppBarKt$$ExternalSyntheticLambda0;
 PLdev/deepu/fast/app/ui/ComposableSingletons$AppBarKt$$ExternalSyntheticLambda0;->invoke(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 PLdev/deepu/fast/app/ui/ComposerKt;->$r8$lambda$1ixZkSkGCOhbeW1wf135urfvIfE(Landroidx/compose/foundation/text/input/TextFieldState;)Z
 PLdev/deepu/fast/app/ui/ComposerKt;->$r8$lambda$gKWNGcpOM0nypQSqJrBdMMO9KVA(Ldev/deepu/fast/app/theme/FastTheme;JLdev/deepu/fast/app/theme/Glyph;JLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$17$lambda$16$lambda$15$lambda$10(Landroidx/compose/runtime/State;)Z
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer$lambda$17$lambda$16$lambda$15$lambda$9$lambda$8(Landroidx/compose/foundation/text/input/TextFieldState;)Z
-PLdev/deepu/fast/app/ui/ComposerKt;->Composer(Landroidx/compose/foundation/text/input/TextFieldState;Landroidx/compose/runtime/IntState;Ldev/deepu/fast/core/present/ComposerModel;Ldev/deepu/fast/core/present/StopControl;Ldev/deepu/fast/app/actions/ForceStopOffer;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Ldev/deepu/fast/core/attach/HeldImages;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;ZLandroidx/compose/runtime/Composer;III)V
-PLdev/deepu/fast/app/ui/ComposerKt;->SendButton$lambda$22(Ldev/deepu/fast/app/theme/FastTheme;JLdev/deepu/fast/app/theme/Glyph;JLandroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-PLdev/deepu/fast/app/ui/ComposerKt;->SendButton(Ldev/deepu/fast/app/ui/SendSlot;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/ui/ComposerKt;->failed(Ldev/deepu/fast/core/present/StopControl;)Z
 PLdev/deepu/fast/app/ui/ComposerKt;->imagesNote(Ldev/deepu/fast/core/attach/HeldImages;Z)Ljava/lang/String;
 PLdev/deepu/fast/app/ui/ComposerKt;->sendSlot(Ldev/deepu/fast/core/present/ComposerModel;Ldev/deepu/fast/core/present/StopControl;Z)Ldev/deepu/fast/app/ui/SendSlot;
@@ -14298,9 +14279,6 @@ PLdev/deepu/fast/app/ui/ComposerKt$$ExternalSyntheticLambda5;-><init>(Landroidx/
 PLdev/deepu/fast/app/ui/ComposerKt$$ExternalSyntheticLambda6;-><init>(Ldev/deepu/fast/app/ui/SendSlot;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)V
 PLdev/deepu/fast/app/ui/ComposerKt$$ExternalSyntheticLambda7;-><init>(Ldev/deepu/fast/app/theme/FastTheme;JLdev/deepu/fast/app/theme/Glyph;J)V
 PLdev/deepu/fast/app/ui/ComposerKt$$ExternalSyntheticLambda7;->invoke(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
-PLdev/deepu/fast/app/ui/ComposerKt$Composer$2$1$3$2;-><init>(Landroidx/compose/foundation/text/input/TextFieldState;Ldev/deepu/fast/app/theme/FastType;Ldev/deepu/fast/app/theme/FastColors;)V
-PLdev/deepu/fast/app/ui/ComposerKt$Composer$2$1$3$2;->Decoration(Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
-PLdev/deepu/fast/app/ui/ComposerKt$Composer$2$1$3$2$$ExternalSyntheticLambda0;-><init>(Ldev/deepu/fast/app/ui/ComposerKt$Composer$2$1$3$2;Lkotlin/jvm/functions/Function2;I)V
 PLdev/deepu/fast/app/ui/ComposerKt$WhenMappings;-><clinit>()V
 PLdev/deepu/fast/app/ui/CompositionCountKt;->$r8$lambda$sBkt3Xh_gCYQCf-EVSMAOseac5Y()Ldev/deepu/fast/app/ui/CompositionCounts;
 PLdev/deepu/fast/app/ui/CompositionCountKt;-><clinit>()V
@@ -14558,10 +14536,6 @@ Ldev/deepu/fast/core/attach/ImageService$TrayState;
 SPLdev/deepu/fast/core/attach/ImageService$TrayState;->equals(Ljava/lang/Object;)Z
 SPLdev/deepu/fast/core/attach/ImageService$TrayState;->getHeld()Ldev/deepu/fast/core/attach/HeldImages;
 SPLdev/deepu/fast/core/attach/ImageService$TrayState;->getLoaded()Ljava/util/List;
-Ldev/deepu/fast/core/attach/ImageService$launch$1;
-SPLdev/deepu/fast/core/attach/ImageService$launch$1;-><init>(Ldev/deepu/fast/core/attach/ImageService;)V
-PLdev/deepu/fast/core/attach/ImageService$launch$1;->getKept()Lkotlinx/coroutines/flow/StateFlow;
-PLdev/deepu/fast/core/attach/ImageService$launch$1;->getTray()Lkotlinx/coroutines/flow/StateFlow;
 Ldev/deepu/fast/core/attach/ImageService$loaded$1;
 SPLdev/deepu/fast/core/attach/ImageService$loaded$1;-><init>(Ldev/deepu/fast/core/attach/ImageService;Lkotlin/coroutines/Continuation;)V
 SPLdev/deepu/fast/core/attach/ImageService$loaded$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
@@ -17697,8 +17671,6 @@ PLdev/deepu/fast/core/newthread/ModelPick;-><init>(Ljava/lang/String;Ljava/lang/
 PLdev/deepu/fast/core/newthread/ModelPick;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/newthread/ModelPick;->getInstanceId()Ljava/lang/String;
 PLdev/deepu/fast/core/newthread/ModelPick;->getModel()Ljava/lang/String;
-PLdev/deepu/fast/core/newthread/NewThreadModel;-><init>(Ljava/util/List;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/newthread/ProjectPick;Ljava/util/List;Ldev/deepu/fast/core/newthread/ModelPick;Ljava/util/List;Ldev/deepu/fast/core/domain/RuntimeMode;ZZLjava/util/List;Ldev/deepu/fast/core/newthread/WorkspaceMode;Ljava/lang/String;Ljava/util/List;IZLjava/lang/String;IZLdev/deepu/fast/core/newthread/LaunchPhase;Ljava/util/Set;Z)V
-PLdev/deepu/fast/core/newthread/NewThreadModel;-><init>(Ljava/util/List;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/newthread/ProjectPick;Ljava/util/List;Ldev/deepu/fast/core/newthread/ModelPick;Ljava/util/List;Ldev/deepu/fast/core/domain/RuntimeMode;ZZLjava/util/List;Ldev/deepu/fast/core/newthread/WorkspaceMode;Ljava/lang/String;Ljava/util/List;IZLjava/lang/String;IZLdev/deepu/fast/core/newthread/LaunchPhase;Ljava/util/Set;ZLkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/newthread/NewThreadModel;->equals(Ljava/lang/Object;)Z
 PLdev/deepu/fast/core/newthread/NewThreadModel;->getBlockers()Ljava/util/Set;
 PLdev/deepu/fast/core/newthread/NewThreadModel;->getCanPlan()Z
@@ -18766,7 +18738,6 @@ PLdev/deepu/fast/core/present/derive/FeedDeriver;->heapBytes$core()J
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->isStreaming(Ldev/deepu/fast/core/domain/TurnItem;)Z
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->latestRunOf$lambda$7(Lkotlin/jvm/internal/Ref$ObjectRef;Ldev/deepu/fast/core/domain/Run;)Lkotlin/Unit;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->latestRunOf(Ldev/deepu/fast/core/domain/ThreadState;)Ldev/deepu/fast/core/domain/Run;
-PLdev/deepu/fast/core/present/derive/FeedDeriver;->rederive(Ljava/util/List;IILdev/deepu/fast/core/present/derive/SegmentContext;Ldev/deepu/fast/core/present/derive/Segment;Lkotlin/jvm/functions/Function0;)Ldev/deepu/fast/core/present/derive/Segment;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->refresh$lambda$6(Ldev/deepu/fast/core/present/derive/FeedDeriver;Lkotlin/jvm/internal/Ref$BooleanRef;ILjava/util/ArrayList;Ldev/deepu/fast/core/domain/ThreadState;Ljava/lang/String;)Lkotlin/Unit;
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->refresh(Ldev/deepu/fast/core/domain/ThreadState;Ljava/util/ArrayList;I)Z
 PLdev/deepu/fast/core/present/derive/FeedDeriver;->sameItem(Ldev/deepu/fast/core/domain/TurnItem;Ldev/deepu/fast/core/domain/TurnItem;)Z
@@ -18845,7 +18816,6 @@ PLdev/deepu/fast/core/present/derive/SegmentContext;->equals(Ljava/lang/Object;)
 PLdev/deepu/fast/core/present/derive/SegmentContext;->getLatestRun()Ldev/deepu/fast/core/present/derive/LatestRun;
 PLdev/deepu/fast/core/present/derive/SegmentContext;->getWorkingSinceMs()Ljava/lang/Long;
 PLdev/deepu/fast/core/present/derive/SegmentContext;->isLast()Z
-PLdev/deepu/fast/core/present/derive/SegmentDeriver;-><init>(Ljava/util/List;Ldev/deepu/fast/core/present/derive/SegmentContext;Ldev/deepu/fast/core/present/derive/RowFactory;)V
 PLdev/deepu/fast/core/present/derive/SegmentDeriver;->buildEntries()Ljava/util/List;
 PLdev/deepu/fast/core/present/derive/SegmentDeriver;->derive()Ljava/util/List;
 PLdev/deepu/fast/core/present/derive/SegmentDeriver;->deriveFolds$hidesWork(Ljava/util/HashSet;Ljava/util/List;)Z
