@@ -74,6 +74,14 @@ interface NewThreadHandle {
   fun close()
 }
 
+/** Two pieces of text the user wrote or shared, one after the other, as a new-thread draft holds them. */
+fun joinWritten(first: String, second: String): String =
+  when {
+    second.isEmpty() -> first
+    first.isBlank() -> second
+    else -> first.trimEnd() + "\n\n" + second
+  }
+
 data class NewThreadModel(
   val hosts: List<EnvironmentModel>,
   val host: EnvironmentId?,
@@ -112,7 +120,7 @@ data class NewThreadModel(
     get() = blockers.isEmpty() && phase != LaunchPhase.Starting
 }
 
-data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?)
+data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false)
 
 sealed interface ProjectPick {
   data class Existing(val id: ProjectId) : ProjectPick

@@ -36,6 +36,7 @@ import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.nav.BackStack
+import dev.deepu.fast.app.nav.ReleaseWarmOnRouteChange
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
@@ -114,7 +115,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
     replaceAll { id -> Route.Home(id) }
     openThread(thread)
   }
-  if (warm.hasHeld) LaunchedEffect(stack.top.id) { warm.clear() }
+  ReleaseWarmOnRouteChange(warm, stack.top.id)
   if (stack.routes.size == 1 && stack.top is Route.Pair) {
     LaunchedEffect(Unit) {
       core.environments.first { it.isNotEmpty() }

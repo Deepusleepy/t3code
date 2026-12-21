@@ -64,6 +64,8 @@ data class StoredLaunchDraft(
   val scratch: Boolean,
   val instanceId: String?,
   val model: String?,
+  val lastInstanceId: String?,
+  val lastModel: String?,
   val runtime: String?,
   val plan: Boolean?,
   val workspace: String?,
@@ -202,18 +204,19 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           ),
         ),
         Migration(7, listOf("ALTER TABLE registrations ADD COLUMN nickname TEXT")),
+        Migration(8, listOf("ALTER TABLE launch_draft ADD COLUMN last_instance TEXT", "ALTER TABLE launch_draft ADD COLUMN last_model TEXT")),
         Migration(
-          8,
+          9,
           listOf(
             "CREATE TABLE images(id TEXT PRIMARY KEY, kind INTEGER NOT NULL CHECK (kind IN (0, 1, 2)), env TEXT, key TEXT NOT NULL, ord INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, path TEXT NOT NULL, thumb TEXT NOT NULL, upload_env TEXT, upload_id TEXT, uploaded_at INTEGER, created_at INTEGER NOT NULL, CHECK ((kind = 1) = (env IS NULL)), CHECK ((upload_id IS NULL) = (upload_env IS NULL) AND (upload_id IS NULL) = (uploaded_at IS NULL))) WITHOUT ROWID",
             "CREATE INDEX images_slot ON images(kind, env, key, ord)",
+            "ALTER TABLE outbox ADD COLUMN upload_refused INTEGER NOT NULL DEFAULT 0",
           ),
         ),
-        Migration(9, listOf("ALTER TABLE outbox ADD COLUMN upload_refused INTEGER NOT NULL DEFAULT 0")),
       )
 
     private const val NEXT_GEN = "next_gen"
-    private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent"
+    private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, last_instance, last_model"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
@@ -668,9 +671,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft): Boolean =
     update(
-      "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent WHERE excluded.revision >= launch_draft.revision",
+      "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent, last_instance = excluded.last_instance, last_model = excluded.last_model WHERE excluded.revision >= launch_draft.revision",
       draft.revision, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace,
-      draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent,
+      draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.lastInstanceId, draft.lastModel,
     ) > 0
 
   private fun launchDraft(row: SQLiteStatement) =
@@ -689,6 +692,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       commandId = row.getText(11),
       messageId = row.getText(12),
       sent = row.text(13),
+      lastInstanceId = row.text(14),
+      lastModel = row.text(15),
     )
 
   private fun registration(row: SQLiteStatement) =

@@ -59,6 +59,7 @@ import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.NewThreadModel
 import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.newthread.WorkspaceMode
+import dev.deepu.fast.core.newthread.joinWritten
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -98,7 +99,7 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
   LaunchedEffect(handle) {
     shares.take().collect { shared ->
       val now = handle.model.value
-      if (now.busy) handle.receive(shared) else field.setTextAndPlaceCursorAtEnd(joinShared(field.text.toString(), shared))
+      if (now.busy) handle.receive(shared) else field.setTextAndPlaceCursorAtEnd(joinWritten(field.text.toString(), shared))
     }
   }
   LaunchedEffect(handle) {
@@ -149,7 +150,6 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
           workspace = model.workspace,
           enabled = enabled,
           note = note,
-          failed = model.phase is LaunchPhase.Failed,
           handle = handle,
           modifier = Modifier.weight(1f).fillMaxWidth(),
         )
@@ -225,8 +225,7 @@ private fun NewThreadPickers(
   workspaces: List<WorkspaceMode>,
   workspace: WorkspaceMode,
   enabled: Boolean,
-  note: String?,
-  failed: Boolean,
+  note: Note?,
   handle: NewThreadHandle,
   modifier: Modifier,
 ) {
@@ -242,9 +241,11 @@ private fun NewThreadPickers(
     Section("Project") { for (each in projects) Choice(each.title, each.pick == project, enabled) { handle.pickProject(each.pick) } }
     for (provider in providers) {
       Section(provider.label + if (provider.usable) "" else " · " + (provider.unavailableReason ?: "unavailable")) {
+        val selected = selectedModel?.takeIf { it.instanceId == provider.instanceId }?.let { provider.modelFor(it.model) }
         for (each in provider.models) {
-          val pick = ModelPick(provider.instanceId, each.slug)
-          Choice(each.shortLabel ?: each.label, pick == selectedModel, enabled && provider.usable) { handle.pickModel(pick) }
+          Choice(each.shortLabel ?: each.label, each === selected, enabled && provider.usable) {
+            handle.pickModel(if (each === selected && selectedModel != null) selectedModel else ModelPick(provider.instanceId, each.slug))
+          }
         }
       }
     }
@@ -263,7 +264,7 @@ private fun NewThreadPickers(
         }
       }
     }
-    if (note != null) Txt(note, theme.type.footnote, if (failed) colors.dangerForeground else colors.foregroundMuted)
+    if (note != null) Txt(note.text, theme.type.footnote, if (note.failed) colors.dangerForeground else colors.foregroundMuted)
   }
 }
 
@@ -304,24 +305,39 @@ private fun runtimeLabel(mode: RuntimeMode): String =
     RuntimeMode.FullAccess, RuntimeMode.Unknown -> "Full access"
   }
 
-private fun noteOf(model: NewThreadModel): String? {
-  when (val phase = model.phase) {
-    is LaunchPhase.Failed ->
-      return when (phase.reason) {
-        LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
-        LaunchFailure.Changed -> "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
-        LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
-        LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
-        LaunchFailure.Refused -> (phase.message ?: "The host refused to start the thread.") + " Try again sends the same request."
-        LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
-        LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
-        LaunchFailure.ImageRefused -> "The host did not take an image (${phase.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
-        LaunchFailure.ImagesNotUploaded -> "The images could not be uploaded yet. Nothing was sent. Tap Start to try again."
-      }
-    LaunchPhase.Starting, is LaunchPhase.Started -> return null
-    LaunchPhase.Editing -> Unit
+internal data class Note(val text: String, val failed: Boolean)
+
+internal fun noteOf(model: NewThreadModel): Note? {
+  val failure =
+    when (val phase = model.phase) {
+      is LaunchPhase.Failed -> phase
+      LaunchPhase.Starting, is LaunchPhase.Started -> return null
+      LaunchPhase.Editing -> null
+    }
+  val blocker = blockerText(model)
+  return when {
+    failure != null && (model.locked || blocker == null) -> Note(failureText(failure), failed = true)
+    blocker != null -> Note(blocker, failed = false)
+    !model.factsLive && model.providers.isNotEmpty() -> Note("Models as the host last listed them.", failed = false)
+    else -> null
   }
-  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it in model.blockers } ?: return if (model.factsLive || model.providers.isEmpty()) null else "Models as the host last listed them."
+}
+
+private fun failureText(failure: LaunchPhase.Failed): String =
+  when (failure.reason) {
+    LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
+    LaunchFailure.Changed -> "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
+    LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
+    LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
+    LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Try again sends the same request."
+    LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
+    LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
+    LaunchFailure.ImageRefused -> "The host did not take an image (${failure.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
+    LaunchFailure.ImagesNotUploaded -> "The images could not be uploaded yet. Nothing was sent. Tap Start to try again."
+  }
+
+private fun blockerText(model: NewThreadModel): String? {
+  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it in model.blockers } ?: return null
   return when (blocker) {
     StartBlocker.NoHost -> if (model.hosts.isEmpty()) "Pair a host to start threads." else "Pick a host for this thread."
     StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
@@ -364,5 +380,3 @@ class SharedText {
 
 private val NewThreadModel.busy: Boolean
   get() = locked || phase == LaunchPhase.Starting
-
-fun joinShared(current: String, shared: String): String = if (current.isBlank()) shared else current.trimEnd() + "\n\n" + shared

@@ -2,6 +2,8 @@ package dev.deepu.fast.app.nav
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.core.EnvironmentId
@@ -100,6 +102,24 @@ class WarmHandlesTest {
     compose.runOnIdle { checkNotNull(warm).press(first) }
     assertEquals(1, core.live)
     compose.activityRule.scenario.recreate()
+    compose.waitForIdle()
+    assertEquals(0, core.live)
+  }
+
+  @Test
+  fun aPressHeldThroughAnUnrelatedRedrawKeepsItsHandleUntilTheRouteChanges() {
+    val warm = WarmHandles(core)
+    val redraws = mutableIntStateOf(0)
+    val top = mutableStateOf("home")
+    compose.setContent {
+      redraws.intValue
+      ReleaseWarmOnRouteChange(warm, top.value)
+    }
+    compose.runOnIdle { warm.press(first) }
+    compose.runOnIdle { redraws.intValue++ }
+    compose.waitForIdle()
+    assertSame(core.opened.single(), warm.held(first))
+    compose.runOnIdle { top.value = "list" }
     compose.waitForIdle()
     assertEquals(0, core.live)
   }

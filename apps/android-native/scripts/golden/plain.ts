@@ -25,7 +25,8 @@ type Shape =
   | { k: "raw" }
   | { k: "enum"; values: string[] }
   | { k: "object"; nodes: any[] }
-  | { k: "array"; item: Shape; nullableItems: boolean };
+  | { k: "array"; item: Shape; nullableItems: boolean }
+  | { k: "map"; value: Shape };
 
 type Field = {
   key: string;
@@ -35,6 +36,7 @@ type Field = {
   nullable: boolean;
   type: string;
   item?: string | undefined;
+  present: boolean;
 };
 
 type Def = { name: string; fields: Field[]; constants: [string, string][]; signature: string };
@@ -63,6 +65,10 @@ const isUnknown = (node: any) =>
   Object.keys(node).filter((key) => key !== "description").length === 0 ||
   (node.not && Object.keys(node).length === 1);
 const isObject = (node: any) => node.properties !== undefined;
+const isMap = (node: any) =>
+  node.type === "object" &&
+  node.properties === undefined &&
+  typeof node.additionalProperties === "object";
 
 function classify(
   doc: any,
@@ -77,6 +83,11 @@ function classify(
   const known = all.filter((node) => !isNull(node) && !isUnknown(node));
   if (known.length === 0) fail(path + ": the schema leaves it untyped; give it an `as`");
   if (known.every(isObject)) return { shape: { k: "object", nodes: known }, nullable };
+  if (known.every(isMap)) {
+    const values = known.flatMap((node) => variants(doc, node.additionalProperties));
+    const usable = values.filter((value) => !isNull(value) && !isUnknown(value));
+    return { shape: { k: "map", value: classify(doc, { anyOf: usable }, path + "{}").shape }, nullable };
+  }
   if (known.every((node) => node.type === "array")) {
     const items = known.flatMap((node) => variants(doc, node.items));
     const usable = items.filter((item) => !isUnknown(item));
@@ -104,7 +115,7 @@ function treeOf(paths: string[]): Tree {
     let at = root;
     const steps = path.split(".");
     steps.forEach((step, index) => {
-      const key = step.replace(/\[\]$/, "");
+      const key = step.replace(/(\[\]|\{\})$/, "");
       if (index === steps.length - 1) {
         if (at.has(key)) fail("picked twice: " + path);
         at.set(key, true);
@@ -183,16 +194,30 @@ function build(
         item = scalarType(shape.item, key, at + "[]", pick, ids[key]);
       }
       type = "List<" + item + ">";
+    } else if (shape.k === "map") {
+      if (shape.value.k === "object") {
+        if (sub === true) fail(at + "{}: pick the fields of these objects");
+        const child = pick.names?.[at + "{}"] ?? fail(at + "{}: name this object in `names`");
+        build(child, doc, shape.value.nodes, sub, at + "{}", pick);
+        item = child;
+      } else {
+        if (sub !== true) fail(at + ": not an object map");
+        item = scalarType(shape.value, key, at + "{}", pick, ids[key]);
+      }
+      type = "Map<String, " + item + ">";
     } else {
       if (sub !== true) fail(at + ": not an object");
       type = scalarType(shape, key, at, pick, ids[key]);
     }
-    fields.push({ key, name: kotlinName(key), shape, required, nullable, type, item });
+    const present = (pick.present ?? []).includes(at);
+    if (present && (required || !nullable || shape.k === "array" || shape.k === "map"))
+      fail(at + ": only an optional nullable scalar or object can keep its null");
+    fields.push({ key, name: kotlinName(key), shape, required, nullable, type, item, present });
   }
   fields.sort((a, b) => Number(b.required && !b.nullable) - Number(a.required && !a.nullable));
   const signature = JSON.stringify([
     constants,
-    fields.map((field) => [field.key, field.type, field.required, field.nullable]),
+    fields.map((field) => [field.key, field.type, field.required, field.nullable, field.present]),
   ]);
   const existing = defs.get(name);
   if (existing && existing.signature !== signature)
@@ -249,11 +274,13 @@ const kotlinName = (key: string) => {
 };
 
 const optionalList = (field: Field) =>
-  field.shape.k === "array" && (!field.required || field.nullable);
+  (field.shape.k === "array" || field.shape.k === "map") && (!field.required || field.nullable);
+const emptyOf = (field: Field) => (field.shape.k === "map" ? "emptyMap()" : "emptyList()");
+const heldType = (field: Field) => (field.present ? "Present<" + field.type + ">" : field.type);
 const kotlinType = (field: Field) =>
-  optionalList(field) ? field.type : field.type + (field.required && !field.nullable ? "" : "?");
+  optionalList(field) ? field.type : heldType(field) + (field.required && !field.nullable ? "" : "?");
 const defaultOf = (field: Field) =>
-  optionalList(field) ? " = emptyList()" : field.required && !field.nullable ? "" : " = null";
+  optionalList(field) ? " = " + emptyOf(field) : field.required && !field.nullable ? "" : " = null";
 
 function readExpr(shape: Shape, type: string, item?: string): string {
   switch (shape.k) {
@@ -283,6 +310,26 @@ function readExpr(shape: Shape, type: string, item?: string): string {
         );
       return "r.readList { if (r.readNull()) Unit else add(" + readExpr(inner, item!) + ") }";
     }
+    case "map": {
+      const inner = shape.value;
+      if (inner.k === "object")
+        return (
+          "r.readMap { name -> if (r.isObject()) put(name, " + item + ".read(r)) else r.skipValue() }"
+        );
+      if (inner.k === "enum")
+        return (
+          "r.readMap { name -> if (r.readNull()) Unit else " +
+          item +
+          ".read(r).let { if (it != " +
+          item +
+          ".Unknown) put(name, it) } }"
+        );
+      return (
+        "r.readMap { name -> if (r.readNull()) Unit else put(name, " +
+        readExpr(inner, item!) +
+        ") }"
+      );
+    }
   }
 }
 
@@ -301,6 +348,8 @@ function writeExpr(shape: Shape, value: string, type: string, item?: string): st
       return value + ".write(out)";
     case "array":
       return "out.writeList(" + value + ") { " + writeExpr(shape.item, "it", item!) + " }";
+    case "map":
+      return "out.writeMap(" + value + ") { " + writeExpr(shape.value, "it", item!) + " }";
   }
 }
 
@@ -321,6 +370,18 @@ function emitDef(def: Def): string {
     if (optionalList(field))
       lines.push(
         "    if (" + field.name + '.isNotEmpty()) { out.key("' + field.key + '"); ' + write + " }",
+      );
+    else if (field.present)
+      lines.push(
+        "    if (" +
+          field.name +
+          ' != null) { out.key("' +
+          field.key +
+          '"); val held = ' +
+          field.name +
+          '.value; if (held == null) out.append("null") else ' +
+          writeExpr(field.shape, "held", field.type, field.item) +
+          " }",
       );
     else if (field.required && !field.nullable)
       lines.push('    out.key("' + field.key + '"); ' + write);
@@ -348,17 +409,19 @@ function emitDef(def: Def): string {
       "      var " +
         field.name +
         ": " +
-        (optionalList(field) ? field.type : field.type + "?") +
+        (optionalList(field) ? field.type : heldType(field) + "?") +
         " = " +
-        (optionalList(field) ? "emptyList()" : "null"),
+        (optionalList(field) ? emptyOf(field) : "null"),
     );
   lines.push("      r.readMembers(Keys) { key ->");
   lines.push("        when (key) {");
   def.fields.forEach((field, index) => {
     const read = readExpr(field.shape, field.type, field.item);
     const guarded = optionalList(field)
-      ? "if (r.readNull()) emptyList() else " + read
-      : field.required && !field.nullable
+      ? "if (r.readNull()) " + emptyOf(field) + " else " + read
+      : field.present
+        ? "Present(if (r.readNull()) null else " + read + ")"
+        : field.required && !field.nullable
         ? read
         : "if (r.readNull()) null else " + read;
     lines.push("          " + index + " -> " + field.name + " = " + guarded);
@@ -427,7 +490,7 @@ function project(value: any, def: Def): any {
   for (const [key, constant] of def.constants) out[key] = constant;
   for (const field of def.fields) {
     const present = value[field.key];
-    if (present === undefined || (present === null && !field.required)) continue;
+    if (present === undefined || (present === null && !field.required && !field.present)) continue;
     if (optionalList(field) && Array.isArray(present) && present.length === 0) continue;
     out[field.key] = projectValue(present, field.shape, field.type, field.item);
   }
@@ -441,6 +504,12 @@ function projectValue(value: any, shape: Shape, type: string, item?: string): an
     return value
       .map((entry: any) => projectValue(entry, shape.item, item!))
       .filter((entry: any) => entry !== null);
+  if (shape.k === "map")
+    return Object.fromEntries(
+      Object.entries(value)
+        .map(([name, entry]) => [name, projectValue(entry, shape.value, item!)])
+        .filter(([, entry]) => entry !== null),
+    );
   return value;
 }
 
@@ -463,16 +532,24 @@ function kotlinValue(value: any, shape: Shape, type: string, item?: string): str
       const def = defs.get(type)!;
       const args = def.fields
         .filter((field) => value[field.key] !== undefined)
-        .map(
-          (field) =>
-            field.name + " = " + kotlinValue(value[field.key], field.shape, field.type, field.item),
-        );
+        .map((field) => {
+          const held = kotlinValue(value[field.key], field.shape, field.type, field.item);
+          return field.name + " = " + (field.present ? "Present(" + held + ")" : held);
+        });
       return type + "(" + args.join(", ") + ")";
     }
     case "array":
       return (
         "listOf(" +
         value.map((entry: any) => kotlinValue(entry, shape.item, item!)).join(", ") +
+        ")"
+      );
+    case "map":
+      return (
+        "mapOf(" +
+        Object.entries(value)
+          .map(([name, entry]) => kstr(name) + " to " + kotlinValue(entry, shape.value, item!))
+          .join(", ") +
         ")"
       );
   }
@@ -571,6 +648,8 @@ const idImports = (text: string) =>
     .filter((id) => new RegExp("\\b" + id + "\\b").test(text))
     .map((id) => "import dev.deepu.fast.core." + id);
 const defsText = [...defs.values()].map(emitDef).join("\n");
+const usesMaps = [...defs.values()].some((def) => def.fields.some((field) => field.shape.k === "map"));
+const usesPresent = [...defs.values()].some((def) => def.fields.some((field) => field.present));
 const header =
   "// Generated by scripts/golden/plain.ts from upstream packages/contracts. Edit scripts/golden/picks.ts, then run scripts/golden/generate.sh.\n";
 const main = [
@@ -585,6 +664,13 @@ const main = [
   "import dev.deepu.fast.core.wire.KeyTable",
   "import dev.deepu.fast.core.wire.readMembers",
   "",
+  ...(usesPresent
+    ? [
+        "/** A field whose explicit null is a value: a null [Present] means the host left the field out. */",
+        "internal data class Present<T>(val value: T?)",
+        "",
+      ]
+    : []),
   "internal object PlainRpcs {",
   ...rpcLines,
   "}",
@@ -613,6 +699,28 @@ const main = [
   "  return list",
   "}",
   "",
+  ...(usesMaps
+    ? [
+        "private inline fun <V> StringBuilder.writeMap(map: Map<String, V>, write: StringBuilder.(V) -> Unit) {",
+        "  append('{')",
+        "  for ((name, value) in map) {",
+        "    if (this[length - 1] != '{') append(',')",
+        "    JsonWriter.quote(this, name)",
+        "    append(':')",
+        "    write(value)",
+        "  }",
+        "  append('}')",
+        "}",
+        "",
+        "private inline fun <V> JsonReader.readMap(read: MutableMap<String, V>.(String) -> Unit): Map<String, V> {",
+        "  val map = LinkedHashMap<String, V>()",
+        "  beginObject()",
+        "  while (true) map.read(nextKeyString() ?: break)",
+        "  return map",
+        "}",
+        "",
+      ]
+    : []),
 ].join("\n");
 
 const test = [

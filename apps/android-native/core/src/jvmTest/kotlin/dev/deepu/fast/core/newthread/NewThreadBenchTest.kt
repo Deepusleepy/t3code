@@ -59,7 +59,7 @@ class NewThreadBenchTest {
     val hosts = listOf(EnvironmentModel(env, "Bench", "http://bench.local:3773", LinkStatus.Online))
     val facts = busyFacts(env)
     val shell = busyShell(projects = 300, threads = 5_000)
-    val draft = Draft(0, null, null, null, null, null, null, "Fix the flaky test in the list", ThreadId("t-new"), "c-new", MessageId("m-new"), null)
+    val draft = Draft(0, null, null, null, null, null, null, null, "Fix the flaky test in the list", ThreadId("t-new"), "c-new", MessageId("m-new"), null)
     val first = NewThreadPresenter.present(draft, LaunchPhase.Editing, "", hosts, facts, ShellIndex.of(shell), HeldImages.NONE, HeldImages.NONE)
     assertEquals(301, first.projects.size)
     assertEquals(ProjectPick.Scratch, first.projects.last().pick)
@@ -102,49 +102,50 @@ class NewThreadBenchTest {
     return ShellState(projectMap, threadMap, null, emptyMap(), Seq.None)
   }
 
-  private fun summary(id: ThreadId, project: ProjectId, instance: String, model: String, updated: Timestamp, archived: Timestamp) =
-    ThreadSummary(
-      id = id,
-      projectId = project,
-      title = "Thread ${id.value}",
-      providerInstanceId = instance,
-      model = model,
-      runtimeMode = RuntimeMode.FullAccess,
-      interactionMode = InteractionMode.Default,
-      branch = null,
-      worktreePath = null,
-      lineage = Lineage(null, id, listed = true),
-      latestRunId = null,
-      activeRunId = null,
-      status = RunStatus.Idle,
-      blockedOnThreadWait = false,
-      latestRunRequestedAt = Timestamp.None,
-      latestRunStartedAt = Timestamp.None,
-      latestRunCompletedAt = Timestamp.None,
-      latestRunCompletedAtKnown = true,
-      latestRunQuiet = false,
-      activityRunStartedAt = Timestamp.None,
-      lastError = null,
-      lastErrorClass = null,
-      pendingRequest = null,
-      pendingGuestMessageCount = 0,
-      preview = null,
-      latestUserMessageAt = Timestamp.None,
-      backgroundTaskCount = 0,
-      backgroundTaskNeedsUser = false,
-      itemCount = 0,
-      createdAt = updated,
-      updatedAt = updated,
-      archivedAt = archived,
-      settledAt = Timestamp.None,
-      settledOverride = null,
-      unsettledAt = Timestamp.None,
-      snoozedUntil = Timestamp.None,
-      pinnedAt = Timestamp.None,
-      pinOrderKey = null,
-      activeOrderKey = null,
-      group = null,
-      lastVisitedAt = Timestamp.None,
-      deletedAt = Timestamp.None,
-    )
 }
+
+internal fun summary(id: ThreadId, project: ProjectId, instance: String, model: String, updated: Timestamp, archived: Timestamp, runtime: RuntimeMode = RuntimeMode.FullAccess) =
+  ThreadSummary(
+    id = id,
+    projectId = project,
+    title = "Thread ${id.value}",
+    providerInstanceId = instance,
+    model = model,
+    runtimeMode = runtime,
+    interactionMode = InteractionMode.Default,
+    branch = null,
+    worktreePath = null,
+    lineage = Lineage(null, id, listed = true),
+    latestRunId = null,
+    activeRunId = null,
+    status = RunStatus.Idle,
+    blockedOnThreadWait = false,
+    latestRunRequestedAt = Timestamp.None,
+    latestRunStartedAt = Timestamp.None,
+    latestRunCompletedAt = Timestamp.None,
+    latestRunCompletedAtKnown = true,
+    latestRunQuiet = false,
+    activityRunStartedAt = Timestamp.None,
+    lastError = null,
+    lastErrorClass = null,
+    pendingRequest = null,
+    pendingGuestMessageCount = 0,
+    preview = null,
+    latestUserMessageAt = Timestamp.None,
+    backgroundTaskCount = 0,
+    backgroundTaskNeedsUser = false,
+    itemCount = 0,
+    createdAt = updated,
+    updatedAt = updated,
+    archivedAt = archived,
+    settledAt = Timestamp.None,
+    settledOverride = null,
+    unsettledAt = Timestamp.None,
+    snoozedUntil = Timestamp.None,
+    pinnedAt = Timestamp.None,
+    pinOrderKey = null,
+    activeOrderKey = null,
+    group = null,
+    lastVisitedAt = Timestamp.None,
+    deletedAt = Timestamp.None,
+  )
