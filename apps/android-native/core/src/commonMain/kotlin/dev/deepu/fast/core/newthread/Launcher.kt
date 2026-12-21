@@ -378,16 +378,7 @@ internal class Launcher(
     val built = NewThreadPresenter.launchOf(draft, resolved, projectId, attachments) ?: return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
     val locked = draft.copy(environment = attempt.environment, revision = draft.revision + 1, text = "", sent = built)
     end(attempt) { now -> State(locked, LaunchPhase.Starting, attempt, now.incoming) } ?: return null
-    val stored =
-      try {
-        save(locked.stored(), null)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        onError(failure)
-        false
-      }
-    if (stored) return built
+    if (write(locked)) return built
     end(attempt) { now -> State(draft.copy(revision = locked.revision + 1, text = joinWritten(draft.text, now.incoming)), LaunchPhase.Failed(LaunchFailure.NotSaved, null)) }?.let { dirty.trySend(Unit) }
     return null
   }
@@ -435,18 +426,19 @@ internal class Launcher(
 
   private suspend fun write(draft: Draft): Boolean {
     val moving = claim
-    try {
-      save(draft.stored(), moving)
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      onError(failure)
-      return false
-    }
-    if (moving == null) return true
+    val stored =
+      try {
+        save(draft.stored(), moving)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        onError(failure)
+        return false
+      }
+    if (moving == null) return stored
     if (claim === moving) claim = null
     images.claimed()
-    return true
+    return stored
   }
 
   private fun initial(stored: StoredLaunchDraft?, registered: Set<EnvironmentId>?): State {
@@ -560,7 +552,7 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
   override val model: StateFlow<NewThreadModel> = models.asStateFlow()
 
   override fun attach(images: List<ImageSource>): Deferred<Intake> =
-    if (open.load()) launcher.images.take(images) { launcher.imagesOpen } else CompletableDeferred(Intake(0, images.size, 0))
+    if (open.load()) launcher.images.take(images) { launcher.imagesOpen } else CompletableDeferred(Intake.nowhere(images.size))
 
   override fun detach(id: String) {
     if (open.load()) launcher.images.detach(id) { launcher.imagesOpen }
@@ -637,7 +629,7 @@ internal class EndedNewThread : NewThreadHandle {
       )
     ).asStateFlow()
 
-  override fun attach(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake(0, images.size, 0))
+  override fun attach(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake.nowhere(images.size))
 
   override fun detach(id: String) = Unit
 

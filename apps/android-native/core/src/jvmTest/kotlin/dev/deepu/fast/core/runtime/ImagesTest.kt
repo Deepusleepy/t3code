@@ -183,7 +183,7 @@ class ImagesTest {
     core.pass()
     ready.complete(Unit)
     core.pass()
-    assertEquals(Intake(added = 1, notAdded = 0, unusable = 0), intake.await())
+    assertEquals(Intake(added = 1, noRoom = 0, notKept = 0, unusable = 0), intake.await())
     val again = core.screen(core.ref(1))
     core.pass()
     assertEquals(listOf("slow.png"), again.handle.images.value.images.map { it.name })
@@ -200,7 +200,7 @@ class ImagesTest {
     core.driver.failStatement = { sql -> IllegalStateException("disk full").takeIf { sql.startsWith("INSERT INTO images(") } }
     val intake = screen.handle.attach(rig.picked(rig.prepared("lost.png")))
     core.pass()
-    assertEquals(Intake(added = 0, notAdded = 1, unusable = 0), intake.await())
+    assertEquals(Intake(added = 0, noRoom = 0, notKept = 1, unusable = 0), intake.await())
     assertEquals(HeldImages.NONE, screen.handle.images.value)
   }
 

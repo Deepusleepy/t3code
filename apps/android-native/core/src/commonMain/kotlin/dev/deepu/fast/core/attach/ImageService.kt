@@ -83,16 +83,18 @@ internal class ImageService(
         change(tray) { it.copy(preparing = it.preparing + taking) }
         home = tray
       }
-      val batch = home ?: return@async Intake(0, sources.size, 0)
+      val batch = home ?: return@async Intake.nowhere(sources.size)
       var added = 0
-      var notAdded = sources.size - taking
+      val noRoom = sources.size - taking
+      var notKept = 0
       var unusable = 0
       var left = taking
       try {
         for (source in sources.subList(0, taking)) {
           val image = prepared(source)
           locked { user ->
-            if (image == null) {
+            if (image == null || !ImageRules.accepts(image)) {
+              if (image != null) drop(image.path, image.thumbPath)
               left--
               change(batch) { it.copy(preparing = it.preparing - 1) }
               unusable++
@@ -101,7 +103,7 @@ internal class ImageService(
             val slot = slotOf()?.takeIf { trays.load().values.any { it === batch } }
             val tray = slot?.let { loaded(user, it) }
             val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
-            val stored = tray != null && ImageRules.accepts(image) && stores { user.addImage(slot, local, nowMs()) }
+            val stored = tray != null && stores { user.addImage(slot, local, nowMs()) }
             left--
             if (stored && tray === batch) {
               change(batch) { it.copy(preparing = it.preparing - 1, loaded = it.loaded.orEmpty() + local) }
@@ -113,14 +115,14 @@ internal class ImageService(
               added++
             } else {
               drop(image.path, image.thumbPath)
-              notAdded++
+              notKept++
             }
           }
         }
       } finally {
         if (left > 0) change(batch) { it.copy(preparing = it.preparing - left) }
       }
-      Intake(added, notAdded, unusable)
+      Intake(added, noRoom, notKept, unusable)
     }
 
   private inline fun stores(write: () -> Boolean): Boolean =

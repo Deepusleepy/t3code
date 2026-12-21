@@ -34,8 +34,12 @@ fun interface ImageSource {
   suspend fun prepare(): PreparedImage?
 }
 
-/** What became of one pick or share. [notAdded] found no room or no draft to go to; [unusable] could not be read. */
-data class Intake(val added: Int, val notAdded: Int, val unusable: Int)
+/** What became of one pick or share. [noRoom] did not fit in the message; [notKept] found no draft to go to or could not be saved; [unusable] could not be read or breaks [ImageRules]. */
+data class Intake(val added: Int, val noRoom: Int, val notKept: Int, val unusable: Int) {
+  companion object {
+    fun nowhere(count: Int) = Intake(added = 0, noRoom = 0, notKept = count, unusable = 0)
+  }
+}
 
 /** The images a composer or draft holds, in order, and how many more of a pick or share are still being made ready for it. */
 data class HeldImages(val images: List<LocalImage>, val preparing: Int) {
