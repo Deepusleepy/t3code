@@ -15,10 +15,11 @@ OUT=""
 ROUNDS="${PERF_ROUNDS:-3}"
 FIRST_ROUND="${PERF_FIRST_ROUND:-1}"
 ONLY="${PERF_ONLY:-}"
+COMPILE_MODE="${PERF_COMPILE_MODE:-speed-profile}"
 
 usage() {
   cat >&2 <<'EOF'
-Usage: scripts/perf/ab-run.sh --target <emulator|phone> --base <apk> --candidate <apk> --out <dir> [--rounds N] [--first-round N] [--only list]
+Usage: scripts/perf/ab-run.sh --target <emulator|phone> --base <apk> --candidate <apk> --out <dir> [--rounds N] [--first-round N] [--only list] [--compile-mode speed-profile|speed|verify]
 EOF
   exit 2
 }
@@ -32,6 +33,7 @@ while [ $# -gt 0 ]; do
     --rounds) ROUNDS="${2:-}"; shift 2 ;;
     --first-round) FIRST_ROUND="${2:-}"; shift 2 ;;
     --only) ONLY="${2:-}"; shift 2 ;;
+    --compile-mode) COMPILE_MODE="${2:-}"; shift 2 ;;
     -h|--help) usage ;;
     *) echo "unknown argument: $1" >&2; usage ;;
   esac
@@ -59,6 +61,7 @@ CAND_BYTES="$(wc -c < "$OUT/apks/native-candidate.apk" | tr -d ' ')"
 cat > "$OUT/ab-manifest.json" <<EOF
 {
   "target": "$TARGET",
+  "compileMode": "$COMPILE_MODE",
   "rounds": $ROUNDS,
   "firstRound": $FIRST_ROUND,
   "startedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
@@ -77,7 +80,7 @@ cat > "$OUT/ab-manifest.json" <<EOF
 }
 EOF
 
-echo "[ab-run] target=$TARGET rounds=$ROUNDS (order: r1 base->cand, r2 cand->base, r3 base->cand)"
+echo "[ab-run] target=$TARGET compile=$COMPILE_MODE rounds=$ROUNDS (order: r1 base->cand, r2 cand->base, r3 base->cand)"
 echo "[ab-run] base:      $BASE_ABS ($BASE_BYTES B, sha256=${BASE_SHA:0:12})"
 echo "[ab-run] candidate: $CAND_ABS ($CAND_BYTES B, sha256=${CAND_SHA:0:12})"
 
@@ -86,6 +89,7 @@ export PERF_OUT="$OUT"
 export PERF_APPS="native-base native-candidate"
 export PERF_ROUNDS="$ROUNDS"
 export PERF_FIRST_ROUND="$FIRST_ROUND"
+export PERF_COMPILE_MODE="$COMPILE_MODE"
 
 if [ "$TARGET" = "emulator" ]; then
   export PERF_ONLY="${ONLY:-cold,live,first,cached,killed,touch,stale}"

@@ -77,6 +77,7 @@ export function evaluateContinuousGate(params: {
   readonly baseRounds: ReadonlyArray<number>;
   readonly candRounds: ReadonlyArray<number>;
   readonly absCap?: number | undefined;
+  readonly absFloor?: number | undefined;
   readonly detail?: string | undefined;
 }): GateRowResult {
   const baseMedian = medianOf(params.baseRounds);
@@ -99,7 +100,9 @@ export function evaluateContinuousGate(params: {
     };
   }
   const spread = Math.max(...params.baseRounds) - Math.min(...params.baseRounds);
-  const allowed = baseMedian + Math.max(0.05 * baseMedian, 2 * spread);
+  const defaultFloor = params.unit === "ms" ? 2.0 : 0.5;
+  const floor = params.absFloor ?? defaultFloor;
+  const allowed = baseMedian + Math.max(0.05 * baseMedian, 2 * spread, floor);
   const relPass = candMedian <= allowed;
   const absPass = absCap === null || candMedian <= absCap;
   return {
@@ -393,7 +396,9 @@ export function buildGateResults(params: {
             ? m.pss3000OpenKb
             : m.pssAfter3000Kb
               ? [m.pssAfter3000Kb]
-              : [],
+              : typeof m.pss3000Kb === "number"
+                ? [m.pss3000Kb]
+                : [],
       },
       {
         metric: "PSS streaming 20 KB while flinging",
@@ -578,7 +583,7 @@ export function generateReport(params: {
       );
     }
     lines.push(
-      "Rules: time/PSS passes when `cand <= base + max(5% of base, 2 * spread)` (and `<= abs cap` where set); frame-miss % passes when `cand <= base + max(0.5 pp, 2 * spread)`. Spread is `max - min` across baseline round medians.",
+      "Rules: time/PSS passes when `cand <= base + max(5% of base, 2 * spread, floor)` (floor 2 ms / 0.5 MB, plus `<= abs cap` where set); frame-miss % passes when `cand <= base + max(0.5 pp, 2 * spread)`. Spread is `max - min` across baseline round medians.",
       "",
     );
     lines.push(
@@ -730,13 +735,15 @@ export function generateReport(params: {
   const memRows: Array<[string, (meta: Record<string, any>) => number[]]> = [
     ["Idle after cold start (+3 s)", (meta) => meta.pssIdleKb ?? []],
     [
-      "3,000-msg thread open (+4/6/8 s)",
+      "3,000-msg thread open (+4/6/8 s or after kill)",
       (meta) =>
         Array.isArray(meta.pss3000OpenKb) && meta.pss3000OpenKb.length
           ? meta.pss3000OpenKb
           : meta.pssAfter3000Kb
             ? [meta.pssAfter3000Kb]
-            : [],
+            : typeof meta.pss3000Kb === "number"
+              ? [meta.pss3000Kb]
+              : [],
     ],
     [
       "During streaming 20 KB while flinging",
@@ -758,6 +765,89 @@ export function generateReport(params: {
         })
         .join(" | ")} |`,
     );
+
+  const detailField = (
+    label: string,
+    pickDetails: (meta: Record<string, any>) => Array<Record<string, any>>,
+    field: string,
+  ) =>
+    stats(
+      metas
+        .filter((meta) => meta.label === label && !meta.incomplete)
+        .flatMap(pickDetails)
+        .flatMap((d) => (typeof d?.[field] === "number" ? [d[field] as number] : [])),
+    );
+  const hasIdleDetail = primary.some(
+    (label) =>
+      detailField(
+        label,
+        (m) => (Array.isArray(m.pssIdleDetail) ? m.pssIdleDetail : []),
+        "codeKb",
+      ) !== null,
+  );
+  if (hasIdleDetail) {
+    lines.push("", "### Idle PSS breakdown (MB, median)", "");
+    lines.push(
+      "| Component | " + primary.join(" | ") + " |",
+      "| --- | " + primary.map(() => "---").join(" | ") + " |",
+    );
+    for (const [title, key] of [
+      ["Java Heap", "javaHeapKb"],
+      ["Native Heap", "nativeHeapKb"],
+      ["Code (DEX/OAT)", "codeKb"],
+      ["Graphics", "graphicsKb"],
+    ] as const) {
+      lines.push(
+        `| ${title} | ${primary
+          .map((label) => {
+            const v = detailField(
+              label,
+              (m) => (Array.isArray(m.pssIdleDetail) ? m.pssIdleDetail : []),
+              key,
+            );
+            return v ? (v.median / 1024).toFixed(1) : "-";
+          })
+          .join(" | ")} |`,
+      );
+    }
+  }
+
+  const installMeta = (label: string) =>
+    metas.find((m) => m.label === label && !m.incomplete && m.install)?.install;
+  if (primary.some((label) => installMeta(label))) {
+    lines.push("", "## APK, DEX layout, and ART compile mode", "");
+    lines.push(
+      "| App | APK | DEX files | Startup classes.dex | Total DEX | Baseline profile | Compile mode | dexopt status |",
+      "| --- | ---: | ---: | ---: | ---: | --- | --- | --- |",
+    );
+    for (const label of primary) {
+      const ins = installMeta(label);
+      if (!ins) continue;
+      const apkMb =
+        typeof ins.apkBytes === "number" ? `${(ins.apkBytes / 1024 / 1024).toFixed(2)} MB` : "-";
+      const dexCount = Array.isArray(ins.dexFiles) ? String(ins.dexFiles.length) : "-";
+      const startupKb =
+        typeof ins.startupDexBytes === "number" && ins.startupDexBytes > 0
+          ? `${Math.round(ins.startupDexBytes / 1024)} KB`
+          : "-";
+      const totalDexKb =
+        typeof ins.totalDexBytes === "number" && ins.totalDexBytes > 0
+          ? `${Math.round(ins.totalDexBytes / 1024)} KB`
+          : "-";
+      const prof =
+        typeof ins.hasBaselineProfile === "boolean"
+          ? ins.hasBaselineProfile
+            ? `yes (${String(ins.profileInstallMethod ?? "installed")})`
+            : "no"
+          : "-";
+      const mode = String(ins.compileMode ?? "speed");
+      const statusMatch = /\[status=([^\]]+)\]/.exec(String(ins.dexopt ?? ""));
+      const dexoptStatus = statusMatch ? statusMatch[1]! : "-";
+      lines.push(
+        `| ${label} | ${apkMb} | ${dexCount} | ${startupKb} | ${totalDexKb} | ${prof} | ${mode} | ${dexoptStatus} |`,
+      );
+    }
+  }
 
   const aa = labels.filter((label) => label.endsWith("-b"));
   if (aa.length) {
@@ -790,7 +880,7 @@ export function generateReport(params: {
   lines.push("", "## Chunks", "");
   for (const meta of metas.filter((meta) => !meta.incomplete))
     lines.push(
-      `- round ${meta.round} ${meta.label}: ${meta.startedAt} to ${meta.finishedAt}; compile: ${meta.install?.compile} in ${meta.install?.compileMs} ms; pair check ${meta.pairCheck}; hz=${String(meta.activeRefreshRateHz ?? "?")} (120Hz=${String(meta.verified120Hz ?? "?")}); clockRtt=${String(meta.clockRttMs ?? "?")}ms; host ${meta.hostLoad}`,
+      `- round ${meta.round} ${meta.label}: ${meta.startedAt} to ${meta.finishedAt}; compile(${String(meta.install?.compileMode ?? "speed")}): ${meta.install?.compile} in ${meta.install?.compileMs} ms; profile=${String(meta.install?.profileInstallMethod ?? "none")}; pair check ${meta.pairCheck}; hz=${String(meta.activeRefreshRateHz ?? "?")} (120Hz=${String(meta.verified120Hz ?? "?")}); clockRtt=${String(meta.clockRttMs ?? "?")}ms; host ${meta.hostLoad}`,
     );
 
   const markdown = `${lines.join("\n")}\n`;

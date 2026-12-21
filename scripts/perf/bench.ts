@@ -9,6 +9,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { buildDexMetadataForApk, inspectApkProfile } from "./apk-profile.ts";
 import { perfApp } from "./apps.ts";
 import { ScrcpyRecorder, pushServer, type ScrcpyOptions } from "./scrcpy.ts";
 import { analyzeRecording, type VisualResult } from "./visual.ts";
@@ -35,6 +36,9 @@ const coldReps = Number(arg("cold-reps", "10"));
 const openReps = Number(arg("open-reps", "5"));
 const only = arg("only", "").split(",").filter(Boolean);
 const RECORD_SIZE = arg("record-size", "576x1264");
+const compileMode = arg("compile-mode", process.env.PERF_COMPILE_MODE ?? "speed-profile");
+if (!["speed-profile", "speed", "verify"].includes(compileMode))
+  throw new Error(`--compile-mode must be speed-profile, speed or verify, got ${compileMode}`);
 const recorderKind = arg("recorder", process.env.PERF_RECORDER ?? "screenrecord");
 if (!["screenrecord", "scrcpy", "none"].includes(recorderKind))
   throw new Error(`--recorder must be screenrecord, scrcpy or none, got ${recorderKind}`);
@@ -619,6 +623,7 @@ function install() {
   const apk =
     apkOverride || (NodePath.isAbsolute(app.apk) ? app.apk : NodePath.join(apkDir, app.apk));
   if (!NodeFS.existsSync(apk)) throw new Error(`no APK at ${apk}`);
+  const profileInfo = inspectApkProfile(apk);
   const installer = /installerPackageName=(\S+)/.exec(
     shell(`dumpsys package ${app.pkg} | grep -m1 installerPackageName`),
   )?.[1];
@@ -630,12 +635,42 @@ function install() {
     );
   adb(["uninstall", app.pkg]);
   const started = Date.now();
-  const installed = adb(["install", "-r", "-g", apk], 600_000);
+  let profileInstallMethod: "dm-install-multiple" | "profileinstaller-broadcast" | "none" = "none";
+  let dmPath: string | null = null;
+  if (compileMode === "speed-profile" && profileInfo.hasBaselineProfile) {
+    dmPath = buildDexMetadataForApk(apk, NodePath.join(out, "dm"));
+  }
+  let installed = dmPath
+    ? adb(["install-multiple", "-r", "-g", apk, dmPath], 600_000)
+    : adb(["install", "-r", "-g", apk], 600_000);
+  if (dmPath && installed.status === 0) {
+    profileInstallMethod = "dm-install-multiple";
+  } else if (dmPath && installed.status !== 0) {
+    log(
+      `install-multiple with .dm failed (${installed.stderr.trim()}), falling back to apk install + ProfileInstallReceiver`,
+    );
+    installed = adb(["install", "-r", "-g", apk], 600_000);
+  }
   if (installed.status !== 0)
     throw new Error(`install failed: ${installed.stderr}${installed.stdout}`);
   const installMs = Date.now() - started;
+
+  let profileBroadcast = "";
+  if (
+    compileMode === "speed-profile" &&
+    profileInfo.hasBaselineProfile &&
+    profileInstallMethod === "none"
+  ) {
+    profileBroadcast = shell(
+      `am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE ${app.pkg}/androidx.profileinstaller.ProfileInstallReceiver`,
+      60_000,
+    ).trim();
+    if (/result=(1|2)\b/.test(profileBroadcast))
+      profileInstallMethod = "profileinstaller-broadcast";
+  }
+
   const compileStarted = Date.now();
-  const compiled = shell(`cmd package compile -m speed -f ${app.pkg}`, 900_000).trim();
+  const compiled = shell(`cmd package compile -m ${compileMode} -f ${app.pkg}`, 900_000).trim();
   const compileMs = Date.now() - compileStarted;
   const dexopt = shell(`dumpsys package dexopt | grep -A3 '\\[${app.pkg}\\]'`).trim();
   component = shell(
@@ -646,11 +681,19 @@ function install() {
     .at(-1)!
     .trim();
   log(
-    `installed ${apk} in ${installMs} ms; compile speed: ${compiled} (${compileMs} ms); ${component}`,
+    `installed ${apk} (${(profileInfo.apkBytes / 1024 / 1024).toFixed(2)} MB, ${profileInfo.dexFiles.length} dex, startup=${(profileInfo.startupDexBytes / 1024).toFixed(0)} KB, profile=${profileInstallMethod}) in ${installMs} ms; compile ${compileMode}: ${compiled} (${compileMs} ms); ${component}`,
   );
   return {
     apk,
-    apkBytes: NodeFS.statSync(apk).size,
+    apkBytes: profileInfo.apkBytes,
+    dexFiles: profileInfo.dexFiles,
+    startupDexBytes: profileInfo.startupDexBytes,
+    totalDexBytes: profileInfo.totalDexBytes,
+    hasBaselineProfile: profileInfo.hasBaselineProfile,
+    baselineProfBytes: profileInfo.baselineProfBytes,
+    profileInstallMethod,
+    ...(profileBroadcast ? { profileBroadcast } : {}),
+    compileMode,
     installMs,
     compile: compiled,
     compileMs,
@@ -822,7 +865,9 @@ async function main() {
         );
       }
     }
-    meta.pss3000Kb = pssKb();
+    const killed3000Detail = pssDetail();
+    meta.pss3000Kb = killed3000Detail?.totalKb ?? null;
+    if (killed3000Detail) meta.pss3000Detail = killed3000Detail;
   }
 
   const touchTargets: Array<{ key: "short" | "rows3000"; title: string; window: number }> = [

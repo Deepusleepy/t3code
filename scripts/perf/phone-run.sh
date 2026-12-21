@@ -52,6 +52,7 @@ for round in $(seq "$FIRST_ROUND" "$ROUNDS"); do
     done
     node "$ROOT/scripts/perf/bench.ts" --app "$app" --label "$app" --round "$round" --out "$dir" --serial "$SERIAL" \
       --apk-dir "$APK_DIR" --server-port "$PORT" --control-port "$CONTROL_PORT" \
+      --compile-mode "${PERF_COMPILE_MODE:-speed-profile}" \
       ${PERF_ONLY:+--only "$PERF_ONLY"} ${PERF_COLD_REPS:+--cold-reps "$PERF_COLD_REPS"} \
       ${PERF_OPEN_REPS:+--open-reps "$PERF_OPEN_REPS"} || echo "bench $app round $round exited non-zero"
     curl -sf -XPOST "http://127.0.0.1:$CONTROL_PORT/quit" > /dev/null 2>&1 || kill "$env_pid" 2>/dev/null

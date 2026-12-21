@@ -44,6 +44,7 @@ chunk() {
   sleep "${PERF_SETTLE_SECONDS:-45}"
   node "$ROOT/scripts/perf/bench.ts" --app "$app" --label "$label" --round "$round" --out "$dir" \
     --serial "$SERIAL" --apk-dir "$APK_DIR" --server-port "$PORT" --control-port "$CONTROL_PORT" \
+    --compile-mode "${PERF_COMPILE_MODE:-speed-profile}" \
     ${PERF_ONLY:+--only "$PERF_ONLY"} ${PERF_COLD_REPS:+--cold-reps "$PERF_COLD_REPS"} \
     ${PERF_OPEN_REPS:+--open-reps "$PERF_OPEN_REPS"} || echo "bench $label round $round exited non-zero"
   adb -s "$SERIAL" emu kill > /dev/null 2>&1

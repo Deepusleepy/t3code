@@ -11,7 +11,7 @@ Measures Android clients of T3 Code the same way, with no help from the app: an 
 - Wire subscribe timing: `env.ts` fronts the server with a zero-delay passive TCP/WS observer (`ws-tap.ts`) so `touch_open_*` and `reopen_stale_rows3000` record when `orchestration.subscribeThread` actually hits the server on a connected socket (without decompressing server->client frames).
 - Frames: `dumpsys gfxinfo <pkg> framestats` is read every ~0.4 s and deduplicated, giving per-frame total (IntendedVsync to FrameCompleted), UI thread (HandleInputStart to SyncQueued) and RenderThread+GPU (IssueDrawCommandsStart to GpuCompleted). The aggregate `gfxinfo` histogram is kept too.
 - Memory: `dumpsys meminfo <pkg>` TOTAL PSS (plus Java/Native/Graphics/Code breakdown) is sampled at all three named states: idle after cold start (+3 s, 3 samples), 3,000-message thread open (+4/6/8 s, 3 samples), and during active 20 KB streaming while flinging (a dedicated `stream_pss` pass so `meminfo` never perturbs `stream_fling` frame timings).
-- After install the harness runs `cmd package compile -m speed -f <pkg>` and records its output.
+- After install the harness installs the APK's embedded baseline profile via Dex Metadata (`.dm` via `adb install-multiple`, falling back to `ProfileInstallReceiver`) and runs `cmd package compile -m speed-profile -f <pkg>` (Play Store compilation reality). Override with `--compile-mode speed|verify` or `PERF_COMPILE_MODE`. APK size, DEX layout (`classes.dex` startup DEX vs total DEX), and `dexopt` status are recorded in `meta.json` and `results.md`.
 
 ## Cases
 
@@ -81,6 +81,6 @@ An app under test must, in the build being measured:
 2. Open a thread from a link. `<scheme>://threads/<environmentId>/<threadId>` opens that chat both from a dead process (cold start) and while running (deliver it to the running activity).
 3. Return to the thread list on Back from a chat.
 4. Have one launcher activity, and draw through the normal view or Compose pipeline so `gfxinfo framestats` sees its frames.
-5. Install with `adb install -r -g` and accept `cmd package compile -m speed -f`.
+5. Install with `adb install -r -g` (or `adb install-multiple` with `.dm` when shipping `assets/dexopt/baseline.prof`) and accept `cmd package compile -m speed-profile -f`.
 
 Nothing else is required: the harness reads no in-app markers.
