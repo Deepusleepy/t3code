@@ -20,6 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.deepu.fast.app.actions.ActionBar
+import dev.deepu.fast.app.actions.ActionNotes
+import dev.deepu.fast.app.actions.RowMenu
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -120,9 +125,13 @@ fun HomeScreen(
   onOpen: (ThreadRef) -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
+  onOpenArchived: () -> Unit,
 ) {
   val theme = Fast.theme
   val list by core.threads.collectAsStateWithLifecycle()
+  val notes = remember(core) { ActionNotes(core) }
+  var menu by remember { mutableStateOf<ThreadRef?>(null) }
+  val openMenu: (ThreadRef) -> Unit = remember { { ref -> menu = ref } }
   val environments by core.environments.collectAsStateWithLifecycle()
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
@@ -140,6 +149,7 @@ fun HomeScreen(
           subtitleAccent = false,
           onBack = null,
         ) {
+          if (environments.isNotEmpty()) IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
           IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
@@ -167,8 +177,8 @@ fun HomeScreen(
                 when (val item = items[index]) {
                   is HomeItem.Divider -> DividerHeader(item.label)
                   is HomeItem.Thread -> {
-                    if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread)
-                    else ThreadCardRow(item.row, warm = warm, onOpen = openThread)
+                    if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
+                    else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
                   }
                   is HomeItem.Shelf ->
                     ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
@@ -177,6 +187,11 @@ fun HomeScreen(
               }
             }
           }
+          ActionBar(
+            core,
+            notes,
+            Modifier.align(Alignment.BottomCenter).padding(start = theme.space.gutter, end = theme.space.gutter, bottom = theme.size.fabHeight + theme.space.gutter * 2),
+          )
           if (environments.isNotEmpty()) {
             NewThreadFab(
               onClick = { onOpenUnsupported("New thread") },
@@ -199,6 +214,18 @@ fun HomeScreen(
         } else {
           Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
         }
+      }
+      val shown = menu?.let { ref -> list.rows.firstOrNull { it.ref == ref } }
+      if (shown != null) {
+        RowMenu(
+          shown,
+          archived = false,
+          onPick = { command ->
+            notes.perform(shown.ref, command, shown.title)
+            menu = null
+          },
+          onClose = { menu = null },
+        )
       }
     }
   }

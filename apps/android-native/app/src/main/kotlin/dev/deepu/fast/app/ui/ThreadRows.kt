@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -55,8 +56,10 @@ private fun RowStatus.isBusy() = this == RowStatus.Preparing || this == RowStatu
 
 const val WARM_AFTER_MS = 30L
 
-fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit): Modifier =
-  pointerInput(ref, warm, onOpen) {
+const val PENDING_ALPHA = 0.55f
+
+fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null): Modifier =
+  pointerInput(ref, warm, onOpen, onLongPress) {
     detectTapGestures(
       onPress = {
         PerfMarks.touchDown(ref)
@@ -72,6 +75,14 @@ fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) 
           warm.cancelTouch(ref)
         }
       },
+      onLongPress =
+        onLongPress?.let { menu ->
+          {
+            warm.clear()
+            warm.cancelTouch(ref)
+            menu(ref)
+          }
+        },
       onTap = { onOpen(ref) },
     )
   }
@@ -118,7 +129,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
 }
 
 @Composable
-fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit) {
+fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -136,7 +147,8 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, warm, onOpen)
+      .openGesture(row.ref, warm, onOpen, onLongPress)
+      .then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier)
       .padding(horizontal = space.rowPadH, vertical = space.rowPadV)
   ) {
     Column {
@@ -194,7 +206,7 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
 }
 
 @Composable
-fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit) {
+fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -203,7 +215,8 @@ fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     Modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
-      .openGesture(row.ref, warm, onOpen)
+      .openGesture(row.ref, warm, onOpen, onLongPress)
+      .then(if (row.pending) Modifier.alpha(PENDING_ALPHA) else Modifier)
       .heightIn(min = theme.size.slimRowMinHeight)
       .padding(horizontal = space.rowPadH, vertical = space.unit * 2),
     verticalAlignment = Alignment.CenterVertically,

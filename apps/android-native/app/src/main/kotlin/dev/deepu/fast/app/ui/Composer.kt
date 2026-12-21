@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -32,6 +33,7 @@ import androidx.compose.runtime.key
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.core.present.mayHaveLanded
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
@@ -52,6 +54,7 @@ fun Composer(
   claims: IntState,
   composer: ComposerModel,
   stop: StopControl?,
+  forceStop: ForceStopOffer,
   onSend: () -> Unit,
   onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
@@ -73,19 +76,28 @@ fun Composer(
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
       val note =
         when {
+          forceStop.note != null -> forceStop.note
+          stop?.unresponsive == true && forceStop.ask != null -> "The agent isn't responding to Stop."
           stop?.unresponsive == true -> "The agent isn't responding to Stop. Force stop it in T3 Code on the host."
           stop?.failed() == true -> Words.phase(stop.operation!!) + ". Tap Stop to try again."
           composer.releasesHeld > 0 -> Words.releases(composer.releasesHeld)
           else -> null
         }
       if (note != null) {
-        Txt(
-          note,
-          type.labelMedium,
-          if (stop?.unresponsive == true || stop?.failed() == true) colors.dangerForeground else colors.foregroundMuted,
+        Row(
           Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f),
-          maxLines = 2,
-        )
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
+        ) {
+          Txt(
+            note,
+            type.labelMedium,
+            if (forceStop.note == null && (stop?.unresponsive == true || stop?.failed() == true)) colors.dangerForeground else colors.foregroundMuted,
+            Modifier.weight(1f).then(forceStop.dismiss?.let { Modifier.tap(onClick = it) } ?: Modifier),
+            maxLines = 3,
+          )
+          forceStop.ask?.let { ask -> Txt("Force stop", type.labelMedium, colors.dangerForeground, Modifier.tap(onClick = ask).padding(vertical = theme.space.unit * 2), maxLines = 1) }
+        }
       }
       Row(
         Modifier
