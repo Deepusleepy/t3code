@@ -4,9 +4,12 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.ProofKeyLost
+import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.engine.ConnectFailure
@@ -15,10 +18,14 @@ import dev.deepu.fast.core.engine.LinkEvents
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.WireConnector
+import dev.deepu.fast.core.fakehost.CommandLedger
+import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.TransportUnreachable
 import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
@@ -41,10 +48,12 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class T3CoreTest {
@@ -209,7 +218,7 @@ class T3CoreTest {
     rig.core.network(NetworkEvent.Available)
     rig.pass()
     val path = "/.well-known/t3/environment"
-    assertEquals(listOf("$lan/oauth/token", lan + path, "$tunnel/oauth/token"), visits)
+    assertEquals(listOf("$lan/oauth/token", lan + path, "$tunnel/oauth/token", tunnel + path), visits)
     assertEquals(tunnel, routes.model.value.activeOrigin)
     assertEquals(RouteState.WrongHost, routes.model.value.routes.first().state)
     assertEquals(tunnel, rig.core.environments.value.single().origin)
@@ -276,7 +285,7 @@ class T3CoreTest {
   }
 
   @Test
-  fun reusedLanAddressMarksWrongHostWithoutSigningOutWhenTokenExpiredOrValid() = runTest {
+  fun reusedLanAddressMarksWrongHostWithoutSigningOutWhenTokenExpired() = runTest {
     val rig = paired()
     rig.wallAheadMs += 3_600_000
     val requests = mutableListOf<HttpRequest>()
@@ -316,29 +325,255 @@ class T3CoreTest {
   }
 
   @Test
-  fun rogueServerAcceptingUpgradeWithWrongEnvironmentIdIsClosedAndMarkedWrongHost() = runTest {
+  fun onlyTheHostWithMatchingConfigReceivesQueuedWork() = runTest {
+    val rig = CoreRig(this)
+    val wrong = FakeHost(backgroundScope)
+    FakeWorld(wrong, backgroundScope, environment = "other-env")
+    wrong.faults.delay(80) { it.text.contains("other-env") }
+    var reassigned = false
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (reassigned && url.startsWith("ws://")) wrong.open(url, headers, listener)
+      else rig.host.open(url, headers, listener)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    val alternate = "https://away.example"
+    routes.addRoute(alternate)
+    val screen = rig.screen(rig.ref(1))
+    rig.pass()
+    rig.core.network(NetworkEvent.Unavailable)
+    rig.pass()
+    screen.type("private message")
+    assertTrue(screen.send())
+    rig.pass()
+    reassigned = true
+    rig.core.network(NetworkEvent.Available)
+    rig.pass(20)
+    checkNotNull(rig.core.perform(rig.ref(2), ThreadCommand.Rename("private title")))
+    rig.pass(40)
+    assertEquals(listOf("server.getConfig"), wrong.requests.map { it.tag })
+    assertNull(routes.model.value.activeOrigin)
+    rig.pass(500)
+    assertEquals(RouteState.WrongHost, routes.model.value.routes.first().state)
+    assertEquals(alternate, routes.model.value.activeOrigin)
+    assertEquals(listOf("private message"), rig.world.ledger.texts())
+    assertEquals(listOf("server.getConfig"), wrong.requests.map { it.tag })
+    assertFalse(wrong.connections.single().open)
+    rig.restart()
+    rig.pass()
+    assertEquals(alternate, rig.core.host(env)!!.model.value.activeOrigin)
+    assertEquals(1, wrong.connections.size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun missingEnvironmentIdCannotWin() = runTest {
     val rig = paired()
     rig.host.onCall("server.getConfig") {
-      dev.deepu.fast.core.fakehost.Reply.Success(
-        kotlinx.serialization.json.JsonObject(
-          mapOf(
-            "environment" to kotlinx.serialization.json.JsonObject(
-              mapOf(
-                "environmentId" to kotlinx.serialization.json.JsonPrimitive("other-env"),
-                "serverVersion" to kotlinx.serialization.json.JsonPrimitive("0.9.0"),
-              )
-            ),
-            "threadResumeCompletionMarker" to kotlinx.serialization.json.JsonPrimitive(true),
-            "shellResumeCompletionMarker" to kotlinx.serialization.json.JsonPrimitive(true),
-          )
-        )
-      )
+      Reply.Success(Json.parseToJsonElement("""{"environment":{"serverVersion":"0.9.0"}}"""))
     }
     rig.restart()
-    rig.pass(50)
+    rig.pass()
     assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
     assertEquals(0, rig.openConnections())
+  }
+
+  @Test
+  fun anExpiredTokenCannotBeReplacedOrInvalidatedByAnotherHost() = runTest {
+    for (reply in listOf(
+      HttpResponse(200, """{"access_token":"replacement","token_type":"DPoP","expires_in":3600}"""),
+      HttpResponse(401, """{"credentialFailureReason":"session_revoked"}"""),
+      HttpResponse(403, """{"credentialFailureReason":"session_expired"}"""),
+      HttpResponse(401, """{"dpopFailureReason":"time_window"}"""),
+    )) {
+      val rig = paired()
+      val before = rig.vault.secrets.toMap()
+      rig.wallAheadMs += 3_600_000
+      rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor.copy(body = descriptor.body.replace(FakeWorld.ENVIRONMENT, "other")) else reply }
+      rig.restart()
+      rig.pass()
+      assertTrue(before == rig.vault.secrets)
+      assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session)
+      assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
+      rig.kill()
+    }
+  }
+
+  @Test
+  fun aStalledRenewalCannotBlockAnotherRoute() = runTest {
+    val rig = CoreRig(this)
+    var away = false
+    rig.http = HttpTransport {
+      if (away && it.url.startsWith(FakeWorld.ORIGIN)) kotlinx.coroutines.awaitCancellation()
+      rig.host.execute(it)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    val alternate = "https://away.example"
+    routes.addRoute(alternate)
+    rig.pass()
+    away = true
+    rig.wallAheadMs += 3_600_000
+    routes.reconnect()
+    rig.pass(200)
+    assertEquals(alternate, routes.model.value.activeOrigin)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRememberedTicketRouteCannotRevokeTheGrantAfterReassignment() = runTest {
+    val rig = paired()
+    rig.host.refuseUpgrades = 401
+    rig.host.onHttp {
+      if (it.url.endsWith("/environment")) descriptor
+      else {
+        rig.host.refuseUpgrades = null
+        HttpResponse(200, """{"ticket":"test"}""")
+      }
+    }
+    val routes = checkNotNull(rig.core.host(env))
+    routes.reconnect()
+    rig.pass()
+    assertTrue("wsTicket=" in rig.host.connections.last().url)
+    rig.host.onHttp {
+      if (it.url.endsWith("/environment")) descriptor.copy(body = descriptor.body.replace(FakeWorld.ENVIRONMENT, "other"))
+      else HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""")
+    }
+    routes.reconnect()
+    rig.pass()
+    assertEquals(RouteState.WrongHost, routes.model.value.routes.single().state)
     assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session)
+  }
+
+  @Test
+  fun allConfirmedRoutesRefusingTheSessionAskToPairAgain() = runTest {
+    val rig = paired()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute("https://alternate.example")
+    rig.pass()
+    rig.host.refuseUpgrades = 401
+    rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, "") }
+    routes.reconnect()
+    rig.pass()
+    val model = rig.core.environments.value.single()
+    assertEquals(LinkStatus.NeedsPairing, model.link)
+    assertEquals(SessionModel.SignedOut(SignOutReason.Refused), model.session)
+  }
+
+  @Test
+  fun confirmedRevocationCancelsAStalledAlternate() = runTest {
+    val rig = CoreRig(this)
+    var refusing = false
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      if (refusing && url.startsWith("wss://")) {
+        object : WireSocket {
+          override fun send(text: String) = false
+          override fun close() = Unit
+          override fun cancel() = Unit
+        }
+      } else rig.host.open(url, headers, listener)
+    }
+    rig.http = HttpTransport {
+      if (refusing && it.url.endsWith("/environment")) delay(200)
+      rig.host.execute(it)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute("https://alternate.example")
+    rig.pass()
+    refusing = true
+    rig.host.refuseUpgrades = 401
+    rig.host.onHttp { if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
+    routes.reconnect()
+    rig.pass(300)
+    assertEquals(LinkStatus.NeedsPairing, rig.core.environments.value.single().link)
+    assertEquals(SessionModel.SignedOut(SignOutReason.Revoked), rig.core.environments.value.single().session)
+  }
+
+  @Test
+  fun aSlowPreferredTunnelCanStillWinWhenLanFails() = runTest {
+    val rig = CoreRig(this)
+    val tunnel = "https://slow-tail.example"
+    var away = false
+    rig.sockets = WireSocketFactory { url, headers, listener ->
+      when {
+        !away -> rig.host.open(url, headers, listener)
+        url.startsWith("ws://") -> throw TransportUnreachable("away")
+        else -> rig.host.open(url, headers, object : WireListener by listener {
+          override fun onOpen() {
+            backgroundScope.launch {
+              delay(2_000)
+              listener.onOpen()
+            }
+          }
+        })
+      }
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute(tunnel)
+    rig.pass()
+    away = true
+    routes.reconnect()
+    rig.pass(2_100)
+    assertEquals(tunnel, routes.model.value.activeOrigin)
+    routes.reconnect()
+    rig.pass(2_100)
+    assertEquals(tunnel, routes.model.value.activeOrigin)
+    assertEquals(1, rig.openConnections())
+  }
+
+  @Test
+  fun anInternationalHostPairsAndReconnectsWithTheSameAddress() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    assertIs<PairResult.Paired>(rig.core.pair(FakeWorld.PAIRING_LINK.replace(FakeWorld.ORIGIN, "https://bücher.example")))
+    repeat(2) {
+      rig.pass()
+      assertEquals("https://xn--bcher-kva.example", rig.core.host(env)?.model?.value?.activeOrigin)
+      assertTrue(rig.host.connections.last().url.startsWith("wss://xn--bcher-kva.example/"))
+      if (it == 0) rig.restart()
+    }
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun pairingAgainDiscardsTheOldHostsActions() = runTest {
+    val rig = paired()
+    rig.host.faults.delay(3_000) { it.text.contains("thread.updated") }
+    checkNotNull(rig.core.perform(rig.ref(2), ThreadCommand.Archive))
+    rig.pass()
+    CommandLedger(rig.host) { CommandLedger.refusal(it) }
+    val id = checkNotNull(rig.core.perform(rig.ref(1), ThreadCommand.Delete))
+    rig.pass()
+    assertTrue(rig.core.actions.value.of(id) != null)
+    assertTrue(rig.core.actions.value.pending.isNotEmpty())
+    rig.pair()
+    rig.pass()
+    assertNull(rig.core.actions.value.of(id))
+    assertTrue(rig.core.actions.value.pending.isEmpty())
+  }
+
+  @Test
+  fun losingTheProofKeyDuringLoadRequiresPairingEvenWithTwoRoutes() = runTest {
+    val rig = paired()
+    rig.core.host(env)!!.addRoute("https://alternate.example")
+    rig.pass()
+    rig.proofKeys = object : ProofKeys by rig.proofKeys {
+      override suspend fun load(alias: String): Nothing = throw ProofKeyLost()
+    }
+    rig.restart()
+    rig.pass()
+    assertEquals(LinkStatus.NeedsPairing, rig.core.environments.value.single().link)
+    assertEquals(SessionModel.SignedOut(SignOutReason.KeyLost), rig.core.environments.value.single().session)
   }
 
   @Test

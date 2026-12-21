@@ -8,10 +8,6 @@ internal fun routeAddress(input: String): Origin? {
   if (authority.any { it in "/?#" }) return null
   val origin = Origin.parse(raw) ?: return null
   if (origin.scheme != "http" && origin.scheme != "https") return null
-  val host = origin.host
-  if (host.startsWith("[")) {
-    if (':' !in host || host.substring(1, host.lastIndex).any { it !in "0123456789abcdef:." }) return null
-  } else if (host.removeSuffix(".").split('.').any { it.isEmpty() || it.any { c -> c !in 'a'..'z' && c !in '0'..'9' && c != '-' && c != '_' } }) return null
   return origin
 }
 
