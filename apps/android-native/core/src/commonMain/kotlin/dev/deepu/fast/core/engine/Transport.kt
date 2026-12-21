@@ -79,6 +79,8 @@ enum class ConnectFailureKind {
 class ConnectFailure(val kind: ConnectFailureKind, cause: Throwable? = null) : Exception("connect failed: $kind", cause)
 
 fun interface SessionConnector {
+  val unauthorized: Deferred<*>? get() = null
+
   /**
    * Opens a socket for the engine's grant. [ackWindow] is how many chunks per acknowledgement the
    * host last said it supports, or 1 when it never said. Throws [ConnectFailure].

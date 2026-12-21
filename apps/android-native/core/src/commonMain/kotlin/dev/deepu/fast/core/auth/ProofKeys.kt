@@ -50,7 +50,7 @@ internal class Proofs(private val key: ProofKey, private val nowMs: () -> Long, 
       append(""","jti":""")
       JsonWriter.quote(this, newId())
       append(""","iat":""").append(nowMs() / 1000)
-      if (tokenHash != null) append(""","ath":"$tokenHash"""")
+      if (tokenHash != null) append(""","ath":"$tokenHash""").append('"')
       append('}')
     }
     val input = header + "." + unpadded.encode(payload.encodeToByteArray())

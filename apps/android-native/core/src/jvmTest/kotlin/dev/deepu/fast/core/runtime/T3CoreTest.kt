@@ -3,13 +3,25 @@ package dev.deepu.fast.core.runtime
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.auth.Credential
+import dev.deepu.fast.core.auth.Grant
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.TokenBinding
-import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.engine.ConnectFailure
+import dev.deepu.fast.core.engine.Link
+import dev.deepu.fast.core.engine.LinkEvents
+import dev.deepu.fast.core.engine.LinkState
+import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
+import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ThreadListRow
@@ -17,6 +29,7 @@ import dev.deepu.fast.core.present.ThreadStatus
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -112,6 +125,61 @@ class T3CoreTest {
     val model = rig.core.environments.value.single()
     assertEquals(LinkStatus.NeedsPairing, model.link)
     assertEquals(SessionModel.SignedOut(SignOutReason.Revoked), model.session)
+  }
+
+  @Test
+  fun aRevokedHistoryRequestAlsoEndsTheSocket() = runTest {
+    val rig = paired()
+    rig.kill()
+    val ref = rig.vault.secrets.keys.single { !it.key.startsWith("dpop.") }
+    val registration = Registration(Owner(env, 1), "host", FakeWorld.ORIGIN, "{}", ref, 1)
+    val origin = Origin.parse(FakeWorld.ORIGIN)!!
+    val platform = rig.platform(backgroundScope)
+    val authority = SessionAuthority(platform, registration, origin, Grant()) {}
+    val connector = WireConnector(rig.host, origin, authority, backgroundScope, platform.elapsedMs)
+    val link = Link(connector, rig.bounds, platform.elapsedMs, backgroundScope, object : LinkEvents {
+      override fun up(session: SessionPort) = Unit
+      override fun down(session: SessionPort) = Unit
+    })
+    link.start()
+    rig.pass()
+    assertEquals(LinkState.Online, link.state.value)
+    rig.host.onHttp { HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
+    assertFailsWith<ConnectFailure> { authority.execute(HttpRequest("GET", "${FakeWorld.ORIGIN}/history")) }
+    rig.pass()
+    assertEquals(LinkState.Unauthorized, link.state.value)
+    assertEquals(0, rig.openConnections())
+  }
+
+  @Test
+  fun concurrentRejectionsRenewOnceAndPersistBeforeRetrying() = runTest {
+    val rig = paired()
+    val ref = rig.vault.secrets.keys.single { !it.key.startsWith("dpop.") }
+    val registration = Registration(Owner(env, 1), "host", FakeWorld.ORIGIN, "{}", ref, 1)
+    val authority = SessionAuthority(rig.platform(backgroundScope), registration, Origin.parse(FakeWorld.ORIGIN)!!, Grant()) {}
+    val proofs = mutableSetOf<String>()
+    var exchanges = 0
+    var retried = 0
+    rig.host.onHttp { request ->
+      val headers = request.headers.toMap()
+      assertTrue(proofs.add(headers.getValue("DPoP")))
+      when {
+        request.url.endsWith("/oauth/token") -> {
+          exchanges++
+          HttpResponse(200, """{"access_token":"renewed","token_type":"DPoP","expires_in":3600}""")
+        }
+        headers["Authorization"] == "DPoP renewed" -> {
+          retried++
+          assertTrue(Credential.decodeJson(rig.vault.secrets.getValue(ref)).accessToken == "renewed")
+          HttpResponse(200, "")
+        }
+        else -> HttpResponse(401, """{"reason":"invalid_credential"}""")
+      }
+    }
+    val requests = List(4) { async { authority.execute(HttpRequest("GET", "${FakeWorld.ORIGIN}/history?cursor=$it")) } }
+    for (request in requests) assertEquals(200, request.await().code)
+    assertEquals(1, exchanges)
+    assertEquals(4, retried)
   }
 
   @Test

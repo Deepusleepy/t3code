@@ -1,12 +1,13 @@
 package dev.deepu.fast.core
 
-import dev.deepu.fast.core.auth.SealedProofKeys
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.auth.AccessTokenResult
+import dev.deepu.fast.core.auth.Proofs
+import dev.deepu.fast.core.auth.SealedProofKeys
+import dev.deepu.fast.core.auth.unpadded
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.OkHttpTransport
-import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
@@ -26,6 +27,7 @@ import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreDispatchers
 import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
@@ -242,6 +244,7 @@ class LiveServerTest {
         if (issue.isAlive) issue.destroy()
       }
       val exchanges = java.util.concurrent.atomic.AtomicInteger()
+      val renewed = CompletableDeferred<String>()
       val http = HttpTransport { request ->
         val response = transport.execute(request)
         if (request.url.endsWith("/oauth/token")) {
@@ -252,14 +255,15 @@ class LiveServerTest {
           if (exchanges.incrementAndGet() == 1) {
             return@HttpTransport response.copy(body = response.body.replace(Regex(""""expires_in"\s*:\s*\d+"""), """"expires_in":1"""))
           }
+          renewed.complete(result.accessToken)
         }
         response
       }
-      var stripHeaders = false
+      val stripHeaders = AtomicBoolean(false)
       val ticketed = CompletableDeferred<Unit>()
       val sockets = KillableSockets(WireSocketFactory { url, headers, listener ->
         if ("wsTicket=" in url) ticketed.complete(Unit)
-        transport.open(url, if (stripHeaders) emptyList() else headers, listener)
+        transport.open(url, if (stripHeaders.get()) emptyList() else headers, listener)
       })
       val client = core(sockets, http)
       client.startup.await("ready") { it is Startup.Ready }
@@ -268,7 +272,15 @@ class LiveServerTest {
       assertEquals(2, exchanges.get())
       assertEquals(1, sockets.opened.get())
       report.appendLine("Paired, renewed, and opened with a single header upgrade.")
-      stripHeaders = true
+      val otherDevice = SealedProofKeys(MemoryVault())
+      val otherProofs = Proofs(otherDevice.create("other"), System::currentTimeMillis) { UUID.randomUUID().toString() }
+      val ticketUrl = "$origin/api/auth/websocket-ticket/rpc"
+      val token = renewed.await()
+      val hash = unpadded.encode(otherDevice.sha256(token.encodeToByteArray()))
+      val headers = listOf("Authorization" to "DPoP $token", "DPoP" to otherProofs.sign("POST", ticketUrl, hash))
+      assertEquals(401, transport.execute(HttpRequest("POST", ticketUrl, headers)).code)
+      report.appendLine("Upstream rejected a ticket request signed by another device.")
+      stripHeaders.set(true)
       sockets.kill()
       withTimeout(15_000) { ticketed.await() }
       client.environments.await("ticket upgrade") { it.singleOrNull()?.link == LinkStatus.Online }

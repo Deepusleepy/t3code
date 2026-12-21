@@ -3,8 +3,8 @@ package dev.deepu.fast.core.engine
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.ORCHESTRATION_PROTOCOL
 import dev.deepu.fast.core.auth.Origin
-import dev.deepu.fast.core.auth.webSocketUrl
 import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.auth.webSocketUrl
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.Liveness
@@ -20,6 +20,8 @@ internal class WireConnector(
   private val nowMs: () -> Long,
   private val liveness: Liveness = Liveness(),
 ) : SessionConnector {
+  override val unauthorized get() = authority?.unauthorized
+
   override suspend fun connect(ackWindow: Int): SessionPort {
     val window = ackWindow.coerceIn(1, WireSession.MAX_ACK_WINDOW)
     val url = if (window > 1) webSocketUrl(origin) + "&ackWindow=$window" else webSocketUrl(origin)

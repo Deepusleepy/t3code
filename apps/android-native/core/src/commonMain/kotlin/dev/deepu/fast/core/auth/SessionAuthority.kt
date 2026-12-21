@@ -12,7 +12,9 @@ import dev.deepu.fast.core.runtime.SessionModel
 import dev.deepu.fast.core.runtime.SignOutReason
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.WireFault
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -28,7 +30,12 @@ internal class SessionAuthority(
       listOf("Authorization" to "DPoP ${credential.accessToken}", "DPoP" to proofs.sign(method, url, hash))
   }
 
-  val session = MutableStateFlow<SessionModel>(SessionModel.Renewing)
+  private val refusal = CompletableDeferred<SessionModel.SignedOut>()
+  val unauthorized: Deferred<SessionModel.SignedOut> get() = refusal
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  val session: SessionModel get() = if (refusal.isCompleted) refusal.getCompleted() else SessionModel.Renewing
+
   private val lock = Mutex()
   private var current: Access? = null
   private var useTicket = false
@@ -36,7 +43,7 @@ internal class SessionAuthority(
   private val env = registration.owner.env
 
   private fun signedOut(reason: SignOutReason): Nothing {
-    session.compareAndSet(SessionModel.Renewing, SessionModel.SignedOut(reason))
+    refusal.complete(SessionModel.SignedOut(reason))
     throw ConnectFailure(ConnectFailureKind.Unauthorized)
   }
 
@@ -62,13 +69,17 @@ internal class SessionAuthority(
   }
 
   private suspend fun access(rejected: Access? = null): Access = lock.withLock {
-    if (session.value is SessionModel.SignedOut) throw ConnectFailure(ConnectFailureKind.Unauthorized)
+    if (refusal.isCompleted) throw ConnectFailure(ConnectFailureKind.Unauthorized)
     val active = current ?: load()
     if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
     val response = EnvironmentHttp(platform.http).exchange(origin, active.credential.accessToken, active.proofs, pairing = false)
     if (response.code == 401 || response.code == 403) signedOut(response.refusal())
     if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
-    val next = response.credential(env, origin, ref.key, platform.nowMs())
+    val next = try {
+      response.credential(env, origin, ref.key, platform.nowMs())
+    } catch (_: IllegalArgumentException) {
+      signedOut(SignOutReason.Refused)
+    }
     platform.vault.write(ref, Credential.encodeJson(next))
     remember(next, active.proofs)
   }

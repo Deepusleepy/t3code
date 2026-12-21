@@ -1,14 +1,14 @@
 package dev.deepu.fast.app
 
-import dev.deepu.fast.core.auth.SealedProofKeys
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
 import android.util.Log
 import androidx.sqlite.driver.AndroidSQLiteDriver
-import dev.deepu.fast.app.data.KeystoreSecretVault
 import dev.deepu.fast.app.data.AndroidProofKeys
+import dev.deepu.fast.app.data.KeystoreSecretVault
 import dev.deepu.fast.core.auth.ProofKeys
+import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal interface LinkEvents {
@@ -38,7 +39,7 @@ internal class Link(private val connector: SessionConnector, private val bounds:
   fun pause() {
     job?.cancel()
     job = null
-    published.value = LinkState.Offline("paused in the background", null)
+    if (published.value != LinkState.Unauthorized) published.value = LinkState.Offline("paused in the background", null)
   }
 
   fun setNetwork(available: Boolean) {
@@ -88,7 +89,15 @@ internal class Link(private val connector: SessionConnector, private val bounds:
         published.value = LinkState.Online
         events.up(opened)
         try {
-          reason = opened.ended.await().reason
+          val loss = select {
+            connector.unauthorized?.onAwait { null }
+            opened.ended.onAwait { it }
+          }
+          if (loss == null) {
+            published.value = LinkState.Unauthorized
+            return
+          }
+          reason = loss.reason
         } finally {
           opened.close()
           events.down(opened)

@@ -3,17 +3,17 @@ package dev.deepu.fast.core.runtime
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.Credential
-import dev.deepu.fast.core.auth.PairedVault
-import dev.deepu.fast.core.auth.SessionAuthority
-import dev.deepu.fast.core.auth.Proofs
-import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.auth.PairedVault
 import dev.deepu.fast.core.auth.PairingFailed
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
+import dev.deepu.fast.core.auth.Proofs
+import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.engine.CacheFeed
 import dev.deepu.fast.core.engine.EngineConfig
 import dev.deepu.fast.core.engine.EnvironmentEngine
@@ -382,9 +382,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
     val all = next.byEnv.values.toList()
-    val signals = all.flatMap { listOfNotNull(it.engine?.link, it.auth?.session) }
-    if (signals.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
-    return combine(signals) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
+    val engines = all.mapNotNull { it.engine }
+    if (engines.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
+    return combine(engines.map { it.link }) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
   }
 
   private fun publish(rows: List<ThreadListRow>) {
@@ -415,18 +415,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         else -> each.flatten().sortedWith(ORDER)
       }
 
-    fun model(host: Host, link: LinkState?): EnvironmentModel =
-      EnvironmentModel(
-        host.env, host.label, host.origin,
-        if (host.auth?.session?.value is SessionModel.SignedOut) LinkStatus.NeedsPairing else when (link) {
-          null -> LinkStatus.Failed
-          LinkState.Connecting -> LinkStatus.Connecting
-          LinkState.Online -> LinkStatus.Online
-          is LinkState.Offline -> LinkStatus.Offline
-          LinkState.Unauthorized -> LinkStatus.NeedsPairing
-        },
-        host.auth?.session?.value ?: SessionModel.Renewing,
-      )
+    fun model(host: Host, link: LinkState?): EnvironmentModel {
+      val session = host.auth?.session ?: SessionModel.Renewing
+      val status = when {
+        session is SessionModel.SignedOut || link == LinkState.Unauthorized -> LinkStatus.NeedsPairing
+        link == LinkState.Connecting -> LinkStatus.Connecting
+        link == LinkState.Online -> LinkStatus.Online
+        link is LinkState.Offline -> LinkStatus.Offline
+        else -> LinkStatus.Failed
+      }
+      return EnvironmentModel(host.env, host.label, host.origin, status, session)
+    }
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)
   }
