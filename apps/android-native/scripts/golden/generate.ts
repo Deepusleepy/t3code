@@ -296,6 +296,18 @@ const shellForms: Record<string, object> = { plain: {}, compact: { compactShell:
 for (const [name, markers] of Object.entries(shellForms)) {
   write("dialect/shell-" + name, encodeMarked(shellOut, shellSnapshot, markers), { method: M.subscribeShell, direction: "value", expect: "same shell as dialect/shell-plain" });
 }
+const archivedSnapshot = {
+  schemaVersion: 2,
+  snapshotSequence: 50,
+  projects: [baseProject],
+  threads: [
+    { ...listedThread, id: "t4", title: "Archived", group: null, archivedAt: "2026-12-14T08:00:00.000Z", lineage: { ...baseThread.lineage, rootThreadId: "t4" } },
+    { ...listedThread, id: "t5", title: "Archived later", archivedAt: "2026-12-15T08:00:00.000Z", lineage: { ...baseThread.lineage, rootThreadId: "t5" } },
+  ],
+};
+for (const [name, markers] of Object.entries(shellForms)) {
+  write("dialect/archived-" + name, encodeMarked(v.OrchestrationV2RpcSchemas.getArchivedShellSnapshot.output, archivedSnapshot, markers), { method: M.getArchivedShellSnapshot, direction: "value", expect: "same archived threads as dialect/archived-plain" });
+}
 const shellThreadUpdate = { kind: "thread.updated", sequence: 51, location: "active", thread: shellSnapshot.snapshot.threads[2] };
 const shellProjectUpdate = { kind: "project.updated", sequence: 52, project: baseProject };
 write("dialect/shell-thread-updated-plain", encode(shellOut, shellThreadUpdate), { method: M.subscribeShell, direction: "value", expect: "thread row" });

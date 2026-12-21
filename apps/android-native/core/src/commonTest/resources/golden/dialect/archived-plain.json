@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 2,
+  "snapshotSequence": 50,
+  "projects": [
+    {
+      "id": "p1",
+      "title": "App",
+      "workspaceRoot": "/work/app",
+      "defaultModelSelection": null,
+      "scripts": [],
+      "createdAt": "2026-12-15T08:00:00.000Z",
+      "updatedAt": "2026-12-15T08:00:00.000Z"
+    }
+  ],
+  "threads": [
+    {
+      "createdBy": "user",
+      "creationSource": "mobile",
+      "id": "t4",
+      "projectId": "p1",
+      "title": "Archived",
+      "providerInstanceId": "codex",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          }
+        ]
+      },
+      "runtimeMode": "approval-required",
+      "interactionMode": "default",
+      "branch": null,
+      "worktreePath": null,
+      "lineage": {
+        "parentThreadId": null,
+        "relationshipToParent": null,
+        "rootThreadId": "t4"
+      },
+      "forkedFrom": null,
+      "activeProviderThreadId": null,
+      "latestRunId": null,
+      "latestRunRequestedAt": null,
+      "latestRunStartedAt": null,
+      "latestRunCompletedAt": null,
+      "activeRunId": null,
+      "status": "idle",
+      "pendingRuntimeRequest": null,
+      "latestVisibleMessage": null,
+      "latestUserMessageAt": null,
+      "hasActionableProposedPlan": false,
+      "pendingBackgroundTasks": [],
+      "providerInstanceHistory": [],
+      "itemCount": 0,
+      "visibleItemCount": 0,
+      "createdAt": "2026-12-15T08:00:00.000Z",
+      "updatedAt": "2026-12-15T08:00:00.000Z",
+      "archivedAt": "2026-12-14T08:00:00.000Z",
+      "settledOverride": null,
+      "settledAt": null,
+      "group": null,
+      "lastVisitedAt": null,
+      "deletedAt": null
+    },
+    {
+      "createdBy": "user",
+      "creationSource": "mobile",
+      "id": "t5",
+      "projectId": "p1",
+      "title": "Archived later",
+      "providerInstanceId": "codex",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          }
+        ]
+      },
+      "runtimeMode": "approval-required",
+      "interactionMode": "default",
+      "branch": null,
+      "worktreePath": null,
+      "lineage": {
+        "parentThreadId": null,
+        "relationshipToParent": null,
+        "rootThreadId": "t5"
+      },
+      "forkedFrom": null,
+      "activeProviderThreadId": null,
+      "latestRunId": null,
+      "latestRunRequestedAt": null,
+      "latestRunStartedAt": null,
+      "latestRunCompletedAt": null,
+      "activeRunId": null,
+      "status": "idle",
+      "pendingRuntimeRequest": null,
+      "latestVisibleMessage": null,
+      "latestUserMessageAt": null,
+      "hasActionableProposedPlan": false,
+      "pendingBackgroundTasks": [],
+      "providerInstanceHistory": [],
+      "itemCount": 0,
+      "visibleItemCount": 0,
+      "createdAt": "2026-12-15T08:00:00.000Z",
+      "updatedAt": "2026-12-15T08:00:00.000Z",
+      "archivedAt": "2026-12-15T08:00:00.000Z",
+      "settledOverride": null,
+      "settledAt": null,
+      "group": {
+        "id": "g1",
+        "name": "Android"
+      },
+      "lastVisitedAt": null,
+      "deletedAt": null
+    }
+  ]
+}

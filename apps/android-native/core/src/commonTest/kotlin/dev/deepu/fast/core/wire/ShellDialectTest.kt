@@ -36,6 +36,15 @@ class ShellDialectTest {
   }
 
   @Test
+  fun theArchivedListReadsEveryFormTheHostSends() {
+    val plain = ShellStreamCodec().decodeArchived(Golden.wire("dialect/archived-plain"))
+    for (form in listOf("compact", "ids", "all")) assertEquals(plain, ShellStreamCodec().decodeArchived(Golden.wire("dialect/archived-$form")), form)
+    assertEquals(listOf("Archived", "Archived later"), plain.threads.toMap().values.map { it.title })
+    assertTrue(plain.threads.toMap().values.all { it.archivedAt.isPresent })
+    assertEquals(listOf("p1"), plain.projects.toMap().keys.toList())
+  }
+
+  @Test
   fun compactRowsGetTheirDefaultsAndDerivedFieldsBack() {
     val compact = assertIs<ShellStreamValue.Snapshot>(decode("dialect/shell-all"))
     val settled = compact.threads["t3"]!!
