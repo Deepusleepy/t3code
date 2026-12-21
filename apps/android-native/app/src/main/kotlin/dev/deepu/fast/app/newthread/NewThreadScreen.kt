@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.images.ImageTray
 import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.UnreadImages
 import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
@@ -155,6 +156,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
         )
         Column(Modifier.fillMaxWidth().background(colors.composerPanel).padding(theme.space.gutter), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
           val shape = theme.radius.fieldShape
+          if (model.imagesUnread && !model.locked) UnreadImages(handle::retryImages)
           ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
           if (model.locked) {
             Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
@@ -191,7 +193,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
               })
             }
             pick?.let { FastButton("Image", ButtonTone.Secondary, onClick = it) }
-            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank() || images.isNotEmpty())
+            val startable = model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank() || images.isNotEmpty())
             FastButton(
               when {
                 model.phase == LaunchPhase.Starting || model.phase is LaunchPhase.Started -> "Starting…"
@@ -199,7 +201,8 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
                 else -> "Start"
               },
               ButtonTone.Primary,
-              enabled = startable,
+              enabled = startable && StartBlocker.ImagesLoading !in model.blockers,
+              fadeWhenDisabled = !startable,
               modifier = Modifier.weight(1f),
               onClick = { handle.start(model, field.text.toString()) },
             )
@@ -337,7 +340,7 @@ private fun failureText(failure: LaunchPhase.Failed): String =
   }
 
 private fun blockerText(model: NewThreadModel): String? {
-  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it in model.blockers } ?: return null
+  val blocker = StartBlocker.entries.firstOrNull { it != StartBlocker.EmptyMessage && it != StartBlocker.ImagesLoading && it in model.blockers } ?: return null
   return when (blocker) {
     StartBlocker.NoHost -> if (model.hosts.isEmpty()) "Pair a host to start threads." else "Pick a host for this thread."
     StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
@@ -349,10 +352,9 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
     StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
     StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
-    StartBlocker.ImagesLoading -> "Loading this draft's images…"
     StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."
     StartBlocker.TooManyImages -> "A message holds 10 images. Remove some to start."
-    StartBlocker.EmptyMessage -> null
+    StartBlocker.ImagesLoading, StartBlocker.EmptyMessage -> null
   }
 }
 

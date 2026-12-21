@@ -35,14 +35,17 @@ import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.images.ImageTray
+import dev.deepu.fast.app.images.UnreadImages
 import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.present.mayHaveLanded
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
 
-fun sendSlot(composer: ComposerModel, stop: StopControl?, hasText: Boolean): SendSlot {
-  if (hasText && composer.offer == SendOffer.Send) return SendSlot.Send
-  if (hasText && composer.offer == SendOffer.Queue) return SendSlot.Queue
+/** What the button is. With anything to send it is never Stop, even while that cannot go yet, so a tap meant to send never stops the agent. */
+fun sendSlot(composer: ComposerModel, stop: StopControl?, hasContent: Boolean): SendSlot {
+  if (hasContent && composer.offer == SendOffer.Send) return SendSlot.Send
+  if (hasContent && composer.offer == SendOffer.Queue) return SendSlot.Queue
   if (stop == null) return SendSlot.Disabled
   val operation = stop.operation ?: return SendSlot.Stop
   return if (operation.mayHaveLanded && !operation.canRetry) SendSlot.Stopping else SendSlot.Stop
@@ -63,6 +66,7 @@ fun Composer(
   images: HeldImages = HeldImages.NONE,
   onAttach: (() -> Unit)? = null,
   onRemoveImage: (String) -> Unit = {},
+  onRetryImages: () -> Unit = {},
   takesImages: Boolean = true,
 ) {
   countComposition("Composer")
@@ -108,6 +112,7 @@ fun Composer(
       if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
       val imagesNote = imagesNote(images, takesImages)
       imagesNote?.let { Txt(it, type.labelMedium, if (images.preparing > 0) colors.foregroundMuted else colors.dangerForeground, notePadding, maxLines = 2) }
+      if (images.stored == StoredRead.Failed) UnreadImages(onRetryImages, notePadding)
       ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       Row(
         Modifier
@@ -141,24 +146,26 @@ fun Composer(
           },
         )
         val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
-        val slot = sendSlot(composer, stop, (hasText || images.images.isNotEmpty()) && images.loaded && imagesNote == null)
+        val slot = sendSlot(composer, stop, hasText || images.images.isNotEmpty() || images.preparing > 0)
+        val ready = imagesNote == null && images.stored != StoredRead.Reading
         val seenClaims = claims.intValue
-        key(stop?.run, slot, seenClaims) { SendButton(slot, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
+        key(stop?.run, slot, seenClaims) { SendButton(slot, ready, blocked = imagesNote != null, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
       }
     }
   }
 }
 
 @Composable
-private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
+private fun SendButton(slot: SendSlot, ready: Boolean, blocked: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
   countComposition("SendButton")
   val theme = Fast.theme
   val colors = theme.colors
+  val sends = slot == SendSlot.Send || slot == SendSlot.Queue
   val (fill, tint) =
-    when (slot) {
-      SendSlot.Send, SendSlot.Queue -> colors.primary to colors.primaryForeground
-      SendSlot.Stop, SendSlot.Stopping -> colors.danger to colors.dangerForeground
-      SendSlot.Disabled -> colors.sendDisabledFill to colors.sendDisabledIcon
+    when {
+      slot == SendSlot.Stop || slot == SendSlot.Stopping -> colors.danger to colors.dangerForeground
+      sends && !blocked -> colors.primary to colors.primaryForeground
+      else -> colors.sendDisabledFill to colors.sendDisabledIcon
     }
   val glyph =
     when (slot) {
@@ -175,7 +182,7 @@ private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
       }
     },
     modifier = Modifier.size(theme.size.composerRow),
-    enabled = slot != SendSlot.Stopping && slot != SendSlot.Disabled,
+    enabled = slot == SendSlot.Stop || (sends && ready),
     fadeWhenDisabled = false,
     label =
       when (slot) {

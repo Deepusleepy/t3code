@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
@@ -40,6 +41,7 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
@@ -248,7 +250,22 @@ class CardsPressTest {
   }
 
   @Test
+  fun aTapWhileTheDraftsImagesAreStillReadNeverStopsTheRunningAgent() {
+    onHost { world.ask(THREAD, emptyList()) }
+    awaitNode(hasContentDescription("Stop"))
+    core.lateImages = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("see the photos")
+    compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
+    compose.onNode(hasContentDescription("Queue message")).assertIsNotEnabled()
+    compose.runOnIdle { (screen as LateImages).images.value = HeldImages.NONE }
+    compose.onNode(hasContentDescription("Queue message")).assertIsEnabled()
+  }
+
+  @Test
   fun typingRecomposesNeitherTheComposerNorTheSendButton() {
+    awaitNode(hasContentDescription("Attach") and isEnabled())
+    runBlocking { withTimeout(WAIT_MS) { screen.images.first { it.stored == StoredRead.Done } } }
     compose.onNode(hasSetTextAction()).performTextInput("a")
     compose.waitForIdle()
     val before = counts["Composer"] to counts["SendButton"]

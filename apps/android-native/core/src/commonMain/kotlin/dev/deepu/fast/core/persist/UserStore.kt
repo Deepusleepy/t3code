@@ -616,27 +616,18 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  /** Deletes every image of [slot] and returns them, so their files can go too. */
-  internal suspend fun dropImages(slot: ImageSlot): List<LocalImage> =
-    onStore {
-      transaction {
-        val (kind, env, key) = slot.columns()
-        val dropped = query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key, row = ::image)
-        exec("DELETE FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key)
-        dropped
-      }
-    }
+  /** Deletes the images [ids], wherever they wait. */
+  internal suspend fun dropImages(ids: Collection<String>) = onStore { transaction { for (id in ids) exec("DELETE FROM images WHERE id = ?", id) } }
 
-  /** The one image this device sent in the message of [ref] with the name, type and size the host gives, or null when none or several match. */
+  /**
+   * This device's own copy of [ref], or null when nothing proves which of its images that is. The proof is the host's id, or
+   * the place the image had in the message while the message is as it was sent; that place then records the host's id.
+   */
   internal suspend fun sentImage(env: EnvironmentId, ref: ImageRef): LocalImage? = onStore { sent(env, ref) }
 
   /** Drops what [sentImage] gives and returns it, unless its message still waits in the outbox and may need its bytes. */
   internal suspend fun dropSentImage(env: EnvironmentId, ref: ImageRef): LocalImage? =
-    onStore {
-      transaction {
-        sent(env, ref)?.takeIf { update("DELETE FROM images WHERE id = ? AND NOT EXISTS (SELECT 1 FROM outbox WHERE env = ? AND message_id = ?)", it.id, env.value, ref.messageId) > 0 }
-      }
-    }
+    onStore { transaction { sent(env, ref)?.takeIf { update("DELETE FROM images WHERE id = ? AND $NOT_WAITING", it.id) > 0 } } }
 
   internal suspend fun image(id: String): LocalImage? = onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE id = ?", id, row = ::image) }
 
@@ -648,7 +639,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     onStore {
       transaction {
         val settled =
-          query("SELECT id, size FROM images WHERE kind = $SENT AND NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.env = images.env AND outbox.message_id = images.key) ORDER BY created_at DESC, ord DESC") { it.getText(0) to it.getLong(1) }
+          query("SELECT id, size FROM images WHERE kind = $SENT AND $NOT_WAITING ORDER BY created_at DESC, ord DESC") { it.getText(0) to it.getLong(1) }
         var kept = 0L
         for ((id, size) in settled) {
           kept += size
@@ -666,8 +657,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       sql.close()
     }
 
-  private fun Sql.sent(env: EnvironmentId, ref: ImageRef): LocalImage? =
-    query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND name = ? AND mime = ? AND size = ? LIMIT 2", env.value, ref.messageId, ref.name, ref.mimeType, ref.sizeBytes, row = ::image).singleOrNull()
+  private fun Sql.sent(env: EnvironmentId, ref: ImageRef): LocalImage? {
+    queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND upload_id = ?", env.value, ref.messageId, ref.attachmentId, row = ::image)?.let { return it }
+    val place = ref.sentAs ?: return null
+    val (image, uploadId) =
+      queryOne("SELECT $IMAGE_COLUMNS, upload_id FROM images WHERE kind = $SENT AND env = ? AND key = ? AND ord = ? AND mime = ? AND size = ?", env.value, ref.messageId, place, ref.mimeType, ref.sizeBytes) { image(it) to it.text(8) } ?: return null
+    if (uploadId != null && !ImageRules.isProvisional(uploadId)) return null
+    if (uploadId != null && !ImageRules.isProvisional(ref.attachmentId)) exec("UPDATE images SET upload_id = ? WHERE id = ? AND $NOT_WAITING", ref.attachmentId, image.id)
+    return image
+  }
 
   private fun Sql.withheld(id: OperationId, reason: OverReason) = exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value)
 
@@ -770,6 +768,8 @@ private const val LAUNCH = 1
 private const val SENT = 2
 private const val KEPT_KEY = "kept"
 private const val IMAGE_COLUMNS = "id, name, mime, size, width, height, path, thumb"
+
+private const val NOT_WAITING = "NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.env = images.env AND outbox.message_id = images.key)"
 
 private fun ImageSlot.columns(): Triple<Int, String?, String> =
   when (this) {

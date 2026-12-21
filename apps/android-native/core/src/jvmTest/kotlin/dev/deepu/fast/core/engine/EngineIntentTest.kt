@@ -838,7 +838,7 @@ class EngineIntentTest {
     assertEquals(SendTarget.Steer(r1), pending.target)
     assertEquals(steer to OperationPhase.Rejected, pending.operation.id to pending.operation.phase, "the host refused it before the re-pair, and the screen still says so")
     assertEquals("faster\nplease", row.text)
-    assertEquals(listOf(AttachmentChip("f1", "shot.png", "image/png", isImage = true, sizeBytes = 2_048)), row.attachments)
+    assertEquals(listOf(AttachmentChip("f1", "shot.png", "image/png", isImage = true, sizeBytes = 2_048, sentAs = 0)), row.attachments)
     assertEquals("m1", reopened.view.value.live().runs[r1.value]?.userMessageId?.value)
     assertEquals("Make the settings screen load faster on a cold start, it is", pending.targetLabel)
     rig.assertQuiet()

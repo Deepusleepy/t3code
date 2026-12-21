@@ -255,6 +255,7 @@ fun FastButton(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
   enabled: Boolean = true,
+  fadeWhenDisabled: Boolean = true,
 ) {
   val colors = Fast.colors
   val (fill, text) =
@@ -267,10 +268,11 @@ fun FastButton(
   PressFade(
     onClick = onClick,
     enabled = enabled,
+    fadeWhenDisabled = fadeWhenDisabled,
     modifier =
       modifier
         .heightIn(min = Fast.size.buttonMinHeight)
-        .background(if (enabled) fill else fill.copy(alpha = fill.alpha * Fast.motion.disabledAlpha), shape)
+        .background(if (enabled || !fadeWhenDisabled) fill else fill.copy(alpha = fill.alpha * Fast.motion.disabledAlpha), shape)
         .then(if (tone == ButtonTone.Secondary) Modifier.border(Fast.size.hairline, colors.secondaryBorder, shape) else Modifier)
         .padding(horizontal = Fast.space.cardPad),
   ) {

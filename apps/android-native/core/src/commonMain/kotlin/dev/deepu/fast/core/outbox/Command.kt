@@ -375,7 +375,7 @@ object CommandWire {
         is SendMode.Steer -> SendTarget.Steer(mode.run)
         is SendMode.Restart -> SendTarget.Restart(mode.run)
       }
-    return MessageShown(MessageId(messageId), command.text, command.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE, it.sizeBytes) }, target, createdAtMs)
+    return MessageShown(MessageId(messageId), command.text, command.attachments.mapIndexed { index, it -> AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE, it.sizeBytes, index) }, target, createdAtMs)
   }
 
   internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? =
@@ -416,7 +416,7 @@ object CommandWire {
             if (!r.isArray()) return null
             val list = ArrayList<AttachmentChip>()
             r.beginArray()
-            while (r.nextElement()) list.add(readAttachmentChip(r) ?: return null)
+            while (r.nextElement()) list.add(readAttachmentChip(r, list.size) ?: return null)
             attachments = list
           }
           MessageWireKeys.dispatchMode -> {
@@ -469,7 +469,7 @@ object CommandWire {
     }
   }
 
-  private fun readAttachmentChip(r: JsonReader): AttachmentChip? {
+  private fun readAttachmentChip(r: JsonReader, at: Int): AttachmentChip? {
     if (!r.isObject()) return null
     var type: String? = null
     var id: String? = null
@@ -490,7 +490,7 @@ object CommandWire {
       }
     }
     if (sizeBytes == null || type == null || id == null || name == null || mimeType == null) return null
-    return AttachmentChip(id, name, mimeType, type == IMAGE, sizeBytes)
+    return AttachmentChip(id, name, mimeType, type == IMAGE, sizeBytes, at)
   }
 
   internal fun targetRun(payload: String): RunId? {

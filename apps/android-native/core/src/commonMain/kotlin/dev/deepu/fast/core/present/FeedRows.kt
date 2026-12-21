@@ -206,7 +206,8 @@ sealed interface Delivery {
   data class Pending internal constructor(val operation: OperationModel, val target: SendTarget, val targetLabel: String?) : Delivery
 }
 
-data class AttachmentChip(val id: String, val name: String, val mimeType: String, val isImage: Boolean, val sizeBytes: Long)
+/** [sentAs] is the place this file had in its message as sent, while the message surely still holds the same files in the same places. */
+data class AttachmentChip(val id: String, val name: String, val mimeType: String, val isImage: Boolean, val sizeBytes: Long, val sentAs: Int? = null)
 
 sealed interface SendTarget {
   data object Auto : SendTarget

@@ -46,10 +46,10 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.PressFade
+import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageRef
-import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.present.AttachmentChip
 import kotlin.math.max
@@ -65,9 +65,9 @@ private const val MAX_FULL_EDGE = 4096
 
 /**
  * One image drawn from [path], cut to a square of [size]. [path] runs once per [key] when the picture is not already held. One
- * that could not be had shows a retry mark, and a tap on it tries again instead of calling [onTap]. A file that was had but
- * could not be decoded goes to [onUnreadable] first, so the retry does not decode it again. A new [key] in the same place is
- * the same picture under a new name; another picture needs its own place.
+ * that could not be had shows a retry mark, and a tap on it tries again instead of calling [onTap]. When there was a file that
+ * could not be decoded, the tap gives it to [onUnreadable] first, so only a tap replaces it and scrolling never does. A new
+ * [key] in the same place is the same picture under a new name; another picture needs its own place.
  */
 @Composable
 fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier, onUnreadable: suspend () -> Unit = {}, path: suspend () -> String?) {
@@ -75,13 +75,15 @@ fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier
   val edge = with(LocalDensity.current) { size.roundToPx() }
   var tries by remember(key) { mutableIntStateOf(0) }
   var failed by remember(key) { mutableStateOf(false) }
+  var broken by remember(key) { mutableStateOf(false) }
   val bitmap by
     produceState(pictures?.cached(key), key, pictures, tries) {
       if (pictures == null) return@produceState
       value?.let { return@produceState pictures.rename(key, it) }
+      if (broken) onUnreadable()
       val file = path()
       value = file?.let { pictures.thumb(key, it, edge) }
-      if (file != null && value == null) onUnreadable()
+      broken = file != null && value == null
       failed = value == null
     }
   val theme = Fast.theme
@@ -118,6 +120,16 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
   images.firstOrNull { it.id == viewing }?.let { image -> key(image.id) { ImageViewer({ image.path }, onClose = { viewing = null }) } }
 }
 
+/** Says that images stored for a draft could not be read and are kept, with a way to try again. */
+@Composable
+fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+  val theme = Fast.theme
+  Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+    Txt("Could not read the images saved with this draft. They are kept and will not be sent.", theme.type.labelMedium, theme.colors.dangerForeground, Modifier.weight(1f), maxLines = 3)
+    Txt("Try again", theme.type.labelMedium, theme.colors.foreground, Modifier.tap(onClick = onRetry).padding(vertical = theme.space.unit * 2), maxLines = 1)
+  }
+}
+
 /** The images of one message in the transcript. Each opens full screen on a tap. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -125,41 +137,29 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
   val pictures = LocalPictures.current ?: return
   val host = LocalImageHost.current ?: return
   if (chips.none { it.isImage }) return
-  val places = remember(messageId) { NamesThatStayWithTheirPicture() }.of(chips)
   var viewing by rememberSaveable(messageId) { mutableStateOf<String?>(null) }
   FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2), verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
-    chips.forEachIndexed { index, chip ->
-      if (!chip.isImage) return@forEachIndexed
-      key(places[index]) {
+    for (chip in chips) {
+      if (!chip.isImage) continue
+      key(chip.place) {
         val ref = chip.refIn(messageId)
-        ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = places[index] }, onUnreadable = { pictures.unreadable(host, ref) }) {
+        ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = chip.place }, onUnreadable = { pictures.unreadable(host, ref) }) {
           pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
         }
       }
     }
   }
-  chips.getOrNull(places.indexOf(viewing))?.let { chip ->
+  chips.firstOrNull { it.place == viewing }?.let { chip ->
     val ref = chip.refIn(messageId)
     key(viewing) { ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = null }, onUnreadable = { pictures.unreadable(host, ref) }) }
   }
 }
 
-private fun AttachmentChip.refIn(messageId: String) = ImageRef(messageId, id, name, mimeType, sizeBytes)
+private fun AttachmentChip.refIn(messageId: String) = ImageRef(messageId, id, name, mimeType, sizeBytes, sentAs)
 
-private class NamesThatStayWithTheirPicture {
-  private var chips = emptyList<AttachmentChip>()
-  private var names = emptyList<String>()
-
-  fun of(now: List<AttachmentChip>): List<String> {
-    if (now == chips) return names
-    val landed = now.size == chips.size && now.indices.all { now[it].isRenamed(chips[it]) }
-    names = now.mapIndexed { index, chip -> names.getOrNull(if (landed) index else chips.indexOfFirst { it.id == chip.id }) ?: chip.id }
-    chips = now
-    return names
-  }
-
-  private fun AttachmentChip.isRenamed(from: AttachmentChip) = this == from || (ImageRules.isProvisional(from.id) && copy(id = from.id) == from)
-}
+/** Where this picture sits in its message: as sent while that is sure, so it keeps its cell and viewer when the host gives it another id. */
+private val AttachmentChip.place: String
+  get() = sentAs?.let { "sent/$it" } ?: "host/$id"
 
 /** One image across the whole screen. Pinch or double-tap to zoom, tap or back to close. */
 @Composable

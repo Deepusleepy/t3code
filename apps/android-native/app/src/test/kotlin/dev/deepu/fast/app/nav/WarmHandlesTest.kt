@@ -142,6 +142,8 @@ class WarmHandlesTest {
 
     override fun detach(id: String) = Unit
 
+    override fun retryImages() = Unit
+
     override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 
     override fun act(action: ThreadAction) = Unit

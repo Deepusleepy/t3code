@@ -20,11 +20,13 @@ import dev.deepu.fast.core.outbox.Outbox
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.outbox.UploadOutcome
+import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.wire.JsonReader
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -79,16 +81,32 @@ class ImageServiceTest {
     val posts = ArrayList<String>()
     val gets = ArrayList<String>()
     var answers = ArrayDeque<() -> Int>()
-    var fetched = CompletableDeferred<Unit>().also { it.complete(Unit) }
+    var fetched = CompletableDeferred(Unit)
+    var returned = CompletableDeferred(Unit)
+    var purging = CompletableDeferred(Unit)
 
     override suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int {
       posts += url
       return answers.removeFirstOrNull()?.invoke() ?: 204
     }
 
-    override suspend fun download(url: String, name: String, maxBytes: Long): String? {
+    override suspend fun download(url: String, maxBytes: Long): String? {
       gets += url
       fetched.await()
+      val part = "cache/part-${gets.size}"
+      files += part
+      var returns = false
+      try {
+        returned.await()
+        returns = true
+      } finally {
+        if (!returns) files -= part
+      }
+      return part
+    }
+
+    override suspend fun keep(path: String, name: String): String? {
+      files -= path
       return "cache/$name".also(files::add)
     }
 
@@ -101,6 +119,7 @@ class ImageServiceTest {
     }
 
     override suspend fun purge(prefix: String) {
+      purging.await()
       files.removeAll { it.startsWith("cache/$prefix") }
     }
 
@@ -114,7 +133,7 @@ class ImageServiceTest {
     }
   }
 
-  private inner class Rig(val test: TestScope, val storage: Storage, val disk: Disk = Disk()) {
+  private inner class Rig(val test: TestScope, val storage: Storage, val driver: CountingDriver, val disk: Disk = Disk()) {
     val host = Host()
     private var ids = 0
     private var files = 0
@@ -143,9 +162,10 @@ class ImageServiceTest {
   }
 
   private suspend fun TestScope.rig(): Rig {
-    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val driver = CountingDriver()
+    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver)
     storage.pair("e1")
-    return Rig(this, storage)
+    return Rig(this, storage, driver)
   }
 
   @Test
@@ -236,7 +256,7 @@ class ImageServiceTest {
   fun aComposerOpenedAgainAfterARestartShowsTheImagesItHeld() = runTest {
     val before = rig()
     val image = before.attach(composer)
-    val after = Rig(this, before.storage, before.disk)
+    val after = Rig(this, before.storage, before.driver, before.disk)
     val tray = after.images.open(composer).images
     runCurrent()
     assertEquals(listOf(image), tray.value.images)
@@ -254,7 +274,7 @@ class ImageServiceTest {
     rig.images.settle(composer, listOf(image.id))
     runCurrent()
     assertEquals(emptyList(), rig.shown(composer).images)
-    assertEquals(ImageFile(image.path, image.thumbPath), rig.images.file(env, ImageRef("m1", "e1-claimed", image.name, image.mimeType, image.sizeBytes)))
+    assertEquals(ImageFile(image.path, image.thumbPath), rig.images.file(env, ImageRef("m1", "e1-claimed", image.name, image.mimeType, image.sizeBytes, sentAs = 0)))
     assertEquals(emptyList(), rig.disk.gets)
 
     rig.disk.fetched = CompletableDeferred()
@@ -270,72 +290,6 @@ class ImageServiceTest {
     outbox.discard(dev.deepu.fast.core.outbox.Seen(OperationId("op"), outbox.receipts.first { OperationId("op") in it }.getValue(OperationId("op")).attempt)).await()
     assertNull(rig.storage.user.image(image.id))
     outbox.close()
-  }
-
-  @Test
-  fun aSentImageAnotherDeviceRemovedFromItsQueuedMessageNeverShowsInThePlaceOfTheOneThatMovedUp() = runTest {
-    val rig = rig()
-    val a = rig.attach(composer, "image.jpg", 100)
-    val b = rig.attach(composer, "image.jpg", 200)
-    val gen = rig.storage.user.registration(env)!!.owner.gen
-    val outbox = Outbox.open(rig.storage.hold(Owner(env, gen)), rig.storage.user, backgroundScope, { testScheduler.currentTime }, {}, { _, _ -> GateAnswer.Go })
-    val refs = listOf(a, b).map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
-    assertIs<SubmitResult.Submitted>(outbox.send(OperationId("op"), "m1", MessageCommand(thread, "", refs, SendMode.Queue), 1).await())
-    rig.images.settle(composer, listOf(a.id, b.id))
-    runCurrent()
-
-    val shown = ImageRef("m1", "e1-b", b.name, b.mimeType, b.sizeBytes)
-    assertEquals(ImageFile(b.path, b.thumbPath), rig.images.file(env, shown))
-
-    rig.images.unreadable(env, shown)
-    assertEquals(ImageFile(b.path, b.thumbPath), rig.images.file(env, shown), "a message still waiting to leave needs its photo")
-    outbox.close()
-  }
-
-  @Test
-  fun aPhotoStillBeingMadeReadyWhenTheDraftIsClearedNeverLandsInTheNextDraft() = runTest {
-    val rig = rig()
-    val gate = CompletableDeferred<Unit>()
-    val late = rig.prepared("late.png").let { source -> ImageSource { gate.await(); source.prepare() } }
-    val intake = rig.images.launch.take(listOf(late)) { true }
-    runCurrent()
-    assertEquals(1, rig.images.launch.tray.value.preparing)
-    rig.images.launch.discarded()
-    runCurrent()
-    gate.complete(Unit)
-    assertEquals(Intake(added = 0, noRoom = 0, notKept = 1, unusable = 0), intake.await())
-    runCurrent()
-    assertEquals(emptyList(), rig.images.launch.tray.value.images)
-    assertEquals(emptyList(), rig.storage.user.images(ImageSlot.Launch))
-    assertEquals(emptySet(), rig.disk.files.filter { "late" in it }.toSet())
-  }
-
-  @Test
-  fun aDownloadTheForgottenPairingStartedShowsNothingAndTheNextPairingFetchesItsOwn() = runTest {
-    val rig = rig()
-    rig.disk.fetched = CompletableDeferred()
-    val shown = async { rig.images.file(env, theirs) }
-    runCurrent()
-    rig.images.forget(env)
-    val pairedAgain = async { rig.images.file(env, theirs) }
-    runCurrent()
-    assertEquals(1, rig.disk.gets.size)
-    rig.disk.fetched.complete(Unit)
-    assertNull(shown.await())
-    assertNotNull(pairedAgain.await())
-    assertEquals(2, rig.disk.gets.size)
-  }
-
-  @Test
-  fun aDownloadThatFinishesAfterItsHostIsForgottenLeavesNoFileBehind() = runTest {
-    val rig = rig()
-    rig.disk.fetched = CompletableDeferred()
-    val shown = async { rig.images.file(env, theirs) }
-    runCurrent()
-    rig.images.forget(env)
-    rig.disk.fetched.complete(Unit)
-    assertNull(shown.await())
-    assertEquals(emptySet(), rig.disk.files)
   }
 
   @Test
@@ -362,9 +316,128 @@ class ImageServiceTest {
     runCurrent()
     val again = rig.images.open(composer)
     assertEquals(listOf(image), again.images.value.images)
+    screen.close()
+    assertEquals(listOf(image), again.images.value.images)
     rig.images.detach(composer, image.id)
     runCurrent()
+    assertEquals(held + 1, rig.images.traysHeld)
     again.close()
     assertEquals(held, rig.images.traysHeld)
+  }
+
+  @Test
+  fun aPhotoIsThisDevicesCopyOnlyWhileItsPlaceAsSentOrTheHostsIdProvesWhichOneItIs() = runTest {
+    val rig = rig()
+    val (a, b) = List(2) { rig.attach(composer, "image.jpg", 100) }
+    val gen = rig.storage.user.registration(env)!!.owner.gen
+    val outbox = Outbox.open(rig.storage.hold(Owner(env, gen)), rig.storage.user, backgroundScope, { testScheduler.currentTime }, {}, { _, _ -> GateAnswer.Go })
+    val refs = listOf(a, b).map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
+    assertIs<SubmitResult.Submitted>(outbox.send(OperationId("op"), "m1", MessageCommand(thread, "", refs, SendMode.Queue), 1).await())
+    rig.images.upload(env, listOf(a.id, b.id))
+    suspend fun shown(id: String, sentAs: Int? = null) = rig.images.file(env, ImageRef("m1", id, "image.jpg", "image/png", 100, sentAs))?.path
+    fun fetched(id: String) = "cache/${ImageService.cacheName(env, id)}"
+
+    assertEquals(fetched("h-b"), shown("h-b"), "edited before this device saw it")
+    rig.images.unreadable(env, ImageRef("m1", "h-a", "image.jpg", "image/png", 100, sentAs = 0))
+    assertEquals(a.path, shown("h-a", sentAs = 0), "a message still waiting to leave needs its photo")
+    outbox.echoed(thread, "m1")
+    runCurrent()
+    assertEquals(listOf(a.path, b.path), listOf(shown("h-a", sentAs = 0), shown("h-b", sentAs = 1)))
+    assertEquals(listOf(b.path, a.path), listOf(shown("h-b"), shown("h-a")), "reordered")
+    assertEquals(listOf(fetched("h-c"), b.path), listOf(shown("h-c"), shown("h-b")), "the first one replaced")
+    assertEquals(fetched("h-c"), shown("h-c", sentAs = 0), "a place whose photo is known takes no other")
+    rig.storage.user.dropImages(listOf(a.id))
+    assertEquals(listOf(fetched("h-a"), b.path), listOf(shown("h-a", sentAs = 0), shown("h-b")), "the first one pruned")
+    assertEquals(3, rig.disk.gets.size)
+    outbox.close()
+  }
+
+  @Test
+  fun clearingTheDraftTakesWhatItShowsAndPreparesAtOnceAndNothingPickedBeforeItLandsLater() = runTest {
+    val rig = rig()
+    val launch = rig.images.launch
+    runCurrent()
+    val seen = rig.prepared("seen.png")
+    launch.take(listOf(seen)) { true }
+    val gate = CompletableDeferred<Unit>()
+    val slow = rig.prepared("slow.png").let { source -> ImageSource { gate.await(); source.prepare() } }
+    val preparing = launch.take(listOf(slow, rig.prepared("behind.png"))) { true }
+    runCurrent()
+    assertEquals(1 to 2, launch.tray.value.let { it.images.size to it.preparing })
+    val justPicked = launch.take(listOf(rig.prepared("just-picked.png"))) { true }
+    launch.discarded()
+    assertEquals(HeldImages.NONE, launch.tray.value)
+    val next = launch.take(listOf(rig.prepared("next.png"))) { true }
+    gate.complete(Unit)
+    assertEquals(listOf(Intake.CLEARED, Intake.CLEARED), listOf(preparing.await(), justPicked.await()))
+    assertEquals(1, next.await().added)
+    runCurrent()
+    assertEquals(listOf("next.png"), launch.tray.value.images.map { it.name })
+    assertEquals(launch.tray.value.images, rig.storage.user.images(ImageSlot.Launch))
+    assertEquals(emptyList(), rig.disk.files.filter { "seen" in it || "slow" in it })
+  }
+
+  @Test
+  fun nothingFetchedBeforeAForgetIsShownKeptOrReadByTheNextPairing() = runTest {
+    val rig = rig()
+    val finished = CompletableDeferred<Unit>()
+    rig.disk.returned = finished
+    val old = async { rig.images.file(env, theirs) }
+    runCurrent()
+    val leaving = CompletableDeferred<Unit>()
+    rig.disk.returned = leaving
+    val left = async { rig.images.file(env, theirs.copy(attachmentId = "e1-left")) }
+    runCurrent()
+    rig.disk.returned = CompletableDeferred(Unit)
+    rig.disk.purging = CompletableDeferred()
+    val forgetting = async { rig.images.forget(env) }
+    runCurrent()
+    leaving.complete(Unit)
+    runCurrent()
+    left.cancel()
+    rig.disk.purging.complete(Unit)
+    forgetting.await()
+    runCurrent()
+
+    val fresh = assertNotNull(rig.images.file(env, theirs))
+    assertEquals(3, rig.disk.gets.size)
+    finished.complete(Unit)
+    assertNull(old.await())
+    assertEquals(setOf(fresh.path), rig.disk.files)
+  }
+
+  @Test
+  fun aPhotoIsKeptWhenTheDraftItMovesToCannotBeReadAndCountedAsNotKeptWithItsFilesGoneWhenItCannotBeStored() = runTest {
+    val rig = rig()
+    var open = true
+    rig.driver.failEvery = { sql -> IOException("busy").takeIf { !open && sql.startsWith("SELECT id, name, mime, size, width, height, path, thumb FROM images WHERE kind = ?") } }
+    val gate = CompletableDeferred<Unit>()
+    val slow = rig.prepared("slow.png").let { source -> ImageSource { gate.await(); source.prepare() } }
+    val launch = rig.images.launch
+    val intake = launch.take(listOf(slow)) { open }
+    runCurrent()
+    open = false
+    gate.complete(Unit)
+    assertEquals(Intake(added = 1, noRoom = 0, notKept = 0, unusable = 0), intake.await())
+    assertEquals(rig.disk.files, rig.storage.user.pruneImages(Long.MAX_VALUE).toSet())
+    assertEquals(0, launch.tray.value.preparing)
+
+    val before = rig.disk.files.toSet()
+    rig.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("INSERT INTO images(") } }
+    assertEquals(Intake(added = 0, noRoom = 0, notKept = 1, unusable = 0), launch.take(listOf(rig.prepared("lost.png"))) { true }.await())
+    assertEquals<Set<String>>(before, rig.disk.files)
+  }
+
+  @Test
+  fun aPhotoOfASendThatWasNotStoredComesBackEvenWhenTheFirstReadFails() = runTest {
+    val rig = rig()
+    val image = rig.attach(composer)
+    val screen = rig.images.open(composer)
+    rig.images.hide(composer, listOf(image.id))
+    assertEquals(emptyList(), screen.images.value.images)
+    rig.driver.failStatement = { sql -> IOException("busy").takeIf { "FROM images" in sql } }
+    rig.images.settle(composer, listOf(image.id))
+    testScheduler.advanceTimeBy(5_000)
+    assertEquals(HeldImages(listOf(image), 0), screen.images.value)
   }
 }

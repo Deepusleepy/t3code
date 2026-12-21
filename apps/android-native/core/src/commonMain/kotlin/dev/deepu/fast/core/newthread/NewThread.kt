@@ -40,6 +40,9 @@ interface NewThreadHandle {
 
   fun detach(id: String)
 
+  /** Tries again to read the draft's stored images after [NewThreadModel.imagesUnread] said that failed. */
+  fun retryImages()
+
   fun pickHost(environment: EnvironmentId)
 
   fun pickProject(pick: ProjectPick)
@@ -105,6 +108,8 @@ data class NewThreadModel(
   val preparing: Int,
   /** Whether the picked host takes images. */
   val takesImages: Boolean,
+  /** This device could not read what images it stored for the draft. They are kept, Start goes without them, and [NewThreadHandle.retryImages] tries again. */
+  val imagesUnread: Boolean,
   /** Text that arrived while the launch is locked or starting. It becomes the next draft's text, or joins [text] on [NewThreadHandle.editAgain]. */
   val kept: String,
   /** How many images arrived while the launch is locked or starting. They join the next draft as [kept] does. */
@@ -142,7 +147,7 @@ enum class StartBlocker {
   /** Images of a pick or share are still being made ready for the draft. */
   ImagesPreparing,
 
-  /** The draft's images are not read from this device's storage yet. */
+  /** The draft's images are being read from this device's storage. */
   ImagesLoading,
 
   /** The draft's images together are past what a host takes in one message. */

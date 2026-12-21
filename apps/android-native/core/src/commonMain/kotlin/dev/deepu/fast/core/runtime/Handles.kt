@@ -64,6 +64,10 @@ internal class LiveHandle(
     pictures?.detach(composer, id, ::engineLive)
   }
 
+  override fun retryImages() {
+    held?.retry()
+  }
+
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
     if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable) return null
     val now = this.images.value
@@ -152,6 +156,8 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override fun attach(images: List<ImageSource>): Deferred<Intake> = notTaken(images)
 
   override fun detach(id: String) = Unit
+
+  override fun retryImages() = Unit
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 

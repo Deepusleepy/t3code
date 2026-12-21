@@ -158,6 +158,8 @@ class LauncherTest {
       reopened++
     }
 
+    override fun retry() = Unit
+
     override fun discarded() {
       discarded++
     }

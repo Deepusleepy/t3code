@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.ShellState
@@ -252,6 +253,7 @@ internal object NewThreadPresenter {
       images = images.images,
       preparing = images.preparing + kept.preparing,
       takesImages = facts?.abilities?.attachments == true,
+      imagesUnread = images.stored == StoredRead.Failed || kept.stored == StoredRead.Failed,
       kept = if (sent != null) joinWritten(draft.text, incoming) else incoming,
       keptImages = kept.images.size,
       locked = sent != null,
@@ -276,7 +278,7 @@ internal object NewThreadPresenter {
       buildSet {
         if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
         if (held.preparing + kept.preparing > 0) add(StartBlocker.ImagesPreparing)
-        if (!held.loaded || !kept.loaded) add(StartBlocker.ImagesLoading)
+        if (held.stored == StoredRead.Reading || kept.stored == StoredRead.Reading) add(StartBlocker.ImagesLoading)
         if (images.size > ImageRules.MAX_PER_MESSAGE) add(StartBlocker.TooManyImages)
         if (!ImageRules.fitsOneMessage(images)) add(StartBlocker.ImagesTooLarge)
       }

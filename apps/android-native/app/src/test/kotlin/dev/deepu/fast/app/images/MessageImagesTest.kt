@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
@@ -26,6 +27,7 @@ import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -44,6 +46,8 @@ class MessageImagesTest {
   private val blue = photo(Color.BLUE)
   private val hostFiles = HashMap<String, File>()
   private val asks = ArrayList<String>()
+  private val replaced = ArrayList<String>()
+  private val restoration = StateRestorationTester(compose)
   private var hold: CompletableDeferred<Unit>? = null
 
   private inner class Host(unused: T3Core) : T3Core by unused {
@@ -56,6 +60,7 @@ class MessageImagesTest {
     }
 
     override suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef) {
+      replaced += ref.attachmentId
       hostFiles[ref.attachmentId] = blue
     }
   }
@@ -68,14 +73,14 @@ class MessageImagesTest {
     chips = shown.toList()
     val unused = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(T3Core::class.java)) { _, method, _ -> error("${method.name} is not used here") } as T3Core
     val pictures = Pictures(Host(unused), null, compose.activity, 8 * 1024 * 1024, robolectricDecodesOneAtATime)
-    compose.setContent {
+    restoration.setContent {
       FastThemeProvider {
         CompositionLocalProvider(LocalPictures provides pictures, LocalImageHost provides EnvironmentId("host")) { MessageImages("m1", chips) }
       }
     }
   }
 
-  private fun chip(id: String, name: String, size: Long) = AttachmentChip(id, name, "image/png", isImage = true, sizeBytes = size)
+  private fun chip(id: String, name: String, sentAs: Int? = null) = AttachmentChip(id, name, "image/png", isImage = true, sizeBytes = 100, sentAs = sentAs)
 
   private fun photo(color: Int): File =
     File.createTempFile("photo", ".png").apply {
@@ -96,8 +101,8 @@ class MessageImagesTest {
   @Test
   fun aPhotoRemovedOnAnotherDeviceLeavesAndTheOneThatMovesUpShowsItself() {
     hostFiles += mapOf("t-a" to red, "t-b" to blue)
-    val b = chip("t-b", "b", 200)
-    show(chip("t-a", "a", 100), b)
+    val b = chip("t-b", "b")
+    show(chip("t-a", "a"), b)
     waitFor("a", Color.RED)
     waitFor("b", Color.BLUE)
     compose.runOnIdle { chips = listOf(b) }
@@ -106,34 +111,45 @@ class MessageImagesTest {
   }
 
   @Test
-  fun aPhotoStaysOnScreenAndInTheViewerWhileItsMessageLandsAndTheViewerClosesWhenItIsRemoved() {
+  fun aPhotoStaysOnScreenAndInTheViewerWhileItsMessageLandsAndTheScreenIsMadeAgainAndTheViewerClosesWhenItIsRemoved() {
     hostFiles += mapOf("local-a" to red, "local-b" to blue)
-    show(chip("local-a", "a", 100), chip("local-b", "b", 200))
+    show(chip("local-a", "a", 0), chip("local-b", "b", 1))
     waitFor("a", Color.RED)
     waitFor("b", Color.BLUE)
     hold = CompletableDeferred()
     compose.onNode(hasContentDescription("a")).performClick()
     compose.waitForIdle()
-    compose.runOnIdle { chips = listOf(chip("t-a", "a", 100), chip("t-b", "b", 200)) }
+    compose.runOnIdle { chips = listOf(chip("t-a", "a", 0), chip("t-b", "b", 1)) }
     compose.waitForIdle()
     assertEquals(Color.RED, drawn("a"))
+    compose.onNode(hasContentDescription("Close")).assertExists()
+    restoration.emulateSavedInstanceStateRestore()
     compose.onNode(hasContentDescription("Close")).assertExists()
     compose.runOnIdle { chips = chips.drop(1) }
     compose.waitForIdle()
     compose.onNode(hasContentDescription("Close")).assertDoesNotExist()
     assertEquals(Color.BLUE, drawn("b"))
-    assertEquals(listOf("local-a", "local-b", "local-a"), asks)
+    assertEquals(listOf("local-a", "local-b", "local-a", "t-a"), asks)
   }
 
   @Test
-  fun aFileThatCannotBeDecodedIsFetchedAgainOnATap() {
+  fun aFileThatCannotBeDecodedIsReplacedOnATapAndNeverByScrollingBackToIt() {
     hostFiles["t-a"] = File.createTempFile("bad", ".png").apply {
       deleteOnExit()
       writeText("not a picture")
     }
-    show(chip("t-a", "a", 100))
-    compose.waitUntil(WAIT_MS) { hostFiles["t-a"] === blue }
+    val broken = chip("t-a", "a")
+    show(broken)
+    compose.waitUntil(WAIT_MS) { asks.size == 1 }
+    runBlocking(robolectricDecodesOneAtATime) {}
+    for (shown in listOf(emptyList(), listOf(broken))) {
+      compose.runOnIdle { chips = shown }
+      compose.waitForIdle()
+    }
+    compose.waitUntil(WAIT_MS) { asks.size == 2 }
+    runBlocking(robolectricDecodesOneAtATime) {}
     compose.waitForIdle()
+    assertEquals(emptyList<String>(), replaced)
     compose.onNode(hasContentDescription("a")).performClick()
     waitFor("a", Color.BLUE)
   }

@@ -7,6 +7,7 @@ import dev.deepu.fast.core.attach.ImageService
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.fakehost.ClientRequest
 import dev.deepu.fast.core.fakehost.FakeAttachments
 import dev.deepu.fast.core.fakehost.FakeWorld
@@ -198,7 +199,7 @@ class ImagesTest {
     val ref = core.ref(1)
     val screen = core.screen(ref)
     core.pass()
-    val sent = listOf("a.jpg", "b.jpg", "c.jpg").mapIndexed { index, file -> rig.prepared(file, ByteArray(100 + index)).copy(name = "image.jpg") }
+    val sent = listOf("a.jpg", "b.jpg", "c.jpg").mapIndexed { index, file -> rig.prepared(file, ByteArray(100) { index.toByte() }).copy(name = "image.jpg") }
     screen.handle.attach(rig.picked(*sent.toTypedArray()))
     core.pass()
     assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
@@ -206,7 +207,7 @@ class ImagesTest {
     val message = screen.model.rows.filterIsInstance<UserMessageRow>().last().messageId.value
 
     suspend fun shown(on: ScreenScript): List<String> {
-      val files = on.model.rows.filterIsInstance<UserMessageRow>().last().attachments.map { async { core.core.imageFile(env, ImageRef(message, it.id, it.name, it.mimeType, it.sizeBytes)) } }
+      val files = on.model.rows.filterIsInstance<UserMessageRow>().last().attachments.map { async { core.core.imageFile(env, ImageRef(message, it.id, it.name, it.mimeType, it.sizeBytes, it.sentAs)) } }
       core.pass()
       return files.map { assertNotNull(it.await()).path }
     }
@@ -222,6 +223,28 @@ class ImagesTest {
     val again = core.screen(ref)
     core.pass(2_000)
     assertEquals(listOf(c, a), shown(again))
+    assertEquals(0, core.host.requestsFor(ASSET).size)
+  }
+
+  @Test
+  fun photosEditedOnAnotherDeviceBeforeThisOneShowedThemAreTheHostsNotAGuess() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val ref = core.ref(1)
+    val screen = core.screen(ref)
+    core.pass()
+    screen.handle.attach(rig.picked(*Array(2) { index -> rig.prepared("$index.jpg", ByteArray(100) { index.toByte() }).copy(name = "image.jpg") }))
+    core.pass()
+    assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
+    core.pass(2_000)
+    val message = screen.model.rows.filterIsInstance<UserMessageRow>().last().messageId.value
+    core.world.editImages(ref.threadId.value, message) { it.reversed() }
+    core.pass()
+    val chips = screen.model.rows.filterIsInstance<UserMessageRow>().last().attachments
+    val files = chips.map { async { core.core.imageFile(env, ImageRef(message, it.id, it.name, it.mimeType, it.sizeBytes, it.sentAs)) } }
+    core.pass()
+    for ((chip, file) in chips zip files) assertContentEquals(core.world.attachments.stored.getValue(chip.id).bytes, File(assertNotNull(file.await()).path).readBytes())
+    assertEquals(2, core.host.requestsFor(ASSET).size)
   }
 
   @Test
@@ -236,7 +259,7 @@ class ImagesTest {
     assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
     core.pass(2_000)
     val row = screen.model.rows.filterIsInstance<UserMessageRow>().last()
-    val ref = row.attachments.single().let { ImageRef(row.messageId.value, it.id, it.name, it.mimeType, it.sizeBytes) }
+    val ref = row.attachments.single().let { ImageRef(row.messageId.value, it.id, it.name, it.mimeType, it.sizeBytes, it.sentAs) }
     val own = async { core.core.imageFile(env, ref) }
     core.pass()
     assertTrue(assertNotNull(own.await()).path.startsWith(rig.own.path))
@@ -263,19 +286,19 @@ class ImagesTest {
       core.pass()
       close()
     }
-    core.driver.failEvery = { sql -> IOException("busy").takeIf { sql.startsWith("SELECT id, name, mime, size, width, height, path, thumb FROM images WHERE kind = ?") } }
+    core.driver.failEvery = { sql -> IOException("busy").takeIf { sql.startsWith(READ_TRAY) } }
     core.restart()
     core.pass()
     val screen = core.screen(core.ref(1))
     val launch = core.core.newThread()
     core.pass()
-    assertFalse(screen.handle.images.value.loaded)
+    assertEquals(StoredRead.Reading, screen.handle.images.value.stored)
     assertTrue(StartBlocker.ImagesLoading in launch.model.value.blockers)
 
     core.driver.failEvery = null
     core.pass(2_000)
     assertEquals(listOf("kept.png"), screen.handle.images.value.images.map { it.name })
-    assertTrue(screen.handle.images.value.loaded)
+    assertEquals(StoredRead.Done, screen.handle.images.value.stored)
     assertEquals(listOf("draft.png"), launch.model.value.images.map { it.name })
     assertFalse(StartBlocker.ImagesLoading in launch.model.value.blockers)
   }
@@ -370,7 +393,7 @@ class ImagesTest {
     assertEquals(listOf("kept.png"), next.model.value.images.map { it.name })
     val launched = core.host.requestsFor(FakeWorld.LAUNCH).last().payload
     val messageId = ((launched["initialMessage"] as JsonObject)["messageId"] as JsonPrimitive).content
-    val shown = async { core.core.imageFile(env, launchedAttachments(launched).single().let { ImageRef(messageId, it.string("id")!!, it.string("name")!!, it.string("mimeType")!!, (it["sizeBytes"] as JsonPrimitive).content.toLong()) }) }
+    val shown = async { core.core.imageFile(env, launchedAttachments(launched).single().let { ImageRef(messageId, it.string("id")!!, it.string("name")!!, it.string("mimeType")!!, (it["sizeBytes"] as JsonPrimitive).content.toLong(), sentAs = 0) }) }
     core.pass()
     assertTrue(assertNotNull(shown.await()).path.startsWith(rig.own.path))
   }
@@ -431,5 +454,59 @@ class ImagesTest {
     assertIs<Startup.Ready>(core.core.startup.value)
     assertEquals(emptyList(), rig.own.list()!!.toList())
     assertEquals(emptyList(), rig.cache.list()!!.toList())
+  }
+
+  @Test
+  fun storageThatNeverReadsADraftsPhotosIsAskedABitThenLeftAloneWhileTextStillGoesAndThePhotosWait() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val before = core.screen(core.ref(1))
+    core.pass()
+    before.handle.attach(rig.picked(rig.prepared("kept.png")))
+    core.core.newThread().apply {
+      attach(rig.picked(rig.prepared("draft.png")))
+      core.pass()
+      close()
+    }
+    var reads = 0
+    core.driver.failEvery = { sql -> if (sql.startsWith(READ_TRAY)) IOException("busy").also { reads++ } else null }
+    core.restart()
+    core.pass(5_000)
+    assertEquals(0, reads, "nothing on screen needs a photo yet")
+    core.errors.clear()
+
+    val glance = core.screen(core.ref(1))
+    core.pass(10)
+    glance.leave()
+    core.pass(60_000)
+    assertEquals(1, reads)
+    val screen = core.screen(core.ref(1))
+    val launch = core.core.newThread()
+    core.pass(3_600_000)
+    assertTrue(reads < 20, "$reads reads")
+    assertEquals(4, core.errors.size, "one for each time a draft was opened")
+    assertEquals(StoredRead.Failed, screen.handle.images.value.stored)
+    assertTrue(launch.model.value.imagesUnread)
+
+    assertNotNull(screen.handle.send("Only words", screen.model.composer, emptyList()))
+    launch.edit("Only words too")
+    core.pass()
+    assertEquals(emptySet(), launch.model.value.blockers)
+    launch.start(launch.model.value, "Only words too")
+    core.until(launch) { it.phase is LaunchPhase.Started }
+    assertTrue(core.world.ledger.texts().any { it == "Only words" })
+    assertEquals(emptyList(), launchedAttachments(core.host.requestsFor(FakeWorld.LAUNCH).last().payload))
+
+    core.driver.failEvery = null
+    screen.handle.retryImages()
+    launch.retryImages()
+    core.pass()
+    assertEquals(listOf("kept.png"), screen.handle.images.value.images.map { it.name })
+    assertEquals(listOf("draft.png"), launch.model.value.images.map { it.name })
+  }
+
+  private companion object {
+    const val ASSET = "assets.createUrl"
+    const val READ_TRAY = "SELECT id, name, mime, size, width, height, path, thumb FROM images WHERE kind = ?"
   }
 }

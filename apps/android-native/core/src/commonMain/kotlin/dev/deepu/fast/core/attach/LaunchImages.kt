@@ -40,6 +40,10 @@ internal interface LaunchImages {
   /** A launch the user took back may have reached the host, so its uploads are not used again. */
   fun reopened()
 
+  /** Tries again to read stored images the last tries could not. */
+  fun retry()
+
+  /** The user cleared the draft: the images it showed go, and those still being made ready for it are not kept. */
   fun discarded()
 
   object None : LaunchImages {
@@ -62,6 +66,8 @@ internal interface LaunchImages {
     override fun unkeep() = Unit
 
     override fun reopened() = Unit
+
+    override fun retry() = Unit
 
     override fun discarded() = Unit
   }

@@ -546,6 +546,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           for (host in hosts.value.byEnv.values) {
             host.engine?.close()
             if (threadActions.isInitialized()) threadActions.value.forget(host.env)
+            guarded { held.images.forget(host.env) }
           }
           swap(emptyMap())
           held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)

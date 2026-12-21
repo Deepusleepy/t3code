@@ -4,6 +4,8 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.domain.AssistantPhase
 import dev.deepu.fast.core.domain.InputIntent
 import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.TurnItem
@@ -138,6 +140,7 @@ internal class SegmentDeriver(
   private val slots: List<Slot>,
   private val context: SegmentContext,
   private val rows: RowFactory,
+  private val messages: RecordMap<Message>,
 ) {
   private val activeRunId: RunId? = context.latestRun?.takeIf { it.unsettled }?.runId
   private val isWorking = activeRunId != null && context.workingSinceMs != null && context.latestRun?.status != RunStatus.Preparing
@@ -585,12 +588,27 @@ internal class SegmentDeriver(
       user.modelSwitchTo?.let { emit(rows.divider("model-switch:$messageId", DividerKind.ModelSwitch, FeedLabel.SwitchedTo(it), false, false), foldKey) }
       val header = user.header
       val delivery = if (header.status == ItemStatus.Failed) Delivery.Failed else Delivery.Sent
-      val attachments = if (user.attachments.isEmpty()) emptyList() else user.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.isImage, it.sizeBytes) }
+      val attachments = if (user.attachments.isEmpty()) emptyList() else chipsOf(user)
       emit(rows.user(user.messageId, user.text, attachments, header.startedAtMs ?: header.updatedAtMs ?: 0L, delivery), foldKey)
       return
     }
     val assistant = entry.assistant!!
     emit(rows.assistant(assistant.messageId, assistant.text, assistant.streaming), foldKey)
+  }
+
+  private fun chipsOf(user: TurnItem.UserMessage): List<AttachmentChip> {
+    val asSent = isAsSent(user)
+    return user.attachments.mapIndexed { index, it -> AttachmentChip(it.id, it.name, it.mimeType, it.isImage, it.sizeBytes, if (asSent) index else null) }
+  }
+
+  /**
+   * A host edits only messages that waited in its queue, and marks the edit in the message's time. Sending one on as a steer
+   * writes both times anew, and putting an unread steer back writes it as queued, so neither intent proves anything.
+   */
+  private fun isAsSent(user: TurnItem.UserMessage): Boolean {
+    if (user.inputIntent != InputIntent.TurnStart && user.inputIntent != InputIntent.Steer) return false
+    val message = messages[user.messageId.value] ?: return false
+    return message.createdAt == message.updatedAt && message.attachments == user.attachments
   }
 
   private fun emitGroup(entry: GroupEntry, foldKey: String?, activeTail: Boolean, failedRun: Boolean) {

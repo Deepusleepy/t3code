@@ -119,6 +119,7 @@ internal class Launcher(
 
   fun open(): NewThreadHandle {
     screens++
+    images.retry()
     while (true) {
       val now = states.value
       val settled = now.phase is LaunchPhase.Started || (now.phase is LaunchPhase.Failed && now.draft.sent == null)
@@ -558,6 +559,10 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
     if (open.load()) launcher.images.detach(id) { launcher.imagesOpen }
   }
 
+  override fun retryImages() {
+    if (open.load()) launcher.images.retry()
+  }
+
   override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else launcher.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null)) }
 
   override fun pickProject(pick: ProjectPick) = change { it.copy(environment = models.value.host, project = pick) }
@@ -622,7 +627,7 @@ internal class EndedNewThread : NewThreadHandle {
     MutableStateFlow(
       NewThreadModel(
         hosts = emptyList(), host = null, projects = emptyList(), project = null, providers = emptyList(), model = null, runtimes = emptyList(), runtime = RuntimeMode.FullAccess,
-        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", images = emptyList(), preparing = 0, takesImages = false, kept = "",
+        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", images = emptyList(), preparing = 0, takesImages = false, imagesUnread = false, kept = "",
         keptImages = 0, locked = false,
         phase = LaunchPhase.Editing,
         blockers = setOf(StartBlocker.NoHost), factsLive = false,
@@ -632,6 +637,8 @@ internal class EndedNewThread : NewThreadHandle {
   override fun attach(images: List<ImageSource>): Deferred<Intake> = CompletableDeferred(Intake.nowhere(images.size))
 
   override fun detach(id: String) = Unit
+
+  override fun retryImages() = Unit
 
   override fun pickHost(environment: EnvironmentId) = Unit
 
