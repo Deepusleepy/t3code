@@ -104,9 +104,8 @@ class ImageServiceTest {
     }
   }
 
-  private inner class Rig(val test: TestScope, val storage: Storage) {
+  private inner class Rig(val test: TestScope, val storage: Storage, val disk: Disk = Disk()) {
     val host = Host()
-    val disk = Disk()
     private var ids = 0
     val images = ImageService({ storage.user }, disk, { HostPort(kotlinx.coroutines.flow.MutableStateFlow(host), kotlinx.coroutines.flow.MutableStateFlow(LinkState.Online), {}) }, { "http://h" }, test.backgroundScope, { test.testScheduler.currentTime }, { "${++ids}" }, {})
 
@@ -189,6 +188,16 @@ class ImageServiceTest {
     runCurrent()
     assertEquals(ImageRules.MAX_PER_MESSAGE - 1, rig.images.tray(composer).value.size)
     assertEquals(false, rig.disk.exists(first.path))
+  }
+
+  @Test
+  fun aComposerOpenedAgainAfterARestartShowsTheImagesItHeld() = runTest {
+    val before = rig()
+    val image = before.attach(composer)
+    val after = Rig(this, before.storage, before.disk)
+    val tray = after.images.tray(composer)
+    runCurrent()
+    assertEquals(listOf(image), tray.value)
   }
 
   @Test

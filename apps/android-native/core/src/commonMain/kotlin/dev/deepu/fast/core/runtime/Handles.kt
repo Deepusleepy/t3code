@@ -63,11 +63,13 @@ internal class LiveHandle(
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
     if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable) return null
-    if (images.isNotEmpty() && pictures == null) return null
+    val held = if (images.isEmpty()) emptySet() else this.images.value.mapTo(HashSet()) { it.id }
+    val taken = images.filter { it.id in held }
+    if (text.isBlank() && taken.isEmpty()) return null
     val operation = OperationId(newId())
     val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
-    val ids = images.map { it.id }
-    val refs = images.map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
+    val ids = taken.map { it.id }
+    val refs = taken.map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
     pictures?.hide(composer, ids)
     val submit: (OperationId, ThreadIntent) -> Deferred<IntentResult> = { id, intent ->
       lease.submit(id, intent).also { reply ->

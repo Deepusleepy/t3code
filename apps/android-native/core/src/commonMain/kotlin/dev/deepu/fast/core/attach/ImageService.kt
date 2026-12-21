@@ -56,7 +56,11 @@ internal class ImageService(
   private val fetches = AtomicReference<Map<String, Deferred<ImageFile?>>>(emptyMap())
 
   /** The images [slot] shows, in order. Images a send took leave at once and come back if the send did not store them. */
-  fun tray(slot: ImageSlot): StateFlow<List<LocalImage>> = trayOf(slot).visible.asStateFlow()
+  fun tray(slot: ImageSlot): StateFlow<List<LocalImage>> {
+    val tray = trayOf(slot)
+    if (tray.state.value.loaded == null) scope.launch { written(slot) { _, _ -> } }
+    return tray.visible.asStateFlow()
+  }
 
   /** Takes [image] into [slot], or deletes its files when it cannot: an image the host could not take, a full slot, or [allowed] saying no once it is the slot's turn. */
   fun attach(slot: ImageSlot, image: PreparedImage, allowed: () -> Boolean = { true }) {
