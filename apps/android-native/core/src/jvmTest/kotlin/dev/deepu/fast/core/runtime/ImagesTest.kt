@@ -15,6 +15,7 @@ import dev.deepu.fast.core.net.FileBlobs
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.newthread.LaunchPhase
 import dev.deepu.fast.core.newthread.NewThreadHandle
+import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.present.UserMessageRow
 import java.io.File
 import java.io.IOException
@@ -188,6 +189,95 @@ class ImagesTest {
     assertEquals(listOf("slow.png"), again.handle.images.value.images.map { it.name })
     assertEquals(0, again.handle.images.value.preparing)
     assertTrue(core.world.ledger.texts().none { it == "Wait for it" })
+  }
+
+  @Test
+  fun everyPhotoOfAMessageStaysItselfWhileAnotherDeviceMovesAndRemovesPhotosAndAfterARestart() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val ref = core.ref(1)
+    val screen = core.screen(ref)
+    core.pass()
+    val sent = listOf("a.jpg", "b.jpg", "c.jpg").mapIndexed { index, file -> rig.prepared(file, ByteArray(100 + index)).copy(name = "image.jpg") }
+    screen.handle.attach(rig.picked(*sent.toTypedArray()))
+    core.pass()
+    assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
+    core.pass(2_000)
+    val message = screen.model.rows.filterIsInstance<UserMessageRow>().last().messageId.value
+
+    suspend fun shown(on: ScreenScript): List<String> {
+      val files = on.model.rows.filterIsInstance<UserMessageRow>().last().attachments.map { async { core.core.imageFile(env, ImageRef(message, it.id, it.name, it.mimeType, it.sizeBytes)) } }
+      core.pass()
+      return files.map { assertNotNull(it.await()).path }
+    }
+    val (a, b, c) = sent.map { it.path }
+    assertEquals(listOf(a, b, c), shown(screen))
+    core.world.editImages(ref.threadId.value, message) { it.reversed() }
+    core.pass()
+    assertEquals(listOf(c, b, a), shown(screen))
+    core.world.editImages(ref.threadId.value, message) { images -> images.filterIndexed { index, _ -> index != 1 } }
+    core.pass()
+    assertEquals(listOf(c, a), shown(screen))
+    core.restart()
+    val again = core.screen(ref)
+    core.pass(2_000)
+    assertEquals(listOf(c, a), shown(again))
+  }
+
+  @Test
+  fun aSentPhotoWhoseCopyOnThisDeviceCannotBeShownComesFromTheHost() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val screen = core.screen(core.ref(1))
+    core.pass()
+    val bytes = ByteArray(2_000) { (it % 251).toByte() }
+    screen.handle.attach(rig.picked(rig.prepared("photo.png", bytes)))
+    core.pass()
+    assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
+    core.pass(2_000)
+    val row = screen.model.rows.filterIsInstance<UserMessageRow>().last()
+    val ref = row.attachments.single().let { ImageRef(row.messageId.value, it.id, it.name, it.mimeType, it.sizeBytes) }
+    val own = async { core.core.imageFile(env, ref) }
+    core.pass()
+    assertTrue(assertNotNull(own.await()).path.startsWith(rig.own.path))
+    val fetched =
+      async {
+        core.core.imageUnreadable(env, ref)
+        core.core.imageFile(env, ref)
+      }
+    core.pass()
+    val replaced = File(assertNotNull(fetched.await()).path)
+    assertFalse(replaced.path.startsWith(rig.own.path))
+    assertContentEquals(bytes, replaced.readBytes())
+  }
+
+  @Test
+  fun imagesADeviceCannotReadYetAfterARestartAreNotTakenForNoneAndShowOnceTheyCanBeRead() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val before = core.screen(core.ref(1))
+    core.pass()
+    before.handle.attach(rig.picked(rig.prepared("kept.png")))
+    core.core.newThread().apply {
+      attach(rig.picked(rig.prepared("draft.png")))
+      core.pass()
+      close()
+    }
+    core.driver.failEvery = { sql -> IOException("busy").takeIf { sql.startsWith("SELECT id, name, mime, size, width, height, path, thumb FROM images WHERE kind = ?") } }
+    core.restart()
+    core.pass()
+    val screen = core.screen(core.ref(1))
+    val launch = core.core.newThread()
+    core.pass()
+    assertFalse(screen.handle.images.value.loaded)
+    assertTrue(StartBlocker.ImagesLoading in launch.model.value.blockers)
+
+    core.driver.failEvery = null
+    core.pass(2_000)
+    assertEquals(listOf("kept.png"), screen.handle.images.value.images.map { it.name })
+    assertTrue(screen.handle.images.value.loaded)
+    assertEquals(listOf("draft.png"), launch.model.value.images.map { it.name })
+    assertFalse(StartBlocker.ImagesLoading in launch.model.value.blockers)
   }
 
   @Test

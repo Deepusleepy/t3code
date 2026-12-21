@@ -6,7 +6,6 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageRules
-import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.ShellState
@@ -257,25 +256,27 @@ internal object NewThreadPresenter {
       keptImages = kept.images.size,
       locked = sent != null,
       phase = phase,
-      blockers = blockersOf(draft, resolved, images.images, images.preparing + kept.preparing, facts),
+      blockers = blockersOf(draft, resolved, images, kept, facts),
       factsLive = facts?.live == true,
     )
   }
 
-  fun canStart(draft: Draft, resolved: Resolved, images: List<LocalImage>, preparing: Int, facts: HostFacts?, phase: LaunchPhase): Boolean =
-    phase != LaunchPhase.Starting && blockersOf(draft, resolved, images, preparing, facts).isEmpty()
+  fun canStart(draft: Draft, resolved: Resolved, images: HeldImages, kept: HeldImages, facts: HostFacts?, phase: LaunchPhase): Boolean =
+    phase != LaunchPhase.Starting && blockersOf(draft, resolved, images, kept, facts).isEmpty()
 
   /** Why a launch of [draft] with [images] could not go to [resolved] now. A locked launch is judged by what it carries. */
-  private fun blockersOf(draft: Draft, resolved: Resolved, images: List<LocalImage>, preparing: Int, facts: HostFacts?): Set<StartBlocker> {
+  private fun blockersOf(draft: Draft, resolved: Resolved, held: HeldImages, kept: HeldImages, facts: HostFacts?): Set<StartBlocker> {
     val sent = draft.sent
     if (sent != null) {
       val first = sent.initialMessage
       return blockers(resolved, empty = first == null || (first.text.isBlank() && CommandWire.attachmentList(first.attachments).isEmpty()), NO_IMAGE_BLOCKERS)
     }
+    val images = held.images
     val imageBlockers =
       buildSet {
         if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
-        if (preparing > 0) add(StartBlocker.ImagesPreparing)
+        if (held.preparing + kept.preparing > 0) add(StartBlocker.ImagesPreparing)
+        if (!held.loaded || !kept.loaded) add(StartBlocker.ImagesLoading)
         if (images.size > ImageRules.MAX_PER_MESSAGE) add(StartBlocker.TooManyImages)
         if (!ImageRules.fitsOneMessage(images)) add(StartBlocker.ImagesTooLarge)
       }

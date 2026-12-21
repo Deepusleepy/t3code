@@ -142,6 +142,9 @@ enum class StartBlocker {
   /** Images of a pick or share are still being made ready for the draft. */
   ImagesPreparing,
 
+  /** The draft's images are not read from this device's storage yet. */
+  ImagesLoading,
+
   /** The draft's images together are past what a host takes in one message. */
   ImagesTooLarge,
 

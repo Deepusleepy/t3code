@@ -284,7 +284,11 @@ class ImageServiceTest {
     rig.images.settle(composer, listOf(a.id, b.id))
     runCurrent()
 
-    assertEquals(ImageFile(b.path, b.thumbPath), rig.images.file(env, ImageRef("m1", "e1-b", b.name, b.mimeType, b.sizeBytes)))
+    val shown = ImageRef("m1", "e1-b", b.name, b.mimeType, b.sizeBytes)
+    assertEquals(ImageFile(b.path, b.thumbPath), rig.images.file(env, shown))
+
+    rig.images.unreadable(env, shown)
+    assertEquals(ImageFile(b.path, b.thumbPath), rig.images.file(env, shown), "a message still waiting to leave needs its photo")
     outbox.close()
   }
 
@@ -307,7 +311,23 @@ class ImageServiceTest {
   }
 
   @Test
-  fun aDownloadThatFinishesAfterTheHostIsForgottenLeavesNothingBehindAndShowsNothing() = runTest {
+  fun aDownloadTheForgottenPairingStartedShowsNothingAndTheNextPairingFetchesItsOwn() = runTest {
+    val rig = rig()
+    rig.disk.fetched = CompletableDeferred()
+    val shown = async { rig.images.file(env, theirs) }
+    runCurrent()
+    rig.images.forget(env)
+    val pairedAgain = async { rig.images.file(env, theirs) }
+    runCurrent()
+    assertEquals(1, rig.disk.gets.size)
+    rig.disk.fetched.complete(Unit)
+    assertNull(shown.await())
+    assertNotNull(pairedAgain.await())
+    assertEquals(2, rig.disk.gets.size)
+  }
+
+  @Test
+  fun aDownloadThatFinishesAfterItsHostIsForgottenLeavesNoFileBehind() = runTest {
     val rig = rig()
     rig.disk.fetched = CompletableDeferred()
     val shown = async { rig.images.file(env, theirs) }
@@ -315,7 +335,7 @@ class ImageServiceTest {
     rig.images.forget(env)
     rig.disk.fetched.complete(Unit)
     assertNull(shown.await())
-    assertEquals(emptySet(), rig.disk.files.filter { it.startsWith("cache/") }.toSet())
+    assertEquals(emptySet(), rig.disk.files)
   }
 
   @Test

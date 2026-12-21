@@ -375,6 +375,17 @@ class FakeWorld(
       shellChanged(world)
     }
 
+  /** Another device edits the images of [messageId] on [threadId], as `queued-run.edit` does: the message keeps its id and each image that stays keeps its own. */
+  fun editImages(threadId: String, messageId: String, edit: (List<JsonElement>) -> List<JsonElement>) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val message = world.messages.single { it.string("id") == messageId }
+      val item = world.items.single { it.string("messageId") == messageId }
+      val images = "attachments" to JsonArray(edit(message.getValue("attachments") as JsonArray))
+      record(world, "message.updated", JsonObject(message + images))
+      record(world, "turn-item.updated", JsonObject(item + images))
+    }
+
   /** Snapshots leave out the card of [requestId] while its request stays pending, as from a host that has not sent the card yet. */
   fun withholdCard(requestId: String) = synchronized(this) { withheldCards += requestId }
 

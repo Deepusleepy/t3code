@@ -141,7 +141,7 @@ fun Composer(
           },
         )
         val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
-        val slot = sendSlot(composer, stop, (hasText || images.images.isNotEmpty()) && imagesNote == null)
+        val slot = sendSlot(composer, stop, (hasText || images.images.isNotEmpty()) && images.loaded && imagesNote == null)
         val seenClaims = claims.intValue
         key(stop?.run, slot, seenClaims) { SendButton(slot, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
       }

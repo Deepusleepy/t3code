@@ -250,12 +250,12 @@ internal class Launcher(
       val held = images.tray.value
       val drawn = seen.images.mapTo(HashSet()) { it.id }
       val shown = held.images.filter { it.id in drawn }
-      val preparing = held.preparing + images.kept.value.preparing
+      val kept = images.kept.value
       val startable =
         NewThreadPresenter.hostOf(draft, all)?.let { host ->
           val known = facts.value[host.id]
           NewThreadPresenter.resolve(draft, all, known, indexOf(shell(host.id)?.value?.state), filesOf(host.id))
-            .takeIf { NewThreadPresenter.canStart(draft, it, shown, preparing, known, now.phase) }
+            .takeIf { NewThreadPresenter.canStart(draft, it, held.copy(images = shown), kept, known, now.phase) }
             ?.let { host.id to it }
         }
       val next =

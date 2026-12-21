@@ -69,6 +69,10 @@ class Pictures(
     return decoded
   }
 
+  fun rename(key: String, picture: ImageBitmap) {
+    if (memory.get(key) == null) memory.put(key, picture)
+  }
+
   /** [path] decoded for a full screen, not kept. */
   suspend fun full(path: String, edge: Int): ImageBitmap? = decode(path, edge)
 

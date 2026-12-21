@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -38,6 +39,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
@@ -126,8 +128,20 @@ class CardsPressTest {
   private class ScreenCore(private val core: T3Core) : T3Core by core {
     lateinit var opened: ThreadHandle
     var lateDrafts = false
+    var lateImages = false
 
-    override fun thread(ref: ThreadRef): ThreadHandle = core.thread(ref).let { if (lateDrafts) LateDraft(it) else it }.also { opened = it }
+    override fun thread(ref: ThreadRef): ThreadHandle =
+      core.thread(ref).let {
+        when {
+          lateDrafts -> LateDraft(it)
+          lateImages -> LateImages(it)
+          else -> it
+        }
+      }.also { opened = it }
+  }
+
+  private class LateImages(inner: ThreadHandle) : ThreadHandle by inner {
+    override val images = MutableStateFlow(HeldImages.LOADING)
   }
 
   private class LateDraft(private val inner: ThreadHandle) : ThreadHandle by inner {
@@ -221,6 +235,16 @@ class CardsPressTest {
     compose.onNode(hasContentDescription("Send")).performClick()
     compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
     assertEquals(listOf<String?>("older\n\nmine"), texts())
+  }
+
+  @Test
+  fun sendWaitsUntilTheDraftsImagesAreRead() {
+    core.lateImages = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("see the photos")
+    compose.onNode(hasContentDescription("Send")).assertIsNotEnabled()
+    compose.runOnIdle { (screen as LateImages).images.value = HeldImages.NONE }
+    compose.onNode(hasContentDescription("Send")).assertIsEnabled()
   }
 
   @Test

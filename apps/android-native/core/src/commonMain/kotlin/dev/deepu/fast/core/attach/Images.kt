@@ -41,8 +41,11 @@ data class Intake(val added: Int, val noRoom: Int, val notKept: Int, val unusabl
   }
 }
 
-/** The images a composer or draft holds, in order, and how many more of a pick or share are still being made ready for it. */
-data class HeldImages(val images: List<LocalImage>, val preparing: Int) {
+/**
+ * The images a composer or draft holds, in order, and how many more of a pick or share are still being made ready for it.
+ * Not [loaded] means this device has not read them from its storage yet, so an empty list does not say there are none.
+ */
+data class HeldImages(val images: List<LocalImage>, val preparing: Int, val loaded: Boolean = true) {
   /** How many more images fit beside these and those still being made ready. */
   val room: Int
     get() = (ImageRules.MAX_PER_MESSAGE - images.size - preparing).coerceAtLeast(0)
@@ -53,6 +56,7 @@ data class HeldImages(val images: List<LocalImage>, val preparing: Int) {
 
   companion object {
     val NONE = HeldImages(emptyList(), 0)
+    val LOADING = HeldImages(emptyList(), 0, loaded = false)
   }
 }
 
@@ -79,6 +83,7 @@ data class ImageFile(val path: String, val thumbPath: String?)
 
 object ImageRules {
   const val LOCAL_PREFIX = "local-"
+  private const val UPLOAD_PREFIX = "pending-"
   const val WIRE_TYPE = "image"
   const val MAX_BYTES = 10L * 1024 * 1024
   const val MAX_PER_MESSAGE = 10
@@ -88,6 +93,9 @@ object ImageRules {
   val MIME_TYPES = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
 
   fun isLocal(id: String): Boolean = id.startsWith(LOCAL_PREFIX)
+
+  /** Whether the host will still give the image another id: it is not uploaded yet, or no message took the upload yet. */
+  fun isProvisional(id: String): Boolean = isLocal(id) || id.startsWith(UPLOAD_PREFIX)
 
   fun fitsOneMessage(images: List<LocalImage>): Boolean = images.sumOf { it.sizeBytes } <= MAX_TOTAL_BYTES
 

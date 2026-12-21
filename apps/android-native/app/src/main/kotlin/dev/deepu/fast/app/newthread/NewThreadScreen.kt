@@ -349,6 +349,7 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
     StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
     StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
+    StartBlocker.ImagesLoading -> "Loading this draft's images…"
     StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."
     StartBlocker.TooManyImages -> "A message holds 10 images. Remove some to start."
     StartBlocker.EmptyMessage -> null

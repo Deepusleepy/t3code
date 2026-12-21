@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.attach.LocalImage
@@ -626,10 +627,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       }
     }
 
-  /** The one image this device sent in [messageId] with this name, type and size, or null when none or several match. */
-  internal suspend fun sentImage(env: EnvironmentId, messageId: String, name: String, mimeType: String, sizeBytes: Long): LocalImage? =
+  /** The one image this device sent in the message of [ref] with the name, type and size the host gives, or null when none or several match. */
+  internal suspend fun sentImage(env: EnvironmentId, ref: ImageRef): LocalImage? = onStore { sent(env, ref) }
+
+  /** Drops what [sentImage] gives and returns it, unless its message still waits in the outbox and may need its bytes. */
+  internal suspend fun dropSentImage(env: EnvironmentId, ref: ImageRef): LocalImage? =
     onStore {
-      query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND name = ? AND mime = ? AND size = ? LIMIT 2", env.value, messageId, name, mimeType, sizeBytes, row = ::image).singleOrNull()
+      transaction {
+        sent(env, ref)?.takeIf { update("DELETE FROM images WHERE id = ? AND NOT EXISTS (SELECT 1 FROM outbox WHERE env = ? AND message_id = ?)", it.id, env.value, ref.messageId) > 0 }
+      }
     }
 
   internal suspend fun image(id: String): LocalImage? = onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE id = ?", id, row = ::image) }
@@ -659,6 +665,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registered.store(null)
       sql.close()
     }
+
+  private fun Sql.sent(env: EnvironmentId, ref: ImageRef): LocalImage? =
+    query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND name = ? AND mime = ? AND size = ? LIMIT 2", env.value, ref.messageId, ref.name, ref.mimeType, ref.sizeBytes, row = ::image).singleOrNull()
 
   private fun Sql.withheld(id: OperationId, reason: OverReason) = exec("UPDATE outbox SET status = '$WITHHELD', reason = ? WHERE op = ?", reason.name, id.value)
 

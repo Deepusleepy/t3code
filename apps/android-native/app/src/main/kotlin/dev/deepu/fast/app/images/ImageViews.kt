@@ -49,6 +49,7 @@ import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.present.AttachmentChip
 import kotlin.math.max
@@ -65,7 +66,8 @@ private const val MAX_FULL_EDGE = 4096
 /**
  * One image drawn from [path], cut to a square of [size]. [path] runs once per [key] when the picture is not already held. One
  * that could not be had shows a retry mark, and a tap on it tries again instead of calling [onTap]. A file that was had but
- * could not be decoded goes to [onUnreadable] first, so the retry does not decode it again.
+ * could not be decoded goes to [onUnreadable] first, so the retry does not decode it again. A new [key] in the same place is
+ * the same picture under a new name; another picture needs its own place.
  */
 @Composable
 fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier, onUnreadable: suspend () -> Unit = {}, path: suspend () -> String?) {
@@ -75,7 +77,8 @@ fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier
   var failed by remember(key) { mutableStateOf(false) }
   val bitmap by
     produceState(pictures?.cached(key), key, pictures, tries) {
-      if (value != null || pictures == null) return@produceState
+      if (pictures == null) return@produceState
+      value?.let { return@produceState pictures.rename(key, it) }
       val file = path()
       value = file?.let { pictures.thumb(key, it, edge) }
       if (file != null && value == null) onUnreadable()
@@ -112,68 +115,61 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
     }
     repeat(preparing) { Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle).semantics { contentDescription = "Preparing an image" }) }
   }
-  images.firstOrNull { it.id == viewing }?.let { image -> ImageViewer(image.id, { image.path }, onClose = { viewing = null }) }
+  images.firstOrNull { it.id == viewing }?.let { image -> key(image.id) { ImageViewer({ image.path }, onClose = { viewing = null }) } }
 }
 
-/**
- * The images of one message in the transcript, each known by the host's id for it, so an edit elsewhere that removes or
- * moves one never shows another in its place. Each opens full screen on a tap.
- */
+/** The images of one message in the transcript. Each opens full screen on a tap. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modifier = Modifier) {
   val pictures = LocalPictures.current ?: return
   val host = LocalImageHost.current ?: return
   if (chips.none { it.isImage }) return
+  val places = remember(messageId) { NamesThatStayWithTheirPicture() }.of(chips)
   var viewing by rememberSaveable(messageId) { mutableStateOf<String?>(null) }
-  var tapped by remember(messageId) { mutableStateOf(emptyList<AttachmentChip>()) }
   FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2), verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
-    for (chip in chips) {
-      if (!chip.isImage) continue
-      key(chip.id) {
-        val ref = imageRef(messageId, chip)
-        val open = {
-          viewing = chip.id
-          tapped = chips
-        }
-        ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = open, onUnreadable = { pictures.unreadable(host, ref) }) {
+    chips.forEachIndexed { index, chip ->
+      if (!chip.isImage) return@forEachIndexed
+      key(places[index]) {
+        val ref = chip.refIn(messageId)
+        ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = places[index] }, onUnreadable = { pictures.unreadable(host, ref) }) {
           pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
         }
       }
     }
   }
-  viewedImage(chips, viewing, tapped)?.let { chip ->
-    val ref = imageRef(messageId, chip)
-    ImageViewer(chip.id, { pictures.file(host, ref)?.path }, onClose = { viewing = null }, onUnreadable = { pictures.unreadable(host, ref) })
+  chips.getOrNull(places.indexOf(viewing))?.let { chip ->
+    val ref = chip.refIn(messageId)
+    key(viewing) { ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = null }, onUnreadable = { pictures.unreadable(host, ref) }) }
   }
 }
 
-private fun imageRef(messageId: String, chip: AttachmentChip) = ImageRef(messageId, chip.id, chip.name, chip.mimeType, chip.sizeBytes)
+private fun AttachmentChip.refIn(messageId: String) = ImageRef(messageId, id, name, mimeType, sizeBytes)
 
-/**
- * The image the viewer shows: the one with id [viewing], or, when only the message's ids changed since it was opened from
- * [tapped] (a message landing on its host renames its images), the one in the same place. Null once that image left the
- * message.
- */
-internal fun viewedImage(chips: List<AttachmentChip>, viewing: String?, tapped: List<AttachmentChip>): AttachmentChip? {
-  if (viewing == null) return null
-  chips.firstOrNull { it.id == viewing && it.isImage }?.let { return it }
-  val place = tapped.indexOfFirst { it.id == viewing }
-  val renamed = place >= 0 && chips.size == tapped.size && chips.indices.all { chips[it].sameImage(tapped[it]) }
-  return if (renamed) chips[place] else null
+private class NamesThatStayWithTheirPicture {
+  private var chips = emptyList<AttachmentChip>()
+  private var names = emptyList<String>()
+
+  fun of(now: List<AttachmentChip>): List<String> {
+    if (now == chips) return names
+    val landed = now.size == chips.size && now.indices.all { now[it].isRenamed(chips[it]) }
+    names = now.mapIndexed { index, chip -> names.getOrNull(if (landed) index else chips.indexOfFirst { it.id == chip.id }) ?: chip.id }
+    chips = now
+    return names
+  }
+
+  private fun AttachmentChip.isRenamed(from: AttachmentChip) = this == from || (ImageRules.isProvisional(from.id) && copy(id = from.id) == from)
 }
 
-private fun AttachmentChip.sameImage(other: AttachmentChip) = isImage == other.isImage && name == other.name && mimeType == other.mimeType && sizeBytes == other.sizeBytes
-
-/** Image [key] across the whole screen. Pinch or double-tap to zoom, tap or back to close. */
+/** One image across the whole screen. Pinch or double-tap to zoom, tap or back to close. */
 @Composable
-fun ImageViewer(key: String, path: suspend () -> String?, onClose: () -> Unit, onUnreadable: suspend () -> Unit = {}) {
+fun ImageViewer(path: suspend () -> String?, onClose: () -> Unit, onUnreadable: suspend () -> Unit = {}) {
   Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     val pictures = LocalPictures.current
     val configuration = LocalConfiguration.current
     val edge = with(LocalDensity.current) { max(configuration.screenWidthDp, configuration.screenHeightDp).dp.roundToPx() }.coerceAtMost(MAX_FULL_EDGE)
     val bitmap by
-      produceState<ImageBitmap?>(null, pictures, key) {
+      produceState<ImageBitmap?>(null, pictures) {
         val file = path() ?: return@produceState
         value = pictures?.full(file, edge)
         if (value == null) onUnreadable()
