@@ -59,6 +59,9 @@ enum class WaitReason {
 
   /** The host refuses this grant the thread. That says nothing about the run or the request, so it is never taken for their end. */
   AccessDenied,
+
+  /** This device could not record that it is about to send, so it did not send. It tries again with the next change. */
+  Storage,
 }
 
 /**
@@ -87,6 +90,12 @@ enum class OverReason(val endsWhatItActedOn: Boolean) {
 
   /** A decision: the card cannot be answered from this device, by the same rule that leaves its buttons off. */
   NotAnswerable(false),
+
+  /** A resume: nothing in the queue is held any more. */
+  NothingHeld(true),
+
+  /** A cancel: the run left the queue, started or ended. */
+  NotQueued(true),
 }
 
 sealed interface GateAnswer {

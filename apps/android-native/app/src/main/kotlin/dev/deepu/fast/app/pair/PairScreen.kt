@@ -22,8 +22,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,31 +34,36 @@ import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.runtime.PairResult
-import dev.deepu.fast.core.runtime.T3Core
-import kotlinx.coroutines.launch
+import java.util.UUID
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 
 @Composable
-fun PairScreen(core: T3Core, initialLink: String?, pairImmediately: Boolean, onPaired: () -> Unit, onBack: (() -> Unit)?) {
+fun PairScreen(pairings: Pairings, initialLink: String?, pairImmediately: Boolean, onPaired: () -> Unit, onBack: (() -> Unit)?) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val link = rememberTextFieldState(initialLink.orEmpty())
   var error by rememberSaveable { mutableStateOf<String?>(null) }
-  var busy by remember { mutableStateOf(false) }
-  val scope = rememberCoroutineScope()
+  var attempt by rememberSaveable { mutableStateOf<String?>(null) }
+  val busy = attempt != null
   val currentPaired by rememberUpdatedState(onPaired)
-  val pair: () -> Unit = {
-    busy = true
-    error = null
-    scope.launch {
-      when (val result = core.pair(link.text.toString())) {
-        is PairResult.Paired -> currentPaired()
-        is PairResult.Failed -> error = result.message
-      }
-      busy = false
+  LaunchedEffect(attempt) {
+    val key = attempt ?: return@LaunchedEffect
+    val result = pairings.running(key)?.await()
+    pairings.consume(key)
+    attempt = null
+    when (result) {
+      is PairResult.Paired -> currentPaired()
+      is PairResult.Failed -> error = result.message
+      null -> Unit
     }
+  }
+  val pair: () -> Unit = {
+    val key = UUID.randomUUID().toString()
+    error = null
+    pairings.start(key, link.text.toString())
+    attempt = key
   }
   var autoPairStarted by rememberSaveable { mutableStateOf(false) }
   LaunchedEffect(Unit) {

@@ -2,6 +2,7 @@ package dev.deepu.fast.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -112,7 +114,8 @@ class AppRootLaunchTest {
       object : T3Core by core {
         override fun thread(ref: ThreadRef) = core.thread(ref).also { openedHandle = it }
       }
-    compose.setContent { FastThemeProvider { FastAppRoot(observed, mutableIntStateOf(0), launches) } }
+    val pairings = Pairings(observed, scope)
+    compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
     compose.mainClock.autoAdvance = false
 
@@ -151,7 +154,8 @@ class AppRootLaunchTest {
       object : T3Core by core {
         override fun thread(ref: ThreadRef) = core.thread(ref).also { opened = it }
       }
-    compose.setContent { FastThemeProvider { FastAppRoot(observed, mutableIntStateOf(0), launches) } }
+    val pairings = Pairings(observed, scope)
+    compose.setContent { FastThemeProvider { FastAppRoot(observed, pairings, mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
     compose.mainClock.autoAdvance = false
     if (tap) {
@@ -187,7 +191,8 @@ class AppRootLaunchTest {
   fun aThreadAskedForBeforeItsHostIsPairedOpensWithItsTextOnceTheHostIs() {
     val core = readyCore()
     val launches = MutableStateFlow(LaunchRequest(1, fakeThreadId = THREAD, autoSend = "hello"))
-    compose.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), launches) } }
+    val pairings = Pairings(core, scope)
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
 
     pair(core)
@@ -200,7 +205,8 @@ class AppRootLaunchTest {
     val core = readyCore()
     val launches = MutableStateFlow(LaunchRequest(1, fakeThreadId = THREAD, autoSend = "hello"))
     val restore = StateRestorationTester(compose)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), launches) } }
+    val pairings = Pairings(core, scope)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches) } }
     compose.waitForIdle()
 
     launches.value = LaunchRequest(1)
@@ -216,7 +222,8 @@ class AppRootLaunchTest {
     pair(core)
     val elsewhere = ThreadRef(EnvironmentId("env-elsewhere"), ThreadId("thread-elsewhere"))
     val restore = StateRestorationTester(compose)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, thread = elsewhere))) } }
+    val pairings = Pairings(core, scope)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, thread = elsewhere))) } }
     compose.waitUntil(WAIT_MS) { shows(HOST_NOT_PAIRED) }
 
     restore.emulateSavedInstanceStateRestore()
@@ -233,7 +240,8 @@ class AppRootLaunchTest {
     }
     val core = readyCore(held)
     val restore = StateRestorationTester(compose)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    val pairings = Pairings(core, scope)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.onNode(hasSetTextAction()).performTextInput(world.pairingLink)
     compose.onNode(hasText("Pair")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
@@ -244,6 +252,54 @@ class AppRootLaunchTest {
     compose.waitUntil(WAIT_MS) { !shows("Add environment") }
     assertEquals(true, shows("Fast"))
     assertEquals(1, core.environments.value.size)
+  }
+
+  @Test
+  fun aSecondPairingThatFinishesWhileTheScreenIsRecreatedReturnsHome() {
+    var exchange: CompletableDeferred<Unit>? = null
+    val held = HttpTransport { request ->
+      if (request.url.endsWith("/oauth/token")) exchange?.await()
+      host.execute(request)
+    }
+    val core = readyCore(held)
+    pair(core)
+    val pairings = Pairings(core, scope)
+    val restore = StateRestorationTester(compose)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.onNode(hasContentDescription("Pair a host")).performClick()
+    exchange = CompletableDeferred()
+    compose.onNode(hasSetTextAction()).performTextInput(world.pairingLink)
+    compose.onNode(hasText("Pair")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Pairing…") }
+
+    restore.emulateSavedInstanceStateRestore()
+    exchange?.complete(Unit)
+    compose.waitUntil(WAIT_MS) { !shows(PAIR_PROMPT) }
+    assertEquals(false, shows(PAIR_PROMPT))
+  }
+
+  @Test
+  fun aPairingThatFailsWhileTheScreenIsRecreatedSaysWhy() {
+    val exchange = CompletableDeferred<Unit>()
+    val held = HttpTransport { request ->
+      if (request.url.endsWith("/oauth/token")) {
+        exchange.await()
+        throw java.io.IOException("exchange refused")
+      }
+      host.execute(request)
+    }
+    val core = readyCore(held)
+    val pairings = Pairings(core, scope)
+    val restore = StateRestorationTester(compose)
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.onNode(hasSetTextAction()).performTextInput(world.pairingLink)
+    compose.onNode(hasText("Pair")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Pairing…") }
+
+    restore.emulateSavedInstanceStateRestore()
+    exchange.complete(Unit)
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("exchange refused", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    assertEquals(false, shows("Pairing…"))
   }
 
   private fun readyCore(http: HttpTransport = host): T3Core {
@@ -265,6 +321,7 @@ class AppRootLaunchTest {
   private companion object {
     const val THREAD = "thread-3"
     const val HOST_NOT_PAIRED = "Host not paired"
+    const val PAIR_PROMPT = "Paste a pairing link"
     const val WAIT_MS = 15_000L
   }
 }

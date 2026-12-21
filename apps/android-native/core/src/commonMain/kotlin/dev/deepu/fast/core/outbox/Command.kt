@@ -81,16 +81,26 @@ sealed interface ControlCommand {
   data class Answer(override val thread: ThreadId, val request: RuntimeRequestId, val answers: Map<String, AnswerValue>) : ControlCommand
 
   data class Dismiss(override val thread: ThreadId, val request: RuntimeRequestId) : ControlCommand
+
+  /** Lets the thread's held queue start again. */
+  data class ResumeQueue(override val thread: ThreadId) : ControlCommand
+
+  /** Takes [run] out of the queue before it starts. */
+  data class CancelQueued(override val thread: ThreadId, val run: RunId) : ControlCommand
 }
 
-internal data class ControlKey(val thread: ThreadId, val stop: Boolean, val target: String) {
+internal data class ControlKey(val thread: ThreadId, val on: On, val target: String) {
+  enum class On { Run, Request, Queue, QueuedRun }
+
   companion object {
     fun of(command: ControlCommand): ControlKey =
       when (command) {
-        is ControlCommand.Stop -> ControlKey(command.thread, stop = true, command.run.value)
-        is ControlCommand.Respond -> ControlKey(command.thread, stop = false, command.request.value)
-        is ControlCommand.Answer -> ControlKey(command.thread, stop = false, command.request.value)
-        is ControlCommand.Dismiss -> ControlKey(command.thread, stop = false, command.request.value)
+        is ControlCommand.Stop -> ControlKey(command.thread, On.Run, command.run.value)
+        is ControlCommand.Respond -> ControlKey(command.thread, On.Request, command.request.value)
+        is ControlCommand.Answer -> ControlKey(command.thread, On.Request, command.request.value)
+        is ControlCommand.Dismiss -> ControlKey(command.thread, On.Request, command.request.value)
+        is ControlCommand.ResumeQueue -> ControlKey(command.thread, On.Queue, "")
+        is ControlCommand.CancelQueued -> ControlKey(command.thread, On.QueuedRun, command.run.value)
       }
   }
 }
@@ -111,21 +121,29 @@ data class RequestShown(val request: RuntimeRequest, val card: ShownCard?) {
     /** [request] as [state] shows it now, or null when the thread does not hold it. */
     fun of(state: ThreadState, request: RuntimeRequestId): RequestShown? = find(state, request)?.shown
 
-    /** [request] as [state] shows it now, with the item its card was read from, or null when the thread does not hold it. */
+    /**
+     * [request] as [state] shows it now, with the item its card was read from, or null when the thread does not hold it.
+     * The card is the thread's last item of the request's own kind.
+     */
     fun find(state: ThreadState, request: RuntimeRequestId): RequestRecord? {
       val record = state.requests[request.value] ?: return null
-      var card: ShownCard? = null
+      val wantsInput = record.kind == RequestKind.UserInput
       var source: TurnItem? = null
-      state.items.any { item ->
-        card =
+      state.items.forEach { item ->
+        val matches =
           when (item) {
-            is TurnItem.ApprovalRequest -> if (item.requestId == request) ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options) else null
-            is TurnItem.UserInputRequest -> if (item.requestId == request) ShownCard.Input(item.questions, item.messageResponseMode, item.answer) else null
-            else -> null
+            is TurnItem.ApprovalRequest -> !wantsInput && item.requestId == request
+            is TurnItem.UserInputRequest -> wantsInput && item.requestId == request
+            else -> false
           }
-        if (card != null) source = item
-        card != null
+        if (matches) source = item
       }
+      val card =
+        when (val item = source) {
+          is TurnItem.ApprovalRequest -> ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options)
+          is TurnItem.UserInputRequest -> ShownCard.Input(item.questions, item.messageResponseMode, item.answer)
+          else -> null
+        }
       return RequestRecord(RequestShown(record, card), source)
     }
   }
@@ -179,6 +197,8 @@ object CommandWire {
           put("answers", JsonObject(command.answers.mapValuesTo(LinkedHashMap()) { (_, answer) -> answer.wire() }))
         }
       is ControlCommand.Dismiss -> base("thread.user-input.dismiss", commandId, command.thread) { put("requestId", command.request.value) }
+      is ControlCommand.ResumeQueue -> base("queue.resume", commandId, command.thread) {}
+      is ControlCommand.CancelQueued -> base("queued-run.cancel", commandId, command.thread) { put("runId", command.run.value) }
     }
 
   internal fun readControl(payload: String, commandId: String): ControlCommand? {
@@ -193,6 +213,8 @@ object CommandWire {
     return when (body.text("type")) {
       "run.interrupt" -> body.text("runId")?.let { ControlCommand.Stop(thread, RunId(it)) }
       "thread.user-input.dismiss" -> request?.let { ControlCommand.Dismiss(thread, it) }
+      "queue.resume" -> ControlCommand.ResumeQueue(thread)
+      "queued-run.cancel" -> body.text("runId")?.let { ControlCommand.CancelQueued(thread, RunId(it)) }
       "runtime-request.respond" -> {
         request ?: return null
         val answers = body["answers"]

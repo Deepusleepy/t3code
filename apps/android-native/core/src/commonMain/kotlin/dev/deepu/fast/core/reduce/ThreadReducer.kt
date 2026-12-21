@@ -302,8 +302,8 @@ object ThreadReducer {
           touch(event.meta)
           runs = runs.put(id, event.run)
           val becameRolledBack = event.run.status == RunStatus.RolledBack && known?.status != RunStatus.RolledBack
-          val becameHeld = event.run.isHeld && known?.isHeld != true
-          if (becameRolledBack || becameHeld) recheckVisibility()
+          val becameUnstarted = event.run.neverStarted && known?.neverStarted != true
+          if (becameRolledBack || becameUnstarted) recheckVisibility()
           if (known?.status == RunStatus.Queued && event.run.status != RunStatus.Queued) restoreQueuedUserItems(id)
         }
         is ThreadEvent.AttemptUpdated -> {
@@ -387,7 +387,7 @@ object ThreadReducer {
     private fun isVisible(item: TurnItem): Boolean {
       val run = item.header.runId?.let { runs[it.value] }
       if (run?.status == RunStatus.RolledBack) return false
-      if (item is TurnItem.UserMessage && item.isQueuedTurn && run != null && run.isHeld) return false
+      if (item is TurnItem.UserMessage && item.isQueuedTurn && run != null && run.neverStarted) return false
       return !isSupersededInterrupt(item)
     }
 

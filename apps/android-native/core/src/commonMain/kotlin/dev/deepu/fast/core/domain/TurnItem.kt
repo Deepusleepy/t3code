@@ -623,7 +623,8 @@ sealed interface TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class RunInterruptRequest(override val header: ItemHeader, val message: String) : TurnItem {
+  /** [unresponsiveAt] is when the host gave up waiting for the provider to confirm the stop, or [Timestamp.None]. */
+  data class RunInterruptRequest(override val header: ItemHeader, val message: String, val unresponsiveAt: Timestamp = Timestamp.None) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 

@@ -92,7 +92,7 @@ class ControlFollowUpTest {
         ReceiptStatus.Withheld(OverReason.RunEnded),
         ReceiptStatus.Unconfirmed(OverReason.RunEnded),
         ReceiptStatus.NotSent,
-        ReceiptStatus.Held(HoldReason.OlderGrant),
+        ReceiptStatus.Held(HoldReason.OlderGrant, ReceiptStatus.Uncertain),
       )
     val outcomes = listOf(null, ControlOutcome.Checking, ControlOutcome.RetryOffered, ControlOutcome.Superseded)
     for (status in statuses) {
@@ -123,7 +123,7 @@ class ControlFollowUpTest {
         "a card that cannot be answered" to pending.withApproval { it.copy(prompt = " ", reason = null) },
         "no state" to null,
       )
-    for (status in listOf(ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Held(HoldReason.OlderGrant))) {
+    for (status in listOf(ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Held(HoldReason.OlderGrant, ReceiptStatus.Uncertain))) {
       for ((case, state) in unresolved) {
         val tracker = ControlFollowUp(T1)
         val released = ArrayList<OperationId>()

@@ -36,7 +36,7 @@ internal class RequestCards {
 
   fun derive(state: ThreadState, current: Boolean, operations: (RuntimeRequestId) -> OperationModel?): List<RequestCard> {
     val pending = ArrayList<RuntimeRequest>()
-    state.requests.forEach { if (it.status == RequestStatus.Pending) pending.add(it) }
+    state.requests.forEach { if (it.status == RequestStatus.Pending && it.kind != RequestKind.AuthRefresh && it.kind != RequestKind.DynamicToolCall) pending.add(it) }
     if (pending.isEmpty()) {
       versions = HashMap()
       return if (last.isEmpty()) last else emptyList<RequestCard>().also { last = it }

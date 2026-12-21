@@ -76,7 +76,7 @@ fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) 
     )
   }
 
-fun ThreadListRow.displayTitle(): String = title ?: previewText ?: "Unsent message"
+fun ThreadListRow.displayTitle(): String = title ?: previewText ?: "Unconfirmed message"
 
 @Composable
 fun ProjectBadge(title: String, modifier: Modifier = Modifier, bg: Color = Fast.colors.groupedCard, fg: Color = Fast.colors.foregroundMuted) {

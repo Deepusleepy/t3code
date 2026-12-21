@@ -8,6 +8,8 @@ import dev.deepu.fast.core.present.ApprovalChoice
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.QueueModel
+import dev.deepu.fast.core.present.QueuedMessage
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadModel
 import kotlinx.coroutines.flow.StateFlow
@@ -71,6 +73,12 @@ sealed interface ThreadAction {
   }
 
   class Dismiss(val card: QuestionCard) : ThreadAction
+
+  /** Lets the held queue start, as [queue] showed it. */
+  class ResumeQueue(val queue: QueueModel) : ThreadAction
+
+  /** Takes [message] out of the queue before it starts. */
+  class CancelQueued(val message: QueuedMessage) : ThreadAction
 }
 
 private fun Map<String, AnswerValue>.snapshot(): Map<String, AnswerValue> =

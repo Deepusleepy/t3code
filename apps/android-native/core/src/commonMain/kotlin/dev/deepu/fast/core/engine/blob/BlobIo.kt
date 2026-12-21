@@ -30,8 +30,8 @@ private const val FIRST_WRITE_OF_ID = 0
 
 internal inline fun <reified E : Enum<E>> codes(vararg order: E): Codes<E> = Codes(order.asList(), enumValues<E>().asList())
 
-internal class Out(capacity: Int) {
-  val w = BlobWriter(ModelBlobs.FORMAT, capacity)
+internal class Out(capacity: Int, format: Int = ModelBlobs.FORMAT) {
+  val w = BlobWriter(format, capacity)
   private val ids = HashMap<String, Int>()
 
   fun bool(value: Boolean) = w.bool(value)

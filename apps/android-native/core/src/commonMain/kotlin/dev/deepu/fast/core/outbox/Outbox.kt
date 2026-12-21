@@ -347,8 +347,8 @@ private constructor(
     post {
       val op = ops[id] as? Control ?: return@post
       if (op.superseded) return@post
-      op.superseded = true
       store.settle(grant, op.id)
+      op.superseded = true
     }
 
   /** Something a [DispatchGate] answer depends on changed, so messages that waited on it are looked at again. */
@@ -466,9 +466,9 @@ private constructor(
       is Control -> {
         op.waitingOn = null
         if (!reason.endsWhatItActedOn && mayHaveApplied(op)) return
+        store.settle(grant, op.id)
         op.superseded = true
         if (op.dispatch == 0L && !op.mayHaveLeft) op.phase = ReceiptStatus.Withheld(reason)
-        store.settle(grant, op.id)
       }
     }
   }
@@ -588,8 +588,8 @@ private constructor(
             when {
               op.attempts < maxAttempts -> starting += op
               op.unresolvedSends.isEmpty() -> {
-                op.phase = ReceiptStatus.Failed
                 store.markFailed(grant, op.id)
+                op.phase = ReceiptStatus.Failed
               }
             }
           is GateAnswer.Wait -> Unit
@@ -604,7 +604,7 @@ private constructor(
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
-      for (op in starting) op.phase = if (op.mayHaveLeft || op.attempts > 0) ReceiptStatus.Failed else ReceiptStatus.NotSent
+      for (op in starting) op.waitingOn = WaitReason.Storage
       onError(failure)
       return
     }
@@ -686,21 +686,27 @@ private constructor(
     }
     if (op.dispatch != token || !takesReply(op.phase, outcome)) return
     when (outcome) {
-      DispatchOutcome.Accepted -> {
-        op.phase = ReceiptStatus.Accepted
-        store.settle(grant, id)
-      }
-      is DispatchOutcome.Refused -> {
-        op.phase = ReceiptStatus.Rejected(outcome.reason)
-        if (op is Control) op.mayHaveLeft = false
-        store.markRejected(grant, id, outcome.reason)
-      }
-      is DispatchOutcome.Ambiguous -> {
-        op.phase = ReceiptStatus.Failed
-        store.markFailed(grant, id)
-      }
+      DispatchOutcome.Accepted -> recorded(op, ReceiptStatus.Accepted) { store.settle(grant, id) }
+      is DispatchOutcome.Refused ->
+        recorded(op, ReceiptStatus.Rejected(outcome.reason)) {
+          store.markRejected(grant, id, outcome.reason)
+          if (op is Control) op.mayHaveLeft = false
+        }
+      is DispatchOutcome.Ambiguous -> recorded(op, ReceiptStatus.Failed) { store.markFailed(grant, id) }
       DispatchOutcome.NotSent -> op.phase = if (op is Control && !op.mayHaveLeft && op.unresolvedSends.isEmpty()) ReceiptStatus.NotSent else ReceiptStatus.Uncertain
       DispatchOutcome.SessionLost, DispatchOutcome.NoReply -> op.phase = ReceiptStatus.Uncertain
+    }
+  }
+
+  private suspend inline fun recorded(op: Op, phase: ReceiptStatus.Progress, write: () -> Unit) {
+    try {
+      write()
+      op.phase = phase
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      op.phase = ReceiptStatus.Uncertain
+      onError(failure)
     }
   }
 
@@ -734,7 +740,7 @@ private constructor(
     val command = CommandWire.readControl(row.payload, row.commandId)?.takeIf { it.thread == row.thread } ?: return null
     val shown =
       when (val blob = row.shown) {
-        null -> if (command is ControlCommand.Stop) null else return null
+        null -> if (command is ControlCommand.Respond || command is ControlCommand.Answer || command is ControlCommand.Dismiss) return null else null
         else -> runCatching { ModelBlobs.shown.decode(blob) }.getOrNull() ?: return null
       }
     val mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0
@@ -750,7 +756,7 @@ private constructor(
     val next = LinkedHashMap<OperationId, Receipt>(ops.size)
     for (op in ops.values) {
       val isHeld = isHeld(op) && !isOver(op.phase)
-      next[op.id] = Receipt(op.id, op.thread, op.kind, if (isHeld) ReceiptStatus.Held(holdReason(op)) else op.phase, if (isHeld) null else op.waitingOn, op.dispatch, armed = !isHeld && op is Message && op.armed)
+      next[op.id] = Receipt(op.id, op.thread, op.kind, if (isHeld) ReceiptStatus.Held(holdReason(op), op.phase) else op.phase, if (isHeld) null else op.waitingOn, op.dispatch, armed = !isHeld && op is Message && op.armed)
     }
     if (next != _receipts.value) _receipts.value = next
     var waiting: HashSet<ThreadId>? = null

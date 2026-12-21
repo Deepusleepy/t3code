@@ -91,7 +91,7 @@ fun homeItems(rows: List<ThreadListRow>, expandedShelves: Set<String>, settledLi
     if (sectionRows.isEmpty()) continue
     when (section) {
       ThreadListSection.Unsent -> {
-        items += HomeItem.Divider("Unsent")
+        items += HomeItem.Divider("Not confirmed")
         sectionRows.mapTo(items) { HomeItem.Thread(it, slim = false) }
       }
       ThreadListSection.Pinned, ThreadListSection.Active -> sectionRows.mapTo(items) { HomeItem.Thread(it, slim = false) }

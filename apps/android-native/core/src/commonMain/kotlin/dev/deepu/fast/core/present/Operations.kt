@@ -34,21 +34,29 @@ internal object Operations {
       is ControlCommand.Respond -> ActionKind.Respond
       is ControlCommand.Answer -> ActionKind.Answer
       is ControlCommand.Dismiss -> ActionKind.Dismiss
+      is ControlCommand.ResumeQueue -> ActionKind.ResumeQueue
+      is ControlCommand.CancelQueued -> ActionKind.CancelQueued
     }
 
-  private fun message(receipt: Receipt, status: ReceiptStatus): OperationModel =
-    when (status) {
-      ReceiptStatus.Saved ->
-        if (receipt.waitingOn == null) model(receipt, ActionKind.Send, OperationPhase.Sending, retry = false, discard = true)
-        else model(receipt, ActionKind.Send, OperationPhase.Waiting, retry = true, discard = true)
-      ReceiptStatus.Uncertain -> model(receipt, ActionKind.Send, OperationPhase.Waiting, retry = true, discard = true)
-      ReceiptStatus.Sending, ReceiptStatus.Accepted, ReceiptStatus.Echoed -> model(receipt, ActionKind.Send, OperationPhase.Sending, retry = false, discard = false)
-      ReceiptStatus.Failed, ReceiptStatus.NotSent -> model(receipt, ActionKind.Send, OperationPhase.Failed, retry = true, discard = true)
-      is ReceiptStatus.Rejected -> model(receipt, ActionKind.Send, OperationPhase.Failed, retry = true, discard = true, hostMessage = status.reason.ifBlank { null })
-      is ReceiptStatus.Withheld -> model(receipt, ActionKind.Send, OperationPhase.Over, retry = false, discard = true)
-      is ReceiptStatus.Unconfirmed -> model(receipt, ActionKind.Send, OperationPhase.Unconfirmed, retry = false, discard = true)
-      is ReceiptStatus.Held -> model(receipt, ActionKind.Send, OperationPhase.Held, retry = true, discard = true)
+  private fun message(receipt: Receipt, status: ReceiptStatus): OperationModel {
+    fun of(phase: OperationPhase, retry: Boolean, discard: Boolean, hostMessage: String? = null) = model(receipt, ActionKind.Send, phase, retry, discard, hostMessage)
+    return when (status) {
+      ReceiptStatus.Saved -> if (receipt.waitingOn == null) of(OperationPhase.Sending, retry = false, discard = true) else of(OperationPhase.Waiting, retry = true, discard = true)
+      ReceiptStatus.Uncertain -> of(OperationPhase.Resending, retry = true, discard = true)
+      ReceiptStatus.Sending -> of(OperationPhase.Sending, retry = false, discard = false)
+      ReceiptStatus.Accepted, ReceiptStatus.Echoed -> of(OperationPhase.Sent, retry = false, discard = false)
+      ReceiptStatus.Failed -> of(OperationPhase.NoReply, retry = true, discard = true)
+      ReceiptStatus.NotSent -> of(OperationPhase.NotSent, retry = true, discard = true)
+      is ReceiptStatus.Rejected -> of(OperationPhase.Rejected, retry = true, discard = true, status.reason.ifBlank { null })
+      is ReceiptStatus.Withheld -> of(OperationPhase.Over, retry = false, discard = true)
+      is ReceiptStatus.Unconfirmed -> of(OperationPhase.NoReply, retry = false, discard = true)
+      is ReceiptStatus.Held ->
+        when (val before = status.progress) {
+          is ReceiptStatus.Rejected -> of(OperationPhase.Rejected, retry = true, discard = true, before.reason.ifBlank { null })
+          else -> of(if (leftBefore(before)) OperationPhase.NoReply else OperationPhase.Held, retry = true, discard = true)
+        }
     }
+  }
 
   private fun control(receipt: Receipt, kind: OperationKind.Control, status: ReceiptStatus, outcome: ControlOutcome?): OperationModel {
     val action = kindOf(kind.command)
@@ -57,33 +65,39 @@ internal object Operations {
       model(receipt, action, phase, retry, discard, hostMessage, decision)
     return when (status) {
       ReceiptStatus.Saved -> of(OperationPhase.Sending, retry = false, discard = true)
-      ReceiptStatus.Sending, ReceiptStatus.Accepted, ReceiptStatus.Echoed -> of(OperationPhase.Sending, retry = false, discard = false)
+      ReceiptStatus.Sending -> of(OperationPhase.Sending, retry = false, discard = false)
+      ReceiptStatus.Accepted, ReceiptStatus.Echoed -> of(OperationPhase.Sent, retry = false, discard = false)
       is ReceiptStatus.Withheld -> of(OperationPhase.Over, retry = false, discard = true)
-      is ReceiptStatus.Unconfirmed -> of(OperationPhase.Unconfirmed, retry = false, discard = true)
-      is ReceiptStatus.Held ->
+      is ReceiptStatus.Unconfirmed -> of(OperationPhase.NoReply, retry = false, discard = true)
+      is ReceiptStatus.Held -> {
+        val left = leftBefore(status.progress)
         when (outcome) {
           ControlOutcome.Superseded -> of(OperationPhase.Over, retry = false, discard = true)
-          ControlOutcome.RetryOffered -> of(OperationPhase.Held, retry = true, discard = false)
-          ControlOutcome.AwaitingHost, ControlOutcome.Checking, null -> of(OperationPhase.Held, retry = false, discard = false)
+          ControlOutcome.RetryOffered -> of(if (left) OperationPhase.NoReply else OperationPhase.Held, retry = true, discard = false)
+          ControlOutcome.AwaitingHost, ControlOutcome.Checking, null -> of(if (left) OperationPhase.Checking else OperationPhase.Held, retry = false, discard = false)
         }
+      }
       ReceiptStatus.Uncertain, ReceiptStatus.Failed ->
         when (outcome) {
-          ControlOutcome.RetryOffered -> of(OperationPhase.NotApplied, retry = true, discard = false)
+          ControlOutcome.RetryOffered -> of(OperationPhase.NoReply, retry = true, discard = false)
           ControlOutcome.Superseded -> of(OperationPhase.Over, retry = false, discard = true)
-          ControlOutcome.AwaitingHost -> of(OperationPhase.Unconfirmed, retry = false, discard = false)
+          ControlOutcome.AwaitingHost -> of(OperationPhase.NoReply, retry = false, discard = false)
           ControlOutcome.Checking, null -> of(OperationPhase.Checking, retry = false, discard = false)
         }
       ReceiptStatus.NotSent, is ReceiptStatus.Rejected -> {
+        val phase = if (status is ReceiptStatus.Rejected) OperationPhase.Rejected else OperationPhase.NotSent
         val hostMessage = (status as? ReceiptStatus.Rejected)?.reason?.ifBlank { null }
         when (outcome) {
-          ControlOutcome.RetryOffered -> of(OperationPhase.Failed, retry = true, discard = true, hostMessage)
+          ControlOutcome.RetryOffered -> of(phase, retry = true, discard = true, hostMessage)
           ControlOutcome.Superseded -> of(OperationPhase.Over, retry = false, discard = true, hostMessage)
-          ControlOutcome.AwaitingHost -> of(OperationPhase.Failed, retry = false, discard = true, hostMessage)
-          ControlOutcome.Checking, null -> of(OperationPhase.Checking, retry = false, discard = false, hostMessage)
+          ControlOutcome.AwaitingHost, ControlOutcome.Checking, null -> of(phase, retry = false, discard = true, hostMessage)
         }
       }
     }
   }
+
+  private fun leftBefore(progress: ReceiptStatus.Progress): Boolean =
+    progress == ReceiptStatus.Sending || progress == ReceiptStatus.Uncertain || progress == ReceiptStatus.Failed || progress == ReceiptStatus.Accepted
 
   private fun model(
     receipt: Receipt,
@@ -99,6 +113,8 @@ internal object Operations {
     when (command) {
       is ControlCommand.Stop -> DecisionSummary.Stop
       is ControlCommand.Dismiss -> DecisionSummary.Dismiss
+      is ControlCommand.ResumeQueue -> DecisionSummary.ResumeQueue
+      is ControlCommand.CancelQueued -> DecisionSummary.CancelQueued
       is ControlCommand.Respond -> {
         val label = (shown?.card as? ShownCard.Approval)?.let { RequestCards.hostLabel(it, command.decision) }
         DecisionSummary.Respond(RequestCards.kindOf(command.decision), label, command.feedback?.trim()?.ifEmpty { null })

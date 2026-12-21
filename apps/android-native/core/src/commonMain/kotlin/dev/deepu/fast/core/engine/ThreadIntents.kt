@@ -4,6 +4,7 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RequestStatus
+import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.ApprovalDecision
@@ -42,6 +43,12 @@ sealed interface ThreadIntent {
 
   data class Dismiss(val request: RuntimeRequestId, val shown: RequestShown, val seen: OperationModel? = null) : ThreadIntent
 
+  /** [seen] is the queue's resume operation as the queue showed it. */
+  data class ResumeQueue(val seen: OperationModel? = null) : ThreadIntent
+
+  /** [run] is the queued run the user took out. [seen] is its cancel operation as the queue showed it. */
+  data class CancelQueued(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
+
   /** One more tap on an operation of this thread that did not go through. It is checked again like the first. */
   data class Retry(val operation: OperationId) : ThreadIntent
 
@@ -77,6 +84,8 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> decision(intent.request, intent.shown, state, freshness)
       is ThreadIntent.Answer -> decision(intent.request, intent.shown, state, freshness)
       is ThreadIntent.Dismiss -> decision(intent.request, intent.shown, state, freshness)
+      is ThreadIntent.ResumeQueue -> resume(state, freshness)
+      is ThreadIntent.CancelQueued -> cancel(intent.run, state, freshness)
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
   }
@@ -88,6 +97,8 @@ internal object ThreadIntents {
       is ControlCommand.Respond -> decision(command.request, shown, state, freshness)
       is ControlCommand.Answer -> decision(command.request, shown, state, freshness)
       is ControlCommand.Dismiss -> decision(command.request, shown, state, freshness)
+      is ControlCommand.ResumeQueue -> resume(state, freshness)
+      is ControlCommand.CancelQueued -> cancel(command.run, state, freshness)
     }
   }
 
@@ -97,6 +108,8 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> ControlCommand.Respond(thread, intent.request, intent.decision, intent.feedback)
       is ThreadIntent.Answer -> ControlCommand.Answer(thread, intent.request, intent.answers)
       is ThreadIntent.Dismiss -> ControlCommand.Dismiss(thread, intent.request)
+      is ThreadIntent.ResumeQueue -> ControlCommand.ResumeQueue(thread)
+      is ThreadIntent.CancelQueued -> ControlCommand.CancelQueued(thread, intent.run)
       is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
@@ -107,6 +120,8 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> ActionKind.Respond
       is ThreadIntent.Answer -> ActionKind.Answer
       is ThreadIntent.Dismiss -> ActionKind.Dismiss
+      is ThreadIntent.ResumeQueue -> ActionKind.ResumeQueue
+      is ThreadIntent.CancelQueued -> ActionKind.CancelQueued
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
@@ -115,7 +130,7 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> intent.shown
       is ThreadIntent.Answer -> intent.shown
       is ThreadIntent.Dismiss -> intent.shown
-      is ThreadIntent.Send, is ThreadIntent.Stop, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
+      is ThreadIntent.Send, is ThreadIntent.Stop, is ThreadIntent.ResumeQueue, is ThreadIntent.CancelQueued, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
   fun seen(intent: ThreadIntent): OperationModel? =
@@ -124,6 +139,8 @@ internal object ThreadIntents {
       is ThreadIntent.Respond -> intent.seen
       is ThreadIntent.Answer -> intent.seen
       is ThreadIntent.Dismiss -> intent.seen
+      is ThreadIntent.ResumeQueue -> intent.seen
+      is ThreadIntent.CancelQueued -> intent.seen
       is ThreadIntent.Send, is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
 
@@ -149,6 +166,16 @@ internal object ThreadIntents {
       !status.isExecuting -> Refusal.RunNotExecuting
       else -> null
     }
+  }
+
+  private fun resume(state: ThreadState?, freshness: Freshness): Refusal? {
+    if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
+    return if (state.runs.any { it.queueHeld }) null else Refusal.NothingHeld
+  }
+
+  private fun cancel(run: RunId, state: ThreadState?, freshness: Freshness): Refusal? {
+    if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
+    return if (state.runs[run.value]?.status == RunStatus.Queued) null else Refusal.NotQueued
   }
 
   private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness): Refusal? {
