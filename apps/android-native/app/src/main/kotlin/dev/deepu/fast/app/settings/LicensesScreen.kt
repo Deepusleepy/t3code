@@ -26,9 +26,43 @@ object Licenses {
   fun from(assets: AssetManager): List<License> = loaded ?: parse(assets.open(ASSET).use { it.readBytes().decodeToString() }).also { loaded = it }
 
   fun parse(raw: String): List<License> {
-    val records = raw.split(RS).filter { it.isNotEmpty() }.map { it.split(US) }
-    val texts = records.filter { it[0] == "T" }.associate { it[1] to it[2] }
-    return records.filter { it[0] == "L" }.map { License(it[1], it[2], it[3], it[4], texts[it[5]], it[6].ifEmpty { null }) }
+    val texts = HashMap<String, String>(16)
+    val length = raw.length
+    var start = 0
+    while (start < length) {
+      val end = raw.indexOf(RS, start).let { if (it < 0) length else it }
+      if (end - start > 2 && raw[start] == 'T' && raw[start + 1] == US) {
+        val f1End = raw.indexOf(US, start + 2)
+        if (f1End in (start + 2) until end) texts[raw.substring(start + 2, f1End)] = raw.substring(f1End + 1, end)
+      }
+      start = end + 1
+    }
+    val licenses = ArrayList<License>(64)
+    start = 0
+    while (start < length) {
+      val end = raw.indexOf(RS, start).let { if (it < 0) length else it }
+      if (end - start > 2 && raw[start] == 'L' && raw[start + 1] == US) {
+        val f1Start = start + 2
+        val f1End = raw.indexOf(US, f1Start)
+        val f2End = raw.indexOf(US, f1End + 1)
+        val f3End = raw.indexOf(US, f2End + 1)
+        val f4End = raw.indexOf(US, f3End + 1)
+        val f5End = raw.indexOf(US, f4End + 1)
+        val notice = if (f5End + 1 < end) raw.substring(f5End + 1, end) else null
+        licenses.add(
+          License(
+            raw.substring(f1Start, f1End),
+            raw.substring(f1End + 1, f2End),
+            raw.substring(f2End + 1, f3End),
+            raw.substring(f3End + 1, f4End),
+            texts[raw.substring(f4End + 1, f5End)],
+            notice,
+          )
+        )
+      }
+      start = end + 1
+    }
+    return licenses
   }
 
   private const val ASSET = "licenses.txt"

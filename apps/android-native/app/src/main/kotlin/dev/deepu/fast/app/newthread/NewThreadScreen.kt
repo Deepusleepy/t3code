@@ -113,6 +113,8 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
   val colors = theme.colors
   val type = theme.type
   val host = model.hosts.firstOrNull { it.id == model.host }
+  val enabled = !model.locked && model.phase != LaunchPhase.Starting
+  val note = noteOf(model)
   Column(Modifier.fillMaxSize().background(colors.header)) {
     AppBar(title = "New thread", subtitle = host?.label, onBack = onBack)
     Box(
@@ -120,33 +122,25 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
       contentAlignment = Alignment.TopCenter,
     ) {
       Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth()) {
-        Column(
-          Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(theme.space.gutter),
-          verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
-        ) {
-          val enabled = !model.locked && model.phase != LaunchPhase.Starting
-          if (model.hosts.size > 1) {
-            Section("Host") { for (each in model.hosts) Choice(each.label, each.id == model.host, enabled) { handle.pickHost(each.id) } }
-          }
-          Section("Project") { for (project in model.projects) Choice(project.title, project.pick == model.project, enabled) { handle.pickProject(project.pick) } }
-          for (provider in model.providers) {
-            Section(provider.label + if (provider.usable) "" else " · " + (provider.unavailableReason ?: "unavailable")) {
-              for (each in provider.models) {
-                val pick = ModelPick(provider.instanceId, each.slug)
-                Choice(each.shortLabel ?: each.label, pick == model.model, enabled && provider.usable) { handle.pickModel(pick) }
-              }
-            }
-          }
-          Section("Access") { for (mode in model.runtimes) Choice(runtimeLabel(mode), mode == model.runtime, enabled) { handle.pickRuntime(mode) } }
-          if (model.canPlan) Section("Plan first") { Choice(if (model.plan) "On" else "Off", model.plan, enabled) { handle.pickPlan(!model.plan) } }
-          if (model.workspaces.size > 1) {
-            Section("Workspace") {
-              for (mode in model.workspaces) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == model.workspace, enabled) { handle.pickWorkspace(mode) }
-            }
-          }
-          val note = noteOf(model)
-          if (note != null) Txt(note, type.footnote, if (model.phase is LaunchPhase.Failed) colors.dangerForeground else colors.foregroundMuted)
-        }
+        NewThreadPickers(
+          hosts = model.hosts,
+          host = model.host,
+          projects = model.projects,
+          project = model.project,
+          providers = model.providers,
+          selectedModel = model.model,
+          runtimes = model.runtimes,
+          runtime = model.runtime,
+          canPlan = model.canPlan,
+          plan = model.plan,
+          workspaces = model.workspaces,
+          workspace = model.workspace,
+          enabled = enabled,
+          note = note,
+          failed = model.phase is LaunchPhase.Failed,
+          handle = handle,
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
         Column(Modifier.fillMaxWidth().background(colors.composerPanel).padding(theme.space.gutter), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
           val shape = theme.radius.fieldShape
           if (model.locked) {
@@ -201,6 +195,55 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
         }
       }
     }
+  }
+}
+
+@Composable
+private fun NewThreadPickers(
+  hosts: List<dev.deepu.fast.core.runtime.EnvironmentModel>,
+  host: dev.deepu.fast.core.EnvironmentId?,
+  projects: List<dev.deepu.fast.core.newthread.ProjectChoice>,
+  project: dev.deepu.fast.core.newthread.ProjectPick?,
+  providers: List<dev.deepu.fast.core.facts.ProviderFacts>,
+  selectedModel: ModelPick?,
+  runtimes: List<RuntimeMode>,
+  runtime: RuntimeMode,
+  canPlan: Boolean,
+  plan: Boolean,
+  workspaces: List<WorkspaceMode>,
+  workspace: WorkspaceMode,
+  enabled: Boolean,
+  note: String?,
+  failed: Boolean,
+  handle: NewThreadHandle,
+  modifier: Modifier,
+) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  Column(
+    modifier.verticalScroll(rememberScrollState()).padding(theme.space.gutter),
+    verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
+  ) {
+    if (hosts.size > 1) {
+      Section("Host") { for (each in hosts) Choice(each.label, each.id == host, enabled) { handle.pickHost(each.id) } }
+    }
+    Section("Project") { for (each in projects) Choice(each.title, each.pick == project, enabled) { handle.pickProject(each.pick) } }
+    for (provider in providers) {
+      Section(provider.label + if (provider.usable) "" else " · " + (provider.unavailableReason ?: "unavailable")) {
+        for (each in provider.models) {
+          val pick = ModelPick(provider.instanceId, each.slug)
+          Choice(each.shortLabel ?: each.label, pick == selectedModel, enabled && provider.usable) { handle.pickModel(pick) }
+        }
+      }
+    }
+    Section("Access") { for (mode in runtimes) Choice(runtimeLabel(mode), mode == runtime, enabled) { handle.pickRuntime(mode) } }
+    if (canPlan) Section("Plan first") { Choice(if (plan) "On" else "Off", plan, enabled) { handle.pickPlan(!plan) } }
+    if (workspaces.size > 1) {
+      Section("Workspace") {
+        for (mode in workspaces) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == workspace, enabled) { handle.pickWorkspace(mode) }
+      }
+    }
+    if (note != null) Txt(note, theme.type.footnote, if (failed) colors.dangerForeground else colors.foregroundMuted)
   }
 }
 

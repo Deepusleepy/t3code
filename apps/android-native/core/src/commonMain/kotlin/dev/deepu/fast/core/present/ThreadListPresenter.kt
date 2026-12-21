@@ -21,23 +21,37 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
 
   private var held = HashMap<String, Held>()
   private var rows: List<ThreadListRow> = emptyList()
+  private var lastState: ShellState? = null
+  private var lastReceiptsEmpty = true
+  private var lastPatches: List<RowPatch> = emptyList()
+  private var lastPatched: Map<String, List<RowPatch>>? = null
+  private var presentedOnce = false
 
   var nextFlipAtMs: Long? = null
     private set
 
   fun present(state: ShellState?, receipts: Collection<Receipt>, nowMs: Long, patches: List<RowPatch> = emptyList()): List<ThreadListRow> {
+    val flipDue = nextFlipAtMs?.let { nowMs >= it } == true
+    val sameBase = presentedOnce && state === lastState && receipts.isEmpty() && lastReceiptsEmpty && !flipDue
+    if (sameBase && (patches === lastPatches || patches == lastPatches)) return rows
+    val cursor = state?.cursor ?: Seq.None
+    val patched = byThread(patches, cursor)
+    if (sameBase) {
+      lastPatches = if (patches.isEmpty()) emptyList() else patches.toList()
+      if (patched == lastPatched) return rows
+      return applyPatchDelta(state, nowMs, lastPatched, patched)
+    }
     val unsent =
       if (receipts.isEmpty()) emptySet()
       else HashSet<String>(receipts.size * 2).also { set -> for (receipt in receipts) if (isUnsent(receipt)) set.add(receipt.thread.value) }
     val next = HashMap<String, Held>(maxOf(16, (state?.threads?.size ?: 0) * 2))
     var changed = false
     var flip: Long? = null
-    val patched = byThread(patches, state?.cursor ?: Seq.None)
     state?.threads?.forEach { summary ->
       if (!isListed(summary)) return@forEach
       val id = summary.id.value
       val mine = patched?.get(id)
-      if (mine != null && mine.any { it.effect === RowEffect.Hide }) return@forEach
+      if (mine != null && hasHide(mine)) return@forEach
       val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
       val snoozedUntil = summary.snoozedUntil.msOrNull()
       if (snoozedUntil != null && snoozedUntil > nowMs && !isIndefiniteSnooze(snoozedUntil) && (flip == null || snoozedUntil < flip!!)) flip = snoozedUntil
@@ -48,7 +62,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       next[id] = if (keep) prior!! else Held(summary, projectTitle, isUnsent, woke, mine, row(summary, projectTitle, isUnsent, nowMs).patchedBy(mine)).also { changed = true }
     }
     patched?.forEach { (id, mine) ->
-      if (id in next || mine.any { it.effect === RowEffect.Hide }) return@forEach
+      if (id in next || hasHide(mine)) return@forEach
       val summary = mine.firstNotNullOfOrNull { (it.effect as? RowEffect.Show)?.summary } ?: return@forEach
       val projectTitle = state?.projects?.get(summary.projectId.value)?.title.orEmpty()
       val prior = held[id]
@@ -61,7 +75,12 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       next[id] = if (prior != null && prior.summary == null) prior else Held(null, "", true, false, null, unsentOnly(ThreadId(id))).also { changed = true }
     }
     nextFlipAtMs = flip
-    if (!changed && next.size == held.size && next.keys.all { held[it] === next[it] }) return rows
+    presentedOnce = true
+    lastState = state
+    lastReceiptsEmpty = receipts.isEmpty()
+    lastPatches = if (patches.isEmpty()) emptyList() else patches.toList()
+    lastPatched = patched
+    if (!changed && next.size == held.size) return rows
     val prior = held
     held = next
     val sorted = ArrayList<ThreadListRow>(next.size)
@@ -70,6 +89,86 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     if (sorted.size == rows.size && sorted.indices.all { sorted[it] == rows[it] } && prior.size == next.size) return rows
     rows = sorted
     return sorted
+  }
+
+  private fun applyPatchDelta(
+    state: ShellState?,
+    nowMs: Long,
+    oldPatched: Map<String, List<RowPatch>>?,
+    newPatched: Map<String, List<RowPatch>>?,
+  ): List<ThreadListRow> {
+    var changed = false
+    val affected = HashSet<String>((oldPatched?.size ?: 0) + (newPatched?.size ?: 0) + 4)
+    oldPatched?.keys?.let(affected::addAll)
+    newPatched?.keys?.let(affected::addAll)
+    val removed = HashSet<String>()
+    val replaced = HashMap<String, ThreadListRow>()
+    val inserted = ArrayList<ThreadListRow>()
+    for (id in affected) {
+      val mine = newPatched?.get(id)
+      val prior = held[id]
+      val summary = state?.threads?.get(id)?.takeIf(::isListed)
+      val nextEntry: Held? =
+        when {
+          mine != null && hasHide(mine) -> null
+          summary != null -> {
+            val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
+            val snoozedUntil = summary.snoozedUntil.msOrNull()
+            val woke = snoozedUntil != null && snoozedUntil <= nowMs
+            if (prior != null && prior.summary === summary && prior.projectTitle == projectTitle && !prior.unsent && prior.woke == woke && prior.patches == mine) prior
+            else Held(summary, projectTitle, false, woke, mine, row(summary, projectTitle, false, nowMs).patchedBy(mine))
+          }
+          mine != null -> {
+            val show = mine.firstNotNullOfOrNull { (it.effect as? RowEffect.Show)?.summary }
+            if (show == null) null
+            else {
+              val projectTitle = state?.projects?.get(show.projectId.value)?.title.orEmpty()
+              if (prior != null && prior.summary === show && prior.projectTitle == projectTitle && prior.patches == mine) prior
+              else Held(show, projectTitle, false, false, mine, row(show, projectTitle, false, nowMs).patchedBy(mine))
+            }
+          }
+          else -> null
+        }
+      if (nextEntry === prior) continue
+      changed = true
+      if (nextEntry == null) {
+        held.remove(id)
+        if (prior != null) removed.add(id)
+      } else {
+        held[id] = nextEntry
+        if (prior == null) inserted.add(nextEntry.row)
+        else if (prior.row.section == nextEntry.row.section && prior.row.sortKey == nextEntry.row.sortKey) replaced[id] = nextEntry.row
+        else {
+          removed.add(id)
+          inserted.add(nextEntry.row)
+        }
+      }
+    }
+    lastPatched = newPatched
+    if (!changed) return rows
+    val hasRemoved = removed.isNotEmpty()
+    val hasReplaced = replaced.isNotEmpty()
+    val nextRows = ArrayList<ThreadListRow>(rows.size - removed.size + inserted.size)
+    if (!hasRemoved && !hasReplaced) {
+      nextRows.addAll(rows)
+    } else {
+      for (existing in rows) {
+        val id = existing.ref.threadId.value
+        if (hasRemoved && id in removed) continue
+        nextRows.add(if (hasReplaced) replaced[id] ?: existing else existing)
+      }
+    }
+    for (row in inserted) {
+      val pos = nextRows.binarySearch(row, ORDER)
+      nextRows.add(if (pos >= 0) pos else -(pos + 1), row)
+    }
+    rows = nextRows
+    return nextRows
+  }
+
+  private fun hasHide(mine: List<RowPatch>): Boolean {
+    for (patch in mine) if (patch.effect === RowEffect.Hide) return true
+    return false
   }
 
   fun rowOf(summary: ThreadSummary, projectTitle: String, nowMs: Long): ThreadListRow = row(summary, projectTitle, false, nowMs)
@@ -179,14 +278,16 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
 
   companion object {
     private val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
-    private val APPROVAL_KINDS = setOf(RequestKind.Command, RequestKind.FileRead, RequestKind.FileChange, RequestKind.McpElicitation, RequestKind.Permission)
+
+    private fun isApproval(kind: RequestKind?): Boolean =
+      kind == RequestKind.Command || kind == RequestKind.FileRead || kind == RequestKind.FileChange || kind == RequestKind.McpElicitation || kind == RequestKind.Permission
 
     fun isListed(thread: ThreadSummary): Boolean =
       thread.archivedAt.epochMs == Timestamp.ABSENT && thread.deletedAt.epochMs == Timestamp.ABSENT && thread.lineage.listed
 
     fun status(thread: ThreadSummary, nowMs: Long): RowStatus {
       val kind = thread.pendingRequest?.kind
-      if (kind in APPROVAL_KINDS) return RowStatus.Approval
+      if (isApproval(kind)) return RowStatus.Approval
       if (kind == RequestKind.UserInput) return RowStatus.Input
       if (thread.backgroundTaskNeedsUser) return RowStatus.NeedsYou
       if (thread.pendingGuestMessageCount > 0) return RowStatus.Request
@@ -206,7 +307,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
 
     private fun raisedHand(thread: ThreadSummary): Boolean {
       val kind = thread.pendingRequest?.kind
-      return kind in APPROVAL_KINDS || kind == RequestKind.UserInput || (thread.status == RunStatus.Failed && unseenFailure(thread))
+      return isApproval(kind) || kind == RequestKind.UserInput || (thread.status == RunStatus.Failed && unseenFailure(thread))
     }
 
     private fun woke(thread: ThreadSummary, nowMs: Long): Boolean {
