@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,6 +45,16 @@ class Pictures(
     object : LruCache<String, ImageBitmap>(memoryBytes) {
       override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().allocationByteCount
     }
+
+  init {
+    telling.launch {
+      var shown = emptySet<EnvironmentId>()
+      core.environments.map { list -> list.mapTo(HashSet()) { it.id } }.distinctUntilChanged().collect { live ->
+        if (live.isEmpty()) memory.evictAll() else (shown - live).forEach { gone -> dropHost(gone) }
+        shown = live
+      }
+    }
+  }
 
   fun cached(key: String): ImageBitmap? = memory.get(key)
 
@@ -71,6 +83,11 @@ class Pictures(
 
   fun trim() = memory.evictAll()
 
+  private fun dropHost(environment: EnvironmentId) {
+    val prefix = hostPrefix(environment)
+    for (key in memory.snapshot().keys) if (key.startsWith(prefix)) memory.remove(key)
+  }
+
   private suspend fun decode(path: String, edge: Int): ImageBitmap? =
     withContext(decoding) {
       try {
@@ -83,9 +100,15 @@ class Pictures(
     }
 }
 
+/** The cache key of image [index] of [messageId] on [environment]. Forgetting a host drops every key it starts. */
+fun hostImageKey(environment: EnvironmentId, messageId: String, index: Int): String = "${hostPrefix(environment)}$messageId/$index"
+
+private fun hostPrefix(environment: EnvironmentId): String = "host/${environment.value}/"
+
 /** What to tell the user about a pick or share, or null when every image made it. */
 fun intakeWords(intake: Intake): String? {
-  val full = intake.notAdded.takeIf { it > 0 }?.let { if (it == 1) "One image was not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." else "$it images were not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." }
+  val full = intake.noRoom.takeIf { it > 0 }?.let { if (it == 1) "One image was not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." else "$it images were not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." }
+  val lost = intake.notKept.takeIf { it > 0 }?.let { if (it == 1) "One image could not be added." else "$it images could not be added." }
   val unread = intake.unusable.takeIf { it > 0 }?.let { if (it == 1) "One image could not be read or is over 10 MB." else "$it images could not be read or are over 10 MB." }
-  return listOfNotNull(full, unread).joinToString(" ").ifEmpty { null }
+  return listOfNotNull(full, lost, unread).joinToString(" ").ifEmpty { null }
 }
