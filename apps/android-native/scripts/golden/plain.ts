@@ -1,15 +1,22 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
-import * as Schema from "effect/Schema";
-import { WsRpcGroup } from "./src/rpc.ts";
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- a build tool generate.sh runs inside the contracts package, outside any Effect program.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+type Module = Record<string, any>;
+const fromContractsPackage = (specifier: string): Promise<Module> => import(specifier);
+const Schema = await fromContractsPackage("effect/Schema");
+const { WsRpcGroup } = await fromContractsPackage("./src/rpc.ts");
+type Codec = any;
 
 const here = process.env.HERE!;
 const fixtures = process.env.PLAIN_FIXTURES!;
 const mainOut = process.env.PLAIN_MAIN!;
 const testOut = process.env.PLAIN_TEST!;
-const { types, rpcs, ids, enums } = await import(pathToFileURL(join(here, "picks.ts")).href);
-const seeds = await import(pathToFileURL(join(here, "plain-seeds.ts")).href);
+const { types, rpcs, ids, enums } = await import(
+  NodeURL.pathToFileURL(NodePath.join(here, "picks.ts")).href
+);
+const seeds = await import(NodeURL.pathToFileURL(NodePath.join(here, "plain-seeds.ts")).href);
 
 type Shape =
   | { k: "string" }
@@ -27,7 +34,7 @@ type Field = {
   required: boolean;
   nullable: boolean;
   type: string;
-  item?: string;
+  item?: string | undefined;
 };
 
 type Def = { name: string; fields: Field[]; constants: [string, string][]; signature: string };
@@ -35,11 +42,11 @@ type Def = { name: string; fields: Field[]; constants: [string, string][]; signa
 const defs = new Map<string, Def>();
 const enumDefs = new Map<string, Set<string>>();
 
-const fail = (message: string): never => {
+function fail(message: string): never {
   throw Error(message);
-};
+}
 
-function schemaOf(rpc: string, side: "payload" | "success"): Schema.Top {
+function schemaOf(rpc: string, side: "payload" | "success"): Codec {
   const found: any = WsRpcGroup.requests.get(rpc) ?? fail("unknown rpc " + rpc);
   return side === "payload" ? found.payloadSchema : found.successSchema;
 }
@@ -52,10 +59,17 @@ function variants(doc: any, node: any): any[] {
 }
 
 const isNull = (node: any) => node.type === "null";
-const isUnknown = (node: any) => Object.keys(node).filter((key) => key !== "description").length === 0 || (node.not && Object.keys(node).length === 1);
+const isUnknown = (node: any) =>
+  Object.keys(node).filter((key) => key !== "description").length === 0 ||
+  (node.not && Object.keys(node).length === 1);
 const isObject = (node: any) => node.properties !== undefined;
 
-function classify(doc: any, node: any, path: string, override?: string): { shape: Shape; nullable: boolean } {
+function classify(
+  doc: any,
+  node: any,
+  path: string,
+  override?: string,
+): { shape: Shape; nullable: boolean } {
   const all = variants(doc, node);
   const nullable = all.some(isNull);
   if (override === "string") return { shape: { k: "string" }, nullable };
@@ -70,7 +84,11 @@ function classify(doc: any, node: any, path: string, override?: string): { shape
     return { shape: { k: "array", item: inner.shape, nullableItems: inner.nullable }, nullable };
   }
   if (known.every((node) => node.type === "string")) {
-    if (known.every((node) => Array.isArray(node.enum))) return { shape: { k: "enum", values: [...new Set<string>(known.flatMap((node) => node.enum))] }, nullable };
+    if (known.every((node) => Array.isArray(node.enum)))
+      return {
+        shape: { k: "enum", values: [...new Set<string>(known.flatMap((node) => node.enum))] },
+        nullable,
+      };
     return { shape: { k: "string" }, nullable };
   }
   if (known.every((node) => node.type === "integer")) return { shape: { k: "long" }, nullable };
@@ -109,19 +127,43 @@ const pascal = (text: string) =>
     .join("") || "Empty";
 
 function enumName(key: string, path: string, pick: any): string {
-  return pick.names?.[path] ?? enums[key] ?? fail(path + ": name its enum in picks.ts `enums` or `names`");
+  return (
+    pick.names?.[path] ??
+    enums[key] ??
+    fail(path + ": name its enum in picks.ts `enums` or `names`")
+  );
 }
 
-function build(name: string, doc: any, nodes: any[], tree: Tree | "all", path: string, pick: any, constants: [string, string][] = []): string {
+function build(
+  name: string,
+  doc: any,
+  nodes: any[],
+  tree: Tree | "all",
+  path: string,
+  pick: any,
+  constants: [string, string][] = [],
+): string {
   const constantKeys = new Set(constants.map(([key]) => key));
-  const keys = tree === "all" ? [...new Set(nodes.flatMap((node) => Object.keys(node.properties)))].filter((key) => !constantKeys.has(key)) : [...tree.keys()];
+  const keys =
+    tree === "all"
+      ? [...new Set(nodes.flatMap((node) => Object.keys(node.properties)))].filter(
+          (key) => !constantKeys.has(key),
+        )
+      : [...tree.keys()];
   const fields: Field[] = [];
   for (const key of keys) {
     const at = path === "" ? key : path + "." + key;
     const holders = nodes.filter((node) => key in node.properties);
     if (holders.length === 0) fail(at + ": no such field upstream");
-    const required = holders.length === nodes.length && holders.every((node) => (node.required ?? []).includes(key));
-    const { shape, nullable } = classify(doc, { anyOf: holders.map((node) => node.properties[key]) }, at, pick.as?.[at]);
+    const required =
+      holders.length === nodes.length &&
+      holders.every((node) => (node.required ?? []).includes(key));
+    const { shape, nullable } = classify(
+      doc,
+      { anyOf: holders.map((node) => node.properties[key]) },
+      at,
+      pick.as?.[at],
+    );
     const sub = tree === "all" ? true : tree.get(key)!;
     let type: string;
     let item: string | undefined;
@@ -148,14 +190,24 @@ function build(name: string, doc: any, nodes: any[], tree: Tree | "all", path: s
     fields.push({ key, name: kotlinName(key), shape, required, nullable, type, item });
   }
   fields.sort((a, b) => Number(b.required && !b.nullable) - Number(a.required && !a.nullable));
-  const signature = JSON.stringify([constants, fields.map((field) => [field.key, field.type, field.required, field.nullable])]);
+  const signature = JSON.stringify([
+    constants,
+    fields.map((field) => [field.key, field.type, field.required, field.nullable]),
+  ]);
   const existing = defs.get(name);
-  if (existing && existing.signature !== signature) fail(name + " is named twice with different fields");
+  if (existing && existing.signature !== signature)
+    fail(name + " is named twice with different fields");
   defs.set(name, { name, fields, constants, signature });
   return name;
 }
 
-function scalarType(shape: Shape, key: string, path: string, pick: any, id: string | undefined): string {
+function scalarType(
+  shape: Shape,
+  key: string,
+  path: string,
+  pick: any,
+  id: string | undefined,
+): string {
   switch (shape.k) {
     case "string":
       return id ?? "String";
@@ -177,15 +229,31 @@ function scalarType(shape: Shape, key: string, path: string, pick: any, id: stri
   }
 }
 
-const RESERVED = new Set(["type", "object", "class", "val", "var", "fun", "when", "is", "in", "as", "interface", "package"]);
+const RESERVED = new Set([
+  "type",
+  "object",
+  "class",
+  "val",
+  "var",
+  "fun",
+  "when",
+  "is",
+  "in",
+  "as",
+  "interface",
+  "package",
+]);
 const kotlinName = (key: string) => {
   const name = key.replace(/^_+/, "").replace(/_([a-z])/g, (_, c) => c.toUpperCase());
   return RESERVED.has(name) ? "`" + name + "`" : name;
 };
 
-const optionalList = (field: Field) => field.shape.k === "array" && (!field.required || field.nullable);
-const kotlinType = (field: Field) => (optionalList(field) ? field.type : field.type + (field.required && !field.nullable ? "" : "?"));
-const defaultOf = (field: Field) => (optionalList(field) ? " = emptyList()" : field.required && !field.nullable ? "" : " = null");
+const optionalList = (field: Field) =>
+  field.shape.k === "array" && (!field.required || field.nullable);
+const kotlinType = (field: Field) =>
+  optionalList(field) ? field.type : field.type + (field.required && !field.nullable ? "" : "?");
+const defaultOf = (field: Field) =>
+  optionalList(field) ? " = emptyList()" : field.required && !field.nullable ? "" : " = null";
 
 function readExpr(shape: Shape, type: string, item?: string): string {
   switch (shape.k) {
@@ -203,8 +271,16 @@ function readExpr(shape: Shape, type: string, item?: string): string {
       return type + ".read(r)";
     case "array": {
       const inner = shape.item;
-      if (inner.k === "object") return "r.readList { if (r.isObject()) add(" + item + ".read(r)) else r.skipValue() }";
-      if (inner.k === "enum") return "r.readList { if (r.readNull()) Unit else " + item + ".read(r).let { if (it != " + item + ".Unknown) add(it) } }";
+      if (inner.k === "object")
+        return "r.readList { if (r.isObject()) add(" + item + ".read(r)) else r.skipValue() }";
+      if (inner.k === "enum")
+        return (
+          "r.readList { if (r.readNull()) Unit else " +
+          item +
+          ".read(r).let { if (it != " +
+          item +
+          ".Unknown) add(it) } }"
+        );
       return "r.readList { if (r.readNull()) Unit else add(" + readExpr(inner, item!) + ") }";
     }
   }
@@ -230,36 +306,84 @@ function writeExpr(shape: Shape, value: string, type: string, item?: string): st
 
 function emitDef(def: Def): string {
   const lines: string[] = [];
-  const ctor = def.fields.map((field) => "  val " + field.name + ": " + kotlinType(field) + defaultOf(field) + ",").join("\n");
-  lines.push("internal data class " + def.name + "(" + (def.fields.length ? "\n" + ctor + "\n" : "") + ") {");
+  const ctor = def.fields
+    .map((field) => "  val " + field.name + ": " + kotlinType(field) + defaultOf(field) + ",")
+    .join("\n");
+  lines.push(
+    "internal data class " + def.name + "(" + (def.fields.length ? "\n" + ctor + "\n" : "") + ") {",
+  );
   lines.push("  fun write(out: StringBuilder) {");
   lines.push("    out.append('{')");
-  for (const [key, value] of def.constants) lines.push('    out.key("' + key + '"); JsonWriter.quote(out, "' + value + '")');
+  for (const [key, value] of def.constants)
+    lines.push('    out.key("' + key + '"); JsonWriter.quote(out, "' + value + '")');
   for (const field of def.fields) {
     const write = writeExpr(field.shape, field.name, field.type, field.item);
-    if (optionalList(field)) lines.push("    if (" + field.name + '.isNotEmpty()) { out.key("' + field.key + '"); ' + write + " }");
-    else if (field.required && !field.nullable) lines.push('    out.key("' + field.key + '"); ' + write);
-    else if (field.required) lines.push('    out.key("' + field.key + '"); if (' + field.name + ' == null) out.append("null") else ' + writeExpr(field.shape, field.name, field.type, field.item));
-    else lines.push("    if (" + field.name + ' != null) { out.key("' + field.key + '"); ' + write + " }");
+    if (optionalList(field))
+      lines.push(
+        "    if (" + field.name + '.isNotEmpty()) { out.key("' + field.key + '"); ' + write + " }",
+      );
+    else if (field.required && !field.nullable)
+      lines.push('    out.key("' + field.key + '"); ' + write);
+    else if (field.required)
+      lines.push(
+        '    out.key("' +
+          field.key +
+          '"); if (' +
+          field.name +
+          ' == null) out.append("null") else ' +
+          writeExpr(field.shape, field.name, field.type, field.item),
+      );
+    else
+      lines.push(
+        "    if (" + field.name + ' != null) { out.key("' + field.key + '"); ' + write + " }",
+      );
   }
   lines.push("    out.append('}')");
   lines.push("  }");
   lines.push("");
   lines.push("  companion object {");
   lines.push("    fun read(r: JsonReader): " + def.name + " {");
-  for (const field of def.fields) lines.push("      var " + field.name + ": " + (optionalList(field) ? field.type : field.type + "?") + " = " + (optionalList(field) ? "emptyList()" : "null"));
+  for (const field of def.fields)
+    lines.push(
+      "      var " +
+        field.name +
+        ": " +
+        (optionalList(field) ? field.type : field.type + "?") +
+        " = " +
+        (optionalList(field) ? "emptyList()" : "null"),
+    );
   lines.push("      r.readMembers(Keys) { key ->");
   lines.push("        when (key) {");
   def.fields.forEach((field, index) => {
     const read = readExpr(field.shape, field.type, field.item);
-    const guarded = optionalList(field) ? "if (r.readNull()) emptyList() else " + read : field.required && !field.nullable ? read : "if (r.readNull()) null else " + read;
+    const guarded = optionalList(field)
+      ? "if (r.readNull()) emptyList() else " + read
+      : field.required && !field.nullable
+        ? read
+        : "if (r.readNull()) null else " + read;
     lines.push("          " + index + " -> " + field.name + " = " + guarded);
   });
   lines.push("          else -> r.skipValue()");
   lines.push("        }");
   lines.push("      }");
-  const args = def.fields.map((field) => "        " + field.name + " = " + field.name + (field.required && !field.nullable && !optionalList(field) ? ' ?: r.fail("missing ' + def.name + "." + field.key + '")' : "") + ",");
-  lines.push("      return " + def.name + "(" + (args.length ? "\n" + args.join("\n") + "\n      " : "") + ")");
+  const args = def.fields.map(
+    (field) =>
+      "        " +
+      field.name +
+      " = " +
+      field.name +
+      (field.required && !field.nullable && !optionalList(field)
+        ? ' ?: r.fail("missing ' + def.name + "." + field.key + '")'
+        : "") +
+      ",",
+  );
+  lines.push(
+    "      return " +
+      def.name +
+      "(" +
+      (args.length ? "\n" + args.join("\n") + "\n      " : "") +
+      ")",
+  );
   lines.push("    }");
   lines.push("  }");
   lines.push("");
@@ -313,7 +437,10 @@ function project(value: any, def: Def): any {
 function projectValue(value: any, shape: Shape, type: string, item?: string): any {
   if (value === null) return null;
   if (shape.k === "object") return project(value, defs.get(type)!);
-  if (shape.k === "array") return value.map((entry: any) => projectValue(entry, shape.item, item!)).filter((entry: any) => entry !== null);
+  if (shape.k === "array")
+    return value
+      .map((entry: any) => projectValue(entry, shape.item, item!))
+      .filter((entry: any) => entry !== null);
   return value;
 }
 
@@ -336,15 +463,22 @@ function kotlinValue(value: any, shape: Shape, type: string, item?: string): str
       const def = defs.get(type)!;
       const args = def.fields
         .filter((field) => value[field.key] !== undefined)
-        .map((field) => field.name + " = " + kotlinValue(value[field.key], field.shape, field.type, field.item));
+        .map(
+          (field) =>
+            field.name + " = " + kotlinValue(value[field.key], field.shape, field.type, field.item),
+        );
       return type + "(" + args.join(", ") + ")";
     }
     case "array":
-      return "listOf(" + value.map((entry: any) => kotlinValue(entry, shape.item, item!)).join(", ") + ")";
+      return (
+        "listOf(" +
+        value.map((entry: any) => kotlinValue(entry, shape.item, item!)).join(", ") +
+        ")"
+      );
   }
 }
 
-function encode(schema: Schema.Top, seed: unknown): any {
+function encode(schema: Codec, seed: unknown): any {
   const codec = Schema.toCodecJson(schema);
   const decode = Schema.decodeUnknownSync(codec as any);
   const wire = Schema.encodeSync(codec as any)(decode(seed));
@@ -352,7 +486,7 @@ function encode(schema: Schema.Top, seed: unknown): any {
   return wire;
 }
 
-const roots = new Map<string, { def: Def; schema: Schema.Top; side: string; full: any }>();
+const roots = new Map<string, { def: Def; schema: Codec; side: string; full: any }>();
 for (const [name, pick] of Object.entries<any>(types)) {
   const schema = schemaOf(pick.schema[0], pick.schema[1]);
   const doc: any = Schema.toJsonSchemaDocument(Schema.toCodecJson(schema));
@@ -367,37 +501,76 @@ for (const [name, pick] of Object.entries<any>(types)) {
   build(name, doc, nodes, pick.fields === "all" ? "all" : treeOf(pick.fields), "", pick, constants);
   const def = defs.get(name)!;
   if (pick.schema[1] === "payload") {
-    for (const node of nodes) for (const key of node.required ?? []) if (key !== "type" || !pick.variant) if (!def.fields.some((field) => field.key === key)) fail(name + ": a payload must send required " + key);
+    for (const node of nodes)
+      for (const key of node.required ?? [])
+        if (key !== "type" || !pick.variant)
+          if (!def.fields.some((field) => field.key === key))
+            fail(name + ": a payload must send required " + key);
   }
-  const seed = typeof pick.seed === "string" ? seeds[pick.seed] ?? fail(name + ": no seed " + pick.seed) : pick.seed;
+  const seed =
+    typeof pick.seed === "string"
+      ? (seeds[pick.seed] ?? fail(name + ": no seed " + pick.seed))
+      : pick.seed;
   roots.set(name, { def, schema, side: pick.schema[1], full: encode(schema, seed) });
 }
 
-rmSync(fixtures, { recursive: true, force: true });
-mkdirSync(fixtures, { recursive: true });
+NodeFS.rmSync(fixtures, { recursive: true, force: true });
+NodeFS.mkdirSync(fixtures, { recursive: true });
 const cases: string[] = [];
 for (const [name, { def, schema, side, full }] of roots) {
   const pruned = project(full, def);
   if (side === "payload") encode(schema, pruned);
-  writeFileSync(join(fixtures, name + ".json"), JSON.stringify(full) + "\n");
-  writeFileSync(join(fixtures, name + ".pruned.json"), JSON.stringify(pruned) + "\n");
-  cases.push('  PlainCase("' + name + '", ' + name + "::read, " + name + "::write, " + kotlinValue(pruned, { k: "object", nodes: [] }, name) + "),");
+  NodeFS.writeFileSync(NodePath.join(fixtures, name + ".json"), JSON.stringify(full) + "\n");
+  NodeFS.writeFileSync(
+    NodePath.join(fixtures, name + ".pruned.json"),
+    JSON.stringify(pruned) + "\n",
+  );
+  cases.push(
+    '  PlainCase("' +
+      name +
+      '", ' +
+      name +
+      "::read, " +
+      name +
+      "::write, " +
+      kotlinValue(pruned, { k: "object", nodes: [] }, name) +
+      "),",
+  );
 }
 
 const rpcLines = Object.entries<any>(rpcs).map(([name, rpc]) => {
   if (!WsRpcGroup.requests.get(rpc.tag)) fail("unknown rpc " + rpc.tag);
-  const payload = rpc.payload ? defs.get(rpc.payload) ?? fail(name + ": no type " + rpc.payload) : null;
+  const payload = rpc.payload
+    ? (defs.get(rpc.payload) ?? fail(name + ": no type " + rpc.payload))
+    : null;
   const success = defs.get(rpc.success) ?? fail(name + ": no type " + rpc.success);
-  if (payload && roots.get(payload.name)?.side !== "payload") fail(name + ": " + payload.name + " is not a payload");
+  if (payload && roots.get(payload.name)?.side !== "payload")
+    fail(name + ": " + payload.name + " is not a payload");
   const isCommand = payload?.fields.some((field) => field.key === "commandId") ?? false;
   const write = payload ? payload.name + "::write" : "NO_PAYLOAD";
-  return "  val " + name + " = " + (isCommand ? "CommandRpc" : "Rpc") + '("' + rpc.tag + '", ' + write + ", " + success.name + "::read)";
+  return (
+    "  val " +
+    name +
+    " = " +
+    (isCommand ? "CommandRpc" : "Rpc") +
+    '("' +
+    rpc.tag +
+    '", ' +
+    write +
+    ", " +
+    success.name +
+    "::read)"
+  );
 });
 
 const idImports = (text: string) =>
-  [...new Set<string>(Object.values(ids))].sort().filter((id) => new RegExp("\\b" + id + "\\b").test(text)).map((id) => "import dev.deepu.fast.core." + id);
+  [...new Set<string>(Object.values(ids))]
+    .sort()
+    .filter((id) => new RegExp("\\b" + id + "\\b").test(text))
+    .map((id) => "import dev.deepu.fast.core." + id);
 const defsText = [...defs.values()].map(emitDef).join("\n");
-const header = "// Generated by scripts/golden/plain.ts from upstream packages/contracts. Edit scripts/golden/picks.ts, then run scripts/golden/generate.sh.\n";
+const header =
+  "// Generated by scripts/golden/plain.ts from upstream packages/contracts. Edit scripts/golden/picks.ts, then run scripts/golden/generate.sh.\n";
 const main = [
   header + "package dev.deepu.fast.core.lane.wire",
   "",
@@ -419,7 +592,7 @@ const main = [
   ...[...enumDefs.entries()].flatMap(([name, values]) => [emitEnum(name, values), ""]),
   "private fun StringBuilder.key(name: String) {",
   "  if (this[length - 1] != '{') append(',')",
-  "  append('\"').append(name).append(\"\\\":\")",
+  '  append(\'"\').append(name).append("\\":")',
   "}",
   "",
   "private inline fun <T> StringBuilder.writeList(list: List<T>, write: StringBuilder.(T) -> Unit) {",
@@ -452,8 +625,11 @@ const test = [
   "",
 ].join("\n");
 
-for (const [path, text] of [[mainOut, main], [testOut, test]] as const) {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, text);
+for (const [path, text] of [
+  [mainOut, main],
+  [testOut, test],
+] as const) {
+  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+  NodeFS.writeFileSync(path, text);
 }
 console.log(roots.size + " plain types, " + rpcLines.length + " rpcs");
