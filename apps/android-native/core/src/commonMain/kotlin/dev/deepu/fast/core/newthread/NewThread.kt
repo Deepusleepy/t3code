@@ -105,6 +105,8 @@ data class NewThreadModel(
   val plan: Boolean,
   val workspaces: List<WorkspaceMode>,
   val workspace: WorkspaceMode,
+  /** Whether [workspace] is final. While the project's t3.json decides it and is still reading or could not be read, Start waits for it or a pick. */
+  val workspaceDefault: WorkspaceDefault,
   /** The stored draft text. A field takes it when it opens; it does not need to follow it after. */
   val text: String,
   /** The draft's images in the order they go; while locked, the launch's. */
@@ -128,6 +130,10 @@ data class NewThreadModel(
 ) {
   val canStart: Boolean
     get() = blockers.isEmpty() && !phase.holdsDraft
+
+  /** The workspace to show as picked: none while [workspaceDefault] is not settled, since [workspace] is only a stand-in then. */
+  val settledWorkspace: WorkspaceMode?
+    get() = workspace.takeIf { workspaceDefault == WorkspaceDefault.Settled }
 }
 
 data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false)
@@ -143,8 +149,16 @@ data class ModelPick(val instanceId: String, val model: String)
 
 enum class WorkspaceMode { Local, NewWorktree }
 
+enum class WorkspaceDefault { Settled, Reading, Unreadable }
+
 enum class StartBlocker {
   NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported,
+
+  /** The project's t3.json names the workspace and is still being read. A workspace the user picks starts at once. */
+  WorkspaceDefaultReading,
+
+  /** The project's t3.json names the workspace and could not be read. A workspace the user picks starts. */
+  WorkspaceDefaultUnreadable,
 
   /** The draft holds images and the host does not take uploads. */
   ImagesUnsupported,

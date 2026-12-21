@@ -83,6 +83,70 @@ export const types: Record<string, TypePick> = {
     fields: ["outcome", "sharedWithThreadIds"],
     seed: { outcome: "shared", sharedWithThreadIds: ["t2", "t3"] },
   },
+  RetryPreparedRun: command("prepared-run.retry", ["commandId", "threadId", "runId"], {
+    commandId: "c-retry-setup",
+    threadId: "t1",
+    runId: "r1",
+  }),
+  WorktreeSetupQuery: {
+    schema: ["subscribeWorktreeSetup", "payload"],
+    fields: ["threadId", "includeProjectCheck"],
+    seed: { threadId: "t1", includeProjectCheck: true },
+  },
+  WorktreeSetup: {
+    schema: ["subscribeWorktreeSetup", "success"],
+    fields: [
+      "phase",
+      "setupScript.name",
+      "stages[].id",
+      "stages[].status",
+      "stages[].percent",
+      "stages[].detail",
+      "stages[].tail",
+      "error",
+      "startedAt",
+    ],
+    names: {
+      phase: "WorktreePhase",
+      setupScript: "WorktreeScript",
+      "stages[]": "WorktreeStage",
+      "stages[].id": "WorktreeStageId",
+      "stages[].status": "WorktreeStageStatus",
+    },
+    seed: {
+      threadId: "t1",
+      phase: "failed",
+      startedAt: "2026-12-15T08:00:00.000Z",
+      endedAt: "2026-12-15T08:00:09.000Z",
+      branch: "t3/fix-scroll",
+      baseRef: "main",
+      worktreePath: "/work/worktrees/fix-scroll",
+      setupScript: { name: "Install", command: "pnpm i", terminalId: "term-1" },
+      stages: [
+        {
+          id: "checkout",
+          status: "done",
+          startedAt: "2026-12-15T08:00:00.000Z",
+          endedAt: "2026-12-15T08:00:04.000Z",
+          percent: 100,
+          detail: "1,204 files",
+          tail: [],
+        },
+        {
+          id: "setup-script",
+          status: "failed",
+          startedAt: "2026-12-15T08:00:04.000Z",
+          endedAt: "2026-12-15T08:00:09.000Z",
+          percent: null,
+          detail: "exit code 1",
+          tail: ["ERR_PNPM_NO_LOCKFILE", "install failed"],
+        },
+      ],
+      error: "Setup script failed",
+      sequence: 7,
+      attemptId: "attempt-1",
+    },
+  },
   LaunchThread: {
     schema: ["orchestration.launchThread", "payload"],
     fields: [
@@ -297,6 +361,16 @@ export const rpcs: Record<string, RpcPick> = {
   renameThread: {
     tag: "orchestration.dispatchCommand",
     payload: "RenameThread",
+    success: "Dispatched",
+  },
+  worktreeSetup: {
+    tag: "subscribeWorktreeSetup",
+    payload: "WorktreeSetupQuery",
+    success: "WorktreeSetup",
+  },
+  retryPreparedRun: {
+    tag: "orchestration.dispatchCommand",
+    payload: "RetryPreparedRun",
     success: "Dispatched",
   },
   forceStopThread: {

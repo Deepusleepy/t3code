@@ -66,6 +66,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 
@@ -174,13 +175,18 @@ class LauncherTest {
     val views = links.keys.associateWith { shells }.toMutableMap()
     val disk = Disk().also { it.stored = stored }
     val errors = ArrayList<Throwable>()
+    val paintedWhile = ArrayList<LaunchPhase>()
+    var paintFault: RuntimeException? = null
     private var ids = 0
-    val launcher =
+    val launcher: Launcher =
       Launcher(
         test.backgroundScope, stored, links.keys, { draft, claim, _ -> disk.save(draft, claim) },
         { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
         hosts, facts, views::get, { "id-${++ids}" }, 400, errors::add, pictures,
-      )
+      ) { _, _, _ ->
+        paintedWhile += launcher.state.value.phase
+        paintFault?.let { throw it }
+      }
 
     fun facts(change: (HostFacts) -> HostFacts) {
       facts.value = facts.value.mapValues { change(it.value) }
@@ -224,6 +230,38 @@ class LauncherTest {
 
   private fun refusal(): Nothing =
     throw RpcFailed("orchestration.launchThread", ExitResult.Failure(listOf(FailureCause.Fail("OrchestrationV2ThreadLaunchError", null, """{"_tag":"OrchestrationV2ThreadLaunchError","message":"No."}"""))))
+
+  @Test
+  fun theLaunchedThreadIsPaintedBeforeTheDraftSaysStartedSoTheScreenCanOpenItAtOnce() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    rig.ports.getValue(a).launched = { payload ->
+      val id = LaunchThread.read(JsonReader(payload)).threadId!!.value
+      Golden.text("plain/Launched").replace("\"t-new\"", "\"$id\"").replace("\"id\":\"t1\"", "\"id\":\"$id\"")
+    }
+    val handle = rig.launcher.open()
+    handle.edit("Open it at once")
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(listOf<LaunchPhase>(LaunchPhase.Starting), rig.paintedWhile)
+  }
+
+  @Test
+  fun aFirstPaintThatThrowsIsReportedAndTheThreadStillOpens() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val fault = IllegalStateException("no paint")
+    rig.paintFault = fault
+    rig.ports.getValue(a).launched = { payload ->
+      val id = LaunchThread.read(JsonReader(payload)).threadId!!.value
+      Golden.text("plain/Launched").replace("\"t-new\"", "\"$id\"").replace("\"id\":\"t1\"", "\"id\":\"$id\"")
+    }
+    val handle = rig.launcher.open()
+    handle.edit("Open it anyway")
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(listOf<Throwable>(fault), rig.errors)
+  }
 
   @Test
   fun aDraftStaysOnTheHostItWasWrittenForWhenAnotherHostComesOnline() = runTest {
@@ -731,6 +769,148 @@ class LauncherTest {
     handle.start()
     rig.pass()
     assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun startWaitsForTheProjectsT3JsonAndThenSendsTheWorkspaceItAsksFor() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    val reply = CompletableDeferred<String>()
+    port.file = { reply.await() }
+    val handle = rig.launcher.open()
+    handle.edit("Fix the flaky test")
+    runCurrent()
+    assertEquals(WorkspaceDefault.Reading, handle.model.value.workspaceDefault)
+    assertTrue(StartBlocker.WorkspaceDefaultReading in handle.model.value.blockers)
+    handle.start()
+    runCurrent()
+    assertEquals(emptyList(), port.launches())
+    reply.complete(Golden.text("plain/ProjectFile"))
+    runCurrent()
+    assertEquals(WorkspaceDefault.Settled, handle.model.value.workspaceDefault)
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aWorkspaceTheUserPicksStartsAtOnceWhileTheT3JsonIsStillReading() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    port.file = { CompletableDeferred<String>().await() }
+    val handle = rig.launcher.open()
+    handle.pickWorkspace(WorkspaceMode.Local)
+    handle.edit("Stay in the checkout")
+    runCurrent()
+    assertEquals(emptySet(), handle.model.value.blockers)
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Root), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aT3JsonThatCannotBeReadAsksForAWorkspaceInsteadOfLookingLocal() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    port.file = { throw RpcFailed("projects.readFile", ExitResult.Failure(listOf(FailureCause.Fail("ProjectReadFileError", null, """{"_tag":"ProjectReadFileError","message":"EACCES"}""")))) }
+    val handle = rig.launcher.open()
+    handle.edit("Fix it")
+    runCurrent()
+    assertEquals(WorkspaceDefault.Unreadable, handle.model.value.workspaceDefault)
+    assertTrue(StartBlocker.WorkspaceDefaultUnreadable in handle.model.value.blockers)
+    handle.start()
+    runCurrent()
+    assertEquals(emptyList(), port.launches())
+    handle.pickWorkspace(WorkspaceMode.NewWorktree)
+    runCurrent()
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  private fun projectFile(contents: String, truncated: Boolean = false): String =
+    JsonObject(Golden.json("plain/ProjectFile") + mapOf("contents" to JsonPrimitive(contents), "truncated" to JsonPrimitive(truncated))).toString()
+
+  private val askForWorktree = """{"defaultThreadEnvMode": "worktree"}"""
+
+  private val damagedFiles =
+    listOf(
+      "{",
+      """{"defaultThreadEnvMode": """,
+      """{} {"defaultThreadEnvMode": "worktree"}""",
+      """{"scripts": [invalid]}""",
+      """{"enabled": tru}""",
+      """{"retries": 01}""",
+      "{\"name\": \"two\nlines\"}",
+      "[".repeat(100_000),
+    )
+
+  @Test
+  fun onlyAWholeReadableT3JsonAnswersForTheProject() = runTest {
+    suspend fun TestScope.shown(file: String): WorkspaceDefault {
+      val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+      rig.ports.getValue(a).file = { file }
+      return rig.launcher.open().also { runCurrent() }.model.value.workspaceDefault
+    }
+    assertEquals(WorkspaceDefault.Settled, shown(projectFile("""{"name": "App"}""")), "a file without the setting")
+    assertEquals(WorkspaceDefault.Unreadable, shown(projectFile(askForWorktree, truncated = true)), "cut short")
+    val hosted = """{ // ours
+      "scripts": [{"id": "a", "run": "echo \"//\"", "retries": -1.5e2,}, [], {}], /* on */ "enabled": true, "icon": null,
+    }"""
+    assertEquals(WorkspaceDefault.Settled, shown(projectFile(hosted)), "comments, trailing commas and settings this app does not know")
+    for (damaged in damagedFiles) assertEquals(WorkspaceDefault.Unreadable, shown(projectFile(damaged)), damaged.take(40))
+  }
+
+  @Test
+  fun anIncompleteT3JsonReadKeepsTheEarlierAnswer() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    port.file = { projectFile(askForWorktree) }
+    rig.launcher.open().also { runCurrent() }.close()
+    for (incomplete in damagedFiles.map { projectFile(it) } + projectFile(askForWorktree, truncated = true)) {
+      port.file = { incomplete }
+      val handle = rig.launcher.open()
+      runCurrent()
+      assertEquals(WorkspaceMode.NewWorktree to WorkspaceDefault.Settled, handle.model.value.let { it.workspace to it.workspaceDefault }, incomplete.take(120))
+      handle.close()
+    }
+    assertEquals(2 + damagedFiles.size, port.roots().size)
+  }
+
+  @Test
+  fun noWorkspaceLooksPickedUntilTheDefaultSettlesOrTheUserPicks() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val reply = CompletableDeferred<String>()
+    rig.ports.getValue(a).file = { reply.await() }
+    val handle = rig.launcher.open()
+    runCurrent()
+    assertNull(handle.model.value.settledWorkspace, "still reading")
+    reply.complete(projectFile("{"))
+    runCurrent()
+    assertNull(handle.model.value.settledWorkspace, "could not be read")
+    handle.pickWorkspace(WorkspaceMode.Local)
+    runCurrent()
+    assertEquals(WorkspaceMode.Local, handle.model.value.settledWorkspace)
+  }
+
+  @Test
+  fun pickingTheProjectAgainReadsItsT3JsonAgainAfterAFailedRead() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    port.file = { throw ReplyTimeout("projects.readFile") }
+    val handle = rig.launcher.open()
+    handle.edit("Keep this draft")
+    runCurrent()
+    assertEquals(WorkspaceDefault.Unreadable, handle.model.value.workspaceDefault)
+    port.file = { projectFile(askForWorktree) }
+    handle.pickProject(ProjectPick.Existing(repo))
+    runCurrent()
+    assertEquals(WorkspaceMode.NewWorktree to WorkspaceDefault.Settled, handle.model.value.let { it.workspace to it.workspaceDefault })
+    assertEquals("Keep this draft", handle.model.value.text)
+    handle.pickProject(ProjectPick.Existing(repo))
+    runCurrent()
+    assertEquals(2, port.roots().size, "a good answer is not read again")
   }
 
   @Test

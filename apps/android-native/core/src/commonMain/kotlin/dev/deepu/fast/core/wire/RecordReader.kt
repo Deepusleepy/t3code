@@ -96,6 +96,7 @@ internal object WireTokens {
     )
   val interactionMode = Tokens(InteractionMode.Unknown, "default" to InteractionMode.Default, "plan" to InteractionMode.Plan)
   val settledOverride = Tokens(SettledOverride.Unknown, "active" to SettledOverride.Active, "settled" to SettledOverride.Settled)
+  val preparesWorktree = Tokens(false, "worktree" to true).ignoring("root", "existing_worktree")
   val image = Tokens(false, "image" to true).ignoring("file")
   val notLoaded = Tokens(false, "not_loaded" to true).ignoring("active", "archived", "closed", "error", "idle")
   val subagent = Tokens(false, "subagent" to true).ignoring("fork")
@@ -187,14 +188,23 @@ internal object RunKeys : KeyTable("run") {
   val completedAt = time("completedAt")
   val queuePosition = key("queuePosition")
   val queueHeld = key("queueHeld")
+  val workspacePreparation = key("workspacePreparation")
 
   init {
     skip(
       "activeAttemptId", "checkpointId", "contextHandoffId", "delegatedCompletion", "delegatedTaskId", "explicitQueue",
       "freshContext", "manualContinuationOfRunId", "modelSelection", "output", "outputSchema", "providerThreadId",
       "restartCancelledBackgroundWork", "restartContinuationOfRunId", "rootNodeId", "sourcePlanRef",
-      "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt", "workspacePreparation",
+      "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt",
     )
+  }
+}
+
+internal object WorkspacePreparationKeys : KeyTable("workspacePreparation") {
+  val type = required("type")
+
+  init {
+    skip("baseRef", "branch", "discoveredOptional", "repositories", "startFromOrigin", "worktreePath")
   }
 }
 
@@ -485,6 +495,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var completedAt = Timestamp.None
     var queuePosition = 0
     var queueHeld = false
+    var preparesWorktree = false
     r.readMembers(RunKeys) { key ->
       when (key) {
         RunKeys.id -> id = id()
@@ -498,9 +509,10 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.completedAt -> completedAt = r.readTimestamp()
         RunKeys.queuePosition -> queuePosition = if (r.readNull()) 0 else r.readCount().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         RunKeys.queueHeld -> queueHeld = r.readBoolean()
+        RunKeys.workspacePreparation -> r.readMembers(WorkspacePreparationKeys) { preparesWorktree = WireTokens.preparesWorktree.readFrom(r) }
       }
     }
-    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld)
+    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree)
   }
 
   fun attempt(): Attempt {

@@ -9,6 +9,7 @@ import dev.deepu.fast.core.newthread.NewThreadModel
 import dev.deepu.fast.core.newthread.ProjectChoice
 import dev.deepu.fast.core.newthread.ProjectPick
 import dev.deepu.fast.core.newthread.StartBlocker
+import dev.deepu.fast.core.newthread.WorkspaceDefault
 import dev.deepu.fast.core.newthread.WorkspaceMode
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -49,7 +50,7 @@ class NewThreadNoteTest {
       hosts = listOf(EnvironmentModel(host, "Studio", "https://studio.test", LinkStatus.Online)), host = host,
       projects = listOf(ProjectChoice(project, "App", "/app")), project = project, providers = emptyList(), model = null,
       runtimes = listOf(RuntimeMode.FullAccess), runtime = RuntimeMode.FullAccess, canPlan = false, plan = false,
-      workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.NewWorktree, text = "Fix the bug", images = emptyList(), preparing = 0, takesImages = true, imagesUnread = false, kept = "", keptImages = 0,
+      workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.NewWorktree, workspaceDefault = WorkspaceDefault.Settled, text = "Fix the bug", images = emptyList(), preparing = 0, takesImages = true, imagesUnread = false, kept = "", keptImages = 0,
       locked = locked, phase = phase, blockers = blockers, factsLive = true,
     )
   }

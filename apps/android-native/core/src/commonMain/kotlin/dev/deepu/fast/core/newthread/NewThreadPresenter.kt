@@ -184,6 +184,7 @@ internal class Resolved(
   val unsupported: Set<StartBlocker>,
   /** The root of the project whose t3.json sets the workspace, when neither the project nor the host does. */
   val fileRoot: String? = null,
+  val workspaceDefault: WorkspaceDefault = WorkspaceDefault.Settled,
 )
 
 internal object NewThreadPresenter {
@@ -249,6 +250,7 @@ internal object NewThreadPresenter {
       plan = resolved.plan,
       workspaces = resolved.workspaces,
       workspace = resolved.workspace,
+      workspaceDefault = resolved.workspaceDefault,
       text = text,
       images = images.images,
       preparing = images.preparing + kept.preparing,
@@ -329,11 +331,18 @@ internal object NewThreadPresenter {
     val workspaces = workspacesOf(project, facts, index)
     val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
     val followsDefaults = draft.workspace == null && worktreeOffered && chosen?.isScratch == false
-    val fileRoot = chosen?.path?.takeIf { followsDefaults && own?.worktree == null && facts?.defaults?.worktree == null }
-    val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { followsDefaults && worktreeByDefault(existing, chosen?.path, own, facts, index, files) } ?: WorkspaceMode.Local
+    val fileRoot = chosen?.path?.takeIf { followsDefaults && it.isNotEmpty() && own?.worktree == null && facts?.defaults?.worktree == null }
+    val answer = if (followsDefaults) workspaceByDefault(existing, chosen?.path, own, facts, index, files) else FileAnswer.Local
+    val workspace = draft.workspace ?: if (answer == FileAnswer.Worktree) WorkspaceMode.NewWorktree else WorkspaceMode.Local
+    val workspaceDefault =
+      when (answer) {
+        FileAnswer.Reading -> WorkspaceDefault.Reading
+        FileAnswer.Failed -> WorkspaceDefault.Unreadable
+        FileAnswer.Local, FileAnswer.Worktree -> WorkspaceDefault.Settled
+      }
     val plan = draft.plan == true
     val unsupported = unsupportedOf(runtime in runtimes, !plan || provider == null || provider.offersPlanMode, workspace in workspaces)
-    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, fileRoot)
+    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, fileRoot, workspaceDefault)
   }
 
   private fun unsupportedOf(runtime: Boolean, plan: Boolean, workspace: Boolean): Set<StartBlocker> {
@@ -432,17 +441,22 @@ internal object NewThreadPresenter {
     }
 
   /**
-   * The project's own workspace default, else the host's, else its t3.json's. A host default of a worktree leaves a project
-   * the host made in its new-projects folder local until its first thread. Scratch is always local.
+   * The project's own workspace default, else the host's, else its t3.json's, which is [FileAnswer.Reading] until its read for
+   * [root] answers. A host default of a worktree leaves a project the host made in its new-projects folder local until its
+   * first thread. Scratch is always local.
    */
-  private fun worktreeByDefault(project: ProjectId?, root: String?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead>): Boolean {
-    if (project == null || facts == null) return false
-    own?.worktree?.let { return it }
-    val host = facts.defaults.worktree ?: return files[project]?.let { it.root == root && it.worktree } == true
-    if (!host) return false
+  private fun workspaceByDefault(project: ProjectId?, root: String?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead>): FileAnswer {
+    if (project == null || facts == null) return FileAnswer.Local
+    own?.worktree?.let { return if (it) FileAnswer.Worktree else FileAnswer.Local }
+    val host = facts.defaults.worktree
+    if (host == null) {
+      if (root.isNullOrEmpty()) return FileAnswer.Local
+      return files[project]?.takeIf { it.root == root }?.answer ?: FileAnswer.Reading
+    }
+    if (!host) return FileAnswer.Local
     val newProjects = facts.newProjectsRoot
-    if (newProjects == null || root == null || index == null || index.hasThreads(project)) return true
-    return !isDirectChild(newProjects, root)
+    if (newProjects == null || root == null || index == null || index.hasThreads(project)) return FileAnswer.Worktree
+    return if (isDirectChild(newProjects, root)) FileAnswer.Local else FileAnswer.Worktree
   }
 
   private fun isDirectChild(parent: String, folder: String): Boolean {
@@ -489,8 +503,15 @@ internal object NewThreadPresenter {
       }
     val noProject = resolved.project == null
     val noModel = resolved.model == null
-    if (hostBlocker == null && !noProject && !noModel && imageBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
+    val unsettled =
+      when (resolved.workspaceDefault) {
+        WorkspaceDefault.Settled -> null
+        WorkspaceDefault.Reading -> StartBlocker.WorkspaceDefaultReading
+        WorkspaceDefault.Unreadable -> StartBlocker.WorkspaceDefaultUnreadable
+      }
+    if (hostBlocker == null && !noProject && !noModel && unsettled == null && imageBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
     val out = HashSet<StartBlocker>(resolved.unsupported)
+    if (unsettled != null) out += unsettled
     if (hostBlocker != null) out += hostBlocker
     if (noProject) out += StartBlocker.NoProject
     if (noModel) out += StartBlocker.NoModel

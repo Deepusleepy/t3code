@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.LocalPictures
@@ -69,6 +70,7 @@ import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.countComposition
+import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ComposerModel
@@ -78,6 +80,7 @@ import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.RequestCard
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.WaitingCard
 import dev.deepu.fast.core.present.shown
@@ -144,6 +147,9 @@ fun ThreadScreen(
             IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
             IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
           }
+          val hostLabel by remember(core, route.ref.environmentId) { core.environments.map { all -> all.firstOrNull { it.id == route.ref.environmentId }?.label }.distinctUntilChanged() }
+            .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
+          Place(model.header, hostLabel)
           Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
             if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
             Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
@@ -155,6 +161,7 @@ fun ThreadScreen(
           BottomPanels(
             model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
             attachments = attachments,
+            setup = model.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
           )
         }
         PresentedMark(handle, model, fronts)
@@ -173,6 +180,19 @@ private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {
     ThreadStatus.Deleted, ThreadStatus.Forbidden, ThreadStatus.Failed, ThreadStatus.Unpaired ->
       EmptyState(Words.status(status).orEmpty(), "Go back to the thread list.", modifier)
   }
+}
+
+/** One line that says where the thread runs. A tap opens it to whole paths and names, and another closes it. */
+@Composable
+private fun Place(header: ThreadHeader, host: String?) {
+  val theme = Fast.theme
+  var whole by rememberSaveable { mutableStateOf(false) }
+  val place = remember(header, host, whole) { Words.place(header, host)?.let { if (whole) Words.placeInFull(header, host) else it } } ?: return
+  Txt(
+    place, theme.type.footnote, theme.colors.foregroundMuted,
+    Modifier.fillMaxWidth().tap { whole = !whole }.padding(horizontal = theme.space.gutter, vertical = theme.space.unit),
+    maxLines = if (whole) Int.MAX_VALUE else 1,
+  )
 }
 
 @Composable
@@ -208,6 +228,7 @@ private fun BottomPanels(
   claims: IntState,
   transcript: TranscriptHandle,
   attachments: Boolean,
+  setup: (@Composable (maxHeight: Dp, modifier: Modifier) -> Unit)?,
 ) {
   countComposition("BottomPanels")
   val theme = Fast.theme
@@ -222,6 +243,10 @@ private fun BottomPanels(
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
+    setup?.invoke(
+      if (card != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel,
+      Modifier.padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap),
+    )
     val queued = queue.messages.isNotEmpty() || queue.resume != null
     if (card != null || operations.isNotEmpty() || queued) {
       Column(
