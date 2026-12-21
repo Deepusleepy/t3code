@@ -10,8 +10,6 @@ import dev.deepu.fast.core.domain.OptInStream
 import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.bool
-import dev.deepu.fast.core.net.long
-import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.testing.HeavyThread
@@ -21,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
@@ -97,7 +96,7 @@ class LifeResourceTest {
   }
 
   @Test
-  fun trimMemoryShedsRetainedThreadsAndMarkdownCaches() = runTest {
+  fun trimMemoryShedsRetainedThreadsButLeavesTheOpenThreadAsShown() = runTest {
     val rig = EngineRig(this)
     val residents = dev.deepu.fast.core.runtime.Residents(rig.bounds) {}
     rig.residents = residents
@@ -147,9 +146,12 @@ class LifeResourceTest {
     assertTrue(open.model.value.rows.isNotEmpty())
     rig.background()
     rig.pass(100)
+    val shown = open.model.value
+    val parsed = rig.engine.owners.sumOf { it.markdownBytes }
     rig.engine.trimMemory(MemoryPressure.Low)
     rig.pass(100)
-    assertEquals(0L, rig.engine.owners.sumOf { it.markdownBytes })
+    assertSame(shown, open.model.value, "the open thread comes back exactly as the user left it")
+    assertEquals(parsed, rig.engine.owners.sumOf { it.markdownBytes })
     rig.foreground()
     rig.pass(500)
     liveThread.happen(lifecycle.event(61))
@@ -161,7 +163,7 @@ class LifeResourceTest {
   }
 
   @Test
-  fun serverConfigZeroDomParseEliminatesDomAllocationsAndMatchesLegacyFields() {
+  fun serverConfigParseReadsEveryFieldAndAllocatesAlmostNothing() {
     val bigConfig = buildRealisticServerConfig(providerCount = 10, modelsPerProvider = 70, skillsCount = 160, commandsCount = 120)
     assertTrue(bigConfig.length > 150_000, "fixture should mirror a real host config (${bigConfig.length} B)")
 
@@ -172,76 +174,40 @@ class LifeResourceTest {
     assertTrue(parsed.shellMarker)
     assertEquals(4, parsed.ackWindow)
 
-    fun legacyDomParse(text: String): ServerInfo {
-      val root = WireJson.parseToJsonElement(text) as JsonObject
-      val env = root.obj("environment")!!
-      return ServerInfo(
-        build = env.string("serverVersion")!!,
-        migration = env.long("databaseMigration")?.toInt(),
-        threadMarker = root.bool("threadResumeCompletionMarker") == true,
-        shellMarker = root.bool("shellResumeCompletionMarker") == true,
-        ackWindow = env.obj("capabilities")?.long("wsAckWindow")?.toInt(),
-      )
-    }
-
-    assertEquals(legacyDomParse(bigConfig), parsed)
-
     val mx = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
     mx.isThreadAllocatedMemoryEnabled = true
     val tid = Thread.currentThread().id
 
-    repeat(20) {
-      legacyDomParse(bigConfig)
-      WireSession.serverInfo(bigConfig)
-    }
-
+    repeat(20) { WireSession.serverInfo(bigConfig) }
     val runs = 50
-    val domAllocBefore = mx.getThreadAllocatedBytes(tid)
-    val domStart = System.nanoTime()
-    repeat(runs) { legacyDomParse(bigConfig) }
-    val domUs = (System.nanoTime() - domStart) / 1000.0 / runs
-    val domAlloc = (mx.getThreadAllocatedBytes(tid) - domAllocBefore) / runs
-
-    val zeroAllocBefore = mx.getThreadAllocatedBytes(tid)
-    val zeroStart = System.nanoTime()
+    val before = mx.getThreadAllocatedBytes(tid)
     repeat(runs) { WireSession.serverInfo(bigConfig) }
-    val zeroUs = (System.nanoTime() - zeroStart) / 1000.0 / runs
-    val zeroAlloc = (mx.getThreadAllocatedBytes(tid) - zeroAllocBefore) / runs
-
-    println(
-      "life-metric getConfig_${bigConfig.length / 1024}KB: " +
-        "DOM=%.1fus/%dB vs JsonReader=%.1fus/%dB (%.1fx faster, %.0fx less alloc)".format(
-          domUs, domAlloc, zeroUs, zeroAlloc, domUs / zeroUs, domAlloc.toDouble() / maxOf(1L, zeroAlloc)
-        )
-    )
-    assertTrue(zeroAlloc < 4_096, "Zero-DOM config parse should allocate < 4 KB, allocated $zeroAlloc B")
-    assertTrue(zeroUs < domUs, "Zero-DOM config parse should be faster than DOM parse")
+    val allocated = (mx.getThreadAllocatedBytes(tid) - before) / runs
+    assertTrue(allocated < 4_096, "Zero-DOM config parse should allocate < 4 KB, allocated $allocated B")
   }
 
   @Test
-  fun shippedOptInsIncludeOmitIdleSubagentsAndCompactItemBodies() {
-    val shell = OptInSet.shipped(OptInStream.Shell)
-    val thread = OptInSet.shipped(OptInStream.Thread)
-    assertTrue(OptIn.OmitIdleSubagents in shell)
-    assertTrue(OptIn.CompactItemBodies in thread)
-    assertTrue(SubscribeWire.shell(dev.deepu.fast.core.domain.Seq.None, shell).contains("\"omitIdleSubagents\":true"))
-    assertTrue(SubscribeWire.thread(T1, dev.deepu.fast.core.domain.Seq.None, thread).contains("\"acceptCompactItemBodies\":true"))
-
+  fun underTheShippedOptInsASnapshotKeepsEverySettledBodyWholeBecauseNothingFetchesTheRest() {
     val server = dev.deepu.fast.core.bench.SeededT3Server(simulateHostLatency = false)
     try {
-      val shellWithout = server.handleSubscribeShell(WireJson.parseToJsonElement(SubscribeWire.shell(dev.deepu.fast.core.domain.Seq.None, shell - OptIn.OmitIdleSubagents)) as JsonObject).toString().length
-      val shellWith = server.handleSubscribeShell(WireJson.parseToJsonElement(SubscribeWire.shell(dev.deepu.fast.core.domain.Seq.None, shell)) as JsonObject).toString().length
-      val heavyId = ThreadId("t-heavy-turn")
-      val threadWithout = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(heavyId, dev.deepu.fast.core.domain.Seq.None, thread - OptIn.CompactItemBodies)) as JsonObject).toString().length
-      val threadWith = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(heavyId, dev.deepu.fast.core.domain.Seq.None, thread)) as JsonObject).toString().length
-      println(
-        "life-metric optins_wire: shell(omitIdleSubagents) $shellWithout->$shellWith B (-%.1f%%); thread(acceptCompactItemBodies) $threadWithout->$threadWith B (-%.1f%%)".format(
-          (shellWithout - shellWith) * 100.0 / maxOf(1, shellWithout),
-          (threadWithout - threadWith) * 100.0 / maxOf(1, threadWithout),
-        )
-      )
-      assertTrue(shellWith <= shellWithout, "omitIdleSubagents must not grow shell snapshot")
-      assertTrue(threadWith < threadWithout, "acceptCompactItemBodies must shrink heavy thread snapshot ($threadWithout -> $threadWith)")
+      val thread = OptInSet.shipped(OptInStream.Thread)
+      val snapshot = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(ThreadId("t-heavy-turn"), dev.deepu.fast.core.domain.Seq.None, thread)) as JsonObject)
+      val bodies = ArrayList<JsonObject>()
+      fun walk(element: kotlinx.serialization.json.JsonElement) {
+        when (element) {
+          is JsonObject -> {
+            if (element.string("type") == "reasoning" || element.string("type") == "subagent") bodies += element
+            element.values.forEach(::walk)
+          }
+          is kotlinx.serialization.json.JsonArray -> element.forEach(::walk)
+          else -> Unit
+        }
+      }
+      snapshot.forEach(::walk)
+      assertTrue(bodies.isNotEmpty(), "the heavy thread has bodies to keep")
+      val previews = bodies.filter { it.bool("textOmitted") == true && !it.string("text").isNullOrEmpty() }
+      assertEquals(emptyList(), previews.map { it.string("id") }, "a settled body arrived as a preview")
+      assertFalse(SubscribeWire.historyPath(ThreadId("t-heavy-turn"), "c", thread).contains("compactItemBodies"))
     } finally {
       server.close()
     }

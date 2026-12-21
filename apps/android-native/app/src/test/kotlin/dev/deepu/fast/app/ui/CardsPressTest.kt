@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -423,6 +424,24 @@ class CardsPressTest {
   }
 
   @Test
+  @Config(sdk = [34], qualifiers = "w720dp-h360dp-land")
+  fun aLongQueueLeavesEveryCancelAndThePendingApprovalWithinReachInLandscape() {
+    onHost { world.queue(THREAD, (1..QUEUED).map { "queued $it" }, paused = true) }
+    onHost { world.ask(THREAD, listOf("rq-q" to "Run ls?")) }
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.queue.messages.size == QUEUED && it.requests.isNotEmpty() } } }
+    compose.waitForIdle()
+
+    compose.onNode(hasText("Allow")).performScrollTo()
+    assertFullyShown(hasText("Allow"))
+    compose.onAllNodes(hasText("Cancel")).onLast().performScrollTo()
+    assertFullyShown(hasText("queued $QUEUED"))
+    compose.onAllNodes(hasText("Cancel")).onLast().assertIsDisplayed().performClick()
+    awaitSent(CANCEL_QUEUED)
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+  }
+
+  @Test
   fun aStreamingReplyRecomposesNeitherTheBottomPanelsNorTheComposer() {
     compose.onNode(hasSetTextAction()).performTextInput(LONG_PROMPT)
     compose.onNode(hasContentDescription("Send")).performClick()
@@ -520,6 +539,8 @@ class CardsPressTest {
     const val THREAD = "thread-3"
     const val RESPOND = "runtime-request.respond"
     const val INTERRUPT = "run.interrupt"
+    const val CANCEL_QUEUED = "queued-run.cancel"
+    const val QUEUED = 20
     const val WAIT_MS = 15_000L
     const val OPERATIONS = 8
     const val UNAVAILABLE = 503

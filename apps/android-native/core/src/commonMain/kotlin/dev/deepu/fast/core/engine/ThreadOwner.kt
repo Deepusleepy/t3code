@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.HistoryPage
 import dev.deepu.fast.core.domain.LoadState
@@ -183,7 +184,7 @@ internal class ThreadOwner(
   private var refusals: List<OperationModel> = emptyList()
   private var presentedBytes = 0L
 
-  private val controls = ControlFollowUp(thread)
+  private val controls = ControlFollowUp(thread, parts.grant)
   private val visits = Visits(thread, parts.visitMarks, { parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
   private var revision = if (initialPaint != null) 1L else 0L
@@ -638,7 +639,7 @@ internal class ThreadOwner(
     if (intent is ThreadIntent.Discard) return discard(intent.operation, reply)
     val state = subscription.state
     val freshness = subscription.freshness
-    val refusal = ThreadIntents.refusal(intent, state, freshness)
+    val refusal = ThreadIntents.refusal(intent, state, freshness, parts.grant)
     subscription.recoverIfDiverged()
     if (refusal != null) {
       ThreadIntents.kindOf(intent)?.let { kind -> refused(operation, kind, refusal) }
@@ -650,7 +651,7 @@ internal class ThreadOwner(
         val messageId = intent.messageId ?: outbox.freshId()
         val command = MessageCommand(thread, intent.text, intent.attachments, intent.mode)
         presenter?.submitting(operation, CommandWire.shown(command, messageId, parts.nowMs()))
-        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder)
+        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder, intent.pausedSeen)
         stored.invokeOnCompletion { failure ->
           val refusal =
             if (failure != null) Refusal.Storage
@@ -739,13 +740,19 @@ internal class ThreadOwner(
     subscription.renew()
     parts.toEngine(EngineMessage.Hurry(this))
     val kind = receipt.kind
-    val refusal = if (kind is OperationKind.Control) ThreadIntents.refusal(kind.command, kind.shown, state, freshness) else null
+    val refusal = if (kind is OperationKind.Control) ThreadIntents.refusal(kind.command, kind.shown, state, freshness, parts.grant) else null
     if (refusal != null) {
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
+    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn, paused(state))
     reopened.answer(reply, IntentResult::Retried)
+  }
+
+  private fun paused(state: ThreadState?): Set<RunId> {
+    val paused = HashSet<RunId>()
+    state?.runs?.forEach { if (it.queueHeld) paused.add(it.id) }
+    return paused
   }
 
   private fun <T> Deferred<T>.answer(reply: CompletableDeferred<IntentResult>, result: (T) -> IntentResult) {

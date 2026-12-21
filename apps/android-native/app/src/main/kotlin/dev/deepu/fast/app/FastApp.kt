@@ -27,8 +27,8 @@ class FastApp : Application() {
     this.core = core
     pairings = Pairings(core, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     activities = StartedActivities(core::lifecycle).also(::registerActivityLifecycleCallbacks)
-    if (BuildConfig.DEFAULT_CLIENT == "real") network = NetworkMonitor.install(this, core::network)
     core.start()
+    if (BuildConfig.DEFAULT_CLIENT == "real") network = NetworkMonitor.install(this, core::network)
   }
 
   override fun onTrimMemory(level: Int) {

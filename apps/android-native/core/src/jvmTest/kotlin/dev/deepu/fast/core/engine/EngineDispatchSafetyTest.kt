@@ -78,6 +78,24 @@ class EngineDispatchSafetyTest {
   }
 
   @Test
+  fun aSendOnASocketThatWentSilentReconnectsWithinSecondsAndLandsOnce() = runTest {
+    val rig = EngineRig(this)
+    rig.thread(lifecycle, through = 70)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    rig.host.faults.drop { it.connection == 0 }
+    rig.pass(6_000)
+    val steer = lease.send("faster", SendMode.Steer(r1), 1)
+    rig.pass(3_000)
+    assertEquals(2, rig.host.connections.size, "an action on a silent socket finds out within seconds")
+    rig.pass(5_000)
+    assertEquals(ReceiptStatus.Accepted, rig.status(steer))
+    assertEquals(1, rig.ledger.committed.size)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aSteerThatMayHaveLandedStaysUnconfirmedUnderItsOneCommandIdThroughARestartAndATap() = runTest {
     val (rig, _, steer) = steerWhoseReplyWasLostAndWhoseRunThenEnded()
     assertEquals(ReceiptStatus.Unconfirmed(OverReason.TargetRunEnded), rig.status(steer))
@@ -425,6 +443,92 @@ class EngineDispatchSafetyTest {
     assertIs<IntentResult.Refused>(lease.submit(ThreadIntent.Stop(r1)))
     rig.pass(1_000)
     assertTrue(rig.dispatches().isEmpty())
+    rig.assertQuiet()
+  }
+
+  private fun queued(id: String, sequence: Long, held: Boolean): JsonObject =
+    run(id, "queued", sequence).replacing("event", "payload", "queueHeld", value = held).replacing("event", "payload", "queuePosition", value = 0L)
+
+  private fun EngineRig.resumeIds(): List<String?> = dispatches().filter { it.payload.string("type") == "queue.resume" }.map { it.payload.string("commandId") }.distinct()
+
+  @Test
+  fun everyHoldOfTheQueueResumesOnceEvenWhenTappedTwice() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    val tap = async { lease.submit(ThreadIntent.ResumeQueue()) }
+    val doubleTap = async { lease.submit(ThreadIntent.ResumeQueue()) }
+    rig.pass(100)
+    assertEquals(assertIs<IntentResult.Issued>(tap.await()).operation, assertIs<IntentResult.Issued>(doubleTap.await()).operation)
+    assertEquals(1, rig.resumeIds().size, "a double tap during the first flight sends one resume")
+    thread.happen(run("rb", "running", 75), run("rb", "completed", 76), queued("rd", 77, held = true))
+    rig.pass(1_000)
+    assertIs<IntentResult.Issued>(lease.submit(ThreadIntent.ResumeQueue()))
+    rig.pass(100)
+    val resumes = rig.resumeIds()
+    assertEquals(2, resumes.size, "the second hold resumes with its own command")
+    assertTrue(resumes.none { it == null })
+    rig.assertQuiet()
+  }
+
+  private fun EngineRig.messages() = dispatches().filter { it.payload.string("type") == "message.dispatch" }
+
+  @Test
+  fun aSendThatWouldStartPausedMessagesTheUserNeverSawWaitsForATap() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    val send = lease.send("go", SendMode.Auto, 1)
+    rig.pass(1_000)
+    assertTrue(rig.messages().isEmpty(), "the composer never showed the paused message this send would start")
+    assertEquals(WaitReason.WouldStartPaused, rig.engine.receipts.value[send]?.waitingOn)
+    assertIs<IntentResult.Retried>(lease.submit(ThreadIntent.Retry(send)))
+    rig.pass(100)
+    assertEquals(1, rig.messages().size, "a tap sends it anyway")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendWhoseComposerShowedThePausedMessagesGoesAtOnce() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    assertEquals(1, lease.model.value.composer.releasesHeld)
+    lease.submit(ThreadIntent.Send("go", emptyList(), SendMode.Auto, 1, pausedSeen = setOf(RunId("rb"))))
+    rig.pass(100)
+    assertEquals(1, rig.messages().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendThatMayHaveLandedGoesAgainUnderItsOwnIdEvenOnceSomethingPaused() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.host.faults.drop { it.connection == 0 && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    lease.send("go", SendMode.Auto, 1)
+    rig.pass(100)
+    assertEquals(1, rig.messages().size)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    rig.host.killAll()
+    rig.pass(60_000)
+    assertEquals(1, rig.messages().mapNotNull { it.payload.string("commandId") }.distinct().size)
+    assertTrue(rig.messages().size > 1, "the resend of a send that may have landed is never held back")
     rig.assertQuiet()
   }
 }

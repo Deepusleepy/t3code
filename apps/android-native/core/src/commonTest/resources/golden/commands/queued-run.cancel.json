@@ -1,0 +1,6 @@
+{
+  "type": "queued-run.cancel",
+  "commandId": "cmd-cancel-1",
+  "threadId": "t1",
+  "runId": "r2"
+}

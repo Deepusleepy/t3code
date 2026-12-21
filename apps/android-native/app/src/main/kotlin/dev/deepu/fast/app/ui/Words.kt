@@ -257,6 +257,7 @@ object Words {
       WaitReason.ThreadNotCurrent -> "Waiting for the thread to catch up"
       WaitReason.AccessDenied -> "The host refused access"
       WaitReason.Storage -> "Could not save on this device"
+      WaitReason.WouldStartPaused -> "Sending also starts paused messages; tap Retry to send"
     }
 
   fun refusal(refusal: Refusal): String =

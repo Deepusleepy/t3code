@@ -105,9 +105,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   val published: ThreadModel?
     get() = last
 
-  internal val isRetained: Boolean
-    get() = retained
-
   internal val lookupCount: Int
     get() = index.size + itemSlots.size + foldedMessages.size + foldedItems.size
 
@@ -873,7 +870,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         is ControlCommand.Respond -> byRequest[command.request.value] = model
         is ControlCommand.Answer -> byRequest[command.request.value] = model
         is ControlCommand.Dismiss -> byRequest[command.request.value] = model
-        is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent) resume = model
+        is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent && model.phase != OperationPhase.Over) resume = model
         is ControlCommand.CancelQueued -> byQueuedRun[command.run.value] = model
         null -> {}
       }
@@ -963,8 +960,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     if (state == null) return SEND
     summarizeRuns(state.runs)
     val offer = if (summaryHasActive) SendOffer.Queue else SendOffer.Send
-    val releases = summaryQueued.count { it.queueHeld }
-    if (releases > 0) return ComposerModel(offer, releases)
+    if (summaryQueued.any { it.queueHeld }) return ComposerModel(offer, summaryQueued.filter { it.queueHeld }.mapTo(HashSet()) { it.id })
     return if (offer == SendOffer.Send) SEND else QUEUE
   }
 

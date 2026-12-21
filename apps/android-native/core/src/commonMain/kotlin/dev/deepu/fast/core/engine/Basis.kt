@@ -13,8 +13,6 @@ import kotlin.jvm.JvmInline
 value class OptInSet(val bits: Int) {
   operator fun contains(flag: OptIn): Boolean = bits and flag.bit != 0
 
-  operator fun minus(flag: OptIn): OptInSet = OptInSet(bits and flag.bit.inv())
-
   operator fun plus(flag: OptIn): OptInSet = OptInSet(bits or flag.bit)
 
   inline fun forEach(action: (OptIn) -> Unit) {
@@ -46,8 +44,6 @@ class FormLedger(private val faultsBeforeDisable: Int = 2) {
   private val forms = AtomicReference(Forms(null, IntArray(OptIn.entries.size), 0))
 
   fun requested(stream: OptInStream): OptInSet = OptInSet(OptInSet.shipped(stream).bits and forms.load().disabled.inv())
-
-  fun isDisabled(form: OptIn): Boolean = forms.load().disabled and form.bit != 0
 
   /** The build the current session reported. A different one than before forgets every count and switch. */
   fun host(build: String) {

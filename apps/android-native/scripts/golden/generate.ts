@@ -189,6 +189,8 @@ s7.filter((line) => line.dispatchMode !== undefined).forEach((mode, index) => {
 });
 
 write("commands/thread.visit-opened", encode(rpc(M.dispatchCommand).payloadSchema, { type: "thread.visit", commandId: "cmd-visit-1", threadId: "t-visit", visitedAt: "2026-12-15T08:00:00.000Z", opened: true }), { method: M.dispatchCommand, direction: "value", expect: "opened visit" });
+write("commands/queue.resume", encode(rpc(M.dispatchCommand).payloadSchema, { type: "queue.resume", commandId: "cmd-resume-1", threadId: "t1" }), { method: M.dispatchCommand, direction: "value", expect: "resume held queue" });
+write("commands/queued-run.cancel", encode(rpc(M.dispatchCommand).payloadSchema, { type: "queued-run.cancel", commandId: "cmd-cancel-1", threadId: "t1", runId: "r2" }), { method: M.dispatchCommand, direction: "value", expect: "cancel queued run" });
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const eventSeeds = new Map((lines("appendix-A.jsonl") as any[]).map((seed) => [seed.event.type as string, seed.event.payload]));

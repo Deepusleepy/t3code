@@ -254,6 +254,20 @@ class T3CoreTest {
   }
 
   @Test
+  fun aColdStartWithoutNetworkOpensNoSocketUntilTheNetworkReturns() = runTest {
+    val rig = paired()
+    rig.kill()
+    val opened = rig.host.connections.size
+    rig.start { network(NetworkEvent.Unavailable) }
+    rig.pass(60_000)
+    assertEquals(opened, rig.host.connections.size, "an offline start never dials the host")
+    assertEquals(listOf(LinkStatus.Offline), rig.core.environments.value.map { it.link })
+    rig.core.network(NetworkEvent.Available)
+    rig.pass()
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
   fun aListOfTheOldGrantThatIsStillOnItsWayWhenTheHostIsReplacedIsNeverPublished() = runTest {
     val rig = paired()
     rig.pass(1_000)

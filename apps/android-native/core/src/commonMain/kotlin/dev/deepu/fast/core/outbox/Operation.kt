@@ -11,7 +11,8 @@ sealed interface OperationKind {
   /**
    * A stop or a decision made on this device. It is sent only on the session it was checked on and
    * never replayed on its own. [shown] is the request as the user saw it when deciding, which a later
-   * tap is checked against; a stop names its run and has none.
+   * tap is checked against; a stop names its run and has none. A decision whose stored card this version cannot read back
+   * has none either: it keeps its request and what it may have done, and is never sent again.
    */
   data class Control(val command: ControlCommand, val shown: RequestShown?) : OperationKind
 

@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.IntentResult
@@ -35,6 +36,7 @@ internal class ParkedSubmit(
   val attachments: List<AttachmentRef>,
   val submit: (OperationId, ThreadIntent) -> Deferred<IntentResult>,
   val unsent: (OperationId, Refusal) -> Unit,
+  val pausedSeen: Set<RunId> = emptySet(),
 )
 
 @OptIn(ExperimentalAtomicApi::class)
@@ -322,7 +324,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
   }
 
   private suspend fun load(current: State): Boolean {
-    if (!state.compareAndSet(current, current.copy(busy = true))) return true
+    if (!state.compareAndSet(current, current.copy(busy = true, due = Due.None))) return true
     val stored =
       try {
         drafts.read(ref)
@@ -333,7 +335,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
         var returned: List<Send> = emptyList()
         change { slot ->
           returned = slot.pieces.mapNotNull { piece -> piece.send?.takeIf { it.parked != null } }
-          slot.copy(busy = false, load = Load.Failed, due = Due.None, refused = true, pieces = slot.pieces.map { if (it.send?.parked != null) Piece(it.text) else it })
+          slot.refusedAt(current.edited).copy(busy = false, load = Load.Failed, pieces = slot.pieces.map { if (it.send?.parked != null) Piece(it.text) else it })
         }
         for (send in returned) checkNotNull(send.parked).unsent(send.operation, Refusal.Storage)
         return false
@@ -341,7 +343,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val base = maxOf(stored?.revision ?: 0, stored?.sent?.revision ?: 0)
     val text = stored?.text.orEmpty()
     change {
-      val loaded = it.copy(load = Load.Read(base), saved = 0, busy = false, refused = false)
+      val loaded = it.copy(load = Load.Read(base), saved = 0, busy = false, refused = false, due = maxOf(it.due, current.due))
       if (text.isBlank()) loaded else loaded.copy(local = it.local + 1, pieces = listOf(Piece(text)) + it.pieces).let { merged -> if (merged.durable != text) merged.editedAt(merged.local) else merged }
     }
     return true
@@ -356,7 +358,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val remainder = join(current.pieces.filter { it !== piece }.map(Piece::text) + current.text)
     val next = current.copy(local = local, pieces = current.pieces.map { if (it === piece) released else it }, busy = true)
     if (!state.compareAndSet(current, next)) return
-    val intent = ThreadIntent.Send(piece.text, parked.attachments, parked.mode, base + send.revision, DraftRemainder(base + local, remainder), parked.messageId)
+    val intent = ThreadIntent.Send(piece.text, parked.attachments, parked.mode, base + send.revision, DraftRemainder(base + local, remainder), parked.messageId, parked.pausedSeen)
     val result =
       try {
         parked.submit(send.operation, intent).await()
