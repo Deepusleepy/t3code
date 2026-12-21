@@ -49,6 +49,12 @@ interface T3Core {
 
   fun host(environment: EnvironmentId): HostHandle? = null
 
+  /**
+   * Main-safe, returns at once. Names [environment] on this device only; [EnvironmentModel.label]
+   * shows it right away and it outlives pairing again. Null or blank goes back to the host's own label.
+   */
+  fun rename(environment: EnvironmentId, nickname: String?) = Unit
+
   fun prefetch(ref: ThreadRef) = Unit
 
   fun cancelPrefetch(ref: ThreadRef) = Unit
@@ -87,7 +93,15 @@ enum class StartupFailure {
   ResetIncomplete,
 }
 
-data class EnvironmentModel(val id: EnvironmentId, val label: String, val origin: String, val link: LinkStatus, val session: SessionModel = SessionModel.Renewing)
+/** [label] is this device's nickname for the host when it has one, else [hostLabel], what the host called itself when paired. */
+data class EnvironmentModel(
+  val id: EnvironmentId,
+  val label: String,
+  val origin: String,
+  val link: LinkStatus,
+  val session: SessionModel = SessionModel.Renewing,
+  val hostLabel: String = label,
+)
 
 sealed interface SessionModel {
   data object Renewing : SessionModel

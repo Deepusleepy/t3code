@@ -154,6 +154,37 @@ androidComponents {
   }
 }
 
+val licensePoms =
+  configurations.create("licensePoms") {
+    isCanBeConsumed = false
+    isTransitive = false
+  }
+
+val writeLicenses =
+  tasks.register<LicensesTask>("writeLicenses") {
+    poms.set(licensePoms.incoming.artifacts.resolvedArtifacts.map(::locatedModules))
+    pomFiles.from(licensePoms)
+    licensedByParentPom.put("com.google.guava:listenablefuture", "The Apache Software License, Version 2.0\nhttp://www.apache.org/licenses/LICENSE-2.0.txt")
+    appName.set("T3 Code")
+    appLicense.set(rootProject.layout.projectDirectory.file("../../LICENSE"))
+    appLicenseName.set("MIT")
+    outputDir.set(layout.buildDirectory.dir("generated/licenses"))
+  }
+
+androidComponents {
+  onVariants(selector().withBuildType("release")) { variant ->
+    val shipped =
+      variant.runtimeConfiguration.incoming.artifactView { attributes { attribute(Attribute.of("artifactType", String::class.java), "android-java-res") } }.artifacts
+    val coordinates = shipped.resolvedArtifacts.map(::pomCoordinates)
+    licensePoms.dependencies.addAllLater(coordinates.map { all -> all.map(project.dependencies::create) })
+    writeLicenses.configure {
+      libraries.set(shipped.resolvedArtifacts.map(::locatedModules))
+      libraryFiles.from(shipped.artifactFiles)
+    }
+  }
+  onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(writeLicenses, LicensesTask::outputDir) }
+}
+
 val generatedBaselineProfile = layout.projectDirectory.file("src/main/generated/baselineProfiles/baseline-prof.txt")
 val generatedStartupProfile = layout.projectDirectory.file("src/main/generated/baselineProfiles/startup-prof.txt")
 

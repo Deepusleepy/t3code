@@ -23,13 +23,16 @@ data class LaunchRequest(
     const val EXTRA_OPEN_THREAD = "open"
     const val EXTRA_AUTO_SEND = "autosend"
     const val SCHEME = "deepufast"
+    const val PAIRING_SCHEME = "t3code"
 
     fun from(intent: Intent?, seq: Long): LaunchRequest {
       val base =
         if (BuildConfig.LAUNCH_AUTOMATION) {
           LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
         } else LaunchRequest(seq)
-      val uri = intent?.data?.takeIf { it.scheme == SCHEME } ?: return base
+      val uri = intent?.data ?: return base
+      if (uri.scheme == PAIRING_SCHEME) return if (uri.host == "pair") base.copy(pairingUrl = uri.getQueryParameter("pairingUrl")) else base
+      if (uri.scheme != SCHEME) return base
       val segments = uri.pathSegments
       return when (uri.host) {
         "connections" -> base.copy(pairingUrl = uri.getQueryParameter("pairingUrl"))

@@ -31,6 +31,7 @@ data class Registration(
   val addedAtMs: Long,
   val routes: List<String> = listOf(origin),
   val preferred: String = origin,
+  val nickname: String? = null,
 )
 
 /** [text] is null once a send at [revision] cleared it. [sent] is the newest revision that became a submission. */
@@ -156,6 +157,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "ALTER TABLE registrations ADD COLUMN preferred TEXT",
           ),
         ),
+        Migration(6, listOf("ALTER TABLE registrations ADD COLUMN nickname TEXT")),
       )
 
     private const val NEXT_GEN = "next_gen"
@@ -267,6 +269,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     }
   }
 
+  internal suspend fun saveNickname(env: EnvironmentId, nickname: String?) {
+    changingRegistrations { exec("UPDATE registrations SET nickname = ? WHERE env = ?", nickname, env.value) }
+  }
+
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
   internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long): Registration =
@@ -280,7 +286,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         )
         exec("DELETE FROM orphan_credentials WHERE credential = ?", credential.key)
         if (previous != null && previous.credential != credential) exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", previous.credential.key)
-        Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs)
+        Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs, nickname = previous?.nickname)
       }
     }
 
@@ -452,7 +458,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun Sql.registered(owner: Owner): Boolean = queryOne("SELECT 1 FROM registrations WHERE env = ? AND gen = ?", owner.env.value, owner.gen) { true } ?: false
 
   private fun Sql.allRegistrations(): List<Registration> =
-    query("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred FROM registrations ORDER BY added_at, env", row = ::registration)
+    query("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname FROM registrations ORDER BY added_at, env", row = ::registration)
 
   private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
 
@@ -465,7 +471,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   }
 
   private fun Sql.registrationOf(env: EnvironmentId): Registration? =
-    queryOne("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred FROM registrations WHERE env = ?", env.value, row = ::registration)
+    queryOne("SELECT env, gen, label, origin, descriptor, credential, added_at, routes, preferred, nickname FROM registrations WHERE env = ?", env.value, row = ::registration)
 
   private fun Sql.operationOf(id: OperationId): StoredOperation? = queryOne("SELECT $OPERATION_COLUMNS FROM outbox WHERE op = ?", id.value, row = ::operation)
 
@@ -474,6 +480,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       Owner(EnvironmentId(row.getText(0)), row.getLong(1)), row.getText(2), row.getText(3), row.getText(4), CredentialRef(row.getText(5)), row.getLong(6),
       if (row.isNull(7)) listOf(row.getText(3)) else row.getText(7).split('\n'),
       if (row.isNull(8)) row.getText(3) else row.getText(8),
+      if (row.isNull(9)) null else row.getText(9),
     )
 
   private fun operation(row: SQLiteStatement): StoredOperation {

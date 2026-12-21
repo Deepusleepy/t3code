@@ -33,6 +33,7 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.ThreadStatus
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -66,7 +67,10 @@ internal class Host(
   val port: HostPort? = null,
   val facts: FactsFeed? = null,
   val feeding: Job? = null,
-)
+  val nickname: MutableStateFlow<String?> = MutableStateFlow(null),
+) {
+  @Volatile var savedNickname: String? = nickname.value
+}
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
 class StreamFaultError internal constructor(val environment: EnvironmentId, val stream: StreamKey, val fault: StreamFault) : Exception("${environment.value} $stream: $fault")
@@ -83,6 +87,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val job = SupervisorJob(platform.scope.coroutineContext[Job])
   private val scope = CoroutineScope(platform.scope.coroutineContext + job + platform.dispatchers.registry)
   private val lifecycleLock = Mutex()
+  private val names = Mutex()
   private val started = AtomicBoolean(false)
   private var observing = false
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
@@ -145,6 +150,27 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun host(environment: EnvironmentId): HostHandle? = hosts.value.byEnv[environment]?.routes
+
+  override fun rename(environment: EnvironmentId, nickname: String?) {
+    val host = hosts.value.byEnv[environment] ?: return
+    val name = nickname?.let(::nicknameOf)
+    if (host.nickname.value == name) return
+    host.nickname.value = name
+    scope.launch {
+      names.withLock {
+        val wanted = host.nickname.value
+        if (wanted == host.savedNickname) return@withLock
+        val storage = stores.load()?.storage
+        val saved =
+          storage != null &&
+            guarded {
+              storage.user.saveNickname(environment, wanted)
+              true
+            } == true
+        if (saved) host.savedNickname = wanted else host.nickname.compareAndSet(wanted, host.savedNickname)
+      }
+    }
+  }
 
   override fun thread(ref: ThreadRef): ThreadHandle {
     if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)
@@ -280,12 +306,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           )
         )
       val facts = FactsFeed(env, engine.sessions, engine.shell, factsByEnv, { storage.user.facts(env) }, { storage.user.saveFacts(registration.owner, it) }, platform.onError)
-      Host(env, registration.label, registration.origin, engine, auth, routes, HostPort(engine.sessions, engine.link, engine::hurry), facts, facts.start(scope, factsAtOpen))
+      Host(env, registration.label, registration.origin, engine, auth, routes, HostPort(engine.sessions, engine.link, engine::hurry), facts, facts.start(scope, factsAtOpen), MutableStateFlow(registration.nickname))
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Throwable) {
       platform.onError(failure)
-      Host(env, registration.label, registration.origin, null)
+      Host(env, registration.label, registration.origin, null, nickname = MutableStateFlow(registration.nickname))
     }
   }
 
@@ -413,7 +439,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
     val all = next.byEnv.values.toList()
-    val changes = all.flatMap { listOfNotNull(it.engine?.link, it.routes?.model) }
+    val changes = all.flatMap { listOfNotNull(it.engine?.link, it.routes?.model, it.nickname) }
     if (changes.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
     return combine(changes) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
   }
@@ -457,8 +483,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         else -> LinkStatus.Failed
       }
       val origin = routes?.activeOrigin ?: routes?.routes?.firstOrNull()?.origin ?: host.origin
-      return EnvironmentModel(host.env, host.label, origin, status, session)
+      return EnvironmentModel(host.env, host.nickname.value ?: host.label, origin, status, session, hostLabel = host.label)
     }
+
+    fun nicknameOf(raw: String): String? = raw.replace(WHITESPACE, " ").trim().take(NICKNAME_MAX).trim().ifEmpty { null }
+
+    private val WHITESPACE = Regex("\\s+")
+    private const val NICKNAME_MAX = 64
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)
   }

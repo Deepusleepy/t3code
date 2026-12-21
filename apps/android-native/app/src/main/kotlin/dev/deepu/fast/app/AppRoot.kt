@@ -38,6 +38,9 @@ import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
+import dev.deepu.fast.app.settings.HostScreen
+import dev.deepu.fast.app.settings.LicensesScreen
+import dev.deepu.fast.app.settings.SettingsScreen
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.app.ui.AppBar
@@ -163,6 +166,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onOpen = openThread,
             onOpenUnsupported = openUnsupported,
             onPair = { stack.push { id -> Route.Pair(id) } },
+            onSettings = { stack.push { id -> Route.Settings(id) } },
           )
         is Route.Thread ->
           ThreadScreen(
@@ -177,6 +181,23 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
           )
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
         is Route.HostNotPaired -> HostNotPairedScreen(onBack = pop)
+        is Route.Settings ->
+          SettingsScreen(
+            core,
+            onBack = pop,
+            onOpenHost = { environment -> stack.push { id -> Route.Host(id, environment) } },
+            onPair = { stack.push { id -> Route.Pair(id) } },
+            onLicenses = { stack.push { id -> Route.Licenses(id) } },
+          )
+        is Route.Host ->
+          HostScreen(
+            core,
+            route.environment,
+            onBack = pop,
+            onPair = { stack.push { id -> Route.Pair(id) } },
+            onForgotten = { if (stack.top == route) pop() },
+          )
+        is Route.Licenses -> LicensesScreen(onBack = pop)
       }
     }
   }
