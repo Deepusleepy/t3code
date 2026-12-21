@@ -190,6 +190,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
     val route = stack.top
     holder.SaveableStateProvider(route.id) {
+      PerfMarks.begin("screen_compose")
       when (route) {
         is Route.Pair ->
           PairScreen(
@@ -265,6 +266,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
           )
         is Route.Licenses -> LicensesScreen(onBack = pop)
       }
+      PerfMarks.end()
     }
   }
 }

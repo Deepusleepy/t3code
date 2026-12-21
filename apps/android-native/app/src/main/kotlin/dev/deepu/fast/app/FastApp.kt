@@ -38,7 +38,10 @@ class FastApp : Application() {
     super.onCreate()
     val core = CoreFactory.create(this)
     this.core = core
-    activities = StartedActivities(core::lifecycle).also(::registerActivityLifecycleCallbacks)
+    activities = StartedActivities { event ->
+      PerfMarks.lifecycle(event)
+      core.lifecycle(event)
+    }.also(::registerActivityLifecycleCallbacks)
     core.start(firstFrame)
     if (BuildConfig.DEFAULT_CLIENT == "real") {
       CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { network = NetworkMonitor.install(this@FastApp, core::network) }

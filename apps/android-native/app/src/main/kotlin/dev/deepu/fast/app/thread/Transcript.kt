@@ -24,6 +24,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import dev.deepu.fast.app.PerfMarksItem
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.AssistantBlock
 import dev.deepu.fast.app.ui.AssistantMessage
@@ -343,15 +344,17 @@ fun Transcript(
       val next = shownRows.getOrNull(r + 1)
       val block = items.blockOf(item)
       val blocks = (row as? AssistantMessageRow)?.blocks
-      if (block >= 0 && blocks != null) {
-        AssistantBlock(
-          blocks[block],
-          first = block == 0,
-          last = block == blocks.lastIndex,
-          final = !(row as AssistantMessageRow).streaming && (next == null || next is UserMessageRow || next is DividerRow),
-        )
-      } else {
-        FeedRowView(row, next, expanded, actions)
+      PerfMarksItem({ items.contentTypeOf(item) }) {
+        if (block >= 0 && blocks != null) {
+          AssistantBlock(
+            blocks[block],
+            first = block == 0,
+            last = block == blocks.lastIndex,
+            final = !(row as AssistantMessageRow).streaming && (next == null || next is UserMessageRow || next is DividerRow),
+          )
+        } else {
+          FeedRowView(row, next, expanded, actions)
+        }
       }
     }
   }

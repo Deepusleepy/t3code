@@ -5,8 +5,8 @@ import android.security.KeyStoreException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.util.Log
 import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.PerfMarks
 import dev.deepu.fast.core.auth.JcaProofKey
 import dev.deepu.fast.core.auth.JcaProofKeys
 import dev.deepu.fast.core.auth.ProofKey
@@ -51,7 +51,7 @@ internal class AndroidProofKeys : JcaProofKeys() {
       override suspend fun sign(input: ByteArray): ByteArray = withContext(Dispatchers.IO) {
         val start = if (BuildConfig.BENCH_BUILD) System.nanoTime() else 0L
         val raw = withProofKey { key.sign(input) }
-        if (BuildConfig.BENCH_BUILD) Log.i("T3Perf", "dpop_sign_us=${(System.nanoTime() - start) / 1000}")
+        PerfMarks.signed(start)
         raw
       }
     }

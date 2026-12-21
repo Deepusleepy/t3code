@@ -29,6 +29,7 @@ android {
     buildConfigField("String", "DEFAULT_CLIENT", "\"$defaultClient\"")
     buildConfigField("boolean", "LAUNCH_AUTOMATION", (defaultClient == "fake" || launchAutomation).toString())
     buildConfigField("boolean", "BENCH_BUILD", benchBuild.toString())
+    manifestPlaceholders["traceable"] = benchBuild.toString()
   }
   sourceSets.getByName("main").kotlin.srcDir(if (defaultClient == "fake") "src/fake/kotlin" else "src/nofake/kotlin")
   buildFeatures {

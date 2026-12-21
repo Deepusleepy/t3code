@@ -93,7 +93,7 @@ fun realCore(app: Application): T3Core {
         dir = databases,
         vault = KeystoreSecretVault { app.noBackupFilesDir },
         proofKeys = AndroidProofKeys(),
-        sockets = benchSockets(transport),
+        sockets = PerfMarks.sockets(transport),
         http = transport,
         scope = coreScope(),
         appBuild = installedBuild(app),
@@ -123,18 +123,4 @@ private class LazyTransport : HttpTransport, WireSocketFactory {
 
   override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket =
     delegate.open(url, headers, listener)
-}
-
-private fun benchSockets(delegate: WireSocketFactory): WireSocketFactory {
-  if (!BuildConfig.BENCH_BUILD) return delegate
-  return WireSocketFactory { url, headers, listener ->
-    val socket = delegate.open(url, headers, listener)
-    object : WireSocket {
-      override fun send(text: String): Boolean = socket.send(text).also { sent -> if (sent) PerfMarks.subscribeSent(text) }
-
-      override fun close() = socket.close()
-
-      override fun cancel() = socket.cancel()
-    }
-  }
 }
