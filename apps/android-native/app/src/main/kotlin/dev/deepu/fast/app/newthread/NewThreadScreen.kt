@@ -299,7 +299,7 @@ private fun noteOf(model: NewThreadModel): String? {
     is LaunchPhase.Failed ->
       return when (phase.reason) {
         LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
-        LaunchFailure.Changed -> "The host, project or model changed just before Start. Nothing was sent. Check them and tap Start again."
+        LaunchFailure.Changed -> "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
         LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
         LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
         LaunchFailure.Refused -> (phase.message ?: "The host refused to start the thread.") + " Try again sends the same request."
