@@ -820,6 +820,28 @@ class LauncherTest {
   }
 
   @Test
+  fun aTapWaitingForImagesSendsNothingOnceAnImageItShowedIsRemoved() = runTest {
+    val pictures = Pictures().also { it.tray.value = HeldImages(listOf(IMAGE), 0); it.kept.value = HeldImages.LOADING }
+    val rig = Rig(this, mapOf(b to LinkStatus.Online), pictures = pictures)
+    val port = rig.ports.getValue(b)
+    val handle = rig.launcher.open()
+    handle.edit("What is wrong here?")
+    runCurrent()
+    assertEquals(listOf(IMAGE), handle.model.value.images)
+    handle.start()
+    runCurrent()
+    assertEquals(emptyList(), port.launches())
+    pictures.tray.value = HeldImages.NONE
+    pictures.kept.value = HeldImages.NONE
+    rig.pass()
+    assertEquals(emptyList(), port.launches())
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    handle.start()
+    rig.pass()
+    assertEquals(listOf("What is wrong here?"), port.launches().map { it.initialMessage?.text })
+  }
+
+  @Test
   fun aWorkspaceTheUserPicksStartsAtOnceWhileTheT3JsonIsStillReading() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
     val port = rig.ports.getValue(a)

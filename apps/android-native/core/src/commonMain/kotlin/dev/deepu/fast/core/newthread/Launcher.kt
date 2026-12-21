@@ -312,6 +312,7 @@ internal class Launcher(
       val shown = held.images.filter { it.id in drawn }
       val kept = images.kept.value
       val waits = locked == null && reading(held, kept)
+      val lostSinceTap = waited != null && shown.map { it.id } != seen.images.map { it.id }
       val startable =
         NewThreadPresenter.hostOf(draft, all)?.let { host ->
           val known = facts.value[host.id]
@@ -321,6 +322,7 @@ internal class Launcher(
         }
       val next =
         when {
+          lostSinceTap -> State(draft, LaunchPhase.Failed(LaunchFailure.Changed, null))
           startable == null -> State(draft, if (waited == null) now.phase else LaunchPhase.Failed(LaunchFailure.Changed, null))
           locked == null && !NewThreadPresenter.shows(seen, startable.second) -> State(draft, LaunchPhase.Failed(LaunchFailure.Changed, null))
           waits -> State(draft, LaunchPhase.Editing, tap = Tap(screen, seen, text))
