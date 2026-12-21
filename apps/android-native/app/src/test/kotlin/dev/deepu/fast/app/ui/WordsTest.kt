@@ -128,6 +128,7 @@ class WordsTest {
         FeedLabel.Stock.Handoff to "Context handed off",
         FeedLabel.Stock.Fork to "Thread forked",
         FeedLabel.Stock.ThreadCreated to "Thread created",
+        FeedLabel.Stock.ThreadMoved to "Thread moved",
         FeedLabel.Stock.FeedbackRequest to "Feedback request",
         FeedLabel.Stock.MoveThread to "Move this thread",
         FeedLabel.Stock.LinkAccount to "Link account",

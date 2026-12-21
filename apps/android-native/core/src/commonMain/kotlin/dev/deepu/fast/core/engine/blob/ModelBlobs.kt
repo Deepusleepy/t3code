@@ -31,7 +31,7 @@ import dev.deepu.fast.core.persist.BlobReader
  */
 object ModelBlobs {
   const val FORMAT = 6
-  const val SHOWN_FORMAT = 3
+  const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
     object : BlobCodec<ThreadState> {
@@ -185,6 +185,8 @@ internal object ShellBlob {
     out.bool(thread.latestRunCompletedAtKnown)
     out.bool(thread.latestRunQuiet)
     out.time(thread.activityRunStartedAt)
+    out.int(if (thread.activityLive == null) -1 else if (thread.activityLive) 1 else 0)
+    out.bool(thread.createdByProvider)
     out.opt(thread.lastError)
     out.opt(thread.lastErrorClass)
     val pending = thread.pendingRequest
@@ -193,6 +195,7 @@ internal object ShellBlob {
       out.id(pending.id.value)
       out.code(StoredCodes.requestKind, pending.kind)
       out.time(pending.createdAt)
+      out.bool(pending.userOnly)
     }
     out.int(thread.pendingGuestMessageCount)
     out.opt(thread.preview)
@@ -242,9 +245,11 @@ internal object ShellBlob {
       latestRunCompletedAtKnown = input.bool(),
       latestRunQuiet = input.bool(),
       activityRunStartedAt = input.time(),
+      activityLive = input.int().let { if (it < 0) null else it == 1 },
+      createdByProvider = input.bool(),
       lastError = input.opt(),
       lastErrorClass = input.opt(),
-      pendingRequest = if (input.bool()) PendingRequest(RuntimeRequestId(input.id()), input.code(StoredCodes.requestKind), input.time()) else null,
+      pendingRequest = if (input.bool()) PendingRequest(RuntimeRequestId(input.id()), input.code(StoredCodes.requestKind), input.time(), input.bool()) else null,
       pendingGuestMessageCount = input.int(),
       preview = input.opt(),
       latestUserMessageAt = input.time(),

@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
+import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.setup.SetupProgress
@@ -85,6 +86,20 @@ interface T3Core {
    */
   fun thread(ref: ThreadRef): ThreadHandle
 
+  /** Answers given on a parent's screen, each until it is settled or the user dismisses it. They outlive the screen, the card and the child. */
+  val childAnswers: StateFlow<List<ChildAnswer>>
+
+  /**
+   * Main-safe. Holds [child]'s requests open for [parent]'s screen without touching the child's draft. Null when the host is
+   * not open. [ChildRequests.close] it when the card goes.
+   */
+  fun childRequests(parent: ThreadRef, child: AskingChild): ChildRequests?
+
+  /** Applied only while the answer's operation says `canRetry`. */
+  fun retryAnswer(answer: ChildAnswer)
+
+  fun dismissAnswer(answer: ChildAnswer)
+
   fun host(environment: EnvironmentId): HostHandle?
 
   /**
@@ -105,6 +120,9 @@ interface T3Core {
   fun prefetch(ref: ThreadRef)
 
   fun cancelPrefetch(ref: ThreadRef)
+
+  /** The thread's title as its paired host last listed it, or null when this client does not know the thread. */
+  fun threadTitle(ref: ThreadRef): String?
 
   suspend fun pair(link: String): PairResult
 

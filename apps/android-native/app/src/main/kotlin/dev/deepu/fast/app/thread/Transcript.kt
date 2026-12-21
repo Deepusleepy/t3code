@@ -27,6 +27,7 @@ import androidx.compose.ui.layout.layout
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.AssistantBlock
 import dev.deepu.fast.app.ui.AssistantMessage
+import dev.deepu.fast.app.ui.AuthorLine
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ContextDivider
 import dev.deepu.fast.app.ui.ErrorLine
@@ -39,6 +40,8 @@ import dev.deepu.fast.app.ui.Subagent
 import dev.deepu.fast.app.ui.Unsupported
 import dev.deepu.fast.app.ui.UserBubble
 import dev.deepu.fast.app.ui.WorkGroup
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.markdown.MdCode
 import dev.deepu.fast.core.markdown.MdHeading
 import dev.deepu.fast.core.markdown.MdImage
@@ -51,6 +54,7 @@ import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
 import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OlderHistory
 import dev.deepu.fast.core.present.OperationModel
@@ -205,6 +209,9 @@ class TranscriptActions(
   val onRetry: (OperationModel) -> Unit,
   val onDiscard: (OperationModel) -> Unit,
   val onViewport: (firstRow: String, lastRow: String) -> Unit,
+  val environment: EnvironmentId,
+  val open: (ThreadRef) -> Modifier,
+  val author: @Composable (MessageAuthor) -> AuthorLine,
 )
 
 private const val END_OFFSET = 1_000_000
@@ -379,17 +386,19 @@ private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, act
     is UserMessageRow ->
       UserBubble(
         row,
-        groupedWithNext = next is UserMessageRow,
+        author = row.author?.let { actions.author(it) },
+        groupedWithNext = next is UserMessageRow && next.author == null && row.author == null,
         expanded = row.key in expanded,
         onToggle = actions.onToggle,
         onRetry = actions.onRetry,
         onDiscard = actions.onDiscard,
+        open = actions.open,
       )
     is AssistantMessageRow -> AssistantMessage(row, final = next == null || next is UserMessageRow || next is DividerRow)
     is RunFoldRow -> RunFold(row, row.open, actions.onToggleFold)
     is WorkGroupRow -> WorkGroup(row, expanded, actions.onToggle)
     is ReasoningRow -> Reasoning(row, row.key in expanded, actions.onToggle)
-    is SubagentRow -> Subagent(row)
+    is SubagentRow -> Subagent(row, row.childThreadId?.let { actions.open(ThreadRef(actions.environment, it)) })
     is PlanRow -> PlanCard(row)
     is ErrorRow -> ErrorLine(row)
     is NoticeRow -> Notice(row)

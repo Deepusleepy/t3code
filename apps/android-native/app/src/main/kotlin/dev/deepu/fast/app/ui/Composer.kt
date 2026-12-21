@@ -88,6 +88,7 @@ fun Composer(
   onRemoveImage: (String) -> Unit = {},
   onRetryImages: () -> Unit = {},
   takesImages: Boolean = true,
+  takesMessages: Boolean = true,
 ) {
   countComposition("Composer")
   val theme = Fast.theme
@@ -168,6 +169,7 @@ fun Composer(
         )
         BasicTextField(
           state = text,
+          enabled = takesMessages,
           modifier = Modifier.weight(1f).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
           textStyle = theme.composerTextStyle,
           cursorBrush = theme.cursorBrush,
@@ -175,7 +177,7 @@ fun Composer(
           keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
           decorator = { field ->
             Box(contentAlignment = Alignment.CenterStart) {
-              if (text.text.isEmpty()) Txt("Ask anything", type.body, colors.placeholder, maxLines = 1)
+              if (text.text.isEmpty()) Txt(if (takesMessages) "Ask anything" else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 1)
               field()
             }
           },

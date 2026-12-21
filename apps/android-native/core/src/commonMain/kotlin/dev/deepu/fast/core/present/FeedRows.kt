@@ -2,7 +2,9 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.markdown.MdBlock
 
@@ -94,13 +96,25 @@ class AssistantMessageRow private constructor(
   }
 }
 
+/** Who wrote a user message when it was not this user. */
+sealed interface MessageAuthor {
+  data class Guest(val name: String) : MessageAuthor
+
+  data object Automation : MessageAuthor
+
+  data object T3Code : MessageAuthor
+
+  /** Another agent, in [thread] on this host or, when [environment] is set, on that linked host, which calls it [title]. */
+  data class Agent(val thread: ThreadId?, val environment: EnvironmentId?, val title: String?) : MessageAuthor
+}
+
 class UserMessageRow private constructor(
   val sentAtEpochMs: Long,
   val messageId: MessageId,
   val text: String,
   private val extra: Any?,
 ) : FeedRow {
-  private class Extra(val customKey: String?, val foldKey: String?, val attachments: List<AttachmentChip>, val delivery: Delivery)
+  private class Extra(val customKey: String?, val foldKey: String?, val attachments: List<AttachmentChip>, val delivery: Delivery, val author: MessageAuthor?)
 
   constructor(
     key: String,
@@ -110,11 +124,12 @@ class UserMessageRow private constructor(
     attachments: List<AttachmentChip>,
     sentAtEpochMs: Long,
     delivery: Delivery,
+    author: MessageAuthor? = null,
   ) : this(
     sentAtEpochMs = sentAtEpochMs,
     messageId = messageId,
     text = text,
-    extra = pack(if (key == messageId.value) null else key, foldKey, attachments, delivery),
+    extra = pack(if (key == messageId.value) null else key, foldKey, attachments, delivery, author),
   )
 
   internal constructor(
@@ -124,7 +139,8 @@ class UserMessageRow private constructor(
     attachments: List<AttachmentChip>,
     sentAtEpochMs: Long,
     delivery: Delivery,
-  ) : this(sentAtEpochMs = sentAtEpochMs, messageId = messageId, text = text, extra = pack(defaultCustomKey(PREFIX, messageId.value), foldKey, attachments, delivery))
+    author: MessageAuthor? = null,
+  ) : this(sentAtEpochMs = sentAtEpochMs, messageId = messageId, text = text, extra = pack(defaultCustomKey(PREFIX, messageId.value), foldKey, attachments, delivery, author))
 
   override val key: String
     get() = customKey ?: messageId.value
@@ -148,6 +164,9 @@ class UserMessageRow private constructor(
         else -> Delivery.Sent
       }
 
+  val author: MessageAuthor?
+    get() = (extra as? Extra)?.author
+
   internal val customKey: String?
     get() = (extra as? Extra)?.customKey
 
@@ -155,18 +174,19 @@ class UserMessageRow private constructor(
     get() = customKey == null
 
   internal fun withFold(foldKey: String?): UserMessageRow =
-    if (this.foldKey == foldKey) this else UserMessageRow(sentAtEpochMs, messageId, text, pack(customKey, foldKey, attachments, delivery))
+    if (this.foldKey == foldKey) this else UserMessageRow(sentAtEpochMs, messageId, text, pack(customKey, foldKey, attachments, delivery, author))
 
-  internal fun withKey(key: String): UserMessageRow = UserMessageRow(key, foldKey, messageId, text, attachments, sentAtEpochMs, delivery)
+  internal fun withKey(key: String): UserMessageRow = UserMessageRow(key, foldKey, messageId, text, attachments, sentAtEpochMs, delivery, author)
 
   internal companion object {
     const val PREFIX = "user:"
 
-    private fun pack(customKey: String?, foldKey: String?, attachments: List<AttachmentChip>, delivery: Delivery): Any? =
+    private fun pack(customKey: String?, foldKey: String?, attachments: List<AttachmentChip>, delivery: Delivery, author: MessageAuthor?): Any? =
       when {
+        author != null -> Extra(customKey, foldKey, attachments, delivery, author)
         customKey == null && attachments.isEmpty() && delivery === Delivery.Sent -> foldKey
         customKey == null && foldKey == null && attachments.isEmpty() -> delivery
-        else -> Extra(customKey, foldKey, attachments, delivery)
+        else -> Extra(customKey, foldKey, attachments, delivery, null)
       }
   }
 }
@@ -187,7 +207,7 @@ internal fun FeedRow.withKey(key: String): FeedRow =
     is ReasoningRow -> ReasoningRow(key, foldKey, itemId, text, preview, streaming, summary)
     is RunFoldRow -> RunFoldRow(key, foldKey, runId, kind, startedAtEpochMs, endedAtEpochMs, hiddenRowCount, agentCount, open)
     is WorkGroupRow -> WorkGroupRow(key, foldKey, summary, live, failed, entries)
-    is SubagentRow -> SubagentRow(key, foldKey, itemId, title, providerInstanceId, status, startedAtEpochMs, endedAtEpochMs)
+    is SubagentRow -> SubagentRow(key, foldKey, itemId, title, providerInstanceId, status, startedAtEpochMs, endedAtEpochMs, childThreadId)
     is PlanRow -> PlanRow(key, foldKey, itemId, text, blocks, streaming)
     is ErrorRow -> ErrorRow(key, foldKey, itemId, failureClass, message, atEpochMs)
     is NoticeRow -> NoticeRow(key, foldKey, itemId, level, text)
@@ -279,6 +299,7 @@ class SubagentRow(
   val status: SubagentStatus,
   val startedAtEpochMs: Long?,
   val endedAtEpochMs: Long?,
+  val childThreadId: ThreadId?,
 ) : FeedRow
 
 enum class SubagentStatus { Working, Done, Failed, Stopped }

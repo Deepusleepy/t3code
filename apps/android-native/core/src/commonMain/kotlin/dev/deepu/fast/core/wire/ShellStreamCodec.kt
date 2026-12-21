@@ -6,6 +6,7 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.OptIn
@@ -117,11 +118,12 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val group = key("group")
   val lastVisitedAt = key("lastVisitedAt")
   val deletedAt = time("deletedAt")
+  val creationSource = required("creationSource")
+  val activityRunStatus = key("activityRunStatus")
 
   init {
     skip(
-      "activeOrderAt", "activeProviderThreadId", "activityRunStatus", "autoSettleDisabledAt", "branchPullRequest", "createdBy",
-      "creationSource", "delegatedFrom", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
+      "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "delegatedFrom", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
       "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested", "latestUserAuthoredMessageAt",
       "limitRecovery", "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "pullRequests", "runningSubagentCount",
       "snoozedAt", "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
@@ -133,9 +135,10 @@ internal object PendingRequestKeys : KeyTable("pendingRuntimeRequest") {
   val id = required("id")
   val kind = required("kind")
   val createdAt = time("createdAt")
+  val userOnly = key("userOnly")
 
   init {
-    skip("blocking", "userOnly")
+    skip("blocking")
   }
 }
 
@@ -581,6 +584,8 @@ class ShellStreamCodec {
     var latestRunCompletedAt: Timestamp = Timestamp.None
     var latestRunQuiet: Boolean = false
     var activityRunStartedAt: Timestamp = Timestamp.None
+    var activityLive: Boolean? = null
+    var createdByProvider = false
     var lastError: String? = null
     var lastErrorClass: String? = null
     var pendingRequest: PendingRequest? = null
@@ -628,6 +633,8 @@ class ShellStreamCodec {
       latestRunCompletedAt = Timestamp.None
       latestRunQuiet = false
       activityRunStartedAt = Timestamp.None
+      activityLive = null
+      createdByProvider = false
       lastError = null
       lastErrorClass = null
       pendingRequest = null
@@ -669,7 +676,7 @@ class ShellStreamCodec {
         interactionMode = interactionMode,
         branch = branch,
         worktreePath = worktreePath,
-        lineage = lineage?.rootedAt(threadId) ?: Lineage(null, threadId, listed = true),
+        lineage = lineage?.rootedAt(threadId) ?: Lineage(null, threadId, LineageKind.Listed),
         latestRunId = latestRunId,
         activeRunId = activeRunId,
         status = status,
@@ -680,6 +687,7 @@ class ShellStreamCodec {
         latestRunCompletedAtKnown = has(ThreadField.LatestRunCompletedAt) || compact,
         latestRunQuiet = latestRunQuiet,
         activityRunStartedAt = activityRunStartedAt,
+        activityLive = activityLive,
         lastError = lastError,
         lastErrorClass = lastErrorClass,
         pendingRequest = pendingRequest,
@@ -702,6 +710,7 @@ class ShellStreamCodec {
         group = group,
         lastVisitedAt = lastVisitedAt,
         deletedAt = deletedAt,
+        createdByProvider = createdByProvider,
       )
     }
 
@@ -725,6 +734,8 @@ class ShellStreamCodec {
         latestRunCompletedAt = if (has(ThreadField.LatestRunCompletedAt)) latestRunCompletedAt else base.latestRunCompletedAt,
         latestRunQuiet = if (has(ThreadField.LatestRunQuiet)) latestRunQuiet else base.latestRunQuiet,
         activityRunStartedAt = if (has(ThreadField.ActivityRunStartedAt)) activityRunStartedAt else base.activityRunStartedAt,
+        activityLive = if (has(ThreadField.ActivityRunStatus)) activityLive else base.activityLive,
+        createdByProvider = if (has(ThreadField.CreationSource)) createdByProvider else base.createdByProvider,
         lastError = if (has(ThreadField.LastError)) lastError else base.lastError,
         lastErrorClass = if (has(ThreadField.LastErrorClass)) lastErrorClass else base.lastErrorClass,
         pendingRequest = if (has(ThreadField.PendingRuntimeRequest)) pendingRequest else base.pendingRequest,
@@ -813,6 +824,8 @@ class ShellStreamCodec {
           ShellThreadKeys.activeOrderKey -> ThreadField.ActiveOrderKey.also { row.activeOrderKey = r.readStringOrNull() }
           ShellThreadKeys.group -> ThreadField.Group.also { row.group = group() }
           ShellThreadKeys.lastVisitedAt -> ThreadField.LastVisitedAt.also { row.lastVisitedAt = r.readTimestamp() }
+          ShellThreadKeys.creationSource -> ThreadField.CreationSource.also { row.createdByProvider = WireTokens.byProvider.readFrom(r) }
+          ShellThreadKeys.activityRunStatus -> ThreadField.ActivityRunStatus.also { row.activityLive = WireTokens.liveActivity.readOrNull(r) == true }
           else -> ThreadField.DeletedAt.also { row.deletedAt = r.readTimestamp() }
         }
       row.present = row.present or field.bit
@@ -839,14 +852,16 @@ class ShellStreamCodec {
     var id = ""
     var kind = RequestKind.Unknown
     var createdAt = Timestamp.None
+    var userOnly = false
     r.readMembers(PendingRequestKeys) { key ->
       when (key) {
         PendingRequestKeys.id -> id = interned() ?: r.fail("null request id")
         PendingRequestKeys.kind -> kind = WireTokens.requestKind.readFrom(r)
         PendingRequestKeys.createdAt -> createdAt = r.readTimestamp()
+        PendingRequestKeys.userOnly -> userOnly = !r.readNull() && r.readBoolean()
       }
     }
-    return PendingRequest(RuntimeRequestId(id), kind, createdAt)
+    return PendingRequest(RuntimeRequestId(id), kind, createdAt, userOnly)
   }
 
   private fun preview(): String? {
