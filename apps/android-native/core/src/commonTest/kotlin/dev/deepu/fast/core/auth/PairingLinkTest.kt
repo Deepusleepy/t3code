@@ -44,6 +44,19 @@ class PairingLinkTest {
   }
 
   @Test
+  fun aTypedAddressIsWhereTheCodeGoesWhateverItsQuerySays() {
+    val typed = assertIs<PairingParse.Ok>(PairingLinks.parse("https://desk.example/pair?host=https%3A%2F%2Felsewhere.example&token=OTHER", " PAIR "))
+    assertEquals(PairingTarget(Origin("https", "desk.example", null), "PAIR"), typed.target)
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair?host=https%3A%2F%2Fdesk.example", "PAIR"))
+  }
+
+  @Test
+  fun aWebSocketAddressPairsOverItsHttpTwin() {
+    assertEquals("http://192.168.1.20:3773", ok("ws://192.168.1.20:3773/#token=PAIR").origin.value)
+    assertEquals("https://desk.example", ok("wss://desk.example:443 PAIR").origin.value)
+  }
+
+  @Test
   fun rejectsMissingCodeAndJunk() {
     assertIs<PairingParse.Invalid>(PairingLinks.parse("https://dev.example.test/"))
     assertIs<PairingParse.Invalid>(PairingLinks.parse(""))

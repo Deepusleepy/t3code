@@ -95,12 +95,14 @@ class ImageServiceTest {
 
     override suspend fun exists(path: String): Boolean = path in files
 
-    override suspend fun delete(path: String) {
+    override suspend fun delete(path: String): Boolean {
       files -= path
+      return true
     }
 
-    override suspend fun purge(prefix: String) {
+    override suspend fun purge(prefix: String): Boolean {
       files.removeAll { it.startsWith("cache/$prefix") }
+      return true
     }
 
     override suspend fun sweep(keep: Set<String>, olderThanMs: Long) {

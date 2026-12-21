@@ -11,6 +11,7 @@ import dev.deepu.fast.core.fakehost.ClientRequest
 import dev.deepu.fast.core.fakehost.FakeAttachments
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.FileBlobs
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.newthread.LaunchPhase
@@ -318,6 +319,77 @@ class ImagesTest {
     core.pass(2_000)
     assertEquals(listOf("new.png"), core.world.attachments.stored.values.map { it.name })
     assertTrue(core.world.ledger.texts().any { it == "After pairing again" })
+  }
+
+  private fun Rig.files(): List<String> = own.list()!!.sorted()
+
+  /** One image in a composer of the host, one it was sent, and one waiting in the new-thread draft. */
+  private suspend fun TestScope.rigHoldingImages(): Rig {
+    val rig = rig()
+    val core = rig.core
+    val screen = core.screen(core.ref(1))
+    core.pass()
+    screen.handle.attach(rig.picked(rig.prepared("sent.png")))
+    core.pass()
+    assertNotNull(screen.handle.send("Look", screen.model.composer, screen.handle.images.value.images))
+    core.pass(2_000)
+    screen.handle.attach(rig.picked(rig.prepared("composer.png")))
+    core.core.newThread().apply {
+      attach(rig.picked(rig.prepared("draft.png")))
+      close()
+    }
+    core.pass()
+    screen.leave()
+    assertEquals(6, rig.files().size)
+    return rig
+  }
+
+  private val draftOnly = listOf("draft.png", "draft.png.thumb")
+
+  @Test
+  fun forgettingAHostDeletesItsImagesFromTheDiskEvenWhileItsCacheCannotBeCleared() = runTest {
+    val rig = rigHoldingImages()
+    rig.core.driver.failEvery = { sql -> if (sql.startsWith("DELETE FROM thread_")) IOException("disk says no") else null }
+    assertEquals(ForgetResult.Unfinished, rig.core.core.forget(env))
+    assertEquals(emptyList(), rig.core.core.environments.value)
+    assertEquals(draftOnly, rig.files())
+    rig.core.driver.failEvery = null
+    assertEquals(ForgetResult.Forgotten, rig.core.core.forget(env))
+  }
+
+  @Test
+  fun imagesAForgetCouldNotDeleteGoAtTheNextStart() = runTest {
+    val rig = rigHoldingImages()
+    val core = rig.core
+    val disk = core.blobs
+    core.blobs =
+      object : Blobs by disk {
+        override suspend fun delete(path: String): Boolean = false
+      }
+    core.restart()
+    core.pass()
+    assertEquals(ForgetResult.Unfinished, core.core.forget(env))
+    assertEquals(6, rig.files().size)
+    core.blobs = disk
+    core.restart()
+    core.pass()
+    assertEquals(draftOnly, rig.files())
+  }
+
+  @Test
+  fun aForgetCutOffRightAfterItsCommitStillDeletesTheImagesAtTheNextStart() = runTest {
+    val rig = rigHoldingImages()
+    val core = rig.core
+    core.driver.afterCommit = { _, writes -> if (writes.any { it.startsWith("DELETE FROM registrations") }) core.disk.holding = true }
+    val forgetting = backgroundScope.async { core.core.forget(env) }
+    core.pass()
+    assertFalse(forgetting.isCompleted)
+    assertEquals(6, rig.files().size)
+    core.driver.afterCommit = null
+    core.restart()
+    core.pass()
+    assertEquals(emptyList(), core.core.environments.value)
+    assertEquals(draftOnly, rig.files())
   }
 
   @Test

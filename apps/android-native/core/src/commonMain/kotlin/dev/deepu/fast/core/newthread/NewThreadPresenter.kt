@@ -47,6 +47,8 @@ internal data class Draft(
   val commandId: String,
   val messageId: MessageId,
   val sent: LaunchThread?,
+  /** The draft lost its host while it held work. It follows no other until the user picks one. */
+  val needsHost: Boolean = false,
 )
 
 /** One host's projects ordered by their latest thread, read once per shell. */
@@ -195,9 +197,9 @@ internal object NewThreadPresenter {
   private const val TITLE_LIMIT = 50
   private const val ANTIGRAVITY = "antigravity"
 
-  /** The draft's host. A held host that is gone is no host; only a draft that holds none follows the first online host. */
+  /** The draft's host. A held host that is gone is no host; only a draft that holds none, and lost none, follows the first online host. */
   fun hostOf(draft: Draft, hosts: List<EnvironmentModel>): EnvironmentModel? {
-    val picked = draft.environment ?: return hosts.firstOrNull { it.link == LinkStatus.Online } ?: hosts.firstOrNull()
+    val picked = draft.environment ?: return if (draft.needsHost) null else hosts.firstOrNull { it.link == LinkStatus.Online } ?: hosts.firstOrNull()
     return hosts.firstOrNull { it.id == picked }
   }
 

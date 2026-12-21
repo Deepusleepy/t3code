@@ -10,6 +10,9 @@ import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.auth.PairingLinks
+import dev.deepu.fast.core.auth.PairingParse
+import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
@@ -93,9 +96,17 @@ interface T3Core {
 
   fun cancelPrefetch(ref: ThreadRef)
 
-  suspend fun pair(link: String): PairResult
+  /** Never throws. Asks the host at [target] who it is, then spends the code there. */
+  suspend fun pair(target: PairingTarget): PairResult
 
-  suspend fun forget(environment: EnvironmentId)
+  suspend fun pair(link: String): PairResult =
+    when (val parsed = PairingLinks.parse(link)) {
+      is PairingParse.Ok -> pair(parsed.target)
+      is PairingParse.Invalid -> PairResult.Failed(PairFailure.InvalidLink, parsed.reason)
+    }
+
+  /** Never throws. */
+  suspend fun forget(environment: EnvironmentId): ForgetResult
 
   /** Never throws. When something could not be removed, startup becomes [Startup.Failed] with [StartupFailure.ResetIncomplete] and reset can run again. */
   suspend fun reset()
@@ -150,6 +161,16 @@ sealed interface PairResult {
   data class Paired(val environment: EnvironmentId) : PairResult
 
   data class Failed(val reason: PairFailure, val message: String) : PairResult
+}
+
+enum class ForgetResult {
+  Forgotten,
+
+  /** The host is gone, but some of what it left on this device could not be deleted yet. Forgetting it again tries again, and so does the next start. */
+  Unfinished,
+
+  /** Nothing was forgotten. The host is still paired. */
+  Failed,
 }
 
 /** One set for the whole process, shared by every engine. */

@@ -156,7 +156,12 @@ private object TokenResultKeys : KeyTable("token") {
   val scope = key("scope")
 }
 
-enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }
+enum class PairFailure {
+  InvalidLink, Unreachable, ProtocolMismatch, CodeRejected,
+
+  /** The address answers as a host already saved here under other addresses. No code was spent. */
+  AlreadySaved, Unknown,
+}
 
 class PairingFailed(val reason: PairFailure, message: String) : RuntimeException(message)
 

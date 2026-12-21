@@ -22,6 +22,7 @@ import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
@@ -38,6 +39,7 @@ import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadStatus
 import java.io.File
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -651,6 +653,51 @@ class T3CoreTest {
     assertEquals(1, rig.openConnections())
     rig.core.forget(env)
     assertTrue(rig.vault.secrets.isEmpty())
+  }
+
+  @Test
+  fun aForgetTheDiskRefusesLeavesTheHostPairedAndWorkingUntilOneSucceeds() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    val screen = rig.screen(ref)
+    rig.pass()
+    screen.type("Still mine")
+    rig.driver.failEvery = { sql -> if (sql.startsWith("DELETE FROM registrations")) IOException("disk full") else null }
+    assertEquals(ForgetResult.Failed, rig.core.forget(env))
+    rig.pass(rig.bounds.draftSaveMs * 4)
+    assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
+    assertTrue(rig.core.threads.value.rows.isNotEmpty())
+    assertEquals("Still mine", rig.stored(ref).first?.text)
+    assertEquals(1, rig.openConnections())
+    screen.leave()
+    rig.restart()
+    rig.pass()
+    assertEquals(env, rig.core.environments.value.single().id)
+
+    rig.driver.failEvery = null
+    assertEquals(ForgetResult.Forgotten, rig.core.forget(env))
+    assertEquals(emptyList(), rig.core.environments.value)
+    assertTrue(rig.vault.secrets.isEmpty())
+    rig.restart()
+    rig.pass()
+    assertEquals(emptyList(), rig.core.environments.value)
+    assertNull(rig.stored(ref).first)
+  }
+
+  @Test
+  fun anAddressThatClaimsToBeASavedHostIsRefusedBeforeItGetsTheCode() = runTest {
+    val rig = paired()
+    val requests = mutableListOf<HttpRequest>()
+    rig.host.onHttp {
+      requests += it
+      HttpResponse(200, descriptor.body.dropLast(1) + ""","capabilities":{"accessTokenRenewal":true}}""")
+    }
+    val before = rig.vault.secrets.toMap()
+    val refused = assertIs<PairResult.Failed>(rig.core.pair(FakeWorld.PAIRING_LINK.replace(FakeWorld.ORIGIN, "https://elsewhere.example")))
+    assertEquals(PairFailure.AlreadySaved, refused.reason)
+    assertEquals(listOf("https://elsewhere.example/.well-known/t3/environment"), requests.map { it.url })
+    assertTrue(before == rig.vault.secrets)
+    assertEquals(1, rig.openConnections())
   }
 
   @Test

@@ -413,7 +413,10 @@ internal class ImageService(
     private val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     private val RETRIED_STATUSES = setOf(404, 408, 409, 425, 429, 500, 502, 503, 504)
 
-    fun cacheName(env: EnvironmentId, attachmentId: String): String = safe(env.value) + "_" + safe(attachmentId)
+    fun cacheName(env: EnvironmentId, attachmentId: String): String = fetchedPrefix(env) + safe(attachmentId)
+
+    /** How the name of every download from [env] starts. */
+    fun fetchedPrefix(env: EnvironmentId): String = safe(env.value) + "_"
 
     private val ImageSlot.env: EnvironmentId?
       get() =

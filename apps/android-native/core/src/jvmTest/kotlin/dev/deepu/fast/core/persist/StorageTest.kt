@@ -65,6 +65,7 @@ class StorageTest {
     storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
     storage.cache.flush()
     storage.forgetHost(env)
+    assertTrue(storage.clearForgotten(Blobs.NONE) { throw it })
     assertNull(storage.user.registration(env))
     assertNull(storage.user.draft(env, thread))
     assertEquals(emptyList(), storage.user.operations(env))
@@ -85,6 +86,7 @@ class StorageTest {
     for (index in 0 until 8) storage.cache.submit(CacheChange.ThreadBase(owner, ThreadId("t$index"), index + 1L, Blob.adopt(byteArrayOf(0)), 1, Blob.adopt(byteArrayOf(1)), Blob.adopt(big.copyOf())))
     storage.cache.flush()
     storage.forgetHost(env)
+    assertTrue(storage.clearForgotten(Blobs.NONE) { throw it })
     storage.cache.submit(CacheChange.ThreadPaint(storage.pair("e2").owner, thread, 100, Blob.adopt(byteArrayOf(2))))
     storage.cache.flush()
     val kept = listOf("", "-wal").sumOf { File(temp.paths.cache + it).length() }
@@ -170,7 +172,10 @@ class StorageTest {
     storage.cache.submit(CacheChange.ThreadBase(owner, thread, 1, Blob.adopt(byteArrayOf(7)), 100, Blob.adopt(byteArrayOf(1)), Blob.adopt(byteArrayOf(2))))
     storage.cache.flush()
     withConnection(temp.paths.cache) { it.execSQL("CREATE TRIGGER no_delete BEFORE DELETE ON thread_paint BEGIN SELECT RAISE(ABORT, 'disk says no'); END") }
-    assertTrue(runCatching { storage.forgetHost(env) }.isFailure, "a forget whose cache rows stayed on disk must not report success")
+    storage.forgetHost(env)
+    val failures = ArrayList<Throwable>()
+    assertFalse(storage.clearForgotten(Blobs.NONE, failures::add), "a forget whose cache rows stayed on disk must not report success")
+    assertEquals(1, failures.size)
     assertNull(storage.user.registration(env))
     assertNull(storage.cache.resumeBase(owner, thread))
     storage.close()

@@ -13,10 +13,11 @@ interface Blobs {
 
   suspend fun exists(path: String): Boolean
 
-  suspend fun delete(path: String)
+  /** True when no file is left at [path]. */
+  suspend fun delete(path: String): Boolean
 
-  /** Deletes every download whose name starts with [prefix]. */
-  suspend fun purge(prefix: String)
+  /** Deletes every download whose name starts with [prefix]. True when none is left. */
+  suspend fun purge(prefix: String): Boolean
 
   /** Deletes every file of this device's own images that [keep] does not name, and every unfinished download, older than [olderThanMs]. */
   suspend fun sweep(keep: Set<String>, olderThanMs: Long)
@@ -35,9 +36,9 @@ interface Blobs {
 
         override suspend fun exists(path: String): Boolean = false
 
-        override suspend fun delete(path: String) = Unit
+        override suspend fun delete(path: String): Boolean = true
 
-        override suspend fun purge(prefix: String) = Unit
+        override suspend fun purge(prefix: String): Boolean = true
 
         override suspend fun sweep(keep: Set<String>, olderThanMs: Long) = Unit
 

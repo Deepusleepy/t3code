@@ -29,45 +29,50 @@ internal expect fun asciiHost(host: String): String?
 
 object PairingLinks {
   /**
-   * Accepts a direct link (`http://h:3773/pair#token=X`, `https://h/#token=X`), a QR deep link
-   * wrapping one (`t3code://pair?pairingUrl=...`), or an address followed by the code.
+   * Accepts a direct link (`http://h:3773/pair#token=X`, `https://h/#token=X`), a hosted link that names its host, a QR deep
+   * link wrapping either (`t3code://pair?pairingUrl=...`), or an address followed by the code. The target is where the code
+   * would go.
    */
   fun parse(input: String): PairingParse {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return PairingParse.Invalid("empty")
+    if (trimmed.isEmpty()) return PairingParse.Invalid("Paste a pairing link, or type the address and code.")
     val parts = trimmed.split(Regex("\\s+"))
     if (parts.size == 2) return parse(parts[0], parts[1])
-    if (parts.size > 2) return PairingParse.Invalid("unexpected spaces")
-    val url = parseUrl(trimmed) ?: return PairingParse.Invalid("not a link")
+    if (parts.size > 2) return PairingParse.Invalid("This is not a pairing link.")
+    val url = parseUrl(trimmed) ?: return PairingParse.Invalid("This is not a pairing link.")
     if (url.scheme != "http" && url.scheme != "https") {
-      val inner = queryParam(url.query, "pairingUrl") ?: return PairingParse.Invalid("unsupported link")
+      val inner = queryParam(url.query, "pairingUrl") ?: return PairingParse.Invalid("This is not a pairing link.")
       return parse(inner)
     }
     val code = fragmentParam(url.fragment, "token") ?: queryParam(url.query, "token")
-    if (code.isNullOrBlank()) return PairingParse.Invalid("missing code")
+    if (code.isNullOrBlank()) return PairingParse.Invalid("There is no pairing code. Make a new link on the host.")
     return target(url, code.trim())
   }
 
+  /** The code goes to [address] itself. A query on it cannot name another destination. */
   fun parse(address: String, code: String): PairingParse {
-    val url = parseUrl(address.trim()) ?: return PairingParse.Invalid("not an address")
-    if (url.scheme != "http" && url.scheme != "https") return PairingParse.Invalid("unsupported address")
-    if (code.isBlank()) return PairingParse.Invalid("missing code")
-    return target(url, code.trim())
+    val url = parseUrl(address.trim()) ?: return PairingParse.Invalid("This address cannot be read. Use one like http://192.168.1.20:3773.")
+    if (url.scheme != "http" && url.scheme != "https") return PairingParse.Invalid("This address cannot be read. Use one like http://192.168.1.20:3773.")
+    if (code.isBlank()) return PairingParse.Invalid("There is no pairing code. Make a new link on the host.")
+    if (url.origin.host == HOSTED_APP) return PairingParse.Invalid("This link does not name its host. Make a new link on the host.")
+    return PairingParse.Ok(PairingTarget(url.origin, code.trim()))
   }
 
   private fun target(url: ParsedUrl, code: String): PairingParse {
     val backend = queryParam(url.query, "host")
     val origin = when {
       backend != null -> {
-        val parsed = parseUrl(backend.trim()) ?: return PairingParse.Invalid("invalid host")
-        if (parsed.scheme != "https" && parsed.scheme != "http") return PairingParse.Invalid("unsupported host")
+        val parsed = parseUrl(backend.trim()) ?: return PairingParse.Invalid("This link names a host that cannot be read.")
+        if (parsed.scheme != "https" && parsed.scheme != "http") return PairingParse.Invalid("This link names a host that cannot be read.")
         parsed.origin
       }
-      url.origin.host == "app.t3.codes" -> return PairingParse.Invalid("missing host")
+      url.origin.host == HOSTED_APP -> return PairingParse.Invalid("This link does not name its host. Make a new link on the host.")
       else -> url.origin
     }
     return PairingParse.Ok(PairingTarget(origin, code))
   }
+
+  private const val HOSTED_APP = "app.t3.codes"
 
   data class ParsedUrl(val scheme: String, val origin: Origin, val query: String?, val fragment: String?)
 
@@ -75,7 +80,13 @@ object PairingLinks {
     if (raw.isEmpty()) return null
     val schemeEnd = raw.indexOf("://")
     val explicitScheme = schemeEnd > 0 && raw.substring(0, schemeEnd).all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }
-    val scheme = if (explicitScheme) raw.substring(0, schemeEnd).lowercase() else null
+    val scheme =
+      if (!explicitScheme) null
+      else when (val named = raw.substring(0, schemeEnd).lowercase()) {
+        "ws" -> "http"
+        "wss" -> "https"
+        else -> named
+      }
     var rest = if (explicitScheme) raw.substring(schemeEnd + 3) else raw
     var fragment: String? = null
     rest.indexOf('#').takeIf { it >= 0 }?.let {

@@ -421,7 +421,14 @@ class LauncherTest {
     rig.pass()
     assertFalse(handle.model.value.locked)
     assertEquals("Only for host A", handle.model.value.text)
+    assertEquals(null, handle.model.value.host, "work written for a forgotten host goes to no other until the user picks one")
+    handle.start()
+    rig.pass()
+    assertTrue(rig.ports.getValue(b).calls.isEmpty())
+    handle.pickHost(b)
+    rig.pass()
     assertEquals(b, handle.model.value.host)
+    assertTrue(handle.model.value.blockers.isEmpty())
   }
 
   @Test
@@ -484,8 +491,11 @@ class LauncherTest {
     rig.pass()
     assertEquals(1, port.launches().size)
     assertTrue(handle.model.value.locked)
-    val stored = assertNotNull(rig.launcher.hostGone(a))
+    val leaving = assertNotNull(rig.launcher.leaving(a))
+    assertTrue(handle.model.value.locked, "nothing changes until the host is forgotten on disk")
+    val stored = leaving.stored
     rig.disk.save(stored)
+    rig.launcher.hostGone(a, leaving = leaving)
     assertNull(stored.sent)
     assertNull(stored.environment)
     answered.complete(Unit)
@@ -796,6 +806,51 @@ class LauncherTest {
     late.complete(missing())
     runCurrent()
     assertEquals(WorkspaceMode.NewWorktree, current.model.value.workspace)
+  }
+
+  @Test
+  fun workLeftByAForgottenHostWaitsForAPickAndCarriesNoneOfItsChoicesAcrossARestart() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    handle.pickHost(a)
+    handle.pickRuntime(RuntimeMode.ApprovalRequired)
+    handle.pickPlan(true)
+    handle.edit("For host A only")
+    val leaving = assertNotNull(rig.launcher.leaving(a))
+    rig.launcher.hostGone(a, leaving = leaving)
+    rig.hosts.value = rig.hosts.value.filter { it.id != a }
+    rig.pass(1_000)
+    assertEquals(null, handle.model.value.host)
+
+    val stored = assertNotNull(rig.disk.stored)
+    assertEquals(listOf(null, null, null, null), listOf(stored.runtime, stored.plan, stored.lastModel, stored.environment))
+    val later = Rig(this, mapOf(b to LinkStatus.Online), stored = stored)
+    val again = later.launcher.open()
+    later.pass()
+    assertEquals("For host A only", again.model.value.text)
+    assertEquals(null, again.model.value.host)
+    assertTrue(StartBlocker.NoHost in again.model.value.blockers)
+  }
+
+  @Test
+  fun photosShownGoingToAForgottenHostStayPutButAnEmptyDraftFollowsTheHostThatIsLeft() = runTest {
+    val holding = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
+    val handle = holding.launcher.open()
+    holding.pass()
+    assertEquals(a, handle.model.value.host)
+    holding.launcher.hostGone(a, holdsImages = true)
+    holding.hosts.value = holding.hosts.value.filter { it.id != a }
+    holding.pass()
+    assertEquals(null, handle.model.value.host)
+
+    val empty = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
+    val blank = empty.launcher.open()
+    blank.pickHost(a)
+    empty.pass()
+    empty.launcher.hostGone(a)
+    empty.hosts.value = empty.hosts.value.filter { it.id != a }
+    empty.pass()
+    assertEquals(b, blank.model.value.host)
   }
 
   @Test

@@ -75,7 +75,12 @@ data class StoredLaunchDraft(
   val commandId: String,
   val messageId: String,
   val sent: String?,
+  /** The draft lost its host and holds work, so it goes nowhere until the user picks one. */
+  val needsHost: Boolean = false,
 )
+
+/** Files a forgotten host left: the one at [name], or with [fetched] every download whose name starts with it. */
+internal data class ForgottenFiles(val name: String, val fetched: Boolean)
 
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
   fun floor(env: EnvironmentId): Long = live[env] ?: unallocated
@@ -215,10 +220,17 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           ),
         ),
         Migration(10, listOf("ALTER TABLE registrations ADD COLUMN config_cache TEXT")),
+        Migration(
+          11,
+          listOf(
+            "ALTER TABLE launch_draft ADD COLUMN needs_host INTEGER NOT NULL DEFAULT 0",
+            "CREATE TABLE forgotten_files(name TEXT NOT NULL, fetched INTEGER NOT NULL, PRIMARY KEY(name, fetched)) WITHOUT ROWID",
+          ),
+        ),
       )
 
     private const val NEXT_GEN = "next_gen"
-    private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, last_instance, last_model"
+    private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, last_instance, last_model, needs_host"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
@@ -395,8 +407,11 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
-  /** Forgets [env]'s registration, drafts and outbox at once, storing [launch] in place of a launch draft that was on it. */
-  internal suspend fun forget(env: EnvironmentId, launch: StoredLaunchDraft? = null): Long =
+  /**
+   * Forgets [env]'s registration, drafts, outbox and images at once, storing [launch] in place of a launch draft that was on
+   * it. The same commit lists the files that now belong to nothing, [fetched] being how its downloads' names start.
+   */
+  internal suspend fun forget(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: String? = null): Long =
     changingRegistrations {
       transaction {
         val registration = registrationOf(env)
@@ -404,7 +419,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         exec("DELETE FROM registrations WHERE env = ?", env.value)
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
+        exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) SELECT path, 0 FROM images WHERE env = ? UNION SELECT thumb, 0 FROM images WHERE env = ?", env.value, env.value)
+        if (fetched != null) exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) VALUES (?, 1)", fetched)
         exec("DELETE FROM images WHERE env = ?", env.value)
+        exec("UPDATE images SET upload_env = NULL, upload_id = NULL, uploaded_at = NULL WHERE upload_env = ?", env.value)
         registration?.credential?.also { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", it.key) }
         unallocatedGen()
       }
@@ -557,6 +575,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       exec("DELETE FROM outbox WHERE op = ?", id.value)
     }
 
+  internal suspend fun forgottenFiles(): List<ForgottenFiles> = onStore { query("SELECT name, fetched FROM forgotten_files") { ForgottenFiles(it.getText(0), it.getLong(1) != 0L) } }
+
+  internal suspend fun filesGone(files: ForgottenFiles) = onStore { exec("DELETE FROM forgotten_files WHERE name = ? AND fetched = ?", files.name, files.fetched) }
+
   /** Writes the payload a message's uploads made, only while no attempt of it ever started. */
   internal suspend fun uploaded(grant: GrantLease, id: OperationId, payload: String): Boolean =
     through(grant) { update("UPDATE outbox SET payload = ? WHERE op = ? AND attempts = 0 AND first_sent_at IS NULL", payload, id.value) > 0 }
@@ -683,9 +705,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft): Boolean =
     update(
-      "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent, last_instance = excluded.last_instance, last_model = excluded.last_model WHERE excluded.revision >= launch_draft.revision",
+      "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent, last_instance = excluded.last_instance, last_model = excluded.last_model, needs_host = excluded.needs_host WHERE excluded.revision >= launch_draft.revision",
       draft.revision, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace,
-      draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.lastInstanceId, draft.lastModel,
+      draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.lastInstanceId, draft.lastModel, draft.needsHost,
     ) > 0
 
   private fun launchDraft(row: SQLiteStatement) =
@@ -706,6 +728,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       sent = row.text(13),
       lastInstanceId = row.text(14),
       lastModel = row.text(15),
+      needsHost = row.getLong(16) != 0L,
     )
 
   private fun registration(row: SQLiteStatement) =

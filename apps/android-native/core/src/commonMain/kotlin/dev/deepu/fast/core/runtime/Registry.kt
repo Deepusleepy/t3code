@@ -14,6 +14,7 @@ import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageService
+import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
@@ -22,8 +23,7 @@ import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.PairedVault
 import dev.deepu.fast.core.auth.PairingFailed
-import dev.deepu.fast.core.auth.PairingLinks
-import dev.deepu.fast.core.auth.PairingParse
+import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.engine.CacheFeed
@@ -217,10 +217,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)
     val host = hosts.value.byEnv[ref.environmentId] ?: return ended(ref, ThreadStatus.Unpaired)
     val engine = host.engine ?: return ended(ref, ThreadStatus.Failed)
-    val bind = stores.load()?.drafts?.bind(ref) ?: return ended(ref, ThreadStatus.Unpaired)
-    val lease = engine.open(ref.threadId)
-    if (lease == null) {
-      bind.slot.unbind()
+    val lease = engine.open(ref.threadId) ?: return ended(ref, ThreadStatus.Unpaired)
+    val bind = stores.load()?.drafts?.bind(ref)
+    if (bind == null) {
+      lease.release()
       return ended(ref, ThreadStatus.Unpaired)
     }
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images) { factsByEnv.value[ref.environmentId]?.abilities?.attachments == true }
@@ -270,11 +270,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return ActionHost(host.port ?: return null, host.engine ?: return null) { facts.value[env]?.abilities?.forceStop == true }
   }
 
-  override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
+  override suspend fun pair(target: PairingTarget): PairResult = scope.async { lifecycleLock.withLock { paired(target) } }.await()
 
-  override suspend fun forget(environment: EnvironmentId) {
-    scope.async { lifecycleLock.withLock { forgotten(environment) } }.await()
-  }
+  override suspend fun forget(environment: EnvironmentId): ForgetResult = scope.async { lifecycleLock.withLock { forgotten(environment) } }.await()
 
   override suspend fun reset() {
     scope.async { lifecycleLock.withLock { wiped() } }.await()
@@ -362,6 +360,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     storesScope.launch {
       warm.join()
       guarded { storage.releaseAbandoned() }
+      guarded { storage.releaseForgottenFiles(platform.blobs) }
       guarded { images.sweep() }
     }
   }
@@ -421,13 +420,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
   }
 
-  private suspend fun paired(link: String): PairResult {
+  private suspend fun paired(target: PairingTarget): PairResult {
     val held = stores.load() ?: return PairResult.Failed(PairFailure.Unknown, "Storage is not open")
-    val target =
-      when (val parsed = PairingLinks.parse(link)) {
-        is PairingParse.Ok -> parsed.target
-        is PairingParse.Invalid -> return PairResult.Failed(PairFailure.InvalidLink, parsed.reason)
-      }
     val descriptor: EnvironmentDescriptor
     try {
       descriptor = http.discover(target.origin)
@@ -442,6 +436,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       return PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
     }
     val env = EnvironmentId(descriptor.environmentId)
+    val saved = guarded { held.storage.user.registrations() }?.firstOrNull { it.owner.env == env }
+    if (saved != null && (saved.routes + saved.origin).none { Origin.parse(it) == target.origin }) {
+      return PairResult.Failed(PairFailure.AlreadySaved, "That address says it is ${saved.nickname ?: saved.label}, which is already saved. Add it as an address in that host's settings instead.")
+    }
     var done = false
     try {
       val registration =
@@ -476,7 +474,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private suspend fun restore(env: EnvironmentId, held: Stores) {
     if (hosts.value.byEnv[env]?.engine?.grantLease?.isCurrent == true) return
-    val registration = guarded { held.storage.user.registration(env) }
+    val registration =
+      try {
+        held.storage.user.registration(env)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        platform.onError(failure)
+        return
+      }
     if (registration == null) {
       swap(hosts.value.byEnv - env)
       return
@@ -518,16 +524,30 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
   }
 
-  private suspend fun forgotten(env: EnvironmentId) {
-    val held = stores.load() ?: return
-    for (slot in held.drafts.close(env)) slot.end()
-    val launcher = held.launcherOrNull() ?: if (held.storage.launchDraftAtOpen?.environment == env.value) held.launcher else null
-    val launch = launcher?.hostGone(env)
+  private suspend fun forgotten(env: EnvironmentId): ForgetResult {
+    val held = stores.load() ?: return ForgetResult.Failed
+    var launcher: Launcher? = null
+    var holdsImages = false
+    var leaving: Launcher.Leaving? = null
     hosts.value.byEnv[env]?.engine?.close()
+    try {
+      holdsImages = LAUNCH_SLOTS.any { held.storage.user.images(it).isNotEmpty() }
+      launcher = held.launcherOrNull() ?: if (holdsImages || held.storage.launchDraftAtOpen != null) held.launcher else null
+      leaving = launcher?.leaving(env, holdsImages)
+      held.storage.forgetHost(env, leaving?.stored, ImageService.fetchedPrefix(env))
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      platform.onError(failure)
+      restore(env, held)
+      if (env in hosts.value.byEnv) return ForgetResult.Failed
+    }
+    for (slot in held.drafts.close(env)) slot.end()
+    launcher?.hostGone(env, holdsImages, leaving)
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     swap(hosts.value.byEnv - env)
-    held.storage.forgetHost(env, launch)
     guarded { held.images.forget(env) }
+    return if (held.storage.clearForgotten(platform.blobs, platform.onError)) ForgetResult.Forgotten else ForgetResult.Unfinished
   }
 
   private suspend fun wiped() {
@@ -604,6 +624,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
 
   private companion object {
+    val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
 
     fun merge(each: List<List<ThreadListRow>>): List<ThreadListRow> =
