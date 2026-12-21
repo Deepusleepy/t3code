@@ -2282,7 +2282,7 @@ class SeededT3Server(
   override fun close() {
     running.set(false)
     runCatching { serverSocket.close() }
-    for (s in connections.toList()) runCatching { s.close() }
+    for (s in connections) runCatching { s.close() }
     connections.clear()
     runCatching { acceptThread.join(1_000) }
   }
