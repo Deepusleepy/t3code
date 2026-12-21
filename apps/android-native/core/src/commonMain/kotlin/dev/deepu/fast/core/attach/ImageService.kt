@@ -26,6 +26,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -59,6 +60,7 @@ internal class ImageService(
     val reading: Boolean,
     val failed: Boolean,
     val retired: Boolean,
+    val clearing: Boolean = false,
   ) {
     val held: HeldImages
       get() =
@@ -200,6 +202,7 @@ internal class ImageService(
     val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
     var waiting = true
     var stored = false
+    batch.state.first { !it.clearing }
     locked { user ->
       val slot = slotOf() ?: return@locked
       val tray = if (slot == batch.slot) batch else trayOf(slot)
@@ -259,10 +262,10 @@ internal class ImageService(
     var known = false
     locked { user ->
       val stored = user.images(slot)
-      change(tray) { settled(it).copy(loaded = stored) }
+      change(tray) { if (it.clearing) settled(it) else settled(it).copy(loaded = stored) }
       known = true
     }
-    if (!known) change(tray) { settled(it).copy(loaded = null) }
+    if (!known) change(tray) { if (it.clearing) settled(it) else settled(it).copy(loaded = null) }
     read(tray)
     retire(tray)
   }
@@ -338,28 +341,26 @@ internal class ImageService(
         waiting.retry()
       }
 
-      override fun discarded() {
+      override fun clearing() {
         launchDrafts.incrementAndFetch()
-        val cleared = ArrayList<LocalImage>()
-        for (slot in LAUNCH_SLOTS) {
-          var shown = emptyList<LocalImage>()
-          change(trayOf(slot)) { now ->
-            shown = now.loaded.orEmpty()
-            now.copy(loaded = now.loaded?.let { emptyList() }, hidden = emptySet(), preparing = 0)
-          }
-          cleared += shown
+        for (slot in LAUNCH_SLOTS) change(trayOf(slot)) { it.copy(loaded = emptyList(), preparing = 0, clearing = true) }
+      }
+
+      override suspend fun clear(commit: suspend () -> Boolean): Boolean {
+        var cleared = false
+        locked { user ->
+          val held = LAUNCH_SLOTS.flatMap { user.images(it) }
+          cleared = commit()
+          if (cleared) for (image in held) if (user.image(image.id) == null) drop(image.path, image.thumbPath)
         }
-        if (cleared.isNotEmpty()) scope.launch { erase(cleared) }
+        for (slot in LAUNCH_SLOTS) {
+          val tray = trayOf(slot)
+          change(tray) { it.copy(loaded = if (cleared) emptyList() else null, clearing = false) }
+          read(tray)
+        }
+        return cleared
       }
     }
-  }
-
-  private suspend fun erase(images: List<LocalImage>) {
-    locked { user ->
-      user.dropImages(images.map { it.id })
-      for (image in images) drop(image.path, image.thumbPath)
-    }
-    for (slot in LAUNCH_SLOTS) reread(slot)
   }
 
   fun uploader(env: EnvironmentId): Uploader = Uploader { _, ids -> upload(env, ids) }

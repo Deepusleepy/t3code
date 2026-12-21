@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -60,6 +59,7 @@ import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.NewThreadModel
 import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.newthread.WorkspaceMode
+import dev.deepu.fast.core.newthread.holdsDraft
 import dev.deepu.fast.core.newthread.joinWritten
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.first
@@ -67,15 +67,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The new-thread draft and its field. When the screen leaves, the field's last text goes to the
- * draft before the handle closes, unless the draft was just launched and is a fresh one.
+ * draft before the handle closes, unless the draft was just launched and is a fresh one or is being cleared.
  */
 class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState) : RememberObserver {
   var launched = false
+  var clearing = false
 
   override fun onRemembered() = Unit
 
   override fun onForgotten() {
-    if (!launched && !handle.model.value.locked) handle.edit(field.text.toString())
+    if (!launched && !clearing && !handle.model.value.locked) handle.edit(field.text.toString())
     handle.close()
   }
 
@@ -93,7 +94,10 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
   LaunchedEffect(handle) {
     var busy = handle.model.value.busy
     handle.model.collect { now ->
-      if (busy && !now.busy && now.phase !is LaunchPhase.Started) field.setTextAndPlaceCursorAtEnd(now.text)
+      if ((busy || open.clearing) && !now.busy && now.phase !is LaunchPhase.Started) {
+        field.setTextAndPlaceCursorAtEnd(now.text)
+        open.clearing = false
+      }
       busy = now.busy
     }
   }
@@ -112,18 +116,21 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
     warm.held(started.ref)?.let { thread -> withTimeoutOrNull(FIRST_MESSAGE_WAIT_MS) { thread.model.first { it.rows.isNotEmpty() } } }
     currentStarted(started.ref)
   }
-  NewThreadContent(model, field, handle, onBack)
+  NewThreadContent(model, field, handle, onBack, onClear = {
+    open.clearing = true
+    handle.discard()
+  })
 }
 
 private const val FIRST_MESSAGE_WAIT_MS = 1_500L
 
 @Composable
-private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, onBack: () -> Unit) {
+private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, onBack: () -> Unit, onClear: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val host = model.hosts.firstOrNull { it.id == model.host }
-  val enabled = !model.locked && model.phase != LaunchPhase.Starting
+  val enabled = !model.busy
   val images = model.images
   val note = noteOf(model)
   val pictures = LocalPictures.current
@@ -184,16 +191,13 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
             )
           }
           Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-            if (model.locked && model.phase != LaunchPhase.Starting) {
+            if (model.locked && !model.phase.holdsDraft) {
               FastButton("Edit", ButtonTone.Secondary, onClick = handle::editAgain)
             } else if (!model.locked && (field.text.isNotEmpty() || images.isNotEmpty()) && model.phase != LaunchPhase.Starting) {
-              FastButton("Clear", ButtonTone.Secondary, onClick = {
-                field.clearText()
-                handle.discard()
-              })
+              FastButton("Clear", ButtonTone.Secondary, enabled = enabled, onClick = onClear)
             }
             pick?.let { FastButton("Image", ButtonTone.Secondary, onClick = it) }
-            val startable = model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank() || images.isNotEmpty())
+            val startable = model.blockers.all { it == StartBlocker.EmptyMessage || it == StartBlocker.ImagesLoading } && !model.phase.holdsDraft && (model.locked || field.text.isNotBlank() || images.isNotEmpty())
             FastButton(
               when {
                 model.phase == LaunchPhase.Starting || model.phase is LaunchPhase.Started -> "Starting…"
@@ -201,8 +205,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
                 else -> "Start"
               },
               ButtonTone.Primary,
-              enabled = startable && StartBlocker.ImagesLoading !in model.blockers,
-              fadeWhenDisabled = !startable,
+              enabled = startable,
               modifier = Modifier.weight(1f),
               onClick = { handle.start(model, field.text.toString()) },
             )
@@ -315,7 +318,7 @@ internal fun noteOf(model: NewThreadModel): Note? {
     when (val phase = model.phase) {
       is LaunchPhase.Failed -> phase
       LaunchPhase.Starting, is LaunchPhase.Started -> return null
-      LaunchPhase.Editing -> null
+      LaunchPhase.Editing, LaunchPhase.Clearing -> null
     }
   val blocker = blockerText(model)
   return when {
@@ -331,6 +334,9 @@ private fun failureText(failure: LaunchPhase.Failed): String =
     LaunchFailure.Offline -> "The host could not be reached. Nothing was sent."
     LaunchFailure.Changed -> "Your choices changed just before Start. Nothing was sent. Check them and tap Start again."
     LaunchFailure.NotSaved -> "This phone could not save the draft, so nothing was sent. Your text is kept. Tap Start to try again."
+    LaunchFailure.NotCleared -> "This phone could not clear the draft, so nothing was removed. Tap Clear to try again."
+    LaunchFailure.ImagesFound -> "This draft has images you had not seen yet, so nothing was sent. Check them and tap Start again."
+    LaunchFailure.ImagesUnread -> "This draft's images could not be read, so nothing was sent. Tap Start again to send only your text."
     LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
     LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Try again sends the same request."
     LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
@@ -383,4 +389,4 @@ class SharedText {
 }
 
 private val NewThreadModel.busy: Boolean
-  get() = locked || phase == LaunchPhase.Starting
+  get() = locked || phase.holdsDraft

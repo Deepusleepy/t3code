@@ -19,13 +19,18 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -50,6 +55,21 @@ fun sendSlot(composer: ComposerModel, stop: StopControl?, hasContent: Boolean): 
   val operation = stop.operation ?: return SendSlot.Stop
   return if (operation.mayHaveLanded && !operation.canRetry) SendSlot.Stopping else SendSlot.Stop
 }
+
+/** A tap of Send or Queue while the draft's images were still being read, with what it showed. */
+private class WaitingSend(val text: String, val composer: ComposerModel, val claims: Int)
+
+/** Why a [WaitingSend] sent nothing. It stands while the field still shows [text]. */
+private class Unsent(val text: String, val why: String)
+
+/** Null when [images] hold nothing the tap did not show and the draft and thread are still what it showed. */
+private fun WaitingSend.unsent(text: String, composer: ComposerModel, claims: Int, images: HeldImages): String? =
+  when {
+    images.stored == StoredRead.Failed -> "This draft's images could not be read, so nothing was sent. Send again to send only your text."
+    images.images.isNotEmpty() || images.preparing > 0 -> "This draft has images you had not seen yet, so nothing was sent. Check them and send again."
+    text != this.text || composer != this.composer || claims != this.claims -> "The draft or thread changed just before it was sent. Nothing was sent. Check it and send again."
+    else -> null
+  }
 
 fun StopControl.failed(): Boolean = operation?.canRetry == true
 
@@ -112,6 +132,21 @@ fun Composer(
       if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
       val imagesNote = imagesNote(images, takesImages)
       imagesNote?.let { Txt(it, type.labelMedium, if (images.preparing > 0) colors.foregroundMuted else colors.dangerForeground, notePadding, maxLines = 2) }
+      var waiting by remember(text) { mutableStateOf<WaitingSend?>(null) }
+      var unsent by remember(text) { mutableStateOf<Unsent?>(null) }
+      val stands by remember(text) { derivedStateOf { unsent?.let { text.text.contentEquals(it.text) } == true } }
+      if (stands) unsent?.let { Txt(it.why, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 3) }
+      waiting?.let { tap ->
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { waiting = null }
+        if (images.stored != StoredRead.Reading) {
+          LaunchedEffect(tap) {
+            waiting = null
+            val shown = text.text.toString()
+            val why = tap.unsent(shown, composer, claims.intValue, images)
+            if (why == null) onSend() else unsent = Unsent(shown, why)
+          }
+        }
+      }
       if (images.stored == StoredRead.Failed) UnreadImages(onRetryImages, notePadding)
       ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       Row(
@@ -147,16 +182,19 @@ fun Composer(
         )
         val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
         val slot = sendSlot(composer, stop, hasText || images.images.isNotEmpty() || images.preparing > 0)
-        val ready = imagesNote == null && images.stored != StoredRead.Reading
         val seenClaims = claims.intValue
-        key(stop?.run, slot, seenClaims) { SendButton(slot, ready, blocked = imagesNote != null, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
+        val send = {
+          unsent = null
+          if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, seenClaims) else onSend()
+        }
+        key(stop?.run, slot, seenClaims) { SendButton(slot, blocked = imagesNote != null, { if (claims.intValue == seenClaims) send() }) { if (stop != null) onStop(stop) } }
       }
     }
   }
 }
 
 @Composable
-private fun SendButton(slot: SendSlot, ready: Boolean, blocked: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+private fun SendButton(slot: SendSlot, blocked: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
   countComposition("SendButton")
   val theme = Fast.theme
   val colors = theme.colors
@@ -182,7 +220,7 @@ private fun SendButton(slot: SendSlot, ready: Boolean, blocked: Boolean, onSend:
       }
     },
     modifier = Modifier.size(theme.size.composerRow),
-    enabled = slot == SendSlot.Stop || (sends && ready),
+    enabled = slot == SendSlot.Stop || (sends && !blocked),
     fadeWhenDisabled = false,
     label =
       when (slot) {

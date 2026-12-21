@@ -14,9 +14,11 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.Reply
 import dev.deepu.fast.core.net.FileBlobs
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.StartBlocker
+import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.UserMessageRow
 import java.io.File
 import java.io.IOException
@@ -192,59 +194,72 @@ class ImagesTest {
     assertTrue(core.world.ledger.texts().none { it == "Wait for it" })
   }
 
+  private suspend fun Rig.sendTwinPhotos(screen: ScreenScript, count: Int, composer: ComposerModel): List<PreparedImage> {
+    val photos = List(count) { index -> prepared("$index.jpg", ByteArray(100) { index.toByte() }).copy(name = "image.jpg") }
+    screen.handle.attach(picked(*photos.toTypedArray()))
+    core.pass()
+    assertNotNull(screen.handle.send("", composer, screen.handle.images.value.images))
+    core.pass(2_000)
+    return photos
+  }
+
+  private suspend fun TestScope.photosShown(core: CoreRig, screen: ScreenScript): List<File> {
+    val row = screen.model.rows.filterIsInstance<UserMessageRow>().last()
+    val files = row.attachments.map { async { core.core.imageFile(env, ImageRef(row.messageId.value, it.id, it.name, it.mimeType, it.sizeBytes, it.sentAs)) } }
+    core.pass()
+    return files.map { File(assertNotNull(it.await()).path) }
+  }
+
   @Test
-  fun everyPhotoOfAMessageStaysItselfWhileAnotherDeviceMovesAndRemovesPhotosAndAfterARestart() = runTest {
+  fun everyPhotoOfASteerTheHostPutsBackStaysItselfWhileAnotherDeviceMovesAndRemovesPhotosAndAfterARestart() = runTest {
     val rig = rig()
     val core = rig.core
     val ref = core.ref(1)
+    val thread = ref.threadId.value
     val screen = core.screen(ref)
     core.pass()
-    val sent = listOf("a.jpg", "b.jpg", "c.jpg").mapIndexed { index, file -> rig.prepared(file, ByteArray(100) { index.toByte() }).copy(name = "image.jpg") }
-    screen.handle.attach(rig.picked(*sent.toTypedArray()))
+    val idle = screen.model.composer
+    core.world.ask(thread, emptyList())
     core.pass()
-    assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
-    core.pass(2_000)
+    val (a, b, c) = rig.sendTwinPhotos(screen, 3, idle).map { File(it.path) }
+    assertEquals(listOf(a, b, c), photosShown(core, screen))
     val message = screen.model.rows.filterIsInstance<UserMessageRow>().last().messageId.value
-
-    suspend fun shown(on: ScreenScript): List<String> {
-      val files = on.model.rows.filterIsInstance<UserMessageRow>().last().attachments.map { async { core.core.imageFile(env, ImageRef(message, it.id, it.name, it.mimeType, it.sizeBytes, it.sentAs)) } }
-      core.pass()
-      return files.map { assertNotNull(it.await()).path }
-    }
-    val (a, b, c) = sent.map { it.path }
-    assertEquals(listOf(a, b, c), shown(screen))
-    core.world.editImages(ref.threadId.value, message) { it.reversed() }
-    core.pass()
-    assertEquals(listOf(c, b, a), shown(screen))
-    core.world.editImages(ref.threadId.value, message) { images -> images.filterIndexed { index, _ -> index != 1 } }
-    core.pass()
-    assertEquals(listOf(c, a), shown(screen))
+    core.world.putBack(thread, message)
+    core.world.editImages(thread, message) { it.reversed() }
+    core.world.editImages(thread, message) { images -> images.filterIndexed { index, _ -> index != 1 } }
+    core.world.complete(thread)
+    core.pass(2_000)
+    assertEquals(listOf(c, a), photosShown(core, screen))
     core.restart()
     val again = core.screen(ref)
     core.pass(2_000)
-    assertEquals(listOf(c, a), shown(again))
+    assertEquals(listOf(c, a), photosShown(core, again))
     assertEquals(0, core.host.requestsFor(ASSET).size)
   }
 
   @Test
-  fun photosEditedOnAnotherDeviceBeforeThisOneShowedThemAreTheHostsNotAGuess() = runTest {
+  fun queuedPhotosEditedOnAnotherDeviceAreTheHostsAndNeverThisDevicesCopyHoweverTheirMessageStarts() = runTest {
     val rig = rig()
     val core = rig.core
-    val ref = core.ref(1)
-    val screen = core.screen(ref)
-    core.pass()
-    screen.handle.attach(rig.picked(*Array(2) { index -> rig.prepared("$index.jpg", ByteArray(100) { index.toByte() }).copy(name = "image.jpg") }))
-    core.pass()
-    assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
-    core.pass(2_000)
-    val message = screen.model.rows.filterIsInstance<UserMessageRow>().last().messageId.value
-    core.world.editImages(ref.threadId.value, message) { it.reversed() }
-    core.pass()
-    val chips = screen.model.rows.filterIsInstance<UserMessageRow>().last().attachments
-    val files = chips.map { async { core.core.imageFile(env, ImageRef(message, it.id, it.name, it.mimeType, it.sizeBytes, it.sentAs)) } }
-    core.pass()
-    for ((chip, file) in chips zip files) assertContentEquals(core.world.attachments.stored.getValue(chip.id).bytes, File(assertNotNull(file.await()).path).readBytes())
-    assertEquals(2, core.host.requestsFor(ASSET).size)
+    val starts = listOf<(String, String) -> Unit>({ thread, _ -> core.world.complete(thread) }, core.world::promote)
+    for ((index, start) in starts.withIndex()) {
+      val ref = core.ref(index + 1)
+      val thread = ref.threadId.value
+      val screen = core.screen(ref)
+      core.pass()
+      core.world.ask(thread, emptyList())
+      core.pass()
+      val before = core.host.requestsFor(ASSET).size
+      val own = rig.sendTwinPhotos(screen, 2, screen.model.composer).map { File(it.path) }
+      val message = screen.model.queue.messages.single().messageId
+      core.world.editImages(thread, message) { it.reversed() }
+      start(thread, message)
+      core.pass(2_000)
+      val shown = photosShown(core, screen)
+      assertEquals(listOf<Byte>(1, 0), shown.map { it.readBytes().first() })
+      assertTrue(shown.none { it in own })
+      assertEquals(before + 2, core.host.requestsFor(ASSET).size)
+    }
   }
 
   @Test
@@ -454,6 +469,110 @@ class ImagesTest {
     assertIs<Startup.Ready>(core.core.startup.value)
     assertEquals(emptyList(), rig.own.list()!!.toList())
     assertEquals(emptyList(), rig.cache.list()!!.toList())
+  }
+
+  private suspend fun Rig.aStoredDraft(): NewThreadHandle {
+    val handle = core.core.newThread()
+    handle.edit("Old words")
+    handle.attach(picked(prepared("old.png")))
+    core.pass(1_000)
+    handle.close()
+    core.restart()
+    return core.core.newThread()
+  }
+
+  private fun NewThreadHandle.holds(): Pair<String, List<String>> = model.value.let { it.text to it.images.map { image -> image.name } }
+
+  @Test
+  fun aClearedDraftStaysClearedWhetherItsImagesWereReadStillBeingReadOrUnreadable() = runTest {
+    for (unreadable in listOf(false, true)) {
+      val rig = rig()
+      val core = rig.core
+      val handle = rig.aStoredDraft()
+      if (unreadable) {
+        core.driver.failEvery = { sql -> IOException("busy").takeIf { sql.startsWith(READ_TRAY) } }
+        core.pass(5_000)
+        assertTrue(handle.model.value.imagesUnread)
+        core.driver.failEvery = null
+      }
+      handle.discard()
+      handle.attach(rig.picked(rig.prepared("new.png")))
+      core.pass(10)
+      handle.edit("New words")
+      core.pass(5_000)
+      handle.retryImages()
+      core.pass(5_000)
+      assertEquals("New words" to listOf("new.png"), handle.holds())
+      assertEquals(LaunchPhase.Editing, handle.model.value.phase)
+      assertEquals(setOf("new.png", "new.png.thumb"), rig.own.list()!!.toSet())
+      core.restart()
+      val again = core.core.newThread()
+      core.pass()
+      assertEquals("New words" to listOf("new.png"), again.holds())
+    }
+  }
+
+  @Test
+  fun aDraftTheStoreCannotClearStaysWholeAndSaysSoUntilItCan() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val handle = rig.aStoredDraft()
+    core.pass()
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("DELETE FROM images") } }
+    handle.discard()
+    val pick = handle.attach(rig.picked(rig.prepared("new.png")))
+    core.pass(2_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.NotCleared, null), handle.model.value.phase)
+    assertEquals(1, pick.await().added)
+    assertEquals("Old words" to listOf("old.png", "new.png"), handle.holds())
+
+    core.driver.failEvery = null
+    handle.discard()
+    core.pass(2_000)
+    assertEquals("" to emptyList(), handle.holds())
+    core.restart()
+    val again = core.core.newThread()
+    core.pass()
+    assertEquals("" to emptyList(), again.holds())
+  }
+
+  @Test
+  fun anAppKilledRightAfterClearComesBackWithTheWholeDraftOrNoneOfIt() = runTest {
+    for (landed in listOf(false, true)) {
+      val rig = rig()
+      val core = rig.core
+      val handle = rig.aStoredDraft()
+      core.pass()
+      if (landed) core.driver.afterCommit = { _, writes -> if (writes.any { it.startsWith("DELETE FROM images") }) core.driver.failEvery = { IOException("killed") } }
+      handle.discard()
+      if (landed) core.pass(5_000)
+      core.kill()
+      core.driver.afterCommit = null
+      core.driver.failEvery = null
+      core.start()
+      val again = core.core.newThread()
+      core.pass()
+      assertEquals(if (landed) "" to emptyList() else "Old words" to listOf("old.png"), again.holds())
+    }
+  }
+
+  @Test
+  fun aTapOfStartWhileTheDraftsImagesAreReadSendsNoneItHadNotShown() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val handle = rig.aStoredDraft()
+    handle.start(handle.model.value, "Old words")
+    core.pass(2_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.ImagesFound, null), handle.model.value.phase)
+    assertEquals("Old words" to listOf("old.png"), handle.holds())
+    assertEquals(0, core.host.requestsFor(FakeWorld.LAUNCH).size)
+    core.driver.failEvery = { sql -> IOException("busy").takeIf { sql.startsWith(READ_TRAY) } }
+    core.restart()
+    val unread = core.core.newThread()
+    unread.start(unread.model.value, "Old words")
+    core.pass(5_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.ImagesUnread, null), unread.model.value.phase)
+    assertEquals(0, core.host.requestsFor(FakeWorld.LAUNCH).size)
   }
 
   @Test

@@ -339,12 +339,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
 
   /** True once [draft] is what is stored. A late save of an older revision changes nothing and is false; one revision is only ever one draft. */
-  /** Saves [draft] unless a newer one is stored, and moves the images [claim] names to their message in the same commit. */
-  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, claim: LaunchClaim? = null): Boolean =
+  /**
+   * Saves [draft] unless a newer one is stored, and moves the images [claim] names to their message in the same commit. When it
+   * [clears] the draft before it, every image still waiting in that draft or kept for the next one goes in that commit too.
+   */
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, claim: LaunchClaim? = null, clears: Boolean = false): Boolean =
     onStore {
       transaction {
         val stored = storeLaunchDraft(draft)
         if (claim != null) claimLaunch(claim)
+        if (clears) exec("DELETE FROM images WHERE kind = $LAUNCH")
         stored
       }
     }
@@ -615,9 +619,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         update("UPDATE images SET key = '', ord = ord + ? WHERE kind = $LAUNCH AND env IS NULL AND key = ?", next, KEPT_KEY) > 0
       }
     }
-
-  /** Deletes the images [ids], wherever they wait. */
-  internal suspend fun dropImages(ids: Collection<String>) = onStore { transaction { for (id in ids) exec("DELETE FROM images WHERE id = ?", id) } }
 
   /**
    * This device's own copy of [ref], or null when nothing proves which of its images that is. The proof is the host's id, or

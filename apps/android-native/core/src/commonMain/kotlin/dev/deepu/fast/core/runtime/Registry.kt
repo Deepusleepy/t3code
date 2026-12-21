@@ -339,7 +339,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     stores.store(
       Stores(storage, drafts, feed, storesJob, images) {
         Launcher(
-          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim -> storage.user.saveLaunchDraft(draft, claim) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim, clears -> storage.user.saveLaunchDraft(draft, claim, clears) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
           platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }

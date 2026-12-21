@@ -43,8 +43,14 @@ internal interface LaunchImages {
   /** Tries again to read stored images the last tries could not. */
   fun retry()
 
-  /** The user cleared the draft: the images it showed go, and those still being made ready for it are not kept. */
-  fun discarded()
+  /** The user is clearing the draft: it shows no images from now on, and those still being made ready for it are not kept. [clear] must follow. */
+  fun clearing()
+
+  /**
+   * Runs [commit], which empties the draft in the store, before anything else reads or adds an image there. False when it did
+   * not succeed: the images are still the draft's and show again.
+   */
+  suspend fun clear(commit: suspend () -> Boolean): Boolean
 
   object None : LaunchImages {
     private val empty = MutableStateFlow(HeldImages.NONE).asStateFlow()
@@ -69,6 +75,8 @@ internal interface LaunchImages {
 
     override fun retry() = Unit
 
-    override fun discarded() = Unit
+    override fun clearing() = Unit
+
+    override suspend fun clear(commit: suspend () -> Boolean): Boolean = commit()
   }
 }

@@ -63,14 +63,19 @@ interface NewThreadHandle {
 
   /**
    * The Start tap. [seen] is the model the screen drew and [text] the field's text, read together at the tap. [text] becomes
-   * the draft's text; the launch goes out only while [seen] can start and shows exactly where it would go.
+   * the draft's text; the launch goes out only while [seen] can start and shows exactly where it would go. A tap while the draft's
+   * images are still being read waits for them: it starts exactly this when there are none the screen had not shown, and
+   * otherwise, or when the draft changes first, starts nothing and [NewThreadModel.phase] says why. Closing this handle drops it.
    */
   fun start(seen: NewThreadModel, text: String)
 
   /** Leaves a locked launch behind: new ids, the same text and picks, editable again. A thread the earlier launch made on the host stays there. */
   fun editAgain()
 
-  /** Throws the text away and starts over with new ids. Picks stay. Nothing happens while starting. */
+  /**
+   * Throws the text and images away and starts over with new ids. Picks stay. Nothing happens while starting. The draft is gone
+   * once the store took that; when it cannot, the draft stays whole and fails as [LaunchFailure.NotCleared].
+   */
   fun discard()
 
   /** Idempotent. After it every method is a no-op. */
@@ -122,7 +127,7 @@ data class NewThreadModel(
   val factsLive: Boolean,
 ) {
   val canStart: Boolean
-    get() = blockers.isEmpty() && phase != LaunchPhase.Starting
+    get() = blockers.isEmpty() && !phase.holdsDraft
 }
 
 data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false)
@@ -165,12 +170,19 @@ sealed interface LaunchPhase {
 
   data object Starting : LaunchPhase
 
+  /** The draft is being cleared on this device. Until that ends it is still the draft. */
+  data object Clearing : LaunchPhase
+
   /** The host made the thread with the first message. The draft is already a fresh one. */
   data class Started(val ref: ThreadRef) : LaunchPhase
 
   /** [message] is the host's own words when it gave any. */
   data class Failed(val reason: LaunchFailure, val message: String?) : LaunchPhase
 }
+
+/** Whether the draft waits for this phase to end before anything can change it. */
+val LaunchPhase.holdsDraft: Boolean
+  get() = this == LaunchPhase.Starting || this == LaunchPhase.Clearing
 
 enum class LaunchFailure {
   /** Nothing left this device. */
@@ -181,6 +193,15 @@ enum class LaunchFailure {
 
   /** This device could not store the launch before sending it, so nothing was sent. */
   NotSaved,
+
+  /** This device could not clear the stored draft, so all of it is still there. */
+  NotCleared,
+
+  /** Start was tapped while the draft's images were being read, and there are some the screen had not shown. Nothing was sent. */
+  ImagesFound,
+
+  /** Start was tapped while the draft's images were being read, and they could not be. Nothing was sent. */
+  ImagesUnread,
 
   /** This device's grant may not start threads. */
   NotPermitted,

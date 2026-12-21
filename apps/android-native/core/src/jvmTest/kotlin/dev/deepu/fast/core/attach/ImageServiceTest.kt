@@ -23,12 +23,14 @@ import dev.deepu.fast.core.outbox.UploadOutcome
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
 import dev.deepu.fast.core.wire.JsonReader
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -346,7 +348,7 @@ class ImageServiceTest {
     assertEquals(listOf(b.path, a.path), listOf(shown("h-b"), shown("h-a")), "reordered")
     assertEquals(listOf(fetched("h-c"), b.path), listOf(shown("h-c"), shown("h-b")), "the first one replaced")
     assertEquals(fetched("h-c"), shown("h-c", sentAs = 0), "a place whose photo is known takes no other")
-    rig.storage.user.dropImages(listOf(a.id))
+    rig.storage.user.dropSentImage(env, ImageRef("m1", "h-a", "image.jpg", "image/png", 100))
     assertEquals(listOf(fetched("h-a"), b.path), listOf(shown("h-a", sentAs = 0), shown("h-b")), "the first one pruned")
     assertEquals(3, rig.disk.gets.size)
     outbox.close()
@@ -357,23 +359,27 @@ class ImageServiceTest {
     val rig = rig()
     val launch = rig.images.launch
     runCurrent()
-    val seen = rig.prepared("seen.png")
-    launch.take(listOf(seen)) { true }
+    launch.take(listOf(rig.prepared("seen.png"))) { true }
+    launch.take(listOf(rig.prepared("seen-kept.png"))) { false }
     val gate = CompletableDeferred<Unit>()
     val slow = rig.prepared("slow.png").let { source -> ImageSource { gate.await(); source.prepare() } }
     val preparing = launch.take(listOf(slow, rig.prepared("behind.png"))) { true }
     runCurrent()
     assertEquals(1 to 2, launch.tray.value.let { it.images.size to it.preparing })
     val justPicked = launch.take(listOf(rig.prepared("just-picked.png"))) { true }
-    launch.discarded()
-    assertEquals(HeldImages.NONE, launch.tray.value)
+    launch.clearing()
+    assertEquals(listOf(HeldImages.NONE, HeldImages.NONE), listOf(launch.tray.value, launch.kept.value))
     val next = launch.take(listOf(rig.prepared("next.png"))) { true }
     gate.complete(Unit)
+    runCurrent()
+    assertEquals(0, launch.tray.value.images.size)
+    assertTrue(launch.clear { rig.storage.user.saveLaunchDraft(StoredLaunchDraft(1, null, null, false, null, null, null, null, null, null, null, "", "t", "c", "m", null), clears = true) })
     assertEquals(listOf(Intake.CLEARED, Intake.CLEARED), listOf(preparing.await(), justPicked.await()))
     assertEquals(1, next.await().added)
     runCurrent()
     assertEquals(listOf("next.png"), launch.tray.value.images.map { it.name })
     assertEquals(launch.tray.value.images, rig.storage.user.images(ImageSlot.Launch))
+    assertEquals(emptyList(), rig.storage.user.images(ImageSlot.Kept))
     assertEquals(emptyList(), rig.disk.files.filter { "seen" in it || "slow" in it })
   }
 

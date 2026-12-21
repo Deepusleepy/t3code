@@ -264,7 +264,7 @@ internal object NewThreadPresenter {
   }
 
   fun canStart(draft: Draft, resolved: Resolved, images: HeldImages, kept: HeldImages, facts: HostFacts?, phase: LaunchPhase): Boolean =
-    phase != LaunchPhase.Starting && blockersOf(draft, resolved, images, kept, facts).isEmpty()
+    !phase.holdsDraft && blockersOf(draft, resolved, images, kept, facts).isEmpty()
 
   /** Why a launch of [draft] with [images] could not go to [resolved] now. A locked launch is judged by what it carries. */
   private fun blockersOf(draft: Draft, resolved: Resolved, held: HeldImages, kept: HeldImages, facts: HostFacts?): Set<StartBlocker> {

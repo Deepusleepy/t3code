@@ -131,7 +131,7 @@ class LauncherTest {
     val uploads = ArrayList<Pair<EnvironmentId, List<String>>>()
     var claimed = 0
     var reopened = 0
-    var discarded = 0
+    var cleared = 0
 
     override val tray = MutableStateFlow(HeldImages.NONE)
 
@@ -160,9 +160,9 @@ class LauncherTest {
 
     override fun retry() = Unit
 
-    override fun discarded() {
-      discarded++
-    }
+    override fun clearing() = Unit
+
+    override suspend fun clear(commit: suspend () -> Boolean): Boolean = commit().also { if (it) cleared++ }
   }
 
   private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null, config: String = Golden.text("plain/HostConfig"), val pictures: Pictures = Pictures()) {
@@ -177,7 +177,7 @@ class LauncherTest {
     private var ids = 0
     val launcher =
       Launcher(
-        test.backgroundScope, stored, links.keys, { draft, claim -> disk.save(draft, claim) },
+        test.backgroundScope, stored, links.keys, { draft, claim, _ -> disk.save(draft, claim) },
         { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
         hosts, facts, views::get, { "id-${++ids}" }, 400, errors::add, pictures,
       )
@@ -354,7 +354,8 @@ class LauncherTest {
     handle.editAgain()
     assertEquals(1, rig.pictures.reopened)
     handle.discard()
-    assertEquals(1, rig.pictures.discarded)
+    rig.pass()
+    assertEquals(1, rig.pictures.cleared)
   }
 
   @Test

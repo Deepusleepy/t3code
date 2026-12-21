@@ -42,8 +42,6 @@ class NewThreadTest {
 
   private fun CoreRig.launches(): List<ClientRequest> = host.requestsFor(FakeWorld.LAUNCH)
 
-  private fun CoreRig.opened(): NewThreadHandle = core.newThread().also { handle -> until(handle) { StartBlocker.ImagesLoading !in it.blockers } }
-
   private fun CoreRig.until(handle: NewThreadHandle, limitMs: Long = 60_000, done: (NewThreadModel) -> Boolean): NewThreadModel {
     var waited = 0L
     while (!done(handle.model.value) && waited < limitMs) {
@@ -95,7 +93,7 @@ class NewThreadTest {
   fun startShowsTheFirstMessageImmediatelyBeforeSubscribeThreadAnswers() = runTest {
     val rig = paired()
     rig.host.faults.delay(5_000) { it.tag == "Chunk" && it.text.contains("\"kind\":\"snapshot\"") && it.text.contains("Launch zero-rtt test") }
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("Launch zero-rtt test")
     handle.start()
     val started = rig.until(handle) { it.phase is LaunchPhase.Started }.phase
@@ -110,7 +108,7 @@ class NewThreadTest {
   @Test
   fun startMakesOneThreadWhoseFirstMessageShowsAndLeavesAFreshDraft() = runTest {
     val rig = paired()
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     val before = handle.model.value
     handle.pickProject(ProjectPick.Existing(ProjectId("project-site")))
     handle.edit("  Sketch the   onboarding flow\nwith three steps  ")
@@ -141,7 +139,7 @@ class NewThreadTest {
     val rig = paired()
     val lostOn = rig.host.connections.last().index
     rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"resumed\"") }
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("Profile the cold start")
     handle.start()
     rig.pass(50)
@@ -166,7 +164,7 @@ class NewThreadTest {
     val rig = paired()
     val lostOn = rig.host.connections.last().index
     rig.host.faults.drop { it.connection == lostOn && it.tag == "Exit" && it.text.contains("\"resumed\"") }
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("Ship the share sheet")
     handle.start()
     rig.pass(50)
@@ -174,7 +172,7 @@ class NewThreadTest {
     rig.kill()
     rig.start()
     rig.pass()
-    val reopened = rig.opened()
+    val reopened = rig.core.newThread()
     val model = reopened.model.value
     assertTrue(model.locked)
     assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, null), model.phase)
@@ -191,7 +189,7 @@ class NewThreadTest {
   fun aRefusedLaunchSaysWhyKeepsTheTextAndCanBeLeftForANewOne() = runTest {
     val rig = paired()
     rig.world.launchScript = refusal("Provider codex is disabled.")
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("Fix the flaky test")
     handle.start()
     val refused = rig.until(handle) { it.phase is LaunchPhase.Failed }
@@ -221,7 +219,7 @@ class NewThreadTest {
   fun aSecondTapWhileStartingSendsNothingMore() = runTest {
     val rig = paired()
     rig.world.launchScript = { Reply.Silent }
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("One thread only")
     handle.start()
     handle.start()
@@ -233,11 +231,33 @@ class NewThreadTest {
   }
 
   @Test
+  fun aTapWhileTheDraftsImagesAreReadStartsNothingOnceTheDraftChangesOrTheScreenCloses() = runTest {
+    val rig = paired()
+    val changed = rig.core.newThread()
+    changed.edit("Ship it")
+    changed.start()
+    changed.edit("Ship it tomorrow")
+    rig.pass(2_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), changed.model.value.phase)
+    changed.close()
+    rig.restart()
+    rig.pass()
+
+    val left = rig.core.newThread()
+    left.start()
+    left.close()
+    rig.pass(2_000)
+    val back = rig.core.newThread()
+    assertEquals(LaunchPhase.Editing to "Ship it tomorrow", back.model.value.let { it.phase to it.text })
+    assertTrue(rig.launches().isEmpty())
+  }
+
+  @Test
   fun whileTheHostIsOfflineStartIsBlockedAndNothingLeaves() = runTest {
     val rig = paired()
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("Later")
     rig.until(handle) { StartBlocker.HostOffline in it.blockers }
     assertFalse(handle.model.value.canStart)
@@ -252,7 +272,7 @@ class NewThreadTest {
   fun aForgottenHostsLockedLaunchStaysGoneEvenIfTheAppStopsRightAfterForget() = runTest {
     val rig = paired()
     rig.world.launchScript = refusal("No.")
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("Private text for this host")
     handle.start()
     rig.until(handle) { it.phase is LaunchPhase.Failed }
@@ -290,7 +310,7 @@ class NewThreadTest {
   fun forgettingTheHostKeepsTheTextAndDropsAnyLaunchStillOutToIt() = runTest {
     val rig = paired()
     rig.world.launchScript = refusal("No.")
-    val handle = rig.opened()
+    val handle = rig.core.newThread()
     handle.edit("Keep this text")
     handle.start()
     rig.until(handle) { it.phase is LaunchPhase.Failed }

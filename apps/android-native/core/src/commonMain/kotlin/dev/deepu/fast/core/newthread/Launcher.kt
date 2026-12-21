@@ -5,9 +5,11 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.LaunchImages
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
+import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
@@ -44,9 +46,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -65,7 +69,7 @@ internal class Launcher(
   private val scope: CoroutineScope,
   stored: StoredLaunchDraft?,
   registered: Set<EnvironmentId>?,
-  private val save: suspend (StoredLaunchDraft, LaunchClaim?) -> Boolean,
+  private val save: suspend (StoredLaunchDraft, LaunchClaim?, clears: Boolean) -> Boolean,
   private val port: (EnvironmentId) -> HostPort?,
   private val hosts: StateFlow<List<EnvironmentModel>>,
   private val facts: StateFlow<Map<EnvironmentId, HostFacts>>,
@@ -79,8 +83,14 @@ internal class Launcher(
   /** One tap of Start, bound to the host it launches on and the draft images the screen showed. Only its own replies may settle the draft. */
   class Attempt(val environment: EnvironmentId, val images: List<String>)
 
-  /** [attempt] is set exactly while [phase] is Starting. [incoming] is text shared while it is, added to the draft when it ends. */
-  class State(val draft: Draft, val phase: LaunchPhase, val attempt: Attempt? = null, val incoming: String = "")
+  /** A tap of Start on [screen] while the draft's images were still being read, with the model and text it showed. */
+  class Tap(val screen: Any, val seen: NewThreadModel, val text: String)
+
+  /**
+   * [attempt] is set exactly while [phase] is Starting. [incoming] is text shared while [phase] holds the draft, added to it when
+   * that ends. [tap] is carried out or answered once the draft's images are read, and any change to the draft before that drops it.
+   */
+  class State(val draft: Draft, val phase: LaunchPhase, val attempt: Attempt? = null, val incoming: String = "", val tap: Tap? = null)
 
   private val states = MutableStateFlow(initial(stored, registered))
   private val dirty = Channel<Unit>(Channel.CONFLATED)
@@ -113,9 +123,41 @@ internal class Launcher(
       combine(states.map(::isOpen).distinctUntilChanged(), images.kept.map { it.images.isNotEmpty() }.distinctUntilChanged()) { open, kept -> open && kept }
         .collect { join -> if (join) images.unkeep() }
     }
+    scope.launch {
+      states.map { it.tap }.distinctUntilChanged().collectLatest { tap ->
+        if (tap != null) combine(images.tray, images.kept) { shown, kept -> reading(shown, kept) }.first { !it }.also { answer(tap) }
+      }
+    }
   }
 
-  private fun isOpen(state: State): Boolean = state.phase != LaunchPhase.Starting && state.draft.sent == null
+  private fun isOpen(state: State): Boolean = !state.phase.holdsDraft && state.draft.sent == null
+
+  private fun reading(shown: HeldImages, kept: HeldImages): Boolean = shown.stored == StoredRead.Reading || kept.stored == StoredRead.Reading
+
+  /** The images [tap] waited for are read, or could not be: starts only what it showed, and otherwise says why not. */
+  private fun answer(tap: Tap) {
+    val shown = images.tray.value
+    val kept = images.kept.value
+    val drawn = tap.seen.images.mapTo(HashSet()) { it.id }
+    val failure =
+      when {
+        shown.stored == StoredRead.Failed || kept.stored == StoredRead.Failed -> LaunchFailure.ImagesUnread
+        shown.images.any { it.id !in drawn } || shown.preparing > 0 || kept.images.isNotEmpty() || kept.preparing > 0 -> LaunchFailure.ImagesFound
+        else -> return start(tap.screen, tap.seen, tap.text, tap)
+      }
+    val now = states.value
+    if (now.tap === tap) states.compareAndSet(now, State(now.draft, LaunchPhase.Failed(failure, null)))
+  }
+
+  /** [screen] closed. A tap it was waiting on goes with it. */
+  fun closed(screen: Any) = dropTap { it.screen === screen }
+
+  private inline fun dropTap(which: (Tap) -> Boolean) {
+    while (true) {
+      val now = states.value
+      if (now.tap == null || !which(now.tap) || states.compareAndSet(now, State(now.draft, now.phase))) return
+    }
+  }
 
   fun open(): NewThreadHandle {
     screens++
@@ -209,13 +251,16 @@ internal class Launcher(
   fun change(block: (Draft) -> Draft?) {
     while (true) {
       val now = states.value
-      if (now.phase == LaunchPhase.Starting || now.draft.sent != null) return
+      if (now.phase.holdsDraft || now.draft.sent != null) return
       val next = block(now.draft) ?: return
       if (next == now.draft) return
-      if (states.compareAndSet(now, State(next.copy(revision = now.draft.revision + 1), LaunchPhase.Editing))) break
+      if (states.compareAndSet(now, State(next.copy(revision = now.draft.revision + 1), edited(now)))) break
     }
     dirty.trySend(Unit)
   }
+
+  /** The phase of an unlocked draft that just changed. A tap still waiting to start it as it was starts nothing. */
+  private fun edited(now: State): LaunchPhase = if (now.tap == null) LaunchPhase.Editing else LaunchPhase.Failed(LaunchFailure.Changed, null)
 
   /** Adds [shared] to the text the user writes next. While a launch is out or locked, it waits beside that launch and is never sent with it. */
   fun receive(shared: String) {
@@ -223,14 +268,14 @@ internal class Launcher(
     while (true) {
       val now = states.value
       val next =
-        if (now.phase == LaunchPhase.Starting) {
+        if (now.phase.holdsDraft) {
           State(now.draft, now.phase, now.attempt, joinWritten(now.incoming, shared))
         } else {
           val draft = now.draft
-          State(draft.copy(revision = draft.revision + 1, text = joinWritten(draft.text, shared)), if (draft.sent != null) now.phase else LaunchPhase.Editing)
+          State(draft.copy(revision = draft.revision + 1, text = joinWritten(draft.text, shared)), if (draft.sent != null) now.phase else edited(now))
         }
       if (states.compareAndSet(now, next)) {
-        if (next.attempt == null) dirty.trySend(Unit)
+        if (!next.phase.holdsDraft) dirty.trySend(Unit)
         return
       }
     }
@@ -239,12 +284,13 @@ internal class Launcher(
   /**
    * Launches [text] and the images [seen], the model the screen drew, shows, only to what it shows. The text is kept as the draft
    * either way, and an image that arrived after the draw stays for the next draft. When the destination moved after the screen
-   * drew it, nothing is sent and the draft says so; while a choice is blocked nothing is sent.
+   * drew it, nothing is sent and the draft says so; while a choice is blocked nothing is sent. When only the draft's images still
+   * being read hold it, the tap waits for them. [waited] is a tap that did.
    */
-  fun start(seen: NewThreadModel, text: String) {
+  fun start(screen: Any, seen: NewThreadModel, text: String, waited: Tap? = null) {
     while (true) {
       val now = states.value
-      if (now.phase == LaunchPhase.Starting) return
+      if (now.phase.holdsDraft || (waited != null && now.tap !== waited)) return
       val locked = now.draft.sent
       val draft = if (locked != null) now.draft else NewThreadPresenter.edited(now.draft, seen, text).let { if (it == now.draft) now.draft else it.copy(revision = now.draft.revision + 1) }
       val all = hosts.value
@@ -252,20 +298,22 @@ internal class Launcher(
       val drawn = seen.images.mapTo(HashSet()) { it.id }
       val shown = held.images.filter { it.id in drawn }
       val kept = images.kept.value
+      val waits = locked == null && reading(held, kept)
       val startable =
         NewThreadPresenter.hostOf(draft, all)?.let { host ->
           val known = facts.value[host.id]
           NewThreadPresenter.resolve(draft, all, known, indexOf(shell(host.id)?.value?.state), filesOf(host.id))
-            .takeIf { NewThreadPresenter.canStart(draft, it, held.copy(images = shown), kept, known, now.phase) }
+            .takeIf { NewThreadPresenter.canStart(draft, it, held.copy(images = shown, stored = StoredRead.Done), kept.copy(stored = StoredRead.Done), known, now.phase) }
             ?.let { host.id to it }
         }
       val next =
         when {
           startable == null -> State(draft, now.phase)
           locked == null && !NewThreadPresenter.shows(seen, startable.second) -> State(draft, LaunchPhase.Failed(LaunchFailure.Changed, null))
+          waits -> State(draft, LaunchPhase.Editing, tap = Tap(screen, seen, text))
           else -> State(draft, LaunchPhase.Starting, Attempt(startable.first, if (locked == null) shown.map { it.id } else emptyList()))
         }
-      if (next.draft === now.draft && next.phase == now.phase) return
+      if (next.draft === now.draft && next.phase == now.phase && next.tap === now.tap) return
       if (!states.compareAndSet(now, next)) continue
       if (next.draft !== now.draft) dirty.trySend(Unit)
       val attempt = next.attempt ?: return
@@ -276,16 +324,45 @@ internal class Launcher(
   }
 
   fun editAgain() {
-    if (leave { draft -> draft.copy(text = joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }) images.reopened()
+    while (true) {
+      val now = states.value
+      if (now.phase.holdsDraft) return
+      val text = joinWritten(now.draft.sent?.initialMessage?.text.orEmpty(), now.draft.text)
+      if (states.compareAndSet(now, State(fresh(now.draft).copy(revision = now.draft.revision + 1, text = text, sent = null), LaunchPhase.Editing))) break
+    }
+    dirty.trySend(Unit)
+    images.reopened()
   }
 
+  /** Clears the draft with its images, stored at once and as one, so nothing of it can reach the next draft. When that fails all of it stays and says so. */
   fun discard() {
-    if (leave { draft -> draft.copy(text = "") }) images.discarded()
+    while (true) {
+      val now = states.value
+      if (now.phase.holdsDraft) return
+      if (states.compareAndSet(now, State(now.draft, LaunchPhase.Clearing))) break
+    }
+    images.clearing()
+    scope.launch {
+      val draft = states.value.draft
+      val moving = claim
+      val cleared = images.clear { store(emptied(draft), moving, clears = true) != null }
+      if (cleared) moved(moving)
+      while (true) {
+        val now = states.value
+        if (now.phase != LaunchPhase.Clearing) return@launch
+        val next = if (cleared) emptied(now.draft) else now.draft.copy(revision = now.draft.revision + 1)
+        val text = joinWritten(next.text, now.incoming)
+        if (states.compareAndSet(now, State(next.copy(text = text), if (cleared) LaunchPhase.Editing else LaunchPhase.Failed(LaunchFailure.NotCleared, null)))) break
+      }
+      dirty.trySend(Unit)
+    }
   }
+
+  private fun emptied(draft: Draft): Draft = fresh(draft).copy(revision = draft.revision + 1, text = "", sent = null)
 
   /** Whether the draft's images may change now: not while a launch is out or locked. */
   val imagesOpen: Boolean
-    get() = states.value.let { it.phase != LaunchPhase.Starting && it.draft.sent == null }
+    get() = isOpen(states.value)
 
   /**
    * A forgotten host takes its picks, any launch locked to it and any attempt starting on it. The text stays as an
@@ -296,7 +373,9 @@ internal class Launcher(
     while (true) {
       val now = states.value
       if (now.draft.environment != environment && now.attempt?.environment != environment) return null
-      val next = State(gone(now.draft, now.incoming, fresh = now.attempt != null), LaunchPhase.Editing)
+      val next =
+        if (now.phase == LaunchPhase.Clearing) State(gone(now.draft, "", fresh = false), now.phase, incoming = now.incoming)
+        else State(gone(now.draft, now.incoming, fresh = now.attempt != null), LaunchPhase.Editing)
       if (states.compareAndSet(now, next)) {
         dirty.trySend(Unit)
         return next.draft.stored()
@@ -306,17 +385,6 @@ internal class Launcher(
 
   fun flush() {
     scope.launch { write(states.value.draft) }
-  }
-
-  private fun leave(edit: (Draft) -> Draft): Boolean {
-    while (true) {
-      val now = states.value
-      if (now.phase == LaunchPhase.Starting) return false
-      val next = fresh(edit(now.draft)).copy(revision = now.draft.revision + 1, sent = null)
-      if (states.compareAndSet(now, State(next, LaunchPhase.Editing))) break
-    }
-    dirty.trySend(Unit)
-    return true
   }
 
   private suspend fun launch(attempt: Attempt, draft: Draft, resolved: Resolved) {
@@ -427,19 +495,26 @@ internal class Launcher(
 
   private suspend fun write(draft: Draft): Boolean {
     val moving = claim
-    val stored =
-      try {
-        save(draft.stored(), moving)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        onError(failure)
-        return false
-      }
-    if (moving == null) return stored
-    if (claim === moving) claim = null
-    images.claimed()
+    val stored = store(draft, moving) ?: return false
+    moved(moving)
     return stored
+  }
+
+  /** Whether [draft] is what is stored now, or null when the store failed and changed nothing. */
+  private suspend fun store(draft: Draft, moving: LaunchClaim?, clears: Boolean = false): Boolean? =
+    try {
+      save(draft.stored(), moving, clears)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      onError(failure)
+      null
+    }
+
+  private suspend fun moved(claimed: LaunchClaim?) {
+    if (claimed == null) return
+    if (claim === claimed) claim = null
+    images.claimed()
   }
 
   private fun initial(stored: StoredLaunchDraft?, registered: Set<EnvironmentId>?): State {
@@ -585,7 +660,7 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override fun start(seen: NewThreadModel, text: String) {
     if (!open.load()) return
-    launcher.start(seen, text)
+    launcher.start(this, seen, text)
     sync()
   }
 
@@ -602,7 +677,9 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
   }
 
   override fun close() {
-    if (open.exchange(false)) following.cancel()
+    if (!open.exchange(false)) return
+    following.cancel()
+    launcher.closed(this)
   }
 
   private fun change(block: (Draft) -> Draft) {
