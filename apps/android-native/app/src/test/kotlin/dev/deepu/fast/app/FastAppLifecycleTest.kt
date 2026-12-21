@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import androidx.activity.ComponentActivity
+import androidx.core.view.WindowCompat
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.NetworkEvent
@@ -49,6 +50,19 @@ class FastAppLifecycleTest {
     second.start()
     assertEquals(listOf(AppLifecycle.Foreground, AppLifecycle.Background, AppLifecycle.Foreground), edges)
     assertEquals(2, activities.fronts.intValue)
+  }
+
+  @Test
+  @Config(sdk = [34], application = FastApp::class)
+  fun aSwitchToDarkModeRedrawsTheSystemBarIconsForTheNewTheme() {
+    RuntimeEnvironment.setQualifiers("notnight")
+    val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+    fun lightIcons() = screen.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
+    assertEquals(true, lightIcons())
+    val dark = Configuration(screen.get().resources.configuration).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
+    screen.configurationChange(dark)
+    assertEquals("dark bars need light icons", false, lightIcons())
+    screen.pause().stop().destroy()
   }
 
   @Test
