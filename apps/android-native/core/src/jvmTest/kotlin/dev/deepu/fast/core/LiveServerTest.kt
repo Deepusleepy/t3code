@@ -214,20 +214,18 @@ class LiveServerTest {
     return core
   }
 
-  @Test
-  fun deviceBoundSessionRenewsAndUpgradesAgainstUpstream() = runBlocking {
-    val origin = "http://127.0.0.1:$port"
-    val transport = OkHttpTransport()
-    fun cli(vararg args: String) =
-      ProcessBuilder("node", File(checkout, "apps/server/src/bin.ts").path, *args, "--base-dir", baseDir.path)
-        .directory(baseDir)
-        .redirectError(ProcessBuilder.Redirect.DISCARD)
-        .apply {
-          environment()["T3CODE_HOME"] = baseDir.path
-          environment()["T3CODE_TELEMETRY_ENABLED"] = "false"
-        }
+  private fun upstreamCli(vararg args: String) =
+    ProcessBuilder("node", File(checkout, "apps/server/src/bin.ts").path, *args, "--base-dir", baseDir.path)
+      .directory(baseDir)
+      .redirectError(ProcessBuilder.Redirect.DISCARD)
+      .apply {
+        environment()["T3CODE_HOME"] = baseDir.path
+        environment()["T3CODE_TELEMETRY_ENABLED"] = "false"
+      }
 
-    val server = cli("serve", "--host", "127.0.0.1", "--port", "$port").redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+  /** Starts the checkout's upstream server on [port] and returns it with a fresh pairing link. */
+  private suspend fun startUpstream(transport: HttpTransport, origin: String): Pair<Process, String> {
+    val server = upstreamCli("serve", "--host", "127.0.0.1", "--port", "$port").redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
     try {
       withTimeout(90_000) {
         while (true) {
@@ -237,13 +235,26 @@ class LiveServerTest {
           delay(200)
         }
       }
-      val issue = cli("auth", "pairing", "create", "--base-url", origin, "--json").start()
-      val link = try {
+      val issue = upstreamCli("auth", "pairing", "create", "--base-url", origin, "--json").start()
+      return try {
         check(issue.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) && issue.exitValue() == 0)
-        (WireJson.parseToJsonElement(issue.inputStream.bufferedReader().readText()) as JsonObject).string("pairUrl")!!
+        server to (WireJson.parseToJsonElement(issue.inputStream.bufferedReader().readText()) as JsonObject).string("pairUrl")!!
       } finally {
         if (issue.isAlive) issue.destroy()
       }
+    } catch (failure: Throwable) {
+      server.descendants().forEach(spawned::add)
+      server.destroy()
+      throw failure
+    }
+  }
+
+  @Test
+  fun deviceBoundSessionRenewsAndUpgradesAgainstUpstream() = runBlocking {
+    val origin = "http://127.0.0.1:$port"
+    val transport = OkHttpTransport()
+    val (server, link) = startUpstream(transport, origin)
+    try {
       val exchanges = java.util.concurrent.atomic.AtomicInteger()
       val renewed = CompletableDeferred<String>()
       val http = HttpTransport { request ->
@@ -298,6 +309,65 @@ class LiveServerTest {
       assertEquals(4, sockets.opened.get())
       assertEquals(2, exchanges.get())
       report.appendLine("Switched to a verified second origin with one header upgrade and no new exchange.")
+      client.reset()
+    } finally {
+      server.descendants().forEach(spawned::add)
+      server.destroy()
+      check(server.waitFor(15, java.util.concurrent.TimeUnit.SECONDS))
+      transport.client.dispatcher.executorService.shutdown()
+      transport.evictIdleConnections()
+    }
+  }
+
+  @Test
+  fun aReconnectToUpstreamOffersItsConfigDigestAndTheServerAnswersUnchanged() = runBlocking {
+    val origin = "http://127.0.0.1:$port"
+    val transport = OkHttpTransport()
+    val (server, link) = startUpstream(transport, origin)
+    try {
+      val offered = java.util.concurrent.CopyOnWriteArrayList<Pair<Int, Boolean>>()
+      val replies = java.util.concurrent.CopyOnWriteArrayList<Pair<Int, String>>()
+      val opens = java.util.concurrent.atomic.AtomicInteger()
+      val sockets = KillableSockets(WireSocketFactory { url, headers, listener ->
+        val index = opens.incrementAndGet()
+        val socket = transport.open(url, headers, object : WireListener {
+          override fun onOpen() = listener.onOpen()
+
+          override fun onMessage(text: String) {
+            Regex(""""type"\s*:\s*"(snapshotUnchanged|snapshot|compactSnapshot)"""").find(text)?.let { replies += index to it.groupValues[1] }
+            listener.onMessage(text)
+          }
+
+          override fun onClosed(failure: Throwable?, httpCode: Int?) = listener.onClosed(failure, httpCode)
+        })
+        object : WireSocket by socket {
+          override fun send(text: String): Boolean {
+            if ("subscribeServerConfig" in text) offered += index to ("knownConfigDigest" in text)
+            return socket.send(text)
+          }
+        }
+      })
+      val client = core(sockets, transport)
+      client.startup.await("ready") { it is Startup.Ready }
+      assertIs<PairResult.Paired>(client.pair(link))
+      client.environments.await("online") { it.singleOrNull()?.link == LinkStatus.Online }
+      val first = opens.get()
+      withTimeout(15_000) { while (replies.none { it.first == first }) delay(50) }
+      assertEquals(listOf(first to false), offered.filter { it.first == first })
+      val reconnects = ArrayList<Int>()
+      repeat(4) {
+        delay(5_000)
+        val before = opens.get()
+        sockets.kill()
+        client.environments.await("reconnected") { it.singleOrNull()?.link == LinkStatus.Online && opens.get() > before }
+        val now = opens.get()
+        withTimeout(15_000) { while (replies.none { it.first == now }) delay(50) }
+        reconnects += now
+      }
+      report.appendLine("Config offers $offered, replies $replies.")
+      assertEquals(reconnects.map { it to true }, offered.filter { it.first in reconnects })
+      assertEquals(listOf("snapshotUnchanged", "snapshotUnchanged"), reconnects.takeLast(2).map { socket -> replies.first { it.first == socket }.second })
+      report.appendLine("Upstream answered snapshotUnchanged to the reconnect's config digest.")
       client.reset()
     } finally {
       server.descendants().forEach(spawned::add)
