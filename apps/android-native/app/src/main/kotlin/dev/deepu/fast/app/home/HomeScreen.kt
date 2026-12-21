@@ -126,6 +126,7 @@ fun HomeScreen(
   onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
   onOpenArchived: () -> Unit,
+  onNewThread: () -> Unit,
 ) {
   val theme = Fast.theme
   val list by core.threads.collectAsStateWithLifecycle()
@@ -194,7 +195,7 @@ fun HomeScreen(
           )
           if (environments.isNotEmpty()) {
             NewThreadFab(
-              onClick = { onOpenUnsupported("New thread") },
+              onClick = onNewThread,
               modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
             )
           }

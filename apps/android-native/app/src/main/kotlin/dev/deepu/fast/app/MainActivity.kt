@@ -18,6 +18,7 @@ data class LaunchRequest(
   val fakeThreadId: String? = null,
   val autoSend: String? = null,
   val pairingUrl: String? = null,
+  val shared: String? = null,
 ) {
   companion object {
     const val EXTRA_OPEN_THREAD = "open"
@@ -29,6 +30,10 @@ data class LaunchRequest(
         if (BuildConfig.LAUNCH_AUTOMATION) {
           LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
         } else LaunchRequest(seq)
+      if (intent?.action == Intent.ACTION_SEND) {
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+        return if (text.isNullOrBlank()) base else base.copy(shared = text)
+      }
       val uri = intent?.data?.takeIf { it.scheme == SCHEME } ?: return base
       val segments = uri.pathSegments
       return when (uri.host) {

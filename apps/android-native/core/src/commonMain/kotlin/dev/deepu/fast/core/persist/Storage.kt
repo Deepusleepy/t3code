@@ -101,6 +101,7 @@ private constructor(
   abandoned: List<CredentialRef>,
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
   startupFacts: Map<EnvironmentId, String>,
+  startupLaunchDraft: StoredLaunchDraft?,
 ) {
   companion object {
     /**
@@ -158,7 +159,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.operations, startup.facts)
+      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.operations, startup.facts, startup.launchDraft)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -220,6 +221,9 @@ private constructor(
   internal fun takeOperationsReadAtOpen(): Map<EnvironmentId, List<StoredOperation>> = startupOperations.exchange(emptyMap())
 
   internal fun takeFactsReadAtOpen(): Map<EnvironmentId, String> = startupFacts.exchange(emptyMap())
+
+  /** The launch draft as user.db held it at open. */
+  internal val launchDraftAtOpen: StoredLaunchDraft? = startupLaunchDraft
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at

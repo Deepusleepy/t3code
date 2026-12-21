@@ -34,6 +34,9 @@ import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
+import dev.deepu.fast.core.newthread.EndedNewThread
+import dev.deepu.fast.core.newthread.Launcher
+import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -87,7 +90,7 @@ internal class Hosts(val generation: Long, val byEnv: Map<EnvironmentId, Host>)
 
 @OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class Registry(private val platform: CorePlatform) : T3Core {
-  private class Stores(val storage: Storage, val drafts: Drafts, val feed: CacheFeed, val job: CompletableJob)
+  private class Stores(val storage: Storage, val drafts: Drafts, val launcher: Launcher, val feed: CacheFeed, val job: CompletableJob)
 
   private val job = SupervisorJob(platform.scope.coroutineContext[Job])
   private val scope = CoroutineScope(platform.scope.coroutineContext + job + platform.dispatchers.registry)
@@ -142,7 +145,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       if (next === now || latch.compareAndSet(now, next)) break
     }
     for (host in hosts.value.byEnv.values) host.engine?.lifecycleChanged()
-    if (event == AppLifecycle.Background) stores.load()?.drafts?.flushAll()
+    if (event == AppLifecycle.Background) stores.load()?.let { held ->
+      held.drafts.flushAll()
+      held.launcher.flush()
+    }
   }
 
   override fun network(event: NetworkEvent) {
@@ -168,6 +174,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       return ended(ref, ThreadStatus.Unpaired)
     }
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
+  }
+
+  override fun newThread(): NewThreadHandle {
+    if (startups.value !is Startup.Ready) return EndedNewThread()
+    return stores.load()?.launcher?.open() ?: EndedNewThread()
   }
 
   override fun prefetch(ref: ThreadRef) {
@@ -253,7 +264,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       }
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
-    stores.store(Stores(storage, drafts, feed, storesJob))
+    val launcher =
+      Launcher(
+        storesScope, storage.launchDraftAtOpen, { draft -> storage.user.saveLaunchDraft(draft) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+        platform.newId, platform.bounds.draftSaveMs, platform.onError,
+      )
+    stores.store(Stores(storage, drafts, launcher, feed, storesJob))
     val installed =
       when (registrations.size) {
         0 -> emptyList()
@@ -391,6 +407,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private suspend fun forgotten(env: EnvironmentId) {
     val held = stores.load() ?: return
     for (slot in held.drafts.close(env)) slot.end()
+    held.launcher.hostGone(env)
     hosts.value.byEnv[env]?.engine?.close()
     threadActions.forget(env)
     swap(hosts.value.byEnv - env)
