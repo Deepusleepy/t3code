@@ -582,11 +582,15 @@ internal class SegmentDeriver(
     if (user != null) {
       val messageId = user.messageId.value
       if (user.freshContext) emit(rows.divider("new-session:$messageId", DividerKind.NewSession, FeedLabel.Stock.NewSession, false, false), foldKey)
+      val moved = MessageAuthors.isThreadMove(user)
+      if (moved) emit(rows.divider("moved:$messageId", DividerKind.Handoff, FeedLabel.Stock.ThreadMoved, false, false), foldKey)
       user.modelSwitchTo?.let { emit(rows.divider("model-switch:$messageId", DividerKind.ModelSwitch, FeedLabel.SwitchedTo(it), false, false), foldKey) }
+      if (moved) return
       val header = user.header
       val delivery = if (header.status == ItemStatus.Failed) Delivery.Failed else Delivery.Sent
       val attachments = if (user.attachments.isEmpty()) emptyList() else user.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.isImage) }
-      emit(rows.user(user.messageId, user.text, attachments, header.startedAtMs ?: header.updatedAtMs ?: 0L, delivery), foldKey)
+      val authored = MessageAuthors.of(user)
+      emit(rows.user(user.messageId, authored.text, attachments, header.startedAtMs ?: header.updatedAtMs ?: 0L, delivery, authored.author), foldKey)
       return
     }
     val assistant = entry.assistant!!
@@ -660,6 +664,7 @@ internal class SegmentDeriver(
         status,
         item.header.startedAtMs,
         item.header.completedAtMs,
+        item.childThreadId,
       ),
       foldKey,
     )

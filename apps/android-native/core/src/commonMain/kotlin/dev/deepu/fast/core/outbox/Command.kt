@@ -6,6 +6,8 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.domain.ApprovalOption
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RequestKind
@@ -106,7 +108,15 @@ internal data class ControlKey(val thread: ThreadId, val on: On, val target: Str
 
 /** The part of a request's card the user reads and answers. Its header moves with every status tick and is left out. */
 sealed interface ShownCard {
-  data class Approval(val kind: RequestKind, val prompt: String?, val reason: String?, val appName: String?, val options: List<ApprovalOption>?) : ShownCard
+  data class Approval(
+    val kind: RequestKind,
+    val prompt: String?,
+    val reason: String?,
+    val appName: String?,
+    val options: List<ApprovalOption>?,
+    val pushHooks: PushHooks? = null,
+    val fullAccessOverride: FullAccessOverride? = null,
+  ) : ShownCard
 
   data class Input(val questions: List<Question>, val messageResponseMode: Boolean, val answer: RawJson?) : ShownCard
 }
@@ -139,7 +149,7 @@ data class RequestShown(val request: RuntimeRequest, val card: ShownCard?) {
       }
       val card =
         when (val item = source) {
-          is TurnItem.ApprovalRequest -> ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options)
+          is TurnItem.ApprovalRequest -> ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options, item.pushHooks, item.fullAccessOverride)
           is TurnItem.UserInputRequest -> ShownCard.Input(item.questions, item.messageResponseMode, item.answer)
           else -> null
         }

@@ -232,6 +232,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onBack = pop,
             onOpenUnsupported = openUnsupported,
             onPush = stack::push,
+            onOpenThread = openThread,
           )
         is Route.NewThread ->
           NewThreadScreen(

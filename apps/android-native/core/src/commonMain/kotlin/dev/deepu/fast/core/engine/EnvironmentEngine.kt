@@ -12,6 +12,7 @@ import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
+import dev.deepu.fast.core.outbox.Seen
 import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.Reopened
@@ -22,9 +23,11 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
+import dev.deepu.fast.core.present.ThreadFamily
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.ThreadManifest
@@ -204,6 +207,7 @@ private constructor(
 
   private class Entry(val owner: ThreadOwner) {
     var project: ProjectLabel? = null
+    var family: ThreadFamily = ThreadFamily.None
     var idleSinceMs = 0L
     var bytes = 0L
     var attachedEpoch = NO_EPOCH
@@ -341,6 +345,11 @@ private constructor(
   val receipts: StateFlow<Map<OperationId, Receipt>>
     get() = outbox.receipts
 
+  /** Drops [operation] as the user last saw it, whether or not its thread is open. Nothing happens once it went out again since. */
+  internal fun discard(operation: OperationModel) {
+    outbox.discard(Seen(operation.id, operation.attempt))
+  }
+
   /**
    * Makes [thread] resident and, when a session is up, puts its subscribe on the wire after one
    * hand-off to the engine's pool, before any storage work. Only the first open of a process can
@@ -399,6 +408,7 @@ private constructor(
 
   private fun preparePaint(thread: ThreadId, state: ThreadState, modelOwner: Any): PreparedPaint {
     val project = projectOf(thread)
+    val family = familyOf(thread)
     val freshness = initialPaintFreshness()
     val receipts = outbox.receipts.value.values.filter { it.thread == thread }
     val presenter = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars, parts.grant)
@@ -406,8 +416,8 @@ private constructor(
     presenter.lane = { needsLane = true }
     presenter.leased(state)
     val view = ThreadView(1, state, ViewSource.Paint, freshness, emptyMap(), Subscription.NO_SESSION)
-    val model = presenter.present(view, receipts, project, emptyList())
-    return PreparedPaint(state, freshness, project, receipts, modelOwner, presenter, model, needsLane)
+    val model = presenter.present(view, receipts, project, emptyList(), family)
+    return PreparedPaint(state, freshness, project, family, receipts, modelOwner, presenter, model, needsLane)
   }
 
   fun open(thread: ThreadId): ThreadLease? {
@@ -424,7 +434,7 @@ private constructor(
       val prepared = if (created) slot?.preparedOrNull() else null
       val missed = created && slot?.isMiss == true
       if (owner == null) {
-        owner = ThreadOwner(thread, parts, outbox, projectOf(thread), initialPaintFreshness(), prepared, slot?.modelOwner)
+        owner = ThreadOwner(thread, parts, outbox, projectOf(thread), familyOf(thread), initialPaintFreshness(), prepared, slot?.modelOwner)
         if (slot != null && (prepared != null || missed || !slot.isCancelled)) owner.markPaintAsked()
         if (!threads.compareAndSet(current, current + (thread to owner))) {
           owner.discard()
@@ -661,6 +671,8 @@ private constructor(
     residents[owner.thread]?.let { entry ->
       entry.project = projectOf(owner.thread)
       owner.project(entry.project)
+      entry.family = familyOf(owner.thread)
+      owner.family(entry.family)
     }
     if (isNew) owner.receipts(outbox.receipts.value)
   }
@@ -802,9 +814,15 @@ private constructor(
         for (entry in residents.values) {
           if (!entry.owner.isLeased) continue
           val label = projectOf(entry.owner.thread)
-          if (label == entry.project) continue
-          entry.project = label
-          entry.owner.project(label)
+          if (label != entry.project) {
+            entry.project = label
+            entry.owner.project(label)
+          }
+          val family = familyOf(entry.owner.thread)
+          if (family != entry.family) {
+            entry.family = family
+            entry.owner.family(family)
+          }
         }
       is EngineMessage.Forbidden -> {
         forbidden.store(forbidden.load() + message.thread)
@@ -813,6 +831,8 @@ private constructor(
       }
     }
   }
+
+  private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.view.value.asks.family(config.owner.env, thread)
 
   private fun projectOf(thread: ThreadId): ProjectLabel? {
     val state = shellOwner.view.value.state ?: return null

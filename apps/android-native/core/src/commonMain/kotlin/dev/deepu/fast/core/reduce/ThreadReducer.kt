@@ -13,6 +13,7 @@ import dev.deepu.fast.core.domain.ItemRef
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageOrigin
 import dev.deepu.fast.core.domain.MessageRole
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Page
@@ -586,6 +587,7 @@ object ThreadReducer {
           Message(
             item.messageId, item.header.runId, MessageRole.User, TextChunks.of(item.text), complete = true, item.attachments,
             createdAt = item.header.startedAt.orElse(item.header.updatedAt), updatedAt = item.header.updatedAt,
+            MessageOrigin.of(MessageRole.User, item.createdBy, item.creationSource, item.sender),
           )
         is TurnItem.AssistantMessage ->
           Message(

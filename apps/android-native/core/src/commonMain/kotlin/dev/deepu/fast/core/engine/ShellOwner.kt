@@ -2,12 +2,15 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
+import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.ShellStreamValue
+import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.StoredShell
+import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.Revisions
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadListModel
@@ -44,6 +47,8 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   val view: StateFlow<ShellView> = published.asStateFlow()
 
   private val lister = ThreadListPresenter(parts.owner.env, label)
+  private var asksOf: RecordMap<ThreadSummary>? = null
+  private var asks = ChildAsks.Empty
   private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
 
   val list: StateFlow<ThreadListModel> = lists.asStateFlow()
@@ -198,7 +203,13 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     var publishedNow = false
     if (!changes.isEmpty || changed) {
       changed = false
-      published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
+      val shown = live ?: paint
+      val threads = shown?.threads
+      if (threads !== asksOf) {
+        asksOf = threads
+        asks = ChildAsks.of(threads)
+      }
+      published.value = ShellView(++revision, shown, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, asks)
       presentList()
       publishedNow = true
     }
@@ -214,7 +225,8 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   private fun presentList() {
-    val rows = lister.present(published.value.state, receipts, parts.nowMs(), patches)
+    val view = published.value
+    val rows = lister.present(view.state, receipts, parts.nowMs(), patches, view.asks)
     if (rows !== lists.value.rows) lists.value = ThreadListModel(Revisions.next(), rows)
     val at = lister.nextFlipAtMs
     if (at == flipAtMs) return

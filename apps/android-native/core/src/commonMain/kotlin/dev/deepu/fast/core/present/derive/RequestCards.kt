@@ -81,6 +81,8 @@ internal class RequestCards(private val grant: Grant = Grant()) {
           prompt = card.prompt,
           reason = card.reason,
           appName = card.appName,
+          pushHooks = card.pushHooks,
+          fullAccessOverride = card.fullAccessOverride,
           choices = choices(card, shown, operation, grant.remembersProjectApprovals),
           takesFeedback = answerable && (request.capability as? ResponseCapability.Live)?.supportsFeedback == true,
           shown = shown,
@@ -147,7 +149,7 @@ internal class RequestCards(private val grant: Grant = Grant()) {
     private fun messageMode(request: RuntimeRequest, card: ShownCard.Input): Boolean =
       card.messageResponseMode || request.capability == ResponseCapability.Message
 
-    private fun hasContext(card: ShownCard.Approval): Boolean = !card.prompt.isNullOrBlank() || !card.reason.isNullOrBlank()
+    private fun hasContext(card: ShownCard.Approval): Boolean = !card.prompt.isNullOrBlank() || !card.reason.isNullOrBlank() || card.pushHooks != null
 
     private fun choices(card: ShownCard.Approval, shown: RequestShown, holder: OperationModel?, remembersProject: Boolean): List<ApprovalChoice> {
       val request = shown.request

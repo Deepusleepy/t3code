@@ -4,6 +4,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.Grant
@@ -35,6 +36,7 @@ import dev.deepu.fast.core.persist.JvmDatabaseFiles
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadStatus
 import java.io.File
@@ -54,6 +56,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class T3CoreTest {
@@ -282,6 +286,29 @@ class T3CoreTest {
     assertEquals(RouteEdit.WouldDowngrade, again.model.value.edit)
     assertEquals(listOf(tail), again.model.value.routes.map { it.origin })
     rig.assertQuiet()
+  }
+
+  @Test
+  fun aQueuedMessageStillNamesItsSenderWhenTheThreadComesBackFromTheCache() = runTest {
+    val rig = paired()
+    val busy = rig.ref(2)
+    val sender = ThreadId("thread-sender")
+    val first = rig.screen(busy)
+    rig.pass(1_000)
+    rig.world.ask(busy.threadId.value, listOf("rq-busy" to "Run ls?"))
+    rig.world.queue(busy.threadId.value, listOf("Rebase first"), paused = false, JsonObject(mapOf("createdBy" to JsonPrimitive("agent"), "creationSource" to JsonPrimitive("mcp"), "senderThreadId" to JsonPrimitive(sender.value))))
+    rig.pass(1_000)
+    val queued = listOf("Rebase first" to MessageAuthor.Agent(sender, null, null))
+    assertEquals(queued, first.model.queue.messages.map { it.text to it.author })
+    first.leave()
+    rig.pass(30_000)
+    rig.kill()
+    rig.host.faults.httpDown = true
+    rig.host.refuseUpgrades = 503
+    rig.start()
+    val again = rig.screen(busy)
+    rig.pass(1_000)
+    assertEquals(queued, again.model.queue.messages.map { it.text to it.author })
   }
 
   @Test
