@@ -2,6 +2,7 @@ package dev.deepu.fast.core.attach
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.outbox.UploadOutcome
+import dev.deepu.fast.core.persist.LaunchClaim
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,8 +25,8 @@ internal interface LaunchImages {
   /** Puts the draft images [ids] on [env]. Uploaded names them in that order. */
   suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome
 
-  /** A launch the host started took [ids]; the draft stops showing them even before the store moves them. */
-  fun sent(ids: List<String>)
+  /** A launch the host started took the draft images uploaded as [claim]'s; the draft stops showing them even before the store moves them. */
+  suspend fun sent(claim: LaunchClaim)
 
   /** The store moved a started launch's images to its first message; the draft now shows what is left. */
   suspend fun claimed()
@@ -51,7 +52,7 @@ internal interface LaunchImages {
 
     override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome = UploadOutcome.Uploaded(emptyMap())
 
-    override fun sent(ids: List<String>) = Unit
+    override suspend fun sent(claim: LaunchClaim) = Unit
 
     override suspend fun claimed() = Unit
 

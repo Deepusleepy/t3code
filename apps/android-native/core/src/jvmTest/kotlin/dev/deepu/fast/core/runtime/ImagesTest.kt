@@ -222,7 +222,7 @@ class ImagesTest {
   }
 
   @Test
-  fun aRetriedLaunchsImagesNeverShowInTheNextDraftWhileStorageKeepsRefusingToMoveThem() = runTest {
+  fun aRetriedLaunchHidesOnlyTheImageItSentAndTheOneThatArrivedAfterTheDrawStaysWhileStorageKeepsRefusingToMoveIt() = runTest {
     val rig = rig()
     val core = rig.core
     core.world.launchScript = ::busy
@@ -231,7 +231,10 @@ class ImagesTest {
     core.pass()
     handle.edit("With a picture")
     core.pass()
-    handle.start(handle.model.value, "With a picture")
+    val drawn = handle.model.value
+    handle.attach(rig.picked(rig.prepared("late.png")))
+    core.pass()
+    handle.start(drawn, "With a picture")
     core.until(handle) { it.locked && it.phase is LaunchPhase.Failed }
 
     core.world.launchScript = null
@@ -239,7 +242,8 @@ class ImagesTest {
     handle.start(handle.model.value, "")
     core.until(handle) { it.phase is LaunchPhase.Started }
     core.pass(5_000)
-    assertTrue(handle.model.value.images.none { it.name == "sent.png" })
+    assertEquals(1, launchedAttachments(core.host.requestsFor(FakeWorld.LAUNCH).last().payload).size)
+    assertEquals(listOf("late.png"), handle.model.value.images.map { it.name })
   }
 
   @Test

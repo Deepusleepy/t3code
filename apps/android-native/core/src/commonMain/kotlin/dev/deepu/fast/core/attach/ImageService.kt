@@ -11,6 +11,7 @@ import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.UploadOutcome
 import dev.deepu.fast.core.outbox.Uploader
+import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.UserStore
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -194,7 +195,13 @@ internal class ImageService(
       override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome =
         if (ids.isEmpty()) UploadOutcome.Uploaded(emptyMap()) else this@ImageService.upload(env, ids)
 
-      override fun sent(ids: List<String>) = hide(ImageSlot.Launch, ids)
+      override suspend fun sent(claim: LaunchClaim) {
+        written(ImageSlot.Launch) { user, tray ->
+          val stored = user.storedImages(tray.state.value.loaded.orEmpty().map { it.id })
+          val taken = stored.values.filter { held -> held.upload?.let { it.env == claim.env && it.id in claim.uploadIds } == true }.map { it.image.id }
+          if (taken.isNotEmpty()) change(tray) { it.copy(hidden = it.hidden + taken) }
+        }
+      }
 
       override suspend fun claimed() {
         written(ImageSlot.Launch) { user, tray -> change(tray) { it.copy(loaded = user.images(ImageSlot.Launch), hidden = emptySet()) } }
