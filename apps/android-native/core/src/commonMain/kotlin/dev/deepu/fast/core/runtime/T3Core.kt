@@ -191,8 +191,8 @@ sealed interface PairResult {
   data class Failed(val reason: PairFailure, val message: String) : PairResult
 }
 
-/** One set for the whole process, shared by every engine. */
-class CoreDispatchers(val engine: EngineDispatchers, val storage: StorageDispatchers, val registry: CoroutineDispatcher) {
+/** One set for the whole process, shared by every engine. [files] reads and cuts up project files, which can take long enough to hold up a host. */
+class CoreDispatchers(val engine: EngineDispatchers, val storage: StorageDispatchers, val registry: CoroutineDispatcher, val files: CoroutineDispatcher = registry) {
   companion object
 }
 

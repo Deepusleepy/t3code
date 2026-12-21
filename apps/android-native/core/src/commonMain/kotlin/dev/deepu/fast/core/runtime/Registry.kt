@@ -384,7 +384,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val feed = CacheFeed(storage.cacheEvents, storesScope)
     val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
     stores.store(
-      Stores(storage, drafts, feed, storesJob, images, { FileService(::port, ::originOf, platform.blobs, storesScope, platform.dispatchers.registry, platform.elapsedMs) }) {
+      Stores(storage, drafts, feed, storesJob, images, { FileService(::port, ::originOf, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
         Launcher(
           storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim, clears -> storage.user.saveLaunchDraft(draft, claim, clears) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
           platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
