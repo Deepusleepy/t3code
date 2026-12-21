@@ -1294,7 +1294,8 @@ class SeededT3Server(
       }
     val page = matching.map { if (compactShell) compactThreadShell(it) else it }
     val counts =
-      allBefore.groupingBy { it.string("projectId")!! }.eachCount().entries.map { (pid, c) ->
+      if (limit > 0) emptyList()
+      else allBefore.groupingBy { it.string("projectId")!! }.eachCount().entries.map { (pid, c) ->
         JsonObject(mapOf("projectId" to JsonPrimitive(pid), "count" to JsonPrimitive(c)))
       }
     var container =

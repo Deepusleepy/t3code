@@ -57,6 +57,7 @@ import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
@@ -92,50 +93,33 @@ const val SETTLED_FIRST_PAGE = 10
 const val SETTLED_PAGE = 25
 
 fun homeItems(list: ThreadListModel, expandedShelves: Set<String>, settledLimit: Int): List<HomeItem> {
-  val items = ArrayList<HomeItem>(minOf(list.sections.totalSize, 64) + 8)
+  val items = ArrayList<HomeItem>()
   for (section in ThreadListSection.entries) {
-    val sectionRows = list.section(section)
-    if (section == ThreadListSection.Settled) {
-      val older = list.olderSettled
-      val total = sectionRows.size + older.unloadedCount
-      if (total == 0 && !older.hasMore && !older.loading && !older.failed) continue
-      val expanded = section.name in expandedShelves
-      items += HomeItem.Shelf(section, total, expanded)
-      if (expanded) {
-        val shown = minOf(settledLimit, sectionRows.size)
-        for (i in 0 until shown) items += HomeItem.Thread(sectionRows[i], slim = true)
-        val remaining = total - shown
-        if (older.loading && shown < settledLimit) {
-          items += HomeItem.ShowMore(count = 0, loading = true)
-        } else if (older.failed && shown < settledLimit) {
-          items += HomeItem.ShowMore(count = 0, failed = true)
-        } else if (remaining > 0 || older.hasMore) {
-          items += HomeItem.ShowMore(count = minOf(SETTLED_PAGE, remaining.coerceAtLeast(1)))
-        }
-      }
-      continue
-    }
-    if (sectionRows.isEmpty()) continue
+    val rows = list.section(section)
+    val count = if (section == ThreadListSection.Settled) list.shelf.total else rows.size
+    if (count == 0) continue
     when (section) {
       ThreadListSection.Unsent -> {
         items += HomeItem.Divider("Not confirmed")
-        for (i in sectionRows.indices) items += HomeItem.Thread(sectionRows[i], slim = false)
+        rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
       }
-      ThreadListSection.Pinned, ThreadListSection.Active ->
-        for (i in sectionRows.indices) items += HomeItem.Thread(sectionRows[i], slim = false)
-      ThreadListSection.Working, ThreadListSection.Snoozed -> {
+      ThreadListSection.Pinned, ThreadListSection.Active -> rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
+      ThreadListSection.Working, ThreadListSection.Snoozed, ThreadListSection.Settled -> {
         val expanded = section.name in expandedShelves
-        items += HomeItem.Shelf(section, sectionRows.size, expanded)
-        if (expanded) {
-          val slim = section != ThreadListSection.Working
-          for (i in sectionRows.indices) items += HomeItem.Thread(sectionRows[i], slim)
-        }
+        items += HomeItem.Shelf(section, count, expanded)
+        if (!expanded) continue
+        val shown = if (section == ThreadListSection.Settled) rows.take(settledLimit) else rows
+        shown.mapTo(items) { HomeItem.Thread(it, slim = section != ThreadListSection.Working) }
+        val short = section == ThreadListSection.Settled && shown.size < settledLimit
+        if (shown.size < count) items += HomeItem.ShowMore(minOf(SETTLED_PAGE, count - shown.size), loading = short && list.shelf.loading, failed = short && list.shelf.failed)
       }
-      ThreadListSection.Settled -> Unit
     }
   }
   return items
 }
+
+private fun HomeItem.ticks(): Boolean =
+  this is HomeItem.Thread && !slim && (row.status == RowStatus.Working || row.status == RowStatus.Preparing || row.status == RowStatus.Waiting)
 
 @Composable
 fun HomeScreen(
@@ -163,7 +147,7 @@ fun HomeScreen(
     core.settledDemand(if (settledExpanded) settledLimit.intValue else 0)
   }
   val items = remember(list, shelves.value, settledLimit.intValue) { homeItems(list, shelves.value, settledLimit.intValue) }
-  val anyTicking = list.anyTicking
+  val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
   val currentSettings by rememberUpdatedState(onSettings)

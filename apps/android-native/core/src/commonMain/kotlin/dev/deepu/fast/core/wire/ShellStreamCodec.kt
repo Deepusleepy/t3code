@@ -18,6 +18,7 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellStreamValue
@@ -573,7 +574,7 @@ class ShellStreamCodec {
         OlderSettledKeys.counts -> readCounts(counts)
       }
     }
-    return OlderSettled(before, asOf, counts, null, LoadState.Idle)
+    return OlderSettled(before, asOf, counts, SettledCursor(before, null), LoadState.Idle)
   }
 
   private fun readCounts(counts: MutableMap<String, Int>) {

@@ -17,6 +17,7 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.testing.Golden
+import dev.deepu.fast.core.testing.SoloInbox
 import dev.deepu.fast.core.testing.chunkValues
 import dev.deepu.fast.core.testing.shellValues
 import dev.deepu.fast.core.wire.ShellStreamCodec
@@ -69,7 +70,7 @@ class ThreadListPresenterTest {
   private fun JsonObject.lineage(key: String, value: JsonElement): JsonObject =
     JsonObject(this + ("lineage" to JsonObject((this["lineage"] as JsonObject) + (key to value))))
 
-  private fun presenter() = ThreadListPresenter(env, "Dev")
+  private fun presenter() = SoloInbox(env, "Dev")
 
   private fun List<ThreadListRow>.row(id: String): ThreadListRow = single { it.ref.threadId.value == id }
 
@@ -125,7 +126,7 @@ class ThreadListPresenterTest {
     val before = presenter.present(snoozed, emptyList(), now)
     assertEquals(ThreadListSection.Snoozed, before.row("t3").section)
     assertEquals(wakeAt, before.row("t3").snoozedUntilEpochMs)
-    assertEquals(wakeAt, presenter.nextFlipAtMs)
+    assertEquals(wakeAt, presenter.nextWakeAtMs)
     assertSame(before, presenter.present(snoozed, emptyList(), now + 1_000))
 
     val after = presenter.present(snoozed, emptyList(), wakeAt)
@@ -134,7 +135,7 @@ class ThreadListPresenterTest {
     assertTrue(after.row("t3").unread)
     assertEquals(ThreadListSection.Active, after.row("t3").section)
     assertNull(after.row("t3").snoozedUntilEpochMs)
-    assertNull(presenter.nextFlipAtMs)
+    assertNull(presenter.nextWakeAtMs)
     assertSame(before.row("t1"), after.row("t1"))
   }
 
@@ -146,7 +147,7 @@ class ThreadListPresenterTest {
     val renamed = shell.copy(projects = shell.projects.put(projectId, shell.projects[projectId]!!.copy(title = "Website")))
     val after = presenter.present(renamed, emptyList(), now)
     assertEquals("Website", after.row("t2").projectTitle)
-    for (row in before) if (row.projectId.value != projectId) assertSame(row, after.row(row.ref.threadId.value))
+    for (row in before) if (row.projectId.value != projectId) assertEquals(row, after.row(row.ref.threadId.value))
   }
 
   @Test
@@ -208,7 +209,7 @@ class ThreadListPresenterTest {
     val row = presenter.present(state, emptyList(), now).row("t3")
     assertEquals(ThreadListSection.Snoozed, row.section)
     assertTrue(row.snoozedIndefinitely)
-    assertNull(presenter.nextFlipAtMs)
+    assertNull(presenter.nextWakeAtMs)
   }
 
   @Test

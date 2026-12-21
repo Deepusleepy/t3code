@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.engine
 
-import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OlderSettledPage
 import dev.deepu.fast.core.domain.OptIn
@@ -10,29 +9,22 @@ import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
-import dev.deepu.fast.core.domain.ThreadSummary
-import dev.deepu.fast.core.domain.Timestamp
-import dev.deepu.fast.core.domain.isOlderSettledThread
 import dev.deepu.fast.core.domain.isoInstant
+import dev.deepu.fast.core.domain.withoutPages
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.lane.wire.OlderSettledCursor
 import dev.deepu.fast.core.lane.wire.OlderSettledQuery
+import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
+import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.StoredShell
-import dev.deepu.fast.core.present.HostListOutput
-import dev.deepu.fast.core.present.Revisions
+import dev.deepu.fast.core.present.HostThreads
 import dev.deepu.fast.core.present.RowPatch
-import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListPresenter
 import dev.deepu.fast.core.wire.ShellStreamCodec
 import kotlin.concurrent.Volatile
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.AtomicReference
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.concurrent.atomics.decrementAndFetch
-import kotlin.concurrent.atomics.fetchAndIncrement
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -55,84 +47,42 @@ internal sealed interface ShellMessage {
 
   class Receipts(val receipts: Collection<Receipt>) : ShellMessage
 
-  class Flip(val atMs: Long) : ShellMessage
-
   class Patches(val read: () -> List<RowPatch>) : ShellMessage
 
-  class Observed(val active: Boolean) : ShellMessage
+  class ReadOlder(val from: SettledCursor) : ShellMessage
 
-  class WantedOlderPages(val pages: Int) : ShellMessage
+  class OlderRead(val ask: OlderAsk, val page: Result<OlderSettledPage>) : ShellMessage
 
-  data object RetryOlderSettled : ShellMessage
+  data object Recount : ShellMessage
 
-  class PageLoaded(val generation: Long, val cursor: SettledCursor, val page: OlderSettledPage) : ShellMessage
+  data object ReadCounts : ShellMessage
 
-  class PageFailed(val generation: Long, val cursor: SettledCursor, val reason: String) : ShellMessage
-
-  class RefreshCounts(val generation: Long) : ShellMessage
-
-  class CountsLoaded(val generation: Long, val counts: Map<String, Int>) : ShellMessage
-
-  class CountsFailed(val generation: Long) : ShellMessage
+  class CountsRead(val gen: Long, val page: OlderSettledPage?) : ShellMessage
 }
 
-@kotlin.OptIn(ExperimentalAtomicApi::class)
-internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
-  private class ListInputs(
-    val state: ShellState?,
-    val receipts: Collection<Receipt>,
-    val patches: List<RowPatch>,
-    val extraSettled: Map<String, ThreadSummary>,
-    val extraVersion: Long,
-    val olderBefore: Timestamp,
-    val olderTotalCount: Int,
-    val olderFrontier: SettledCursor?,
-    val olderLoading: Boolean,
-    val olderFailed: Boolean,
-  )
+/** One page read of older settled threads, with the threads that left the list while it was out. */
+internal class OlderAsk(val gen: Long, val session: SessionPort) {
+  val left = HashSet<String>()
+}
 
+internal val Receipt.isUnsent: Boolean
+  get() = kind is OperationKind.Message && status != ReceiptStatus.Echoed && status != ReceiptStatus.Accepted
+
+internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
 
-  private val listerRef = AtomicReference<ThreadListPresenter?>(ThreadListPresenter(parts.owner.env, label))
-  private val initialOutput = HostListOutput.empty(Revisions.next())
-  private val hostLists = MutableStateFlow(initialOutput)
-  private val lists = MutableStateFlow(initialOutput.model)
-  private val observerCount = AtomicInt(0)
-  @Volatile private var listDirty = false
-  @Volatile private var nextFlipHintMs: Long? = null
-  @Volatile private var latestInputs = ListInputs(null, emptyList(), emptyList(), emptyMap(), 0L, Timestamp.None, 0, null, false, false)
-  @Volatile private var extraSnapshot: Map<String, ThreadSummary> = emptyMap()
+  private val presenter = ThreadListPresenter(parts.owner.env, label)
+  @Volatile
+  var threads = HostThreads(presenter, null, emptySet(), emptyList(), live = false)
+    private set
 
-  val hostList: StateFlow<HostListOutput> = hostLists.asStateFlow()
-
-  val list: StateFlow<ThreadListModel> =
-    DemandStateFlow(
-      inner = lists,
-      onDemand = { active -> if (active) addListObserver() else removeListObserver() },
-      onRead = { catchUpList() },
-    )
-
-  private var receipts: Collection<Receipt> = emptyList()
+  private var unsent: Set<String> = emptySet()
   private var patches: List<RowPatch> = emptyList()
-  private var flip: Job? = null
-  private var flipAtMs: Long? = null
-
-  private var shellGeneration = 0L
-  private var lastShellState: ShellState? = null
-  private var wantedPages = 0
-  private var loadedPages = 0
-  private val extraThreads = LinkedHashMap<String, ThreadSummary>()
-  private var extraVersion = 0L
-  private var olderBefore: Timestamp = Timestamp.None
-  private var olderCounts: Map<String, Int> = emptyMap()
-  private var olderTotalCount = 0
-  private var olderFrontier: SettledCursor? = null
-  private var olderLoad: LoadState = LoadState.Idle
-  private var pageJob: Job? = null
-  private var countDirty = false
+  private var olderAsk: OlderAsk? = null
+  private var countsStale = false
+  private var strangersGone = 0
   private var countTimer: Job? = null
-  private var countInFlight = false
 
   val firstListPaint: Deferred<Unit>
     get() = firstPaint
@@ -173,52 +123,18 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     post(ShellMessage.Patches(read))
   }
 
-  fun addListObserver() {
-    if (observerCount.fetchAndIncrement() == 0) {
-      catchUpList()
-      post(ShellMessage.Observed(true))
-    }
+  /** Reads the page of older settled threads below [from], unless the list has moved past it. */
+  fun readOlder(from: SettledCursor) {
+    post(ShellMessage.ReadOlder(from))
   }
 
-  fun removeListObserver() {
-    if (observerCount.decrementAndFetch() == 0) {
-      post(ShellMessage.Observed(false))
-    }
+  /** The counts of older settled threads may be wrong. A burst of these costs one read. */
+  fun recount() {
+    post(ShellMessage.Recount)
   }
-
-  fun currentHostList(): HostListOutput {
-    if (observerCount.load() == 0) catchUpList()
-    return hostLists.value
-  }
-
-  fun wantedOlderPages(pages: Int) {
-    post(ShellMessage.WantedOlderPages(pages.coerceAtLeast(0)))
-  }
-
-  fun retryOlderSettled() {
-    post(ShellMessage.RetryOlderSettled)
-  }
-
-  fun threadSummary(id: ThreadId): ThreadSummary? = published.value.state?.threads?.get(id.value) ?: extraSnapshot[id.value]
 
   fun close(stored: CompletableDeferred<Unit>, unwritten: Unwritten) {
     post(ShellMessage.Close(stored, unwritten))
-  }
-
-  override fun received(values: List<ShellStreamValue>, chars: Int) {
-    if (extraThreads.isEmpty()) return
-    var removedAny = false
-    for (value in values) {
-      val removedId =
-        when (value) {
-          is ShellStreamValue.ThreadRemoved -> value.threadId.value
-          is ShellStreamValue.ThreadUpdated -> if (value.location != ShellLocation.Active) value.thread.id.value else null
-          is ShellStreamValue.ThreadPatched -> if (value.location != ShellLocation.Active) value.threadId.value else null
-          else -> null
-        }
-      if (removedId != null && extraThreads.remove(removedId) != null) removedAny = true
-    }
-    if (removedAny) publishExtraSnapshot()
   }
 
   override fun receive(message: ShellMessage) {
@@ -227,34 +143,21 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       is ShellMessage.BaseLoaded -> subscription.baseLoaded(message.attempt, message.gen, stored, if (stored == null) BaseMismatch.Absent else null)
       ShellMessage.Flush -> flushAsked = true
       is ShellMessage.Receipts -> {
-        receipts = message.receipts
-        updateListInputs()
+        unsent = message.receipts.mapNotNullTo(HashSet()) { receipt -> receipt.thread.value.takeIf { receipt.isUnsent } }
+        publishThreads()
       }
       is ShellMessage.Patches -> {
         patches = message.read()
-        updateListInputs()
+        publishThreads()
       }
-      is ShellMessage.Flip ->
-        if (message.atMs == flipAtMs) {
-          flipAtMs = null
-          if (observerCount.load() > 0) presentNow() else listDirty = true
-        }
-      is ShellMessage.Observed ->
-        if (message.active) {
-          if (listDirty || flipDue()) presentNow() else armFlip(nextFlipHintMs)
-          if (countDirty) scheduleCountRefresh()
-        } else {
-          cancelFlip()
-          countTimer?.cancel()
-          countTimer = null
-        }
-      is ShellMessage.WantedOlderPages -> handleWantedPages(message.pages)
-      ShellMessage.RetryOlderSettled -> handleRetryOlderSettled()
-      is ShellMessage.PageLoaded -> handlePageLoaded(message)
-      is ShellMessage.PageFailed -> handlePageFailed(message)
-      is ShellMessage.RefreshCounts -> handleRefreshCounts(message.generation)
-      is ShellMessage.CountsLoaded -> handleCountsLoaded(message)
-      is ShellMessage.CountsFailed -> if (message.generation == shellGeneration) countInFlight = false
+      is ShellMessage.ReadOlder -> readPage(message.from)
+      is ShellMessage.OlderRead -> pageRead(message.ask, message.page)
+      ShellMessage.Recount -> {
+        countsStale = true
+        readCountsSoon()
+      }
+      ShellMessage.ReadCounts -> readCounts()
+      is ShellMessage.CountsRead -> countsRead(message.gen, message.page)
       ShellMessage.WriteLost -> {
         unwritten = true
         rowHasBasis = false
@@ -266,9 +169,6 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
 
   override fun finish(message: ShellMessage) {
     if (message !is ShellMessage.Close) return
-    cancelFlip()
-    pageJob?.cancel()
-    countTimer?.cancel()
     dropStream()
     when (message.unwritten) {
       Unwritten.Store -> {
@@ -320,6 +220,28 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     if (basis.mismatch(parts.owner, parts.forms.requested(ShellSpec.stream), ShellSpec.schema, parts.nowMs()) == null) subscription.durable(state.cursor)
   }
 
+  override fun received(values: List<ShellStreamValue>, chars: Int) {
+    val older = subscription.state?.takeIf { it.olderSettled != null } ?: return
+    for (value in values) {
+      val gone =
+        when (value) {
+          is ShellStreamValue.ThreadRemoved -> value.threadId
+          is ShellStreamValue.ThreadUpdated -> value.thread.id.takeIf { value.location != ShellLocation.Active }
+          is ShellStreamValue.ThreadPatched -> value.threadId.takeIf { value.location != ShellLocation.Active }
+          else -> null
+        }
+      if (gone == null) continue
+      olderAsk?.left?.add(gone.value)
+      if (gone.value !in older.threads) strangersGone++
+    }
+  }
+
+  override fun onAttached() {
+    if (olderAsk != null && olderAsk?.session === activeSession) return
+    olderAsk = null
+    olderLoad(LoadState.Idle)
+  }
+
   override fun turnEnded(changes: Changes, inPlace: Boolean) {
     if (changes.any(Changes.Cleared)) {
       paint = null
@@ -327,27 +249,29 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       unwritten = false
       rowHasBasis = false
       rowCursor = Seq.None
-      resetOlderSettled(null, newGeneration = true)
       parts.toEngine(EngineMessage.Write(CacheChange.ShellGone(parts.owner, parts.storage.cacheRevisions.next()), Seq.None))
     }
     val live = subscription.state
     if (live != null) {
       stored = null
       paint = null
-      if (changes.any(Changes.Content)) unwritten = true
+      if (changes.any(Changes.Content + Changes.Amended)) unwritten = true
       if (changes.any(Changes.Completed) && live.cursor > rowCursor) unwritten = true
       if (changes.any(Changes.Completed + Changes.Basis)) writeOnCatchUp()
     } else if (rowHasBasis && changes.any(Changes.Basis)) {
       stored = null
       paint?.let { store(it, null) }
     }
+    if (changes.any(Changes.Replaced)) {
+      olderAsk = null
+      countsStale = false
+    }
+    if (countsStale && changes.any(Changes.Completed)) readCountsSoon()
     var publishedNow = false
     if (!changes.isEmpty || changed) {
       changed = false
-      val shown = live ?: paint
-      syncOlderSettledState(shown, changes, live != null)
-      published.value = ShellView(++revision, shown, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
-      updateListInputs()
+      published.value = ShellView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness)
+      publishThreads()
       publishedNow = true
     }
     if (paintHandled) {
@@ -361,323 +285,62 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     }
   }
 
-  private fun syncOlderSettledState(shown: ShellState?, changes: Changes, isLiveState: Boolean) {
-    val prev = lastShellState
-    lastShellState = shown
-    if (shown == null) {
-      resetOlderSettled(null, newGeneration = false)
-      return
-    }
-    if (changes.any(Changes.Replaced)) {
-      resetOlderSettled(shown, newGeneration = true)
-      if (wantedPages > 0 && olderFrontier != null) maybeFetchNextPage()
-      return
-    }
-    if (isLiveState && shellGeneration == 0L && subscription.isLive) {
-      val cut = shown.olderSettled
-      val wasDirty = countDirty || (cut != null && deltaAffectsOlderCounts(prev, shown, cut.before))
-      resetOlderSettled(shown, newGeneration = true)
-      if (wasDirty && olderBefore.isPresent) {
-        countDirty = true
-        if (observerCount.load() > 0) scheduleCountRefresh()
-      }
-      if (wantedPages > 0 && olderFrontier != null) maybeFetchNextPage()
-      return
-    }
-    if (!isLiveState && shellGeneration == 0L) {
-      val cut = shown.olderSettled
-      olderBefore = cut?.before ?: Timestamp.None
-      olderCounts = cut?.countsByProject.orEmpty()
-      olderTotalCount = olderCounts.values.sum()
-      olderFrontier = null
-      olderLoad = LoadState.Idle
-      return
-    }
-    val cut = shown.olderSettled
-    if (cut == null || !olderBefore.isPresent) {
-      if (olderBefore.isPresent || olderCounts.isNotEmpty()) resetOlderSettled(shown, newGeneration = false)
-      return
-    }
-    if (deltaAffectsOlderCounts(prev, shown, olderBefore)) {
-      countDirty = true
-      if (observerCount.load() > 0) scheduleCountRefresh()
-    }
-    if (activeSession != null && wantedPages > loadedPages && olderLoad == LoadState.Idle && olderFrontier != null) {
-      maybeFetchNextPage()
-    }
+  private fun publishThreads() {
+    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, strangersGone)
+    parts.threadsChanged()
   }
 
-  private fun deltaAffectsOlderCounts(prev: ShellState?, shown: ShellState, cut: Timestamp): Boolean {
-    if (prev == null || shown.threads === prev.threads || !cut.isPresent) return false
-    var affected = false
-    val ok =
-      shown.threads.forEachPutSince(prev.threads) { id ->
-        if (affected) return@forEachPutSince
-        val beforeThread = prev.threads[id]
-        val afterThread = shown.threads[id]
-        if (afterThread == null || olderCountKeyDiffers(beforeThread, afterThread, cut)) affected = true
-      }
-    return !ok || affected
+  private fun readPage(from: SettledCursor) {
+    val session = activeSession?.takeIf { subscription.isLive } ?: return
+    if (olderAsk != null || subscription.state?.olderSettled?.next != from) return
+    val ask = OlderAsk(subscription.baseGen, session).also { olderAsk = it }
+    olderLoad(LoadState.Loading)
+    val forms = parts.forms.requested(OptInStream.Shell)
+    fetch({ ShellMessage.OlderRead(ask, Result.failure(it)) }) { ShellMessage.OlderRead(ask, Result.success(session.olderSettled(from, OLDER_PAGE, forms))) }
   }
 
-  private fun olderCountKeyDiffers(before: ThreadSummary?, after: ThreadSummary, cut: Timestamp): Boolean {
-    val beforeRelevant = before != null && before.lineage.listed && (isOlderSettledThread(before, cut) || !before.createdAt.isPresent || before.createdAt.epochMs < cut.epochMs)
-    val afterRelevant = after.lineage.listed && (isOlderSettledThread(after, cut) || !after.createdAt.isPresent || after.createdAt.epochMs < cut.epochMs)
-    if (!beforeRelevant && !afterRelevant) return false
-    if (beforeRelevant != afterRelevant) return true
-    val b = before!!
-    return b.projectId != after.projectId || isOlderSettledThread(b, cut) != isOlderSettledThread(after, cut)
+  private fun pageRead(ask: OlderAsk, read: Result<OlderSettledPage>) {
+    if (olderAsk !== ask) return
+    olderAsk = null
+    val state = subscription.state ?: return
+    val older = state.olderSettled ?: return
+    val page = read.getOrNull()
+    if (page == null || ask.gen != subscription.baseGen) {
+      olderLoad(if (page == null && ask.session === activeSession) LoadState.Failed(read.exceptionOrNull().toString()) else LoadState.Idle)
+      return
+    }
+    var threads = state.threads
+    for (thread in page.threads) if (thread.id.value !in threads && thread.id.value !in ask.left) threads = threads.put(thread.id.value, thread)
+    val last = page.threads.lastOrNull()?.takeIf { page.threads.size >= OLDER_PAGE && it.settledAt.isPresent }
+    val next = older.copy(next = last?.let { SettledCursor(it.settledAt, it.id) }, load = LoadState.Idle)
+    subscription.amend(ask.gen, state.copy(threads = threads, olderSettled = next), Changes.Amended)
   }
 
-  private fun resetOlderSettled(state: ShellState?, newGeneration: Boolean) {
-    if (newGeneration) shellGeneration++
-    pageJob?.cancel()
-    pageJob = null
-    countTimer?.cancel()
+  private fun olderLoad(load: LoadState) {
+    val state = subscription.state ?: return
+    val older = state.olderSettled ?: return
+    if (older.load != load) subscription.amend(subscription.baseGen, state.copy(olderSettled = older.copy(load = load)), Changes.Marked)
+  }
+
+  private fun readCountsSoon() {
+    if (countTimer == null) countTimer = postLater(COUNT_DELAY_MS, ShellMessage.ReadCounts)
+  }
+
+  private fun readCounts() {
     countTimer = null
-    countInFlight = false
-    countDirty = false
-    loadedPages = 0
-    if (extraThreads.isNotEmpty()) {
-      extraThreads.clear()
-      publishExtraSnapshot()
-    }
-    val cut = state?.olderSettled
-    olderBefore = cut?.before ?: Timestamp.None
-    olderCounts = cut?.countsByProject.orEmpty()
-    olderTotalCount = olderCounts.values.sum()
-    olderFrontier = if (shellGeneration > 0L && cut != null && cut.before.isPresent) SettledCursor(cut.before, null) else null
-    olderLoad = LoadState.Idle
+    val before = subscription.state?.olderSettled?.before ?: return
+    val session = activeSession?.takeIf { countsStale && subscription.isLive } ?: return
+    val gen = subscription.baseGen
+    countsStale = false
+    fetch({ ShellMessage.CountsRead(gen, null) }) { ShellMessage.CountsRead(gen, session.olderSettled(SettledCursor(before, null), 0, OptInSet.None)) }
   }
 
-  private fun handleWantedPages(pages: Int) {
-    if (pages == 0) {
-      if (wantedPages == 0 && loadedPages == 0 && extraThreads.isEmpty() && olderLoad == LoadState.Idle) return
-      wantedPages = 0
-      loadedPages = 0
-      pageJob?.cancel()
-      pageJob = null
-      if (extraThreads.isNotEmpty()) {
-        extraThreads.clear()
-        publishExtraSnapshot()
-      }
-      olderFrontier = if (shellGeneration > 0L && olderBefore.isPresent) SettledCursor(olderBefore, null) else null
-      olderLoad = LoadState.Idle
-      updateListInputs()
-      return
-    }
-    if (pages <= wantedPages) return
-    wantedPages = pages
-    maybeFetchNextPage()
-  }
-
-  private fun handleRetryOlderSettled() {
-    if (olderLoad !is LoadState.Failed) return
-    olderLoad = LoadState.Idle
-    updateListInputs()
-    if (wantedPages > loadedPages) maybeFetchNextPage()
-  }
-
-  private fun maybeFetchNextPage() {
-    if (wantedPages <= loadedPages) return
-    if (shellGeneration == 0L || olderLoad != LoadState.Idle) return
-    val cursor = olderFrontier ?: return
-    val session = activeSession ?: return
-    val gen = shellGeneration
-    val requested = parts.forms.requested(OptInStream.Shell)
-    val query =
-      OlderSettledQuery(
-        before = OlderSettledCursor(isoInstant(cursor.settledAt.epochMs), cursor.threadId),
-        limit = OLDER_SETTLED_PAGE_SIZE.toLong(),
-        compactShell = OptIn.CompactShell in requested,
-        compactIds = OptIn.ShellCompactIds in requested,
-      )
-    val payload = StringBuilder(160).also(query::write).toString()
-    olderLoad = LoadState.Loading
-    updateListInputs()
-    pageJob?.cancel()
-    pageJob =
-      parts.decodeScope.launch {
-        val message =
-          try {
-            val raw =
-              session.call(OLDER_SETTLED_RPC, payload) { r ->
-                val start = r.pos
-                r.skipValue()
-                r.text.substring(start, r.pos)
-              }
-            val page = ShellStreamCodec().decodeOlderSettledPage(raw)
-            ShellMessage.PageLoaded(gen, cursor, page)
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (failure: Exception) {
-            ShellMessage.PageFailed(gen, cursor, failure.message ?: "failed")
-          }
-        post(message)
-      }
-  }
-
-  private fun handlePageLoaded(message: ShellMessage.PageLoaded) {
-    if (message.generation != shellGeneration || message.cursor != olderFrontier || wantedPages == 0) return
-    pageJob = null
-    val page = message.page
-    val liveThreads = published.value.state?.threads
-    var addedAny = false
-    for (thread in page.threads) {
-      val id = thread.id.value
-      if (liveThreads?.get(id) == null) {
-        extraThreads[id] = thread
-        addedAny = true
-      }
-    }
-    if (addedAny) publishExtraSnapshot()
-    olderCounts = page.countsByProject
-    olderTotalCount = olderCounts.values.sum()
-    loadedPages++
-    val last = page.threads.lastOrNull()
-    olderFrontier =
-      if (page.threads.size < OLDER_SETTLED_PAGE_SIZE || last == null || !last.settledAt.isPresent) null
-      else SettledCursor(last.settledAt, last.id)
-    olderLoad = LoadState.Idle
-    updateListInputs()
-    if (wantedPages > loadedPages && olderFrontier != null) maybeFetchNextPage()
-  }
-
-  private fun handlePageFailed(message: ShellMessage.PageFailed) {
-    if (message.generation != shellGeneration || message.cursor != olderFrontier || wantedPages == 0) return
-    pageJob = null
-    olderLoad = LoadState.Failed(message.reason)
-    updateListInputs()
-  }
-
-  private fun scheduleCountRefresh() {
-    if (shellGeneration == 0L || !olderBefore.isPresent || activeSession == null) return
-    countTimer?.cancel()
-    val gen = shellGeneration
-    countTimer = postLater(COUNT_REFRESH_DELAY_MS, ShellMessage.RefreshCounts(gen))
-  }
-
-  private fun handleRefreshCounts(gen: Long) {
-    countTimer = null
-    if (gen != shellGeneration || !countDirty || countInFlight || !olderBefore.isPresent) return
-    val session = activeSession ?: return
-    countInFlight = true
-    val query = OlderSettledQuery(before = OlderSettledCursor(isoInstant(olderBefore.epochMs)), limit = 0L)
-    val payload = StringBuilder(96).also(query::write).toString()
-    fetch({ ShellMessage.CountsFailed(gen) }) {
-      val raw =
-        session.call(OLDER_SETTLED_RPC, payload) { r ->
-          val start = r.pos
-          r.skipValue()
-          r.text.substring(start, r.pos)
-        }
-      val page = ShellStreamCodec().decodeOlderSettledPage(raw)
-      ShellMessage.CountsLoaded(gen, page.countsByProject)
-    }
-  }
-
-  private fun handleCountsLoaded(message: ShellMessage.CountsLoaded) {
-    if (message.generation != shellGeneration) return
-    countInFlight = false
-    countDirty = false
-    olderCounts = message.counts
-    olderTotalCount = olderCounts.values.sum()
-    updateListInputs()
-  }
-
-  private fun publishExtraSnapshot() {
-    extraVersion++
-    extraSnapshot = if (extraThreads.isEmpty()) emptyMap() else HashMap(extraThreads)
-  }
-
-  private fun updateListInputs() {
-    latestInputs =
-      ListInputs(
-        state = published.value.state,
-        receipts = receipts,
-        patches = patches,
-        extraSettled = extraSnapshot,
-        extraVersion = extraVersion,
-        olderBefore = olderBefore,
-        olderTotalCount = olderTotalCount,
-        olderFrontier = olderFrontier,
-        olderLoading = olderLoad == LoadState.Loading,
-        olderFailed = olderLoad is LoadState.Failed,
-      )
-    if (observerCount.load() == 0) {
-      listDirty = true
-      cancelFlip()
-      return
-    }
-    presentNow()
-  }
-
-  private fun presentInsideLock(): Long? =
-    withLister { presenter ->
-      val inputs = latestInputs
-      listDirty = false
-      val output =
-        presenter.presentOutput(
-          state = inputs.state,
-          receipts = inputs.receipts,
-          nowMs = parts.nowMs(),
-          patches = inputs.patches,
-          extraSettled = inputs.extraSettled,
-          extraVersion = inputs.extraVersion,
-          olderBefore = inputs.olderBefore,
-          olderTotalCount = inputs.olderTotalCount,
-          olderFrontier = inputs.olderFrontier,
-          olderLoading = inputs.olderLoading,
-          olderFailed = inputs.olderFailed,
-        )
-      val nextFlip = presenter.nextFlipAtMs
-      nextFlipHintMs = nextFlip
-      if (output !== hostLists.value) {
-        hostLists.value = output
-        lists.value = output.model
-      }
-      nextFlip
-    }
-
-  private fun presentNow() {
-    armFlip(presentInsideLock())
-  }
-
-  private fun catchUpList() {
-    if (!listDirty && !flipDue()) return
-    presentInsideLock()
-  }
-
-  private fun flipDue(): Boolean = nextFlipHintMs?.let { parts.nowMs() >= it } == true
-
-  private fun armFlip(at: Long?) {
-    if (observerCount.load() == 0) {
-      cancelFlip()
-      return
-    }
-    if (at == flipAtMs) return
-    flip?.cancel()
-    flipAtMs = at
-    flip = at?.let { postLater(maxOf(0L, it - parts.nowMs()), ShellMessage.Flip(it)) }
-  }
-
-  private fun cancelFlip() {
-    flip?.cancel()
-    flip = null
-    flipAtMs = null
-  }
-
-  private inline fun <R> withLister(block: (ThreadListPresenter) -> R): R {
-    while (true) {
-      val presenter = listerRef.exchange(null)
-      if (presenter != null) {
-        try {
-          return block(presenter)
-        } finally {
-          listerRef.store(presenter)
-        }
-      }
-    }
+  private fun countsRead(gen: Long, page: OlderSettledPage?) {
+    if (page == null) countsStale = true
+    val state = subscription.state ?: return
+    val older = state.olderSettled ?: return
+    if (page == null || page.snapshotSeq < older.asOfSeq) return
+    subscription.amend(gen, state.copy(olderSettled = older.copy(countsByProject = page.countsByProject, asOfSeq = page.snapshotSeq)), Changes.Amended)
   }
 
   private fun writeOnCatchUp() {
@@ -706,7 +369,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     val revision = parts.storage.cacheRevisions.next()
     handoff = parts.decodeScope.launch {
       try {
-        parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(state)), Seq.None))
+        parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(state.withoutPages())), Seq.None))
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failed: Exception) {
@@ -716,8 +379,23 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   private companion object {
-    const val OLDER_SETTLED_RPC = "orchestration.getOlderSettledThreads"
-    const val OLDER_SETTLED_PAGE_SIZE = 25
-    const val COUNT_REFRESH_DELAY_MS = 500L
+    const val OLDER_PAGE = 25
+    const val COUNT_DELAY_MS = 500L
+
+    /** [limit] 0 reads only the counts, and any other limit reads only rows. */
+    suspend fun SessionPort.olderSettled(before: SettledCursor, limit: Int, forms: OptInSet): OlderSettledPage {
+      val query =
+        OlderSettledQuery(
+          OlderSettledCursor(isoInstant(before.settledAt.epochMs), before.threadId),
+          limit = limit.toLong(),
+          compactShell = OptIn.CompactShell in forms,
+          compactIds = OptIn.ShellCompactIds in forms,
+        )
+      return call("orchestration.getOlderSettledThreads", StringBuilder().also(query::write).toString()) { reader ->
+        val start = reader.pos
+        reader.skipValue()
+        ShellStreamCodec().decodeOlderSettledPage(reader.text, start, reader.pos)
+      }
+    }
   }
 }

@@ -129,6 +129,7 @@ internal class EngineParts(
   val storage: Storage,
   val fills: FillPort,
   val grant: Grant,
+  val threadsChanged: () -> Unit,
   val toEngine: (EngineMessage) -> Unit,
 ) {
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)

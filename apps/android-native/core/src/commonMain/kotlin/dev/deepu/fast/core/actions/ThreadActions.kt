@@ -166,7 +166,8 @@ internal class ThreadActions(
 
   fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? {
     val host = hostOf(ref.environmentId) ?: return null
-    val live = host.engine.threadSummary(ref.threadId)
+    val shell = host.engine.shell.value.state
+    val live = shell?.threads?.get(ref.threadId.value)
     val archived = sinks.value.firstNotNullOfOrNull { if (it.env == ref.environmentId) it.summary(ref.threadId) else null }
     val title = (live ?: archived)?.title
     val asked =

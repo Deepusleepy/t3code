@@ -171,12 +171,6 @@ class RecordMapTest {
       previous = next
     }
     assertTrue(previous.forEachPutSince(previous) { error("no ids for the same map") })
-    val removedIds = HashSet<String>()
-    assertTrue(previous.remove("id1").forEachPutSince(previous) { removedIds.add(it) })
-    assertEquals(setOf("id1"), removedIds)
-    val singleUpdated = previous.put("id2", "one-edit")
-    val editedIds = ArrayList<String>()
-    assertTrue(singleUpdated.forEachPutSince(previous) { editedIds.add(it) })
-    assertEquals(listOf("id2"), editedIds)
+    assertFalse(previous.remove("id1").forEachPutSince(previous) { })
   }
 }

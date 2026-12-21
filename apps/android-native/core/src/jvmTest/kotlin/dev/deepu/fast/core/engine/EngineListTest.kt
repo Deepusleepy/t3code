@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.outbox.SendMode
+import dev.deepu.fast.core.present.Inbox
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
@@ -23,7 +24,9 @@ class EngineListTest {
   private val lifecycle = Trace("lifecycle")
   private val eightAm = 1_797_321_600_000L
 
-  private fun EngineRig.row(thread: ThreadId): ThreadListRow? = engine.list.value.rows.firstOrNull { it.ref.threadId == thread }
+  private fun EngineRig.inbox(): Inbox = Inbox.empty().next(listOf(engine.hostThreads), wallMs())
+
+  private fun EngineRig.row(thread: ThreadId): ThreadListRow? = inbox().model.rows.firstOrNull { it.ref.threadId == thread }
 
   private fun snoozed(until: String, sequence: Long): JsonObject {
     val idle = ((Golden.values("shell/snapshot").first()["snapshot"] as JsonObject)["threads"] as JsonArray).first() as JsonObject
@@ -41,10 +44,8 @@ class EngineListTest {
     rig.shell.happen(snoozed("2026-12-15T08:01:00.000Z", 41))
     rig.pass(100)
     assertEquals(ThreadListSection.Snoozed, assertNotNull(rig.row(T1)).section)
-    val asleep = rig.engine.list.value
-    rig.pass(30_000)
-    assertEquals(asleep, rig.engine.list.value, "nothing republished before the snooze ends")
-    rig.pass(31_000)
+    assertEquals(eightAm + 60_000, rig.inbox().nextWakeAtMs)
+    rig.pass(61_000)
     val woke = assertNotNull(rig.row(T1))
     assertEquals(RowStatus.Woke, woke.status)
     assertEquals(ThreadListSection.Active, woke.section)

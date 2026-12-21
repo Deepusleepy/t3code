@@ -112,23 +112,6 @@ fun isOlderSettledThread(thread: ThreadSummary, before: Timestamp): Boolean =
     thread.settledAt.isPresent &&
     thread.settledAt.epochMs < before.epochMs
 
-fun atOrAboveSettledCursor(settledAt: Timestamp, threadId: ThreadId, cursor: SettledCursor): Boolean {
-  if (!settledAt.isPresent || !cursor.settledAt.isPresent) return true
-  if (settledAt.epochMs > cursor.settledAt.epochMs) return true
-  if (settledAt.epochMs < cursor.settledAt.epochMs) return false
-  val cutId = cursor.threadId ?: return true
-  return threadId.value <= cutId.value
-}
-
-fun settledCursorMax(a: SettledCursor, b: SettledCursor): SettledCursor {
-  if (a.settledAt.epochMs != b.settledAt.epochMs) return if (a.settledAt.epochMs > b.settledAt.epochMs) a else b
-  val aid = a.threadId?.value
-  val bid = b.threadId?.value
-  if (aid == null) return b
-  if (bid == null) return a
-  return if (aid <= bid) a else b
-}
-
 /** Settled threads the snapshot left out: where the cut is and how many each project has. */
 data class OlderSettled(
   val before: Timestamp,
@@ -152,4 +135,12 @@ data class ShellState(
   companion object {
     val Empty = ShellState(RecordMap.empty(), RecordMap.empty(), null, emptyMap(), Seq.None)
   }
+}
+
+/** The list as its snapshot held it: older settled rows read page by page are left to be read again. */
+fun ShellState.withoutPages(): ShellState {
+  val older = olderSettled ?: return this
+  val paged = HashSet<String>()
+  threads.forEach { if (isOlderSettledThread(it, older.before)) paged += it.id.value }
+  return copy(threads = threads.removeAll(paged), olderSettled = older.copy(next = SettledCursor(older.before, null)))
 }

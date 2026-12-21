@@ -17,8 +17,7 @@ class RecordMap<V : Any> private constructor(
   @Suppress("UNCHECKED_CAST")
   operator fun get(id: String): V? {
     val at = recentIndexOf(id)
-    val raw = if (at >= 0) recentValues[at] else base.get(id)
-    return if (raw === TOMBSTONE) null else raw as V?
+    return (if (at >= 0) recentValues[at] else base.get(id)) as V?
   }
 
   operator fun contains(id: String): Boolean = get(id) != null
@@ -26,12 +25,6 @@ class RecordMap<V : Any> private constructor(
   fun put(id: String, value: V): RecordMap<V> {
     val at = recentIndexOf(id)
     if (at >= 0) {
-      val current = recentValues[at]
-      if (current === value) return this
-      if (current === TOMBSTONE) {
-        val folded = foldWith(id, value)
-        return RecordMap(folded, NO_KEYS, NO_SLOTS, NO_VALUES, 0, folded.size)
-      }
       val values = recentValues.copyOf()
       values[at] = value
       return RecordMap(base, recentKeys, recentSlots, values, recentInBase, size)
@@ -55,31 +48,11 @@ class RecordMap<V : Any> private constructor(
   }
 
   fun remove(id: String): RecordMap<V> {
-    val at = recentIndexOf(id)
-    if (at >= 0) {
-      if (recentValues[at] === TOMBSTONE) return this
-      if (size == 1) return empty()
-      val values = recentValues.copyOf()
-      values[at] = TOMBSTONE
-      return RecordMap(base, recentKeys, recentSlots, values, recentInBase, size - 1)
-    }
-    if (base.indexOf(id) < 0) return this
+    if (get(id) == null) return this
     if (size == 1) return empty()
-    val count = recentKeys.size
-    if (count >= RECENT_CAP) {
-      val folded = foldWithout(id)
-      return RecordMap(folded, NO_KEYS, NO_SLOTS, NO_VALUES, 0, folded.size)
-    }
-    val keys = recentKeys.copyOf(count + 1)
-    keys[count] = id
-    val slots = if (count == 0) ByteArray(SLOT_COUNT) else recentSlots.copyOf()
-    var slot = slotOf(id)
-    while (slots[slot] != NO_ENTRY) slot = (slot + 1) and SLOT_MASK
-    slots[slot] = (count + 1).toByte()
-    val values = recentValues.copyOf(count + 1)
-    values[count] = TOMBSTONE
-    @Suppress("UNCHECKED_CAST")
-    return RecordMap(base, keys as Array<String>, slots, values as Array<Any>, recentInBase + 1, size - 1)
+    val builder = Builder<V>(size - 1)
+    forEachEntry { key, value -> if (key != id) builder.put(key, value) }
+    return builder.build()
   }
 
   fun removeAll(ids: Set<String>): RecordMap<V> {
@@ -102,15 +75,11 @@ class RecordMap<V : Any> private constructor(
     } else {
       for (i in baseKeys.indices) {
         val at = recentIndexOf(baseKeys[i])
-        val raw = if (at >= 0) recentValues[at] else baseValues[i]
-        if (raw !== TOMBSTONE) action(raw as V)
+        action((if (at >= 0) recentValues[at] else baseValues[i]) as V)
       }
     }
     if (recentKeys.size > recentInBase) {
-      for (at in recentKeys.indices) {
-        val raw = recentValues[at]
-        if (raw !== TOMBSTONE && base.indexOf(recentKeys[at]) < 0) action(raw as V)
-      }
+      for (at in recentKeys.indices) if (base.indexOf(recentKeys[at]) < 0) action(recentValues[at] as V)
     }
   }
 
@@ -124,17 +93,13 @@ class RecordMap<V : Any> private constructor(
       for (i in baseKeys.indices) {
         val id = baseKeys[i]
         val at = recentIndexOf(id)
-        val raw = if (at >= 0) recentValues[at] else baseValues[i]
-        if (raw !== TOMBSTONE) action(id, raw as V)
+        action(id, (if (at >= 0) recentValues[at] else baseValues[i]) as V)
       }
     }
     if (recentKeys.size > recentInBase) {
       for (at in recentKeys.indices) {
-        val raw = recentValues[at]
-        if (raw !== TOMBSTONE) {
-          val id = recentKeys[at]
-          if (base.indexOf(id) < 0) action(id, raw as V)
-        }
+        val id = recentKeys[at]
+        if (base.indexOf(id) < 0) action(id, recentValues[at] as V)
       }
     }
   }
@@ -148,15 +113,11 @@ class RecordMap<V : Any> private constructor(
     } else {
       for (i in baseKeys.indices) {
         val at = recentIndexOf(baseKeys[i])
-        val raw = if (at >= 0) recentValues[at] else baseValues[i]
-        if (raw !== TOMBSTONE && predicate(raw as V)) return true
+        if (predicate((if (at >= 0) recentValues[at] else baseValues[i]) as V)) return true
       }
     }
     if (recentKeys.size > recentInBase) {
-      for (at in recentKeys.indices) {
-        val raw = recentValues[at]
-        if (raw !== TOMBSTONE && base.indexOf(recentKeys[at]) < 0 && predicate(raw as V)) return true
-      }
+      for (at in recentKeys.indices) if (base.indexOf(recentKeys[at]) < 0 && predicate(recentValues[at] as V)) return true
     }
     return false
   }
@@ -168,29 +129,10 @@ class RecordMap<V : Any> private constructor(
   fun forEachPutSince(previous: RecordMap<V>, action: (String) -> Unit): Boolean {
     if (previous === this) return true
     if (previous.base !== base) return false
-    if (recentKeys === previous.recentKeys) {
-      for (i in recentValues.indices) if (recentValues[i] !== previous.recentValues[i]) action(recentKeys[i])
-      return true
-    }
-    val prevLen = previous.recentKeys.size
-    if (recentKeys.size >= prevLen && prevLen > 0 && recentKeys[prevLen - 1] === previous.recentKeys[prevLen - 1]) {
-      var prefixMatches = true
-      for (i in 0 until prevLen) {
-        if (recentKeys[i] !== previous.recentKeys[i]) {
-          prefixMatches = false
-          break
-        }
-      }
-      if (prefixMatches) {
-        for (i in 0 until prevLen) if (recentValues[i] !== previous.recentValues[i]) action(recentKeys[i])
-        for (i in prevLen until recentKeys.size) action(recentKeys[i])
-        return true
-      }
-    }
-    for (i in recentKeys.indices) {
-      val id = recentKeys[i]
-      val prevAt = previous.recentIndexOf(id)
-      if (prevAt < 0 || recentValues[i] !== previous.recentValues[prevAt]) action(id)
+    for (at in recentKeys.indices) {
+      val id = recentKeys[at]
+      val before = if (at < previous.recentKeys.size && previous.recentKeys[at] === id) at else previous.recentIndexOf(id)
+      if (before < 0 || previous.recentValues[before] !== recentValues[at]) action(id)
     }
     for (id in previous.recentKeys) if (recentIndexOf(id) < 0) action(id)
     return true
@@ -234,12 +176,6 @@ class RecordMap<V : Any> private constructor(
     val builder = Builder<V>(size + 1)
     forEachEntry { id, value -> builder.put(id, value) }
     builder.put(extraId, extraValue)
-    return builder.buildBase()
-  }
-
-  private fun foldWithout(removedId: String): Base {
-    val builder = Builder<V>(size - 1)
-    forEachEntry { id, value -> if (id != removedId) builder.put(id, value) }
     return builder.buildBase()
   }
 
@@ -478,7 +414,6 @@ class RecordMap<V : Any> private constructor(
     private val NO_KEYS = emptyArray<String>()
     private val NO_SLOTS = ByteArray(0)
     private val NO_VALUES = emptyArray<Any>()
-    private val TOMBSTONE = Any()
     private val EMPTY_BASE = Base(NO_KEYS, NO_VALUES, null, null)
     private val EMPTY = RecordMap<Any>(EMPTY_BASE, NO_KEYS, NO_SLOTS, NO_VALUES, 0, 0)
 
