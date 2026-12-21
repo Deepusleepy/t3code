@@ -266,7 +266,8 @@ internal object NewThreadPresenter {
         unsupported = emptySet(),
       )
     }
-    val project = projectOf(draft.project, projectChoices, facts?.scratchRoot)
+    val chosen = choiceOf(draft.project, projectChoices, facts?.scratchRoot)
+    val project = chosen?.pick
     val existing = (project as? ProjectPick.Existing)?.id
     val own = existing?.let { facts?.projectDefaults?.get(it) }
     val providers = providersIn(facts?.providers.orEmpty(), own)
@@ -276,7 +277,7 @@ internal object NewThreadPresenter {
     val runtime = draft.runtime?.takeIf { allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, runtimes)
     val workspaces = workspacesOf(project, facts, index)
     val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
-    val root = existing?.let { index?.rootOf(it) }
+    val root = chosen?.path
     val fileProject = existing?.takeIf { draft.workspace == null && worktreeOffered && facts != null && own?.worktree == null && facts.defaults.worktree == null && !isScratch(root, facts) }
     val workspace = draft.workspace ?: WorkspaceMode.NewWorktree.takeIf { worktreeOffered && worktreeByDefault(existing, root, own, facts, index, files) } ?: WorkspaceMode.Local
     val plan = draft.plan == true
@@ -325,11 +326,11 @@ internal object NewThreadPresenter {
 
   private fun choices(index: ShellIndex?, facts: HostFacts?): List<ProjectChoice> = (index ?: ShellIndex.Empty).choices(facts?.scratchRoot)
 
-  private fun projectOf(picked: ProjectPick?, choices: List<ProjectChoice>, scratchRoot: String?): ProjectPick? {
-    if (picked == null) return choices.firstOrNull()?.pick
-    if (choices.any { it.pick == picked }) return picked
+  private fun choiceOf(picked: ProjectPick?, choices: List<ProjectChoice>, scratchRoot: String?): ProjectChoice? {
+    if (picked == null) return choices.firstOrNull()
+    choices.firstOrNull { it.pick == picked }?.let { return it }
     if (picked != ProjectPick.Scratch || scratchRoot == null) return null
-    return choices.firstOrNull { it.path?.startsWith(scratchRoot) == true }?.pick
+    return choices.firstOrNull { it.path?.startsWith(scratchRoot) == true }
   }
 
   /** The providers as [own] project sees them: a project can turn a provider on or off for itself. */
