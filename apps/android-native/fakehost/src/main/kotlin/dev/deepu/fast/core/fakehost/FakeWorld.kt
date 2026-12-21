@@ -47,6 +47,8 @@ class FakeWorld(
     var activeRun: String? = null
     var reply: Job? = null
     var lastText = ""
+    var parent: String? = null
+    var byProvider = false
   }
 
   private val threads = LinkedHashMap<String, World>()
@@ -320,6 +322,15 @@ class FakeWorld(
       }
   }
 
+  /** Makes [threadId] a subagent of [parent], one its provider runs by itself when [byProvider]. */
+  fun nest(threadId: String, parent: String, byProvider: Boolean = false) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      world.parent = parent
+      world.byProvider = byProvider
+      shellChanged(world)
+    }
+
   /**
    * Starts a turn on [threadId] that waits on one request per entry, in order. A null prompt is a
    * request whose card has not arrived; a blank one is a card that cannot be answered. With
@@ -391,6 +402,7 @@ class FakeWorld(
 
   private fun answered(world: World, id: String) {
     record(world, "runtime-request.updated", request(id, "resolved", now()))
+    shellChanged(world)
   }
 
   private fun interrupt(world: World) {
@@ -480,13 +492,21 @@ class FakeWorld(
       Reply.Success(obj("outcome" to str("killed"), "sharedWithThreadIds" to EMPTY))
     }
 
+  private fun lineage(world: World): JsonObject =
+    obj("parentThreadId" to (world.parent?.let(::str) ?: JsonNull), "relationshipToParent" to if (world.parent == null) JsonNull else str("subagent"), "rootThreadId" to str(world.parent ?: world.id))
+
+  private fun pendingRequest(world: World): JsonElement {
+    val request = world.requests.lastOrNull { it.string("status") == "pending" } ?: return JsonNull
+    return obj("id" to request.getValue("id"), "kind" to request.getValue("kind"), "createdAt" to request.getValue("createdAt"))
+  }
+
   private fun shellThread(world: World): JsonObject {
     val running = world.activeRun != null
     return obj(
-      "createdBy" to str("user"), "creationSource" to str("mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
+      "createdBy" to str(if (world.parent == null) "user" else "agent"), "creationSource" to str(if (world.byProvider) "provider" else if (world.parent != null) "mcp" else "mobile"), "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title),
       "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
       "runtimeMode" to str("full-access"), "interactionMode" to str("default"), "branch" to str("main"), "worktreePath" to JsonNull,
-      "lineage" to obj("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to str(world.id)),
+      "lineage" to lineage(world),
       "forkedFrom" to JsonNull, "activeProviderThreadId" to JsonNull,
       "latestRunId" to (world.runs.lastOrNull()?.get("id") ?: JsonNull),
       "latestRunRequestedAt" to str(world.updatedAt), "latestRunStartedAt" to str(world.updatedAt),
@@ -498,7 +518,7 @@ class FakeWorld(
       "blockedOnThreadWait" to JsonPrimitive(false),
       "status" to str(if (running) "running" else "idle"),
       "lastError" to JsonNull, "lastErrorClass" to JsonNull, "lastErrorCode" to JsonNull, "usageLimitResetAt" to JsonNull,
-      "pendingRuntimeRequest" to JsonNull, "pendingGuestMessageCount" to JsonPrimitive(0),
+      "pendingRuntimeRequest" to pendingRequest(world), "pendingGuestMessageCount" to JsonPrimitive(0),
       "latestVisibleMessage" to obj("role" to str("assistant"), "text" to str(world.lastText.take(160))),
       "latestUserMessageAt" to str(world.updatedAt), "latestUserAuthoredMessageAt" to str(world.updatedAt),
       "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(emptyList()), "providerInstanceHistory" to JsonArray(emptyList()),
@@ -520,7 +540,7 @@ class FakeWorld(
         "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to str("codex"),
         "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")), "runtimeMode" to str("full-access"), "interactionMode" to str("default"),
         "branch" to str("main"), "worktreePath" to JsonNull, "activeProviderThreadId" to JsonNull,
-        "lineage" to obj("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to str(world.id)),
+        "lineage" to lineage(world),
         "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
         "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
       )

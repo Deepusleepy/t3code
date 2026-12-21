@@ -239,11 +239,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     receipts: Collection<Receipt>,
     project: String?,
     refusals: List<OperationModel>,
+    family: ThreadFamily = ThreadFamily.None,
   ): PresentStep {
     if (!leased || trimmed) {
       val freshness = view.freshness
       if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) {
-        return PresentStep.Publish(present(view, receipts, project, refusals))
+        return PresentStep.Publish(present(view, receipts, project, refusals, family))
       }
       if (!changes.isEmpty || dirtyCount > 0 || needsDerive || unslotted) {
         stale = true
@@ -261,14 +262,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       if (!contentPatch) needsDerive = true
       return PresentStep.DeferToPool
     }
-    if (needsDerive || !contentPatch) return PresentStep.Publish(present(view, receipts, project, refusals))
+    if (needsDerive || !contentPatch) return PresentStep.Publish(present(view, receipts, project, refusals, family))
     var model: ThreadModel? = null
     if (windowMoved) {
       windowMoved = false
       model = applyWindow(view)
     }
     if (dirtyCount > 0 && hasCredit) model = patch(view, leased = true) ?: model
-    if (needsDerive) model = present(view, receipts, project, refusals)
+    if (needsDerive) model = present(view, receipts, project, refusals, family)
     return model?.let(PresentStep::Publish) ?: PresentStep.Unchanged
   }
 
@@ -561,7 +562,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     unslotted = false
   }
 
-  fun present(view: ThreadView, receipts: Collection<Receipt>, project: String?, refusals: List<OperationModel>): ThreadModel {
+  fun present(view: ThreadView, receipts: Collection<Receipt>, project: String?, refusals: List<OperationModel>, family: ThreadFamily = ThreadFamily.None): ThreadModel {
     derives++
     needsDerive = false
     stale = false
@@ -601,12 +602,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       ThreadModel(
         revision = 0,
         status = status,
-        header = if (blocked) NO_HEADER else header(state, project),
+        header = if (blocked) NO_HEADER else header(state, project, family),
         rows = rows,
         older = if (shows) older(state) else OlderHistory.None,
         stop = stop,
         requests = requests,
-        composer = composer(status, state, paused),
+        composer = if (family.takesMessages) composer(status, state, paused) else UNAVAILABLE,
         operations = operations,
         queue = queue,
         owner = owner,
@@ -943,9 +944,9 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     return QueueModel(messages, held, controls.resume)
   }
 
-  private fun header(state: ThreadState?, project: String?): ThreadHeader {
-    val meta = state?.meta ?: return ThreadHeader("", project, null, null)
-    return ThreadHeader(meta.title, project, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null })
+  private fun header(state: ThreadState?, project: String?, family: ThreadFamily): ThreadHeader {
+    val meta = state?.meta ?: return ThreadHeader("", project, null, null, family)
+    return ThreadHeader(meta.title, project, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null }, family)
   }
 
   private fun older(state: ThreadState?): OlderHistory {

@@ -215,6 +215,8 @@ class WarmHandlesTest {
 
     override fun cancelPrefetch(ref: ThreadRef) = Unit
 
+    override fun threadTitle(ref: ThreadRef) = error("not called")
+
     override fun thread(ref: ThreadRef): ThreadHandle = CountingHandle(ref).also { opened += it }
 
     override suspend fun pair(link: String): PairResult = error("not called")

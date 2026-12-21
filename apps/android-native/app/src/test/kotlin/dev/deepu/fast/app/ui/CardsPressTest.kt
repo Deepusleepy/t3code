@@ -46,11 +46,11 @@ import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
-import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
 import java.time.Instant
@@ -90,6 +90,7 @@ class CardsPressTest {
   private val restoration = StateRestorationTester(compose)
   private var away = false
   private val returns = mutableIntStateOf(0)
+  private val openedThreads = ArrayList<ThreadRef>()
 
   private val screen: ThreadHandle
     get() = core.opened
@@ -103,7 +104,7 @@ class CardsPressTest {
       val shownOn = core
       FastThemeProvider {
         CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
-          ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {})
+          ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it })
         }
       }
     }
@@ -273,6 +274,44 @@ class CardsPressTest {
     compose.onNode(hasText("Allow")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<String?>("rq-deploy"), synchronized(world) { world.ledger.committed.values.filter { it.string("type") == RESPOND }.map { it.string("requestId") } })
+  }
+
+  @Test
+  fun aSubagentsApprovalIsAnsweredFromItsParentAgainstTheSubagentsOwnRequest() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-old" to "Run ls?"))
+    }
+    awaitNode(hasText("Run ls?"))
+    onHost {
+      world.resolve(CHILD, "rq-old")
+      world.ask(CHILD, listOf("rq-new" to "Deploy to staging?"))
+    }
+    awaitNode(hasText("Deploy to staging?"))
+    compose.onNode(hasText("Run ls?")).assertDoesNotExist()
+    compose.onNode(hasText("Allow")).performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-new"), responses().map { it.string("threadId") to it.string("requestId") })
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+  }
+
+  @Test
+  fun aSubagentsQuestionIsOneTapAwayFromItsParent() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.askQuestions(CHILD, listOf("rq-a" to "Card A"))
+    }
+    val line = hasText(CHILD_TITLE, substring = true)
+    awaitNode(line)
+    compose.onNode(line).performSemanticsAction(SemanticsActions.OnClick)
+    assertEquals(listOf(ThreadRef(ref.environmentId, ThreadId(CHILD))), openedThreads)
+  }
+
+  @Test
+  fun aSubagentItsProviderRunsOffersNoMessageField() {
+    onHost { world.nest(THREAD, CHILD, byProvider = true) }
+    awaitNode(hasText("This subagent takes no messages"))
+    compose.onNode(hasSetTextAction()).assertIsNotEnabled()
   }
 
   @Test
@@ -537,6 +576,8 @@ class CardsPressTest {
 
   private companion object {
     const val THREAD = "thread-3"
+    const val CHILD = "thread-4"
+    const val CHILD_TITLE = "Keep drafts"
     const val RESPOND = "runtime-request.respond"
     const val INTERRUPT = "run.interrupt"
     const val CANCEL_QUEUED = "queued-run.cancel"

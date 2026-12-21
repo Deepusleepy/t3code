@@ -505,8 +505,18 @@ data class FileTotals(val count: Int, val additions: Int, val deletions: Int)
 
 data class Checkpoint(val id: String, val files: List<CheckpointFile>, val total: FileTotals?)
 
-/** [listed] is false for a subagent, side chat or workflow step: each lives inside another thread's view, never in thread lists. */
-data class Lineage(val parent: ThreadId?, val root: ThreadId, val listed: Boolean)
+/** A subagent, side chat or workflow step lives inside another thread's view, never in thread lists. */
+data class Lineage(val parent: ThreadId?, val root: ThreadId, val kind: LineageKind) {
+  val listed: Boolean
+    get() = kind == LineageKind.Listed
+}
+
+enum class LineageKind {
+  Listed,
+  Subagent,
+  SideChat,
+  WorkflowStep,
+}
 
 /** The permission mode. [Unknown] is a mode this build cannot name, so no surface may treat it as full access. */
 enum class RuntimeMode {

@@ -1,7 +1,13 @@
 package dev.deepu.fast.app.ui
 
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.PushHooks
+import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.present.ActionKind
+import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.CallState
+import dev.deepu.fast.core.present.ChildAsk
+import dev.deepu.fast.core.present.ChildKind
 import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.CompactionState
 import dev.deepu.fast.core.present.DecisionSummary
@@ -9,8 +15,8 @@ import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.ParentLink
 import dev.deepu.fast.core.present.QueueModel
-import dev.deepu.fast.core.present.mayHaveLanded
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RequestType
 import dev.deepu.fast.core.present.RunFoldRow
@@ -18,7 +24,7 @@ import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.WorkAction
-import dev.deepu.fast.core.outbox.WaitReason
+import dev.deepu.fast.core.present.mayHaveLanded
 import kotlin.math.roundToLong
 
 object Words {
@@ -106,6 +112,7 @@ object Words {
       FeedLabel.Stock.UserMessage -> "User message"
       FeedLabel.Stock.AssistantMessage -> "Assistant message"
       FeedLabel.Stock.Subagent -> "Subagent"
+      FeedLabel.Stock.ThreadMoved -> "Thread moved"
     }
 
   private fun more(count: Int) = if (count > 0) " +$count more" else ""
@@ -172,6 +179,35 @@ object Words {
     if (minutes > 0) return "${hours}h ${minutes}m ${seconds}s"
     return if (seconds > 0) "${hours}h ${seconds}s" else "${hours}h"
   }
+
+  const val PUSH_HOOKS_QUESTION = "Run this repository's push hooks?"
+
+  const val FULL_ACCESS_OVERRIDE_QUESTION = "Why am I being asked this?"
+
+  fun pushHookRows(hooks: PushHooks): List<Pair<String, String>> =
+    buildList {
+      add("Branch" to hooks.branch)
+      for (file in hooks.files) add("Hook file" to file)
+      for (hook in hooks.commands) add("Configured hook" to "${hook.name}  ${hook.command}")
+    }
+
+  fun fullAccessOverride(override: FullAccessOverride): String =
+    when (override) {
+      FullAccessOverride.AskRule ->
+        "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts."
+      FullAccessOverride.ProviderCheck ->
+        "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect."
+    }
+
+  fun childAsk(child: AskingChild): String {
+    val who = child.title.ifBlank { if (child.kind == ChildKind.SideChat) "Side chat" else "Subagent" }
+    return if (child.ask == ChildAsk.Approval) "Approval needed in $who" else "$who needs your input"
+  }
+
+  fun agent(title: String?): String = if (title != null) "From $title" else "From another agent"
+
+  fun parentOf(parent: ParentLink): String =
+    if (parent.kind == ChildKind.SideChat) "Side chat of ${parent.title.ifBlank { "a thread" }}" else "Subagent of ${parent.title.ifBlank { "a thread" }}"
 
   fun status(status: ThreadStatus): String? =
     when (status) {

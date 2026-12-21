@@ -747,6 +747,29 @@
     "decision",
     "label"
   ],
+  "itemPushHooks": [
+    "branch",
+    "commands",
+    "files"
+  ],
+  "itemPushHookCommands": [
+    "command",
+    "name"
+  ],
+  "itemLinkedSender": [
+    "environmentId",
+    "threadId",
+    "title"
+  ],
+  "itemContext": [
+    "records",
+    "version"
+  ],
+  "itemGuest": [
+    "guestMessageId",
+    "name",
+    "text"
+  ],
   "itemChanges": [
     "operation",
     "path"

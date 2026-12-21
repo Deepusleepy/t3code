@@ -4,8 +4,15 @@ import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ApprovalOption
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.GuestAuthor
+import dev.deepu.fast.core.domain.LinkedSender
+import dev.deepu.fast.core.domain.MessageSender
+import dev.deepu.fast.core.domain.PushHookCommand
+import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.AssistantPhase
 import dev.deepu.fast.core.domain.Attachment
 import dev.deepu.fast.core.domain.CheckpointFile
@@ -95,9 +102,36 @@ internal object UserMessageFields : ItemFields("user_message") {
   val creationSource = required("creationSource")
   val freshContext = key("freshContext")
   val modelSwitch = key("modelSwitch")
+  val senderThreadId = key("senderThreadId")
+  val linkedSender = key("linkedSender")
+  val scheduledTaskId = key("scheduledTaskId")
+  val context = key("context")
 
   init {
-    skip("context", "idleCompaction", "linkedSender", "scheduledTaskId", "senderThreadId", "workflowScript")
+    skip("idleCompaction", "workflowScript")
+  }
+}
+
+internal object LinkedSenderKeys : KeyTable("linkedSender") {
+  val environmentId = required("environmentId")
+  val threadId = required("threadId")
+  val title = required("title")
+}
+
+internal object MessageContextKeys : KeyTable("messageContext") {
+  val guest = key("guest")
+
+  init {
+    skip("version", "records")
+  }
+}
+
+internal object GuestKeys : KeyTable("guest") {
+  val name = required("name")
+  val text = required("text")
+
+  init {
+    skip("guestMessageId", "shareId")
   }
 }
 
@@ -190,10 +224,8 @@ internal object ApprovalRequestFields : ItemFields("approval_request") {
   val reason = key("reason")
   val appName = key("appName")
   val options = key("options")
-
-  init {
-    skip("fullAccessOverride", "pushHooks")
-  }
+  val fullAccessOverride = key("fullAccessOverride")
+  val pushHooks = key("pushHooks")
 }
 
 internal object CheckpointFields : ItemFields("checkpoint") {
@@ -393,6 +425,17 @@ internal object QuestionOptionKeys : KeyTable("questionOption") {
   }
 }
 
+internal object PushHooksKeys : KeyTable("pushHooks") {
+  val branch = required("branch")
+  val files = required("files")
+  val commands = required("commands")
+}
+
+internal object PushHookCommandKeys : KeyTable("pushHookCommand") {
+  val name = required("name")
+  val command = required("command")
+}
+
 internal object ApprovalOptionKeys : KeyTable("approvalOption") {
   val decision = required("decision")
   val label = required("label")
@@ -461,6 +504,7 @@ internal object ItemTokens {
       "modify" to FileAction.Edit, "modified" to FileAction.Edit, "update" to FileAction.Edit, "edit" to FileAction.Edit,
     )
   val projectScope = Tokens(false, "project" to true)
+  val fullAccessOverride = Tokens<FullAccessOverride?>(null, "ask_rule" to FullAccessOverride.AskRule, "provider_check" to FullAccessOverride.ProviderCheck)
 }
 
 private object ItemTypeKey : KeyTable("item") {
@@ -672,6 +716,10 @@ internal class TurnItemReader(private val records: RecordReader) {
     var creationSource = ""
     var freshContext = false
     var modelSwitchTo: String? = null
+    var senderThreadId: String? = null
+    var linked: LinkedSender? = null
+    var scheduledTaskId: String? = null
+    var guest: GuestAuthor? = null
     readVariant(UserMessageFields) { key ->
       when (key) {
         UserMessageFields.messageId -> messageId = records.id()
@@ -683,9 +731,16 @@ internal class TurnItemReader(private val records: RecordReader) {
         UserMessageFields.creationSource -> creationSource = records.pooled()
         UserMessageFields.freshContext -> freshContext = !r.readNull() && r.readBoolean()
         UserMessageFields.modelSwitch -> modelSwitchTo = if (r.readNull()) null else modelSwitchTarget()
+        UserMessageFields.senderThreadId -> senderThreadId = records.idOrNull()
+        UserMessageFields.linkedSender -> linked = if (r.readNull()) null else linkedSender()
+        UserMessageFields.scheduledTaskId -> scheduledTaskId = records.idOrNull()
+        UserMessageFields.context -> guest = if (r.readNull()) null else contextGuest()
       }
     }
-    val item = TurnItem.UserMessage(header.build(), MessageId(messageId), text, attachments, inputIntent, createdBy, creationSource, freshContext, modelSwitchTo)
+    val sender =
+      if (senderThreadId == null && linked == null && scheduledTaskId == null && guest == null) null
+      else MessageSender(senderThreadId?.let(::ThreadId), linked, scheduledTaskId, guest)
+    val item = TurnItem.UserMessage(header.build(), MessageId(messageId), text, attachments, inputIntent, createdBy, creationSource, freshContext, modelSwitchTo, sender)
     return ItemRead(item, if (textOmitted) Omission(Omission.TEXT) else Omission.None)
   }
 
@@ -832,6 +887,8 @@ internal class TurnItemReader(private val records: RecordReader) {
     var reason: String? = null
     var appName: String? = null
     var options: List<ApprovalOption>? = null
+    var pushHooks: PushHooks? = null
+    var fullAccessOverride: FullAccessOverride? = null
     readVariant(ApprovalRequestFields) { key ->
       when (key) {
         ApprovalRequestFields.requestId -> requestId = records.id()
@@ -840,9 +897,11 @@ internal class TurnItemReader(private val records: RecordReader) {
         ApprovalRequestFields.reason -> reason = r.readStringOrNull()
         ApprovalRequestFields.appName -> appName = r.readStringOrNull()
         ApprovalRequestFields.options -> options = if (r.readNull()) null else approvalOptions()
+        ApprovalRequestFields.pushHooks -> pushHooks = if (r.readNull()) null else pushHooks()
+        ApprovalRequestFields.fullAccessOverride -> fullAccessOverride = ItemTokens.fullAccessOverride.readOrNull(r)
       }
     }
-    return TurnItem.ApprovalRequest(header.build(), RuntimeRequestId(requestId), requestKind, prompt, reason, appName, options)
+    return TurnItem.ApprovalRequest(header.build(), RuntimeRequestId(requestId), requestKind, prompt, reason, appName, options, pushHooks, fullAccessOverride)
   }
 
   private fun checkpoint(): ItemRead {
@@ -1122,6 +1181,69 @@ internal class TurnItemReader(private val records: RecordReader) {
       out.add(QuestionOption(label, description, value))
     }
     return out
+  }
+
+  private fun linkedSender(): LinkedSender {
+    val r = reader
+    var environmentId = ""
+    var threadId = ""
+    var title = ""
+    r.readMembers(LinkedSenderKeys) { key ->
+      when (key) {
+        LinkedSenderKeys.environmentId -> environmentId = records.id()
+        LinkedSenderKeys.threadId -> threadId = records.id()
+        LinkedSenderKeys.title -> title = r.readString()
+      }
+    }
+    return LinkedSender(EnvironmentId(environmentId), ThreadId(threadId), title)
+  }
+
+  private fun contextGuest(): GuestAuthor? {
+    val r = reader
+    var guest: GuestAuthor? = null
+    r.readMembers(MessageContextKeys) {
+      if (r.readNull()) return@readMembers
+      var name = ""
+      var text = ""
+      r.readMembers(GuestKeys) { key ->
+        when (key) {
+          GuestKeys.name -> name = r.readString()
+          GuestKeys.text -> text = r.readString()
+        }
+      }
+      guest = GuestAuthor(name, text)
+    }
+    return guest
+  }
+
+  private fun pushHooks(): PushHooks {
+    val r = reader
+    var branch = ""
+    var files: List<String> = emptyList()
+    var commands: List<PushHookCommand> = emptyList()
+    r.readMembers(PushHooksKeys) { key ->
+      when (key) {
+        PushHooksKeys.branch -> branch = r.readString()
+        PushHooksKeys.files -> files = records.strings()
+        PushHooksKeys.commands -> {
+          val out = ArrayList<PushHookCommand>()
+          r.beginArray()
+          while (r.nextElement()) {
+            var name = ""
+            var command = ""
+            r.readMembers(PushHookCommandKeys) { field ->
+              when (field) {
+                PushHookCommandKeys.name -> name = r.readString()
+                PushHookCommandKeys.command -> command = r.readString()
+              }
+            }
+            out.add(PushHookCommand(name, command))
+          }
+          commands = out
+        }
+      }
+    }
+    return PushHooks(branch, files, commands)
   }
 
   private fun approvalOptions(): List<ApprovalOption> {

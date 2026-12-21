@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.actions.ForceStopOffer
+import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
@@ -52,32 +55,39 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ApprovalCardView
+import dev.deepu.fast.app.ui.AskingChildren
+import dev.deepu.fast.app.ui.AuthorLine
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.OperationLine
-import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
+import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
-import dev.deepu.fast.app.ui.stringSetSaver
-import dev.deepu.fast.app.actions.ForceStopOffer
-import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.countComposition
+import dev.deepu.fast.app.ui.opensThread
+import dev.deepu.fast.app.ui.stringSetSaver
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.RequestCard
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.core.present.ThreadFamily
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.WaitingCard
 import dev.deepu.fast.core.present.shown
@@ -98,6 +108,7 @@ fun ThreadScreen(
   onAutoSendConsumed: () -> Unit,
   onBack: () -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
+  onOpenThread: (ThreadRef) -> Unit,
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
@@ -125,6 +136,9 @@ fun ThreadScreen(
         onRetry = handle::retry,
         onDiscard = handle::discard,
         onViewport = handle::viewport,
+        environment = route.ref.environmentId,
+        open = { ref -> Modifier.opensThread(ref, warm, onOpenThread) },
+        author = { author -> authorLine(core, route.ref.environmentId, author) },
       )
     }
   val theme = Fast.theme
@@ -136,7 +150,10 @@ fun ThreadScreen(
         Column(Modifier.fillMaxSize().background(theme.colors.header)) {
           AppBar(
             title = model.header.title,
-            subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
+            subtitle =
+              remember(model.status, model.header) {
+                Words.status(model.status) ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
+              },
             subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
             onBack = onBack,
           ) {
@@ -155,6 +172,10 @@ fun ThreadScreen(
           BottomPanels(
             model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
             attachments = attachments,
+            family = model.header.family,
+            core = core,
+            warm = warm,
+            onOpenThread = onOpenThread,
           )
         }
         PresentedMark(handle, model, fronts)
@@ -162,6 +183,22 @@ fun ThreadScreen(
     }
   }
 }
+
+@Composable
+private fun authorLine(core: T3Core, here: EnvironmentId, author: MessageAuthor): AuthorLine =
+  when (author) {
+    is MessageAuthor.Guest -> AuthorLine(author.name, null)
+    MessageAuthor.Automation -> AuthorLine("Automation", null)
+    MessageAuthor.T3Code -> AuthorLine("Sent by T3 Code", null)
+    is MessageAuthor.Agent -> {
+      val environment = author.environment ?: here
+      val ref = author.thread?.let { ThreadRef(environment, it) }
+      val listed by remember(core, ref) { core.threads.map { ref?.let(core::threadTitle) }.distinctUntilChanged() }.collectAsState(ref?.let(core::threadTitle))
+      val paired by remember(core, environment) { core.environments.map { all -> all.any { it.id == environment } }.distinctUntilChanged() }
+        .collectAsState(core.environments.value.any { it.id == environment })
+      AuthorLine(Words.agent(listed?.ifBlank { null } ?: author.title), ref.takeIf { paired })
+    }
+  }
 
 @Composable
 private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {
@@ -208,6 +245,10 @@ private fun BottomPanels(
   claims: IntState,
   transcript: TranscriptHandle,
   attachments: Boolean,
+  family: ThreadFamily,
+  core: T3Core,
+  warm: WarmHandles,
+  onOpenThread: (ThreadRef) -> Unit,
 ) {
   countComposition("BottomPanels")
   val theme = Fast.theme
@@ -222,8 +263,9 @@ private fun BottomPanels(
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
+    val asking = family.asking
     val queued = queue.messages.isNotEmpty() || queue.resume != null
-    if (card != null || operations.isNotEmpty() || queued) {
+    if (card != null || operations.isNotEmpty() || queued || asking.isNotEmpty()) {
       Column(
         Modifier
           .heightIn(max = maxPanel)
@@ -231,6 +273,7 @@ private fun BottomPanels(
           .padding(top = theme.space.panelGap),
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
+        if (asking.isNotEmpty()) AskingChildren(asking, maxPanel * theme.size.panelOperationsMaxShare, warm, onOpenThread)
         if (queued) {
           QueueView(
             queue,
@@ -258,6 +301,8 @@ private fun BottomPanels(
               Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, handle) }
             }
           }
+        } else {
+          approvingChild(asking)?.let { child -> key(child) { ChildApproval(core, child, Modifier.weight(1f, fill = false)) } }
         }
       }
     }
@@ -280,9 +325,35 @@ private fun BottomPanels(
         onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
         onRemoveImage = handle::detach,
         takesImages = attachments,
+        takesMessages = family.takesMessages,
       )
     }
   }
+}
+
+@Composable
+private fun approvingChild(asking: List<AskingChild>): ThreadRef? {
+  var held by remember { mutableStateOf<ThreadRef?>(null) }
+  val approvals = asking.filter { it.ask == ChildAsk.Approval }
+  val shown = (approvals.firstOrNull { it.ref == held } ?: approvals.firstOrNull())?.ref
+  SideEffect { held = shown }
+  return shown
+}
+
+private class LeasedThread(val handle: ThreadHandle) : RememberObserver {
+  override fun onRemembered() = Unit
+
+  override fun onForgotten() = handle.close()
+
+  override fun onAbandoned() = handle.close()
+}
+
+@Composable
+private fun ChildApproval(core: T3Core, child: ThreadRef, modifier: Modifier) {
+  val handle = remember(core, child) { LeasedThread(core.thread(child)) }.handle
+  val requests by remember(handle) { handle.model.map { it.requests }.distinctUntilChanged { a, b -> a === b } }.collectAsState(handle.model.value.requests)
+  val card = requests.firstOrNull { it is ApprovalCard } ?: return
+  key(card.key) { Box(modifier.verticalScroll(rememberScrollState())) { RequestCardView(card, handle) } }
 }
 
 @Composable

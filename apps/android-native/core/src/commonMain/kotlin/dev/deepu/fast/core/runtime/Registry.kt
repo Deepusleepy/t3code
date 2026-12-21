@@ -45,6 +45,7 @@ import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.Revisions
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
@@ -239,6 +240,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun cancelPrefetch(ref: ThreadRef) {
     hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
   }
+
+  override fun threadTitle(ref: ThreadRef): String? =
+    hosts.value.byEnv[ref.environmentId]?.engine?.shell?.value?.state?.threads?.get(ref.threadId.value)?.let(ChildAsks::titleOf)
 
   override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
     val images = stores.load()?.images ?: return null

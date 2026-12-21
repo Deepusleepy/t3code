@@ -3,7 +3,6 @@ package dev.deepu.fast.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -12,12 +11,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -28,6 +26,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.images.MessageImages
@@ -35,6 +34,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.markdown.MdBlock
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
@@ -65,11 +65,13 @@ private const val COLLAPSED_USER_LINES = 8
 @Composable
 fun UserBubble(
   row: UserMessageRow,
+  author: AuthorLine?,
   groupedWithNext: Boolean,
   expanded: Boolean,
   onToggle: (String) -> Unit,
   onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
+  open: (ThreadRef) -> Modifier,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -78,6 +80,17 @@ fun UserBubble(
   val collapsible = row.text.length > COLLAPSIBLE_USER_CHARS
   Box(Modifier.fillMaxWidth().padding(bottom = if (groupedWithNext) space.userRowGapGrouped else space.userRowGap), contentAlignment = Alignment.TopEnd) {
     Column(Modifier.fillMaxWidth(theme.size.userBubbleMaxFraction), horizontalAlignment = Alignment.End) {
+      if (author != null) {
+        Row(
+          Modifier.padding(bottom = space.unit, end = space.unit / 2),
+          horizontalArrangement = Arrangement.spacedBy(space.unit * 3),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Txt(author.text, type.labelMedium, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+          val ref = author.open
+          if (ref != null) Txt("Open thread", type.labelMedium, colors.primaryText, open(ref), maxLines = 1)
+        }
+      }
       Column(
         Modifier
           .background(colors.userBubble, theme.radius.bubbleShape)
@@ -354,8 +367,11 @@ fun Reasoning(row: ReasoningRow, expanded: Boolean, onToggle: (String) -> Unit) 
   }
 }
 
+/** Who wrote a message the user did not, and the thread to open when this client can reach it. */
+class AuthorLine(val text: String, val open: ThreadRef?)
+
 @Composable
-fun Subagent(row: SubagentRow) {
+fun Subagent(row: SubagentRow, open: Modifier?) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -367,7 +383,7 @@ fun Subagent(row: SubagentRow) {
       SubagentStatus.Stopped -> colors.foregroundMuted to "Stopped"
     }
   Row(
-    Modifier.fillMaxWidth().heightIn(min = theme.size.workRowMinHeight).padding(bottom = theme.space.unit),
+    Modifier.fillMaxWidth().then(open ?: Modifier).heightIn(min = theme.size.workRowMinHeight).padding(bottom = theme.space.unit),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
@@ -380,6 +396,7 @@ fun Subagent(row: SubagentRow) {
     }
     Txt(label, type.label, colors.foregroundMuted, maxLines = 1)
     Dot(dot, theme.space.unit * 2)
+    if (open != null) Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
   }
 }
 

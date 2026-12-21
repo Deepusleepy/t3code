@@ -15,6 +15,7 @@ import dev.deepu.fast.core.domain.FileTotals
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.MessageRole
 import dev.deepu.fast.core.domain.OptIn
@@ -99,6 +100,8 @@ internal object WireTokens {
   val image = Tokens(false, "image" to true).ignoring("file")
   val notLoaded = Tokens(false, "not_loaded" to true).ignoring("active", "archived", "closed", "error", "idle")
   val subagent = Tokens(false, "subagent" to true).ignoring("fork")
+  val byProvider = Tokens(false, "provider" to true).ignoring("web", "mobile", "mcp", "server")
+  val liveActivity = Tokens(false, "preparing" to true, "starting" to true, "running" to true, "waiting" to true)
 }
 
 internal enum class CapabilityType {
@@ -339,8 +342,8 @@ internal object ProviderThreadKeys : KeyTable("providerThread") {
   }
 }
 
-internal class LineageRead(private val parent: ThreadId?, private val root: ThreadId?, private val listed: Boolean) {
-  fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, root ?: self ?: throw WireFault("missing lineage.rootThreadId"), listed)
+internal class LineageRead(private val parent: ThreadId?, private val root: ThreadId?, private val kind: LineageKind) {
+  fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, root ?: self ?: throw WireFault("missing lineage.rootThreadId"), kind)
 }
 
 internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
@@ -460,16 +463,26 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
   fun lineage(keys: KeyTable, resolve: () -> String?): LineageRead {
     var parent: String? = null
     var root: String? = null
-    var listed = true
+    var subagent = false
+    var sideChat = false
+    var workflowStep = false
     reader.readMembers(keys) { key ->
       when (key) {
         LineageKeys.parentThreadId -> parent = resolve()
-        LineageKeys.relationshipToParent -> if (WireTokens.subagent.readOrNull(reader) == true) listed = false
+        LineageKeys.relationshipToParent -> subagent = WireTokens.subagent.readOrNull(reader) == true
         LineageKeys.rootThreadId -> root = resolve()
-        LineageKeys.sideChat, LineageKeys.workflowStep -> if (!reader.readNull() && reader.readBoolean()) listed = false
+        LineageKeys.sideChat -> sideChat = !reader.readNull() && reader.readBoolean()
+        LineageKeys.workflowStep -> workflowStep = !reader.readNull() && reader.readBoolean()
       }
     }
-    return LineageRead(parent?.let(::ThreadId), root?.let(::ThreadId), listed)
+    val kind =
+      when {
+        sideChat -> LineageKind.SideChat
+        subagent -> LineageKind.Subagent
+        workflowStep -> LineageKind.WorkflowStep
+        else -> LineageKind.Listed
+      }
+    return LineageRead(parent?.let(::ThreadId), root?.let(::ThreadId), kind)
   }
 
   fun run(): Run {

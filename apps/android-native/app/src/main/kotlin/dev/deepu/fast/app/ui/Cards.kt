@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -34,13 +33,16 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.graphics.SolidColor
+import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ApprovalChoice
+import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionAnswers
@@ -88,15 +90,33 @@ fun ApprovalCardView(
   val type = theme.type
   CardFrame {
     Txt(card.appName?.uppercase() ?: "APPROVAL NEEDED", type.eyebrow, colors.foregroundMuted, maxLines = 1)
-    Txt(card.title ?: Words.requestType(card.type), type.headlineBold, colors.foreground)
+    val hooks = card.pushHooks
+    Txt(if (hooks != null) Words.PUSH_HOOKS_QUESTION else card.title ?: Words.requestType(card.type), type.headlineBold, colors.foreground)
     val prompt = card.prompt
-    if (prompt != null) {
+    if (hooks != null) {
+      Column(Modifier.heightIn(max = theme.size.approvalDetailMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+        for ((label, code) in Words.pushHookRows(hooks)) {
+          Column {
+            Txt(label, type.label, colors.foregroundMuted)
+            Txt(code, type.footnoteMono, colors.foreground)
+          }
+        }
+      }
+    } else if (prompt != null) {
       Box(Modifier.heightIn(max = theme.size.approvalDetailMaxHeight).verticalScroll(rememberScrollState())) {
         Txt(prompt, type.footnoteMono, colors.foregroundMuted)
       }
     }
     val reason = card.reason
     if (reason != null) Txt(reason, type.label, colors.warningForeground)
+    val override = card.fullAccessOverride
+    if (override != null) {
+      var why by rememberSaveable(card.key) { mutableStateOf(false) }
+      Column(Modifier.tap { why = !why }, verticalArrangement = Arrangement.spacedBy(theme.space.unit)) {
+        Txt(Words.FULL_ACCESS_OVERRIDE_QUESTION, type.labelMedium, colors.primaryText)
+        if (why) Txt(Words.fullAccessOverride(override), type.label, colors.foregroundMuted)
+      }
+    }
     val feedback = rememberDeclineFeedback(card.key)
     val operation = card.operation
     if (operation != null) OperationStatus(operation, onRetry, onDiscard)
@@ -406,6 +426,29 @@ private fun QueuedMessages(messages: List<QueuedMessage>, maxHeight: Dp, gap: Ar
             if (cancel.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(cancel) }, maxLines = 1)
             if (cancel.canDiscard) Txt(Words.forget(cancel), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(cancel) }, maxLines = 1)
           }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun AskingChildren(children: List<AskingChild>, maxHeight: Dp, warm: WarmHandles, onOpen: (ThreadRef) -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+    for (child in children) {
+      key(child.ref.threadId.value) {
+        Row(
+          Modifier.fillMaxWidth().opensThread(child.ref, warm, onOpen).heightIn(min = theme.size.workRowMinHeight),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
+        ) {
+          if (child.ask == ChildAsk.Approval) Icon(Glyphs.Shield, colors.warningForeground, theme.size.iconSmall)
+          else Icon(Glyphs.HelpCircle, colors.statusIndigo, theme.size.iconSmall)
+          Txt(Words.childAsk(child), type.labelMedium, colors.foreground, Modifier.weight(1f), maxLines = 2)
+          Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
         }
       }
     }

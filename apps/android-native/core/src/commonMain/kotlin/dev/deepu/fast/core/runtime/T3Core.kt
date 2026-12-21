@@ -93,6 +93,9 @@ interface T3Core {
 
   fun cancelPrefetch(ref: ThreadRef)
 
+  /** The thread's title as its paired host last listed it, or null when this client does not know the thread. */
+  fun threadTitle(ref: ThreadRef): String?
+
   suspend fun pair(link: String): PairResult
 
   suspend fun forget(environment: EnvironmentId)

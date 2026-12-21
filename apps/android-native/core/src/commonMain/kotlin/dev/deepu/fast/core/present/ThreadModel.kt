@@ -2,6 +2,8 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.RequestShown
@@ -33,7 +35,8 @@ class ThreadModel internal constructor(
 
 enum class ThreadStatus { Opening, Syncing, Current, Offline, Retrying, Paused, Recovering, Deleted, Forbidden, Failed, Unpaired }
 
-data class ThreadHeader(val title: String, val project: String?, val providerInstanceId: String?, val model: String?)
+/** [family] names the thread this one lives inside and the hidden children below it that wait on the user. */
+data class ThreadHeader(val title: String, val project: String?, val providerInstanceId: String?, val model: String?, val family: ThreadFamily = ThreadFamily.None)
 
 enum class OlderHistory { None, Available, Loading, Failed }
 
@@ -195,6 +198,8 @@ class ApprovalCard internal constructor(
   val prompt: String?,
   val reason: String?,
   val appName: String?,
+  val pushHooks: PushHooks?,
+  val fullAccessOverride: FullAccessOverride?,
   val choices: List<ApprovalChoice>,
   val takesFeedback: Boolean,
   internal val shown: RequestShown,
