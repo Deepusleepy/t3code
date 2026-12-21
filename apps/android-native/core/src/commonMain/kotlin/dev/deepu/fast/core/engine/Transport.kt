@@ -81,6 +81,8 @@ class ConnectFailure(val kind: ConnectFailureKind, cause: Throwable? = null) : E
 fun interface SessionConnector {
   val unauthorized: Deferred<*>? get() = null
 
+  fun networkChanged() = Unit
+
   /**
    * Opens a socket for the engine's grant. [ackWindow] is how many chunks per acknowledgement the
    * host last said it supports, or 1 when it never said. Throws [ConnectFailure].

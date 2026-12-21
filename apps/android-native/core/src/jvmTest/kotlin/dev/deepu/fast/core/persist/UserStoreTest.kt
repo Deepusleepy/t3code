@@ -116,6 +116,7 @@ class UserStoreTest {
     val stored = user.operations(env)
     val writes: List<suspend () -> Any?> =
       listOf(
+        { user.saveRoutes(old, listOf("https://old.example"), "https://old.example") },
         { user.startAttempts(held(old), listOf(id to 3), 9) },
         { user.refundAttempts(held(old), listOf(AttemptRefund(id, 0, neverLeft = true, withheld = OverReason.TargetRunEnded))) },
         { user.markFailed(held(old), id) },
@@ -212,6 +213,7 @@ class UserStoreTest {
     }
     val dispatcher = StandardTestDispatcher(testScheduler)
     val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, dispatcher).first
+    assertEquals(listOf("https://e1.example"), user.registration(env)?.routes)
     val kept = user.operations(env)
     assertEquals(listOf("a", "b", "c", "d"), kept.map { it.id.value })
     assertEquals(listOf(ReceiptStatus.Saved, ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Rejected("OrchestratorCommandRejectedError")), kept.map { it.status })

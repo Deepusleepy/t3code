@@ -117,10 +117,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun network(event: NetworkEvent) {
     val available = event == NetworkEvent.Available
     networkAvailable.store(available)
-    for (host in hosts.value.byEnv.values) {
-      host.routes?.invalidate()
-      host.engine?.networkChanged(available)
-    }
+    for (host in hosts.value.byEnv.values) host.engine?.networkChanged(available)
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
@@ -390,9 +387,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
     val all = next.byEnv.values.toList()
-    val engines = all.mapNotNull { it.engine }
-    if (engines.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
-    return combine(engines.map { it.link }) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
+    val changes = all.flatMap { listOfNotNull(it.engine?.link, it.routes?.model) }
+    if (changes.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
+    return combine(changes) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
   }
 
   private fun publish(rows: List<ThreadListRow>) {
@@ -425,14 +422,16 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
     fun model(host: Host, link: LinkState?): EnvironmentModel {
       val session = host.auth?.session ?: SessionModel.Renewing
+      val routes = host.routes?.model?.value
       val status = when {
         session is SessionModel.SignedOut || link == LinkState.Unauthorized -> LinkStatus.NeedsPairing
         link == LinkState.Connecting -> LinkStatus.Connecting
-        link == LinkState.Online -> LinkStatus.Online
+        link == LinkState.Online -> if (routes?.activeOrigin != null) LinkStatus.Online else LinkStatus.Connecting
         link is LinkState.Offline -> LinkStatus.Offline
         else -> LinkStatus.Failed
       }
-      return EnvironmentModel(host.env, host.label, host.routes?.model?.value?.activeOrigin ?: host.routes?.model?.value?.routes?.firstOrNull()?.origin ?: host.origin, status, session)
+      val origin = routes?.activeOrigin ?: routes?.routes?.firstOrNull()?.origin ?: host.origin
+      return EnvironmentModel(host.env, host.label, origin, status, session)
     }
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)

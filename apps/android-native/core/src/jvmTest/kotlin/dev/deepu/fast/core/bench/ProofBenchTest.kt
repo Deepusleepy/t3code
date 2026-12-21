@@ -1,15 +1,54 @@
 package dev.deepu.fast.core.bench
 
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.auth.unpadded
 import dev.deepu.fast.core.persist.MemoryVault
+import java.nio.file.Files
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.runBlocking
 
 class ProofBenchTest {
+  @Test
+  fun coldReconnectOverLanAndWan() = runBlocking {
+    val dir = Files.createTempDirectory("fast-routes").toFile()
+    try {
+      SeededT3Server().use { server ->
+        TcpShapingProxy(server.port).use { proxy ->
+          val vault = MemoryVault()
+          fun client() = BenchClient(BundledSQLiteDriver(), dir, vault, "http://127.0.0.1:${proxy.port}/pair#token=BENCHCODE", 0)
+          client().use { it.seed(SeedPlan(emptyList(), emptyMap())) }
+          for (profile in listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay)) {
+            proxy.profile = profile
+            val samples = List(5) {
+              client().use { client ->
+                server.resetStats()
+                proxy.resetStats()
+                val start = System.nanoTime()
+                client.start()
+                client.awaitOnline()
+                val online = (System.nanoTime() - start) / 1000
+                client.awaitLive()
+                server.awaitIdle()
+                val stats = server.stats()
+                assertEquals(1L, stats.httpRequests)
+                assertEquals(1L, stats.wsUpgrades)
+                val wire = proxy.stats()
+                online to wire.txWireBytes + wire.rxWireBytes
+              }
+            }
+            println("Route ${profile.name} cold to online n=${samples.size} median=${samples.map { it.first }.sorted()[2]}us through shell idle median=${samples.map { it.second }.sorted()[2]}B TCP payload")
+          }
+        }
+      }
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
+
   @Test
   fun oneSocketUpgradeProofWithALoadedKey() = runBlocking {
     val keys = SealedProofKeys(MemoryVault())

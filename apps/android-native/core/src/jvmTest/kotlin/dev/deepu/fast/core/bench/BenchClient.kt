@@ -120,6 +120,10 @@ internal class BenchClient(
     core.threads.await("first paint") { it.rows.isNotEmpty() }
   }
 
+  suspend fun awaitOnline() {
+    core.environments.await("socket online") { it.singleOrNull()?.link == LinkStatus.Online }
+  }
+
   suspend fun awaitLive() {
     withTimeout(TIMEOUT_MS) {
       while (!listIsLive()) {

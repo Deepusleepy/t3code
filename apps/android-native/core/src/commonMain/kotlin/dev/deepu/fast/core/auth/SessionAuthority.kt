@@ -70,15 +70,28 @@ internal class SessionAuthority(
     return remember(credential, Proofs(key, platform.nowMs, platform.newId))
   }
 
-  suspend fun verify(target: Origin, valid: () -> Boolean = { true }): Verified {
-    if (!origin.allows(target)) throw Downgrade()
-    lock.withLock { current ?: load() }
-    if (EnvironmentHttp(platform.http).discover(target).environmentId != env.value) throw WrongHost()
-    return Verified(target, valid)
+  sealed interface Verified : HttpTransport {
+    val unauthorized: Deferred<SessionModel.SignedOut>
+    suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort
   }
 
-  inner class Verified(val target: Origin, private val valid: () -> Boolean) : HttpTransport {
-    val unauthorized get() = this@SessionAuthority.unauthorized
+  suspend fun verify(target: Origin, alternatives: Boolean = false, valid: () -> Boolean = { true }): Verified {
+    if (!origin.allows(target)) throw Downgrade()
+    lock.withLock {
+      if (refusal.isCompleted) throw ConnectFailure(ConnectFailureKind.Unauthorized)
+      current ?: load()
+    }
+    if (EnvironmentHttp(platform.http).discover(target).environmentId != env.value) throw WrongHost()
+    return SignedRoute(target, alternatives, valid)
+  }
+
+  private inner class SignedRoute(private val target: Origin, private val alternatives: Boolean, private val valid: () -> Boolean) : Verified {
+    override val unauthorized get() = this@SessionAuthority.unauthorized
+
+    private fun refused(reason: SignOutReason): Nothing {
+      if (alternatives && reason == SignOutReason.Refused) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      signedOut(reason)
+    }
 
     private suspend fun checkRoute() {
       currentCoroutineContext().ensureActive()
@@ -96,12 +109,12 @@ internal class SessionAuthority(
       val active = current ?: load()
       if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
       val response = send(exchangeRequest(target, active.credential.accessToken, active.proofs, pairing = false))
-      if (response.code == 401 || response.code == 403) signedOut(response.refusal())
+      if (response.code == 401 || response.code == 403) refused(response.refusal())
       if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
       val next = try {
         response.credential(env, origin, ref.key, platform.nowMs())
       } catch (_: IllegalArgumentException) {
-        signedOut(SignOutReason.Refused)
+        refused(SignOutReason.Refused)
       }
       platform.vault.write(ref, Credential.encodeJson(next))
       remember(next, active.proofs)
@@ -117,14 +130,14 @@ internal class SessionAuthority(
         val reason = first.refusal()
         if (reason == SignOutReason.Revoked || reason == SignOutReason.ClockSkew) signedOut(reason)
         val second = send(access(active))
-        if (second.code == 401) signedOut(second.refusal())
+        if (second.code == 401) refused(second.refusal())
         second
       } catch (_: ProofKeyLost) {
         signedOut(SignOutReason.KeyLost)
       }
     }
 
-    suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort {
+    override suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort {
       require(url.startsWith(target.webSocketBase + "/"))
       try {
         if (target !in ticketRoutes) {
@@ -140,7 +153,7 @@ internal class SessionAuthority(
         val endpoint = target.value + "/api/auth/websocket-ticket"
         val rpc = execute(HttpRequest("POST", "$endpoint/rpc"))
         val response = if (rpc.code == 404) execute(HttpRequest("POST", endpoint)) else rpc
-        if (response.code == 403) signedOut(SignOutReason.Refused)
+        if (response.code == 403) refused(SignOutReason.Refused)
         if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
         val ticket = response.field("ticket")?.takeIf { it.isNotBlank() } ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
         val proof = access().proofs.sign("GET", url, hash(ticket))
@@ -150,7 +163,7 @@ internal class SessionAuthority(
       } catch (_: ProofKeyLost) {
         signedOut(SignOutReason.KeyLost)
       } catch (failure: ConnectFailure) {
-        if (failure.kind == ConnectFailureKind.Unauthorized) signedOut(SignOutReason.Refused)
+        if (failure.kind == ConnectFailureKind.Unauthorized && !refusal.isCompleted) refused(SignOutReason.Refused)
         throw failure
       }
     }

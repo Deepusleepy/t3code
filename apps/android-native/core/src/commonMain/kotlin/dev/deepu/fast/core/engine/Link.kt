@@ -46,7 +46,10 @@ internal class Link(private val connector: SessionConnector, private val bounds:
     val changed = networkAvailable != available
     networkAvailable = available
     if (available) networkBecameAvailable = true
-    if (changed || available) hurried.trySend(Unit)
+    if (changed || available) {
+      connector.networkChanged()
+      hurried.trySend(Unit)
+    }
   }
 
   fun hurry() {

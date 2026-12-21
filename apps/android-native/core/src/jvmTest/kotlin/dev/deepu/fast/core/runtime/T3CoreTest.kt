@@ -18,6 +18,7 @@ import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
@@ -59,6 +60,63 @@ class T3CoreTest {
   private fun CoreRig.openConnections(): Int = host.connections.count { it.open }
 
   private val descriptor = HttpResponse(200, """{"environmentId":"${FakeWorld.ENVIRONMENT}","label":"host","orchestrationProtocolVersion":2}""")
+
+  @Test
+  fun aStalledLocalAddressDoesNotHoldUpTheTunnelOrKeepDialingAfterHandoff() = runTest {
+    val rig = CoreRig(this)
+    var stuck = false
+    var waiting = 0
+    rig.http = HttpTransport { request ->
+      if (stuck && request.url.startsWith(FakeWorld.ORIGIN)) {
+        waiting++
+        try {
+          kotlinx.coroutines.awaitCancellation()
+        } finally {
+          waiting--
+        }
+      }
+      rig.host.execute(request)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val routes = checkNotNull(rig.core.host(env))
+    val tunnel = "https://away.example"
+    routes.addRoute(tunnel)
+    rig.pass()
+    stuck = true
+    rig.core.network(NetworkEvent.Available)
+    rig.pass(10)
+    assertEquals(1, waiting)
+    rig.core.network(NetworkEvent.Unavailable)
+    rig.pass(10)
+    assertEquals(0, waiting)
+    rig.core.network(NetworkEvent.Available)
+    rig.pass(350)
+    assertEquals(tunnel, routes.model.value.activeOrigin)
+    assertEquals(0, waiting)
+    assertEquals(1, rig.openConnections())
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aProxyRefusalDoesNotSignOutTheOtherRoutes() = runTest {
+    val rig = paired()
+    val routes = checkNotNull(rig.core.host(env))
+    val alternate = "https://alternate.example"
+    routes.addRoute(alternate)
+    rig.pass()
+    rig.host.refuseUpgrades = 403
+    rig.host.onHttp {
+      if (it.url.startsWith(alternate)) rig.host.refuseUpgrades = null
+      if (it.url.endsWith("/environment")) descriptor else HttpResponse(403, "")
+    }
+    routes.reconnect()
+    rig.pass()
+    assertEquals(alternate, routes.model.value.activeOrigin)
+    assertEquals(SessionModel.Renewing, rig.core.environments.value.single().session)
+    rig.assertQuiet()
+  }
 
   @Test
   fun handoffChecksIdentityBeforeRenewalAndRemembersTheWinnerAcrossRestarts() = runTest {
@@ -316,6 +374,13 @@ class T3CoreTest {
     }
     assertEquals(4, rig.host.connections.size)
     assertEquals(4, proofs.size)
+    val routes = checkNotNull(rig.core.host(env))
+    routes.addRoute("https://away.example")
+    rig.pass()
+    routes.removeRoute(FakeWorld.ORIGIN)
+    rig.pass()
+    assertEquals(2, tickets)
+    assertTrue(rig.host.connections.last().headers.any { it.first == "Authorization" })
   }
 
   @Test

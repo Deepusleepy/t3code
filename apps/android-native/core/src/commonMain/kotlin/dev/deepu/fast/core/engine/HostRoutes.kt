@@ -15,6 +15,7 @@ import dev.deepu.fast.core.runtime.HostHandle
 import dev.deepu.fast.core.runtime.HostModel
 import dev.deepu.fast.core.runtime.HostRoute
 import dev.deepu.fast.core.runtime.RouteEdit
+import dev.deepu.fast.core.runtime.RouteKind
 import dev.deepu.fast.core.runtime.RouteState
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicReference
@@ -22,7 +23,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,24 +53,21 @@ internal class HostRoutes(
   override val model = state.asStateFlow()
   override val unauthorized get() = auth.unauthorized
 
-  private class Attempt(val job: CompletableJob) {
+  private class Attempt(val job: Job) {
     @Volatile var session: SessionPort? = null
     @Volatile var fills: FillPort? = null
   }
 
   private val current = AtomicReference<Attempt?>(null)
 
-  fun invalidate() {
+  override fun networkChanged() {
     val old = current.exchange(null) ?: return
     old.job.cancel()
     old.session?.close()
     inactive()
   }
 
-  override fun reconnect() {
-    invalidate()
-    wake()
-  }
+  override fun reconnect() = wake()
 
   private fun inactive() {
     state.update { model ->
@@ -141,54 +139,69 @@ internal class HostRoutes(
   }
 
   override suspend fun connect(ackWindow: Int): SessionPort {
-    val attempt = Attempt(Job(currentCoroutineContext().job))
-    current.store(attempt)
     try {
-      return kotlinx.coroutines.withContext(attempt.job) {
-        val first = preferred
-        val routes = state.value.routes.sortedBy { it.origin != first }
-        for ((index, route) in routes.withIndex()) {
-          ensureActive()
-          val origin = requireNotNull(routeAddress(route.origin))
-          val timeout = if (index < routes.lastIndex) 1500L else 15_000L
-          val failed = try {
-            val verified = withTimeoutOrNull(timeout) { auth.verify(origin) { current.load() === attempt } }
-              ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
-            val connector = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, Liveness(openTimeoutMs = timeout))
-            val session = connector.connect(ackWindow)
-            attempt.session = session
-            attempt.fills = HttpFillPort(verified, origin)
-            ensureActive()
-            mark(route.origin, RouteState.Active)
-            session.ended.invokeOnCompletion {
-              if (current.compareAndSet(attempt, null)) inactive()
-            }
-            remember(route.origin)
-            return@withContext session
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (_: WrongHost) {
-            RouteState.WrongHost
-          } catch (_: Downgrade) {
-            RouteState.Blocked
-          } catch (failure: ConnectFailure) {
-            if (failure.kind == ConnectFailureKind.Unauthorized) throw failure
-            RouteState.Unreachable
-          } catch (_: Exception) {
-            RouteState.Unreachable
-          }
-          mark(route.origin, failed)
+      return coroutineScope {
+        val attempt = Attempt(coroutineContext.job)
+        current.store(attempt)
+        try {
+          open(attempt, ackWindow)
+        } finally {
+          if (attempt.session == null) current.compareAndSet(attempt, null)
         }
-        throw ConnectFailure(ConnectFailureKind.Unreachable)
       }
     } catch (cancelled: CancellationException) {
-      attempt.session?.close()
       currentCoroutineContext().ensureActive()
       throw ConnectFailure(ConnectFailureKind.Unreachable)
-    } finally {
-      attempt.job.complete()
-      if (attempt.session == null) current.compareAndSet(attempt, null)
     }
+  }
+
+  private suspend fun open(attempt: Attempt, ackWindow: Int): SessionPort {
+    val first = preferred
+    val saved = state.value.routes
+    val routes = if (saved.first().origin == first) saved else saved.sortedBy { it.origin != first }
+    for ((index, route) in routes.withIndex()) {
+      currentCoroutineContext().ensureActive()
+      val origin = requireNotNull(routeAddress(route.origin))
+      val timeout = when {
+        index == routes.lastIndex -> 15_000L
+        route.kind == RouteKind.Lan -> 300L
+        else -> 1500L
+      }
+      val failed = try {
+        val verified = withTimeoutOrNull(timeout) {
+          auth.verify(origin, alternatives = routes.size > 1) {
+            current.load() === attempt && state.value.routes.any { it.origin == route.origin }
+          }
+        } ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+        val connector = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, Liveness(openTimeoutMs = timeout))
+        val session = connector.connect(ackWindow)
+        attempt.session = session
+        if (current.load() !== attempt) {
+          session.close()
+          throw ConnectFailure(ConnectFailureKind.Unreachable)
+        }
+        attempt.fills = HttpFillPort(verified, origin)
+        mark(route.origin, RouteState.Active)
+        session.ended.invokeOnCompletion {
+          if (current.compareAndSet(attempt, null)) inactive()
+        }
+        remember(route.origin)
+        return session
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: WrongHost) {
+        RouteState.WrongHost
+      } catch (_: Downgrade) {
+        RouteState.Blocked
+      } catch (failure: ConnectFailure) {
+        if (failure.kind == ConnectFailureKind.Unauthorized) throw failure
+        RouteState.Unreachable
+      } catch (_: Exception) {
+        RouteState.Unreachable
+      }
+      mark(route.origin, failed)
+    }
+    throw ConnectFailure(ConnectFailureKind.Unreachable)
   }
 
   private fun mark(origin: String, status: RouteState) {

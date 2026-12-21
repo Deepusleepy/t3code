@@ -461,7 +461,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   private fun Sql.operationOf(id: OperationId): StoredOperation? = queryOne("SELECT $OPERATION_COLUMNS FROM outbox WHERE op = ?", id.value, row = ::operation)
 
   private fun registration(row: SQLiteStatement) =
-    Registration(Owner(EnvironmentId(row.getText(0)), row.getLong(1)), row.getText(2), row.getText(3), row.getText(4), CredentialRef(row.getText(5)), row.getLong(6),
+    Registration(
+      Owner(EnvironmentId(row.getText(0)), row.getLong(1)), row.getText(2), row.getText(3), row.getText(4), CredentialRef(row.getText(5)), row.getLong(6),
       if (row.isNull(7)) listOf(row.getText(3)) else row.getText(7).split('\n'),
       if (row.isNull(8)) row.getText(3) else row.getText(8),
     )
