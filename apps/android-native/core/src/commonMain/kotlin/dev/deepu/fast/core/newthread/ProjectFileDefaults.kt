@@ -16,7 +16,9 @@ internal fun workspaceAskedBy(file: ProjectFile): FileAnswer {
   if (file.truncated) return FileAnswer.Failed
   return try {
     var mode: String? = null
-    val reader = JsonReader(lenient(file.contents))
+    val text = lenient(file.contents)
+    JsonReader(text).checkDocument()
+    val reader = JsonReader(text)
     reader.readMembers(ProjectFileKeys) { key -> if (key == ProjectFileKeys.mode) mode = if (reader.readNull()) null else reader.readString() else reader.skipValue() }
     when (mode) {
       "worktree" -> FileAnswer.Worktree
@@ -32,11 +34,37 @@ private object ProjectFileKeys : KeyTable("T3ProjectFile") {
   val mode = key("defaultThreadEnvMode")
 }
 
+private const val DEEPEST = 256
+private val NUMBER = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+
+private fun JsonReader.checkDocument() {
+  checkValue(0)
+  expectEnd()
+}
+
+private fun JsonReader.checkValue(depth: Int) {
+  if (depth > DEEPEST) fail("nested too deeply")
+  when {
+    isObject() -> {
+      beginObject()
+      while (nextKeyString() != null) checkValue(depth + 1)
+    }
+    isArray() -> {
+      beginArray()
+      while (nextElement()) checkValue(depth + 1)
+    }
+    isString() -> readString()
+    isBoolean() -> readBoolean()
+    isNumber() -> if (!NUMBER.matches(readRaw())) fail("malformed number")
+    !readNull() -> fail("expected value")
+  }
+}
+
 private val COMMENTS = Regex("(\"(?:[^\"\\\\]|\\\\.)*\")|//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/")
 private val TRAILING_COMMAS = Regex("(\"(?:[^\"\\\\]|\\\\.)*\")|([\\[{]\\s*,)|,(\\s*[}\\]])")
 
 private fun lenient(text: String): String {
   val bare = text.removePrefix("\uFEFF")
-  val uncommented = COMMENTS.replace(bare) { match -> if (match.groups[1] != null) match.value else " " }
+  val uncommented = COMMENTS.replace(bare) { match -> match.groups[1]?.value?.also { string -> require(string.none { it < ' ' }) { "raw control character in a string" } } ?: " " }
   return TRAILING_COMMAS.replace(uncommented) { match -> if (match.groups[1] != null || match.groups[2] != null) match.value else match.groups[3]?.value.orEmpty() }
 }

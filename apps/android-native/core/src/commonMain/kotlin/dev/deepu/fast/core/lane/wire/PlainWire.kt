@@ -514,17 +514,17 @@ internal data class WorktreeStage(
 internal data class WorktreeSetup(
   val phase: WorktreePhase,
   val stages: List<WorktreeStage>,
+  val startedAt: String,
   val setupScript: WorktreeScript? = null,
   val error: String? = null,
-  val attemptId: String? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
     out.key("phase"); JsonWriter.quote(out, phase.wire)
     out.key("stages"); out.writeList(stages) { it.write(out) }
+    out.key("startedAt"); JsonWriter.quote(out, startedAt)
     out.key("setupScript"); if (setupScript == null) out.append("null") else setupScript.write(out)
     out.key("error"); if (error == null) out.append("null") else JsonWriter.quote(out, error)
-    if (attemptId != null) { out.key("attemptId"); JsonWriter.quote(out, attemptId) }
     out.append('}')
   }
 
@@ -532,25 +532,25 @@ internal data class WorktreeSetup(
     fun read(r: JsonReader): WorktreeSetup {
       var phase: WorktreePhase? = null
       var stages: List<WorktreeStage>? = null
+      var startedAt: String? = null
       var setupScript: WorktreeScript? = null
       var error: String? = null
-      var attemptId: String? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> phase = WorktreePhase.read(r)
           1 -> stages = r.readList { if (r.isObject()) add(WorktreeStage.read(r)) else r.skipValue() }
-          2 -> setupScript = if (r.readNull()) null else WorktreeScript.read(r)
-          3 -> error = if (r.readNull()) null else r.readString()
-          4 -> attemptId = if (r.readNull()) null else r.readString()
+          2 -> startedAt = r.readString()
+          3 -> setupScript = if (r.readNull()) null else WorktreeScript.read(r)
+          4 -> error = if (r.readNull()) null else r.readString()
           else -> r.skipValue()
         }
       }
       return WorktreeSetup(
         phase = phase ?: r.fail("missing WorktreeSetup.phase"),
         stages = stages ?: r.fail("missing WorktreeSetup.stages"),
+        startedAt = startedAt ?: r.fail("missing WorktreeSetup.startedAt"),
         setupScript = setupScript,
         error = error,
-        attemptId = attemptId,
       )
     }
   }
@@ -559,9 +559,9 @@ internal data class WorktreeSetup(
     init {
       key("phase")
       key("stages")
+      key("startedAt")
       key("setupScript")
       key("error")
-      key("attemptId")
     }
   }
 }

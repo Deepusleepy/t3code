@@ -92,7 +92,7 @@ object TypedFeed {
     put("providerInstanceId", JsonPrimitive("codex"))
     put("userMessageId", JsonPrimitive("um-" + (shorthand.getValue("id") as JsonPrimitive).content))
     put("status", shorthand.getValue("status"))
-    put("requestedAt", stamp(shorthand, "startedAt"))
+    put("requestedAt", stamp(shorthand, if ("requestedAt" in shorthand) "requestedAt" else "startedAt"))
     put("startedAt", stamp(shorthand, "startedAt"))
     put("completedAt", stamp(shorthand, "completedAt"))
     shorthand["queuePosition"]?.let { put("queuePosition", it) }

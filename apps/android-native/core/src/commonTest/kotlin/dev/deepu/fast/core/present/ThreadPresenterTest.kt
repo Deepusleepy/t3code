@@ -570,8 +570,18 @@ class ThreadPresenterTest {
     }
     val ranLater = """{"id": "r1", "ordinal": 2, "status": "completed", "startedAt": 20, "completedAt": 30}"""
     assertEquals(run, setupOf("$failed, $ranLater", preparationError("failed"))?.run, "without a worktree the host still holds the queue for it")
-    val moved = preparedThread("$failed, $ranLater", preparationError("failed")).let { it.copy(meta = it.meta.copy(worktreePath = "/w")) }
-    assertNull(shownOf(moved).setup, "the thread has a worktree and went on")
+  }
+
+  @Test
+  fun aFailedSetupKeepsItsRetryUntilAMessageSentAfterItHasRun() {
+    val failed = """{"id": "r0", "ordinal": 1, "status": "failed", "completedAt": 9, $worktree}"""
+    fun retryAfterAMessageSentAt(sentAt: Int): RunId? {
+      val followUp = """{"id": "r1", "ordinal": 2, "status": "completed", "requestedAt": $sentAt, "startedAt": 20, "completedAt": 30}"""
+      val state = preparedThread("$failed, $followUp", preparationError("failed"))
+      return shownOf(state.copy(meta = state.meta.copy(worktreePath = "/w"))).setup?.run
+    }
+    assertEquals(RunId("r0"), retryAfterAMessageSentAt(5), "it waited behind the first message, which never ran")
+    assertNull(retryAfterAMessageSentAt(12), "the thread went on without the first message")
   }
 
   @Test

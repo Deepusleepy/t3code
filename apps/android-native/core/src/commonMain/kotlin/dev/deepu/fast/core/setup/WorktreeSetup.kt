@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.setup
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamSink
@@ -13,6 +14,7 @@ import dev.deepu.fast.core.lane.wire.WorktreeStageId
 import dev.deepu.fast.core.lane.wire.WorktreeStageStatus
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.SetupStage
+import dev.deepu.fast.core.wire.IsoTime
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.WireFault
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,8 +33,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** What the host last said about making a thread's worktree. [error] is the host's own words. [attempt] names the try, when the host is new enough to. */
-data class SetupProgress(val phase: SetupPhase, val steps: List<SetupStep>, val error: String?, val attempt: String?) {
+/** What the host last said about making a thread's worktree. [error] is the host's own words. [startedAt] is when this try began. */
+data class SetupProgress(val phase: SetupPhase, val steps: List<SetupStep>, val error: String?, val startedAt: Timestamp) {
   val running: Boolean
     get() = phase == SetupPhase.Running
 
@@ -69,7 +71,7 @@ fun SetupModel.shown(progress: SetupProgress?): SetupProgress? =
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun worktreeSetup(sessions: StateFlow<SessionPort?>, thread: ThreadId, setups: Flow<SetupModel?>, onUnreadable: (WireFault) -> Unit): Flow<SetupProgress?> = flow {
   coroutineScope {
-    val watched = MutableStateFlow(Watched(null, null, null))
+    val watched = MutableStateFlow(Watched(null, null, Timestamp.None))
     launch { setups.filterNotNull().collect { setup -> watched.update { it.on(setup) } } }
     launch {
       watched
@@ -82,21 +84,23 @@ internal fun worktreeSetup(sessions: StateFlow<SessionPort?>, thread: ThreadId, 
   }
 }
 
-/** [report] is about the try [setup] is on. [spent] names the try before it, whose report the host may still send again. */
-private class Watched(val setup: SetupModel?, val report: SetupProgress?, val spent: String?) {
+/** [report] is about the try [setup] is on. A try that began by [spent] is over, and the host may still send its report again. */
+private class Watched(val setup: SetupModel?, val report: SetupProgress?, val spent: Timestamp) {
   /** The host ends a setup only once its script did, so after the agent started a finished one has nothing left to say. */
   val over: Boolean
     get() = setup?.stage == SetupStage.Started && report?.phase == SetupPhase.Done
 
   fun on(next: SetupModel): Watched {
     val newTry = setup != null && (next.run != setup.run || (setup.stage.canRetry && next.endedAtEpochMs != setup.endedAtEpochMs))
-    return if (newTry && report != null && !report.running) Watched(next, null, report.attempt) else Watched(next, report, spent)
+    if (!newTry) return Watched(next, report, spent)
+    val endedBy = setup?.endedAtEpochMs?.let(::Timestamp) ?: report?.takeIf { !it.running }?.startedAt ?: spent
+    return Watched(next, report?.takeIf { it.startedAt > endedBy }, endedBy)
   }
 
   fun hearing(latest: SetupProgress?): Watched =
     when {
       latest == null -> Watched(setup, report?.takeIf { !it.running }, spent)
-      latest.attempt != null && latest.attempt == spent -> this
+      latest.startedAt <= spent -> this
       else -> Watched(setup, latest, spent)
     }
 }
@@ -152,7 +156,7 @@ private fun WorktreeSetup.progress(): SetupProgress =
       },
     steps = stages.filter { it.id != WorktreeStageId.Agent }.map { it.step(setupScript?.name) },
     error = error,
-    attempt = attemptId,
+    startedAt = Timestamp(IsoTime.parse(startedAt, 0, startedAt.length)),
   )
 
 private fun WorktreeStage.step(scriptName: String?): SetupStep =

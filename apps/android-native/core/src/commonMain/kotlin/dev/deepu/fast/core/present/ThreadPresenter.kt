@@ -16,6 +16,7 @@ import dev.deepu.fast.core.domain.Timeline
 import dev.deepu.fast.core.domain.TurnItem
 import dev.deepu.fast.core.engine.Changes
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.engine.ControlOutcome
 import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.StaleReason
@@ -70,6 +71,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var summaryHasActive = false
   private var summaryQueued: List<Run> = emptyList()
   private var summaryRan: Run? = null
+  private var summaryLastSent = Timestamp.None
   private var summaryStopped: Map<RunId, Run> = emptyMap()
   private var setupRuns: RecordMap<Run>? = null
   private var setupItems: RecordMap<TurnItem>? = null
@@ -449,6 +451,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     summaryExecuting = null
     summaryHasActive = false
     summaryRan = null
+    summaryLastSent = Timestamp.None
     summaryStopped = emptyMap()
     setupRuns = null
     setupItems = null
@@ -911,9 +914,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     var completed: Run? = null
     var queued: ArrayList<Run>? = null
     var ran: Run? = null
+    var lastSent = Timestamp.None
     var stopped: HashMap<RunId, Run>? = null
     runs.forEach { run ->
-      if (!run.neverStarted && (ran == null || run.ranAfter(ran!!))) ran = run
+      if (!run.neverStarted) {
+        if (ran == null || run.ranAfter(ran!!)) ran = run
+        if (run.requestedAt > lastSent) lastSent = run.requestedAt
+      }
       if (run.status == RunStatus.Failed || (run.status == RunStatus.Interrupted && run.preparesWorktree && !run.startedAt.isPresent)) (stopped ?: HashMap<RunId, Run>().also { stopped = it })[run.id] = run
       if (run.status == RunStatus.Queued) (queued ?: ArrayList<Run>().also { queued = it }).add(run)
       if (run.status.isActive) {
@@ -928,6 +935,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     summaryHasActive = active
     summaryQueued = queued?.apply { sortWith(QUEUE_ORDER) } ?: emptyList()
     summaryRan = ran
+    summaryLastSent = lastSent
     summaryStopped = stopped ?: emptyMap()
     proofRuns = runs
     proofCompleted = completed
@@ -952,7 +960,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     if (state.meta.archivedAt.isPresent) return null
     val ended = endedSetup(state) ?: return null
     val holdsTheQueue = ended.preparesWorktree && !ended.startedAt.isPresent && state.meta.worktreePath == null
-    if (summaryRan?.id != ended.id && !holdsTheQueue) return null
+    val wentOnWithoutIt = summaryLastSent > ended.completedAt
+    if (wentOnWithoutIt && !holdsTheQueue) return null
     return SetupModel(ended.id, if (ended.status == RunStatus.Failed) SetupStage.Failed else SetupStage.Stopped, ended.preparesWorktree, ended.completedAt.msOrNull())
   }
 

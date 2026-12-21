@@ -831,6 +831,18 @@ class LauncherTest {
 
   private val askForWorktree = """{"defaultThreadEnvMode": "worktree"}"""
 
+  private val damagedFiles =
+    listOf(
+      "{",
+      """{"defaultThreadEnvMode": """,
+      """{} {"defaultThreadEnvMode": "worktree"}""",
+      """{"scripts": [invalid]}""",
+      """{"enabled": tru}""",
+      """{"retries": 01}""",
+      "{\"name\": \"two\nlines\"}",
+      "[".repeat(100_000),
+    )
+
   @Test
   fun onlyAWholeReadableT3JsonAnswersForTheProject() = runTest {
     suspend fun TestScope.shown(file: String): WorkspaceDefault {
@@ -840,7 +852,11 @@ class LauncherTest {
     }
     assertEquals(WorkspaceDefault.Settled, shown(projectFile("""{"name": "App"}""")), "a file without the setting")
     assertEquals(WorkspaceDefault.Unreadable, shown(projectFile(askForWorktree, truncated = true)), "cut short")
-    assertEquals(WorkspaceDefault.Unreadable, shown(projectFile("""{"defaultThreadEnvMode": """)), "not JSON")
+    val hosted = """{ // ours
+      "scripts": [{"id": "a", "run": "echo \"//\"", "retries": -1.5e2,}, [], {}], /* on */ "enabled": true, "icon": null,
+    }"""
+    assertEquals(WorkspaceDefault.Settled, shown(projectFile(hosted)), "comments, trailing commas and settings this app does not know")
+    for (damaged in damagedFiles) assertEquals(WorkspaceDefault.Unreadable, shown(projectFile(damaged)), damaged.take(40))
   }
 
   @Test
@@ -849,14 +865,14 @@ class LauncherTest {
     val port = rig.ports.getValue(a)
     port.file = { projectFile(askForWorktree) }
     rig.launcher.open().also { runCurrent() }.close()
-    for (incomplete in listOf(projectFile(askForWorktree, truncated = true), projectFile("{"))) {
+    for (incomplete in damagedFiles.map { projectFile(it) } + projectFile(askForWorktree, truncated = true)) {
       port.file = { incomplete }
       val handle = rig.launcher.open()
       runCurrent()
-      assertEquals(WorkspaceMode.NewWorktree to WorkspaceDefault.Settled, handle.model.value.let { it.workspace to it.workspaceDefault })
+      assertEquals(WorkspaceMode.NewWorktree to WorkspaceDefault.Settled, handle.model.value.let { it.workspace to it.workspaceDefault }, incomplete.take(120))
       handle.close()
     }
-    assertEquals(3, port.roots().size)
+    assertEquals(2 + damagedFiles.size, port.roots().size)
   }
 
   @Test

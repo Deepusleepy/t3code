@@ -4,6 +4,7 @@ import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.actions.ActionFailure
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.net.string
@@ -15,6 +16,7 @@ import dev.deepu.fast.core.setup.SetupStep
 import dev.deepu.fast.core.setup.StepKind
 import dev.deepu.fast.core.setup.StepStatus
 import dev.deepu.fast.core.setup.shown
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -43,14 +45,14 @@ class WorktreeSetupTest {
     return rig
   }
 
-  private fun report(phase: String, script: String, percent: Int? = null, tail: String = "", error: String? = null, attempt: String = "a") =
+  private fun report(phase: String, script: String, percent: Int? = null, tail: String = "", error: String? = null, startedAt: Long = 0) =
     Json.parseToJsonElement(
-      """{"threadId":"thread-1","phase":"$phase","startedAt":"2026-12-15T08:00:00.000Z","endedAt":null,"branch":"b","baseRef":"main","worktreePath":"/w",
+      """{"threadId":"thread-1","phase":"$phase","startedAt":"${Instant.ofEpochMilli(startedAt)}","endedAt":null,"branch":"b","baseRef":"main","worktreePath":"/w",
       "setupScript":{"name":"Install","command":"pnpm i","terminalId":"t"},"stages":[
       {"id":"checkout","status":"running","startedAt":null,"endedAt":null,"percent":$percent,"detail":null,"tail":[]},
       {"id":"setup-script","status":"$script","startedAt":null,"endedAt":null,"percent":null,"detail":null,"tail":[$tail]},
       {"id":"agent","status":"pending","startedAt":null,"endedAt":null,"percent":null,"detail":null,"tail":[]}],
-      "error":${error?.let { "\"$it\"" }},"sequence":1,"attemptId":"$attempt"}""",
+      "error":${error?.let { "\"$it\"" }},"sequence":1,"attemptId":"try-$startedAt"}""",
     )
 
   private fun setup(stage: SetupStage, endedAt: Long? = null, run: String = "r") = SetupModel(RunId(run), stage, worktree = true, endedAt)
@@ -125,15 +127,40 @@ class WorktreeSetupTest {
     rig.host.killAll()
     rig.pass(30_000)
     assertEquals(2, streams.size)
-    setups.value = setup(SetupStage.Failed, endedAt = 2)
-    rig.pass(50)
-    assertNull(seen.last(), "the host sent the first try's report again and has none about the second")
-    streams.last().emit(report("failed", "failed", error = "third", attempt = "b"))
-    rig.pass(50)
-    assertEquals("third", seen.last()?.error)
     setups.value = setup(SetupStage.Failed, endedAt = 3)
     rig.pass(50)
+    assertNull(seen.last(), "the host sent the first try's report again and has none about the second")
+    streams.last().emit(report("failed", "failed", error = "second", startedAt = 2))
+    rig.pass(50)
+    assertEquals("second", seen.last()?.error)
+    setups.value = setup(SetupStage.Failed, endedAt = 5)
+    rig.pass(50)
     assertNull(seen.last(), "a try that ended before the screen heard it had begun")
+  }
+
+  @Test
+  fun aRetryThatFailedWhileThePhoneWasAwayKeepsItsReasonWhicheverArrivesFirst() = runTest {
+    for (reportFirst in listOf(true, false)) {
+      val rig = paired()
+      val streams = ArrayList<HostStream>()
+      rig.host.onStream("subscribeWorktreeSetup") { streams += it }
+      val setups = MutableStateFlow(setup(SetupStage.Failed, endedAt = 1))
+      val seen = ArrayList<SetupProgress?>()
+      val watching = watch(rig, seen, setups)
+      rig.pass(50)
+      streams.last().emit(report("failed", "failed", error = "first"))
+      rig.pass(50)
+      val arrivals = listOf({ streams.last().emit(report("failed", "failed", error = "second", startedAt = 2)) }, { setups.value = setup(SetupStage.Failed, endedAt = 3) })
+      for (arrive in if (reportFirst) arrivals else arrivals.reversed()) {
+        arrive()
+        rig.pass(50)
+      }
+      assertEquals("second", seen.last()?.error, "report first: $reportFirst")
+      streams.last().emit(report("failed", "failed", error = "first"))
+      rig.pass(50)
+      assertEquals("second", seen.last()?.error, "the first try's report came again")
+      watching.cancel()
+    }
   }
 
   @Test
@@ -162,10 +189,10 @@ class WorktreeSetupTest {
 
   @Test
   fun aReportIsShownOnlyWhileItIsAboutThisTry() {
-    val running = SetupProgress(SetupPhase.Running, emptyList(), null, "a")
-    val failed = SetupProgress(SetupPhase.Failed, emptyList(), "no", "a")
-    val done = SetupProgress(SetupPhase.Done, emptyList(), null, "a")
-    val scriptFailed = SetupProgress(SetupPhase.Done, listOf(SetupStep(StepKind.Script, StepStatus.Failed, null, null, null, emptyList())), null, "a")
+    val running = SetupProgress(SetupPhase.Running, emptyList(), null, Timestamp.None)
+    val failed = SetupProgress(SetupPhase.Failed, emptyList(), "no", Timestamp.None)
+    val done = SetupProgress(SetupPhase.Done, emptyList(), null, Timestamp.None)
+    val scriptFailed = SetupProgress(SetupPhase.Done, listOf(SetupStep(StepKind.Script, StepStatus.Failed, null, null, null, emptyList())), null, Timestamp.None)
     assertEquals(listOf(running, null, null), listOf(running, failed, done).map { setup(SetupStage.Preparing).shown(it) })
     assertEquals(listOf(running, null, null, scriptFailed), listOf(running, failed, done, scriptFailed).map { setup(SetupStage.Started).shown(it) }, "the agent never starts after a setup that failed")
     assertEquals(listOf(null, failed, done), listOf(running, failed, done).map { setup(SetupStage.Failed).shown(it) })
