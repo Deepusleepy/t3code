@@ -185,8 +185,6 @@ private constructor(
       )
 
     private const val STALE = 0
-    private const val INCREMENTAL_VACUUM = 2L
-    private const val RECLAIM_FREE_PAGES = 256L
     internal const val WAL_KEPT_BYTES = 1L shl 20
     private const val SCHEMA_OBJECTS = "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('thread_meta', 'thread_paint', 'thread_resume', 'shell_cache', 'thread_rows_follow_meta')"
     private const val MAX_FENCES = 1024
@@ -251,7 +249,6 @@ private constructor(
         runCatching {
             sql.queryOne("PRAGMA busy_timeout=5000") {}
             check(sql.queryOne("PRAGMA user_version") { it.getLong(0) } == SCHEMA.toLong())
-            check(sql.queryOne("PRAGMA auto_vacuum") { it.getLong(0) } == INCREMENTAL_VACUUM)
             check(sql.queryOne(SCHEMA_OBJECTS) { it.getLong(0) } == create.size.toLong())
             sql.script("PRAGMA query_only=1")
             sql.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
@@ -265,7 +262,7 @@ private constructor(
     private fun create(driver: SQLiteDriver, path: String) {
       val sql = Sql(driver.open(path))
       try {
-        sql.script("PRAGMA auto_vacuum=INCREMENTAL")
+        sql.script("PRAGMA auto_vacuum=FULL")
         sql.queryOne("PRAGMA journal_mode=WAL") {}
         sql.transaction {
           for (statement in create) script(statement)
@@ -585,7 +582,6 @@ private constructor(
           )
         }
         if (pending.values.any { it !is CacheChange.Deletion }) written += enforceBudget(pending.keys)
-        if (retiring.isNotEmpty() || deleting.isNotEmpty() || written.any { it is CacheEvent.Evicted }) reclaimFreePages()
         if (markedStale) script("PRAGMA user_version=$SCHEMA")
       }
     } catch (failure: Exception) {
@@ -712,10 +708,6 @@ private constructor(
       evicted += CacheEvent.Evicted(victim.key)
     }
     return evicted
-  }
-
-  private fun Sql.reclaimFreePages() {
-    if ((queryOne("PRAGMA freelist_count") { it.getLong(0) } ?: 0) > RECLAIM_FREE_PAGES) exec("PRAGMA incremental_vacuum")
   }
 
   private fun openWriter(): Sql {
