@@ -1,6 +1,8 @@
 package dev.deepu.fast.app.pair
 
+import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.Lifecycle
 import dev.deepu.fast.app.FastAppRoot
 import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.coreScope
@@ -34,13 +37,16 @@ import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -67,6 +73,8 @@ class PairingFlowTest {
   private val socketThread = fakeSocketThread()
   private val host = FakeHost(socketThread).apply { keepsFrames = false }
   private val world = FakeWorld(host, socketThread)
+  private val awayHost = FakeHost(socketThread).apply { keepsFrames = false }
+  private val awayWorld = FakeWorld(awayHost, socketThread, environment = AWAY_THREAD.environmentId.value, origin = AWAY)
   private val exchanges = CopyOnWriteArrayList<String>()
   private var exchange: (suspend () -> Unit)? = null
   private val opened = CopyOnWriteArrayList<ThreadRef>()
@@ -133,6 +141,94 @@ class PairingFlowTest {
   }
 
   @Test
+  fun backFromAThreadPairedForByItsLinkReturnsToTheScreenTheLinkWasFollowedFrom() {
+    pairNow()
+    show()
+    compose.onNode(hasText("Settings")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("Pair a host") }
+    compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
+    compose.waitUntil(WAIT_MS) { shows("Host not paired") }
+    tap("Pair a host")
+    pasteAndPair(awayWorld)
+    compose.waitUntil(WAIT_MS) { AWAY_THREAD in opened && !showsForm() }
+    back()
+    compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) && shows("Pair a host") && !shows("Host not paired") }
+  }
+
+  @Test
+  fun aLinkLeftWaitingFurtherBackStaysOutOfAPairingStartedLater() {
+    pairNow()
+    show()
+    compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
+    compose.waitUntil(WAIT_MS) { shows("Host not paired") }
+    compose.runOnIdle { launches.value = LaunchRequest(3, thread = THREAD) }
+    compose.waitUntil(WAIT_MS) { THREAD in opened && !shows("Host not paired") }
+    compose.runOnIdle { launches.value = LaunchRequest(4, pairingUrl = awayWorld.pairingLink) }
+    compose.waitUntil(WAIT_MS) { showsForm() }
+    pressPair()
+    compose.waitUntil(WAIT_MS) { core.environments.value.size == 2 && !showsForm() }
+    compose.waitForIdle()
+    assertFalse(AWAY_THREAD in opened)
+  }
+
+  @Test
+  fun aPairingLinkFollowedFromAWaitingThreadLinkOpensThatThread() {
+    show()
+    compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
+    compose.waitUntil(WAIT_MS) { shows("Host not paired") }
+    compose.runOnIdle { launches.value = LaunchRequest(3, pairingUrl = world.pairingLink) }
+    compose.waitUntil(WAIT_MS) { showsForm() }
+    pressPair()
+    compose.waitUntil(WAIT_MS) { core.environments.value.size == 1 && shows("Host not paired") }
+    compose.runOnIdle { launches.value = LaunchRequest(4, pairingUrl = awayWorld.pairingLink) }
+    compose.waitUntil(WAIT_MS) { showsForm() }
+    pressPair()
+    compose.waitUntil(WAIT_MS) { opened.isNotEmpty() }
+    assertEquals(listOf(AWAY_THREAD), opened.distinct())
+  }
+
+  @Test
+  fun anAttemptCanBeCancelledAndTheFormUsedAgain() {
+    exchange = { awaitCancellation() }
+    show()
+    pasteAndPair()
+    compose.waitUntil(WAIT_MS) { shows("Pairing…") }
+    compose.onNode(hasText("Cancel")).performScrollTo().performClick()
+    compose.waitUntil(WAIT_MS) { !shows("Pairing…") }
+    assertTrue(core.environments.value.isEmpty())
+    exchange = null
+    pressPair()
+    compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() && !showsForm() }
+  }
+
+  @Test
+  fun anAttemptThatEndsInTheBackgroundIsToldOnReturn() {
+    pairNow()
+    show()
+    val refused = CompletableDeferred<Unit>()
+    exchange = {
+      refused.await()
+      throw java.io.IOException("exchange refused")
+    }
+    compose.onNode(hasContentDescription("Pair a host")).performClick()
+    pasteAndPair()
+    compose.waitUntil(WAIT_MS) { shows("Pairing…") }
+    back()
+    compose.waitUntil(WAIT_MS) { !showsForm() }
+    compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    refused.complete(Unit)
+    val until = System.nanoTime() + WAIT_MS * 1_000_000
+    while (pairings.attempt != null && System.nanoTime() < until) shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+    assertEquals(null, pairings.attempt)
+    assertEquals(null, ShadowToast.getTextOfLatestToast())
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    compose.waitUntil(WAIT_MS) {
+      compose.waitForIdle()
+      ShadowToast.getTextOfLatestToast().orEmpty().startsWith("Pairing did not finish.")
+    }
+  }
+
+  @Test
   fun anAttemptLeftBehindTellsHowItEndedAndKeepsNoCode() {
     pairNow()
     show()
@@ -163,6 +259,7 @@ class PairingFlowTest {
     pasteAndPair()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
     compose.runOnIdle { launches.value = LaunchRequest(2, pairingUrl = "http://192.168.1.20:3773/pair#token=second") }
+    compose.waitUntil(WAIT_MS) { shows("Still pairing with ${FakeWorld.ORIGIN}", substring = true) }
     granted.complete(Unit)
 
     compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() && !shows("Pairing…") }
@@ -193,6 +290,23 @@ class PairingFlowTest {
     compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
   }
 
+  @Test
+  fun cameraAccessTakenAwayWhileScanningLeavesTheSameWaysOn() {
+    shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+    val app = shadowOf(compose.activity.application)
+    app.grantPermissions(Manifest.permission.CAMERA)
+    show()
+    tap("Scan QR code")
+    compose.waitUntil(WAIT_MS) { shows("The camera could not start") }
+    compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+    app.denyPermissions(Manifest.permission.CAMERA)
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    compose.waitUntil(WAIT_MS) { shows("The camera is off for this app") }
+    assertTrue(shows("Allow camera"))
+    tap("Type it instead")
+    compose.waitUntil(WAIT_MS) { showsForm() }
+  }
+
   @Composable
   private fun Root() = FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches, automation = false) }
 
@@ -202,9 +316,9 @@ class PairingFlowTest {
     compose.waitForIdle()
   }
 
-  private fun pasteAndPair() {
-    compose.onNode(hasContentDescription("Address")).performScrollTo().performTextInput(world.pairingLink)
-    compose.onNode(hasContentDescription("Address")).assertTextEquals(FakeWorld.ORIGIN)
+  private fun pasteAndPair(to: FakeWorld = world) {
+    compose.onNode(hasContentDescription("Address")).performScrollTo().performTextInput(to.pairingLink)
+    compose.onNode(hasContentDescription("Address")).assertTextEquals(to.origin)
     compose.onNode(hasContentDescription("Code")).assertTextEquals(FakeWorld.CODE)
     pressPair()
   }
@@ -217,12 +331,14 @@ class PairingFlowTest {
 
   private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty()
 
-  private fun shows(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+  private fun shows(text: String, substring: Boolean = false) = compose.onAllNodes(hasText(text, substring)).fetchSemanticsNodes().isNotEmpty()
 
   private fun pairNow() {
     runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
     exchanges.clear()
   }
+
+  private fun hostOf(url: String) = if (AWAY.substringAfter("://") in url) awayHost else host
 
   private fun readyCore(): T3Core {
     val dir = File(compose.activity.filesDir, "pairing").apply { deleteRecursively() }
@@ -231,9 +347,10 @@ class PairingFlowTest {
         exchanges += request.url
         exchange?.invoke()
       }
-      host.execute(request)
+      hostOf(request.url).execute(request)
     }
-    val real = T3Core(corePlatform(dir, InMemoryVault(), host, http, scope, { "test" }))
+    val sockets = WireSocketFactory { url, headers, listener -> hostOf(url).open(url, headers, listener) }
+    val real = T3Core(corePlatform(dir, InMemoryVault(), sockets, http, scope, { "test" }))
     real.start()
     real.lifecycle(AppLifecycle.Foreground)
     runBlocking { withTimeout(WAIT_MS) { real.startup.first { it is Startup.Ready } } }
@@ -244,6 +361,8 @@ class PairingFlowTest {
 
   private companion object {
     val THREAD = ThreadRef(EnvironmentId(FakeWorld.ENVIRONMENT), ThreadId("thread-3"))
+    val AWAY_THREAD = ThreadRef(EnvironmentId("env-away"), ThreadId("thread-3"))
+    const val AWAY = "http://away.t3.local"
     const val WAIT_MS = 15_000L
   }
 }

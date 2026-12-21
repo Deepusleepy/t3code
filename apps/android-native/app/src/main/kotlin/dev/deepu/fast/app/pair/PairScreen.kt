@@ -1,6 +1,10 @@
 package dev.deepu.fast.app.pair
 
+import android.app.Activity
+import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +25,7 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -36,13 +41,17 @@ import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.HostModel
+import dev.deepu.fast.core.runtime.droppedByPairingAt
 
 @Composable
-fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, onBack: (() -> Unit)?) {
+fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, routesOf: (EnvironmentId) -> HostModel?, onBack: (() -> Unit)?) {
+  HiddenFromRecents()
   val context = LocalContext.current
   val scans = remember(context) { canScan(context) }
   if (pairings.scanning) {
@@ -72,18 +81,19 @@ fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, onBack:
         Modifier.verticalScroll(rememberScrollState()).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(theme.space.gutter),
         verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
       ) {
-        Form(pairings, environments, scans)
+        Form(pairings, environments, routesOf, scans)
       }
     }
   }
 }
 
 @Composable
-private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, scans: Boolean) {
+private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, routesOf: (EnvironmentId) -> HostModel?, scans: Boolean) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
-  val busy = pairings.attempt != null
+  val attempt = pairings.attempt
+  val busy = attempt != null
   val destination by remember(pairings) { derivedStateOf { Origin.parse(pairings.address.text.toString())?.takeIf { it.scheme == "http" || it.scheme == "https" } } }
   when (pairings.source) {
     Pairings.Source.Link -> {
@@ -120,13 +130,17 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, scans
       "Pairing code",
       label = "Code",
       enabled = !busy,
-      keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+      keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Go),
       onKeyboardAction = pairings::pair,
     )
   }
   destination?.let { origin ->
     Txt("The code goes to ${origin.value}", type.footnote, colors.foreground)
-    environments.firstOrNull { it.origin == origin.value }?.let { Txt("You already have ${it.label} at this address. Pairing again replaces its sign-in.", type.footnote, colors.foregroundMuted) }
+    val saved = remember(origin, environments) { environments.firstOrNull { it.origin == origin.value || routesOf(it.id)?.routes.orEmpty().any { route -> route.origin == origin.value } } }
+    if (saved != null) {
+      val dropped = routesOf(saved.id)?.droppedByPairingAt(origin).orEmpty().joinToString(" and ") { it.origin }
+      Txt("You already have ${saved.label} at this address. Pairing again replaces its sign-in.${if (dropped.isEmpty()) "" else " It also removes $dropped, which is not encrypted."}", type.footnote, colors.foregroundMuted)
+    }
   }
   pairings.error?.let { Txt(it, type.footnote, colors.dangerForeground) }
   FastButton(
@@ -136,7 +150,27 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, scans
     modifier = Modifier.fillMaxWidth(),
     onClick = pairings::pair,
   )
-  if (busy) Txt("You can leave this screen. Pairing goes on, and the app tells you how it ended.", type.footnote, colors.foregroundMuted)
+  if (attempt != null) {
+    if (attempt.origin != destination) Txt("Still pairing with ${attempt.origin.value}. This one waits until that ends.", type.footnote, colors.foreground)
+    FastButton("Cancel", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = pairings::cancel)
+    Txt("You can leave this screen. Pairing goes on, and the app tells you how it ended.", type.footnote, colors.foregroundMuted)
+  }
+}
+
+/** The form shows a one-time code, and the camera may too, so neither is kept as the app's picture among recent apps. */
+@Composable
+private fun HiddenFromRecents() {
+  val activity = LocalActivity.current ?: return
+  DisposableEffect(activity) {
+    activity.showInRecents(false)
+    onDispose { activity.showInRecents(true) }
+  }
+}
+
+private fun Activity.showInRecents(shown: Boolean) {
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(shown)
+  else if (shown) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+  else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 }
 
 @Composable

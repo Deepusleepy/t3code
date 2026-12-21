@@ -93,16 +93,19 @@ class SettingsFlowTest {
   }
 
   @Test
-  fun aForgetThatFailsSaysSoAndCanBeTriedAgainUntilNothingIsLeft() {
+  fun aForgetThatFailsSaysSoAndItsLeftoversAreFinishedWithoutForgettingAgain() {
     val results = ArrayDeque(listOf(ForgetResult.Failed, ForgetResult.Unfinished))
+    val finishes = ArrayDeque(listOf(false, true))
     val real = pairedCore()
     val core =
       object : T3Core by real {
         override suspend fun forget(environment: EnvironmentId): ForgetResult {
-          val result = results.removeFirstOrNull()
+          val result = results.removeFirstOrNull() ?: error("forgotten again")
           if (result != ForgetResult.Failed) real.forget(environment)
-          return result ?: ForgetResult.Forgotten
+          return result
         }
+
+        override suspend fun finishForgetting() = finishes.removeFirst()
       }
     show(core)
     compose.onNode(hasText("Settings")).performClick()
@@ -117,6 +120,8 @@ class SettingsFlowTest {
     compose.waitUntil(WAIT_MS) { shows("could not be removed", substring = true) }
     forget()
     compose.waitUntil(WAIT_MS) { shows("Try again now") }
+    compose.onNode(hasText("Try again now")).performClick()
+    compose.waitUntil(WAIT_MS) { finishes.size == 1 && shows("Try again now") }
     compose.onNode(hasText("Try again now")).performClick()
     compose.waitUntil(WAIT_MS) { shows("No hosts yet", substring = true) }
   }

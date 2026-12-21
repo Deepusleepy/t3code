@@ -61,6 +61,7 @@ fun ScanPane(onText: (String) -> String?, onClose: () -> Unit) {
   val context = LocalContext.current
   val activity = LocalActivity.current
   var allowed by remember { mutableStateOf(cameraAllowed(context)) }
+  var resumed by remember { mutableStateOf(false) }
   var asked by rememberSaveable { mutableStateOf(false) }
   var onlySettingsCanAllow by rememberSaveable { mutableStateOf(false) }
   val permission =
@@ -70,11 +71,13 @@ fun ScanPane(onText: (String) -> String?, onClose: () -> Unit) {
     }
   LifecycleResumeEffect(Unit) {
     allowed = cameraAllowed(context)
-    onPauseOrDispose {}
+    resumed = true
+    onPauseOrDispose { resumed = false }
   }
   LaunchedEffect(Unit) {
-    if (!allowed && !asked) {
-      asked = true
+    val ask = !allowed && !asked
+    asked = true
+    if (ask) {
       permission.launch(Manifest.permission.CAMERA)
     }
   }
@@ -85,7 +88,7 @@ fun ScanPane(onText: (String) -> String?, onClose: () -> Unit) {
       contentAlignment = Alignment.Center,
     ) {
       if (allowed) {
-        Scanner(onText, onClose)
+        if (resumed) Scanner(onText, onClose)
       } else if (asked) {
         EmptyState("The camera is off for this app", "Allow it to scan the code, or type the address and code instead.", Modifier.verticalScroll(rememberScrollState())) {
           Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
@@ -118,6 +121,7 @@ private fun Scanner(onText: (String) -> String?, onClose: () -> Unit) {
   var refusal by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(tries) {
     failed = false
+    camera = null
     camera =
       try {
         withContext(Dispatchers.IO) { QrCamera.find(context) }
@@ -147,7 +151,10 @@ private fun Scanner(onText: (String) -> String?, onClose: () -> Unit) {
       ) {
         onSurface { surface, _, _ ->
           try {
-            shown.watch(surface) { text -> refusal = currentOnText(text) }
+            shown.watch(surface) { text ->
+              refusal = currentOnText(text)
+              refusal == null
+            }
           } catch (cancelled: CancellationException) {
             throw cancelled
           } catch (_: Exception) {

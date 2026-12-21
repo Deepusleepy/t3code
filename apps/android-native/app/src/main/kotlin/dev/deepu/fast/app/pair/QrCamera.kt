@@ -18,19 +18,23 @@ import android.util.Size
 import android.view.Surface
 import android.view.SurfaceHolder
 import java.io.IOException
-import java.util.concurrent.Executor
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 /** The camera that looks away from the user, showing itself on a surface and reading QR codes from what it sees. */
 internal class QrCamera
 private constructor(
   private val manager: CameraManager,
-  private val callbacks: Executor,
   private val id: String,
   private val sensorDegrees: Int,
   private val autofocuses: Boolean,
@@ -42,26 +46,38 @@ private constructor(
     return if (upright) frame.width.toFloat() / frame.height else frame.height.toFloat() / frame.width
   }
 
-  /** Shows the camera on [preview] and gives [onText] every code it reads until cancelled. Throws when the camera cannot start or is taken away. */
-  suspend fun watch(preview: Surface, onText: (String) -> Unit): Unit = coroutineScope {
+  /**
+   * Shows the camera on [preview] and gives [take] every code it reads, on the caller's thread, until one is taken. Throws when the
+   * camera cannot start or is taken away. The camera is opened, read and closed on a thread of its own, gone when this returns.
+   */
+  suspend fun watch(preview: Surface, take: (String) -> Boolean) {
+    val caller = checkNotNull(currentCoroutineContext()[ContinuationInterceptor])
+    val thread = HandlerThread("qr-camera").apply { start() }
+    try {
+      val handler = Handler(thread.looper)
+      withContext(handler.asCoroutineDispatcher()) { run(preview, handler) { text -> withContext(caller) { take(text) } } }
+    } finally {
+      thread.quitSafely()
+    }
+  }
+
+  private suspend fun run(preview: Surface, handler: Handler, take: suspend (String) -> Boolean) = coroutineScope {
     val texts = Channel<String>(Channel.CONFLATED)
     val lost = CompletableDeferred<Unit>()
-    val reading = HandlerThread("qr-reader").apply { start() }
-    val readingHandler = Handler(reading.looper)
-    val frames = ImageReader.newInstance(frame.width, frame.height, ImageFormat.YUV_420_888, 2)
+    var frames: ImageReader? = null
     var device: CameraDevice? = null
     try {
-      frames.setOnImageAvailableListener(readInto(texts), readingHandler)
-      val opened = open(lost)
-      device = opened
-      start(opened, preview, frames.surface, lost)
-      val reader = launch { for (text in texts) onText(text) }
-      lost.await()
-      reader.cancel()
+      val reading = ImageReader.newInstance(frame.width, frame.height, ImageFormat.YUV_420_888, 2).also { frames = it }
+      reading.setOnImageAvailableListener(readInto(texts), handler)
+      val opened = withContext(NonCancellable) { open(handler, lost) }.also { device = it }
+      ensureActive()
+      start(opened, preview, reading.surface, handler, lost)
+      val losing = launch { lost.await() }
+      for (text in texts) if (take(text)) break
+      losing.cancel()
     } finally {
       device?.close()
-      readingHandler.post(frames::close)
-      reading.quitSafely()
+      frames?.close()
     }
   }
 
@@ -80,7 +96,7 @@ private constructor(
   }
 
   @SuppressLint("MissingPermission")
-  private suspend fun open(lost: CompletableDeferred<Unit>): CameraDevice =
+  private suspend fun open(handler: Handler, lost: CompletableDeferred<Unit>): CameraDevice =
     suspendCancellableCoroutine { waiting ->
       fun failed(camera: CameraDevice, message: String) {
         camera.close()
@@ -89,7 +105,7 @@ private constructor(
       }
       manager.openCamera(
         id,
-        callbacks,
+        { handler.post(it) },
         object : CameraDevice.StateCallback() {
           override fun onOpened(camera: CameraDevice) = waiting.resume(camera) { _, unused, _ -> unused.close() }
 
@@ -100,7 +116,7 @@ private constructor(
       )
     }
 
-  private fun start(camera: CameraDevice, preview: Surface, reading: Surface, lost: CompletableDeferred<Unit>) {
+  private fun start(camera: CameraDevice, preview: Surface, reading: Surface, handler: Handler, lost: CompletableDeferred<Unit>) {
     val request =
       camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
         addTarget(preview)
@@ -111,11 +127,11 @@ private constructor(
       SessionConfiguration(
         SessionConfiguration.SESSION_REGULAR,
         listOf(OutputConfiguration(preview), OutputConfiguration(reading)),
-        callbacks,
+        { handler.post(it) },
         object : CameraCaptureSession.StateCallback() {
           override fun onConfigured(session: CameraCaptureSession) {
             try {
-              session.setSingleRepeatingRequest(request, callbacks, object : CameraCaptureSession.CaptureCallback() {})
+              session.setRepeatingRequest(request, null, handler)
             } catch (failure: Exception) {
               lost.completeExceptionally(failure)
             }
@@ -144,7 +160,7 @@ private constructor(
       val both = outputs.getOutputSizes(ImageFormat.YUV_420_888).orEmpty().filter { it in shown }
       val frame = both.filter { it.width <= MAX_WIDTH && it.height <= MAX_HEIGHT }.maxByOrNull { it.width * it.height } ?: both.minByOrNull { it.width * it.height } ?: return null
       val autofocuses = facts[CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES]?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
-      return QrCamera(manager, context.mainExecutor, id, facts[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90, autofocuses, frame)
+      return QrCamera(manager, id, facts[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90, autofocuses, frame)
     }
   }
 }

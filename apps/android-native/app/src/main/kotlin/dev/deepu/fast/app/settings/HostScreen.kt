@@ -58,6 +58,14 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
       if (result == ForgetResult.Forgotten) onForgotten()
     }
   }
+  val finish: () -> Unit = {
+    forgetting = true
+    scope.launch {
+      if (core.finishForgetting()) result = ForgetResult.Forgotten
+      forgetting = false
+      if (result == ForgetResult.Forgotten) onForgotten()
+    }
+  }
   val model = environments.firstOrNull { it.id == environment }
   if (model == null) {
     Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
@@ -67,7 +75,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
           EmptyState("Removing host", "Deleting what it left on this phone.", Modifier.align(Alignment.Center))
         } else if (result == ForgetResult.Unfinished) {
           EmptyState("Host removed", "Some of its data on this phone could not be deleted yet. The app tries again at its next start.", Modifier.align(Alignment.Center)) {
-            FastButton("Try again now", ButtonTone.Primary, onClick = forget)
+            FastButton("Try again now", ButtonTone.Primary, onClick = finish)
           }
         } else {
           EmptyState("Host removed", "This host is no longer paired with this phone.", Modifier.align(Alignment.Center))
@@ -109,7 +117,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
           modifier = Modifier.fillMaxWidth(),
           onConfirm = forget,
         )
-        if (result == ForgetResult.Failed) Txt("This host could not be removed, so nothing changed. Try again.", Fast.type.footnote, Fast.colors.dangerForeground)
+        if (result == ForgetResult.Failed) Txt("This host could not be removed, so it is still paired. Try again.", Fast.type.footnote, Fast.colors.dangerForeground)
       }
     }
   }

@@ -33,6 +33,7 @@ class LaunchRequestTest {
   fun reopeningTheAppFromRecentsDoesNotRunAnOldLinkAgain() {
     val link = Intent(Intent.ACTION_VIEW, Uri.parse("t3code://pair?pairingUrl=http%3A%2F%2Fhost%2Fpair%23token%3Dused"))
     assertEquals("http://host/pair#token=used", LaunchRequest.from(link, 1).pairingUrl)
+    assertFalse("used" in LaunchRequest.from(link, 1).toString())
     assertNull(LaunchRequest.from(link.addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), 2).pairingUrl)
   }
 

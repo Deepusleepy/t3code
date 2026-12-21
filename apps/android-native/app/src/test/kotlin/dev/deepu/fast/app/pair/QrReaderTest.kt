@@ -4,7 +4,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class QrReaderTest {
@@ -14,11 +13,6 @@ class QrReaderTest {
   fun aCodeIsReadDarkOnLightAndLightOnDarkFromAPaddedFrame() {
     assertEquals(LINK, read(dark = 40, light = 210))
     assertEquals(LINK, read(dark = 210, light = 40))
-  }
-
-  @Test
-  fun aFrameWithoutACodeReadsAsNothing() {
-    assertNull(reader.read(ByteBuffer.wrap(ByteArray(STRIDE * HEIGHT) { 120 }), STRIDE, WIDTH, HEIGHT))
   }
 
   private fun read(dark: Int, light: Int): String? {

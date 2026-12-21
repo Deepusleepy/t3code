@@ -12,7 +12,9 @@ import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** The app's one pairing form and attempt. Both outlast the activity but not the process, so a one-time code never reaches saved state. */
@@ -34,6 +36,8 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
 
   var outcome by mutableStateOf<PairResult?>(null)
     private set
+
+  private var pairing: Job? = null
 
   val isSettled: Boolean
     get() = attempt == null && outcome == null
@@ -80,16 +84,27 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     error = null
     outcome = null
     attempt = target
-    scope.launch {
-      val result = core.pair(target)
+    pairing = scope.launch {
+      val result =
+        try {
+          core.pair(target)
+        } catch (_: CancellationException) {
+          null
+        }
       val untouched = (typed() as? PairingParse.Ok)?.target == target
       attempt = null
       when (result) {
         is PairResult.Paired -> if (untouched) clear()
         is PairResult.Failed -> if (untouched) error = result.message
+        null -> if (untouched) error = "Pairing was cancelled. If this code no longer works, make a new one on the host."
       }
       outcome = result
     }
+  }
+
+  /** Calls the attempt off, unless the host already granted it. */
+  fun cancel() {
+    pairing?.cancel()
   }
 
   fun outcomeSeen() {

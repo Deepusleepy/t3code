@@ -119,9 +119,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       if (stack.routes.none { it is Route.Pair }) pairings.leave()
     }
   }
-  val openPairing: (String) -> Unit = { address ->
+  fun openPairing(address: String, waiting: ThreadRef? = null) {
     pairings.begin(address)
-    stack.push { id -> Route.Pair(id) }
+    stack.push { id -> Route.Pair(id, waiting) }
   }
   fun openLink(thread: ThreadRef, autoSend: String?) {
     pendingSend = PendingSend.of(thread, autoSend)
@@ -135,11 +135,17 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       if (stack.routes.first() is Route.Pair) stack.putUnder { id -> Route.Home(id) }
       return
     }
-    val waiting = stack.routes.lastOrNull { it is Route.HostNotPaired } as Route.HostNotPaired?
-    replaceAll { id -> Route.Home(id) }
+    val waiting = (stack.top as? Route.Pair)?.thread
     if (waiting != null) {
-      if (waiting.thread.environmentId == environment) openThread(waiting.thread) else stack.push { id -> Route.HostNotPaired(id, waiting.thread) }
-    } else if (newThreadAfterPair) {
+      pop()
+      if (waiting.environmentId == environment) {
+        if (stack.top is Route.HostNotPaired) pop()
+        openLink(waiting, null)
+      }
+      return
+    }
+    replaceAll { id -> Route.Home(id) }
+    if (newThreadAfterPair) {
       newThreadAfterPair = false
       stack.push { id -> Route.NewThread(id) }
     }
@@ -165,11 +171,13 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   if (ended != null) {
     LaunchedEffect(ended) {
       pairings.outcomeSeen()
-      val watching = stack.top is Route.Pair
+      val form = stack.top as? Route.Pair
+      val watching = form != null
       when (ended) {
         is PairResult.Paired -> {
           val label = core.environments.value.firstOrNull { it.id == ended.environment }?.label ?: "the host"
-          if (!watching || !pairings.isBlank) Toast.makeText(intakeContext, "Paired with $label", Toast.LENGTH_LONG).show()
+          val stillWaiting = form?.thread?.let { it.environmentId != ended.environment } == true
+          if (!watching || stillWaiting || !pairings.isBlank) Toast.makeText(intakeContext, "Paired with $label", Toast.LENGTH_LONG).show()
           if (watching) paired(ended.environment)
         }
         is PairResult.Failed -> if (!watching || pairings.error != ended.message) Toast.makeText(intakeContext, "Pairing did not finish. ${ended.message}", Toast.LENGTH_LONG).show()
@@ -185,7 +193,8 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       val shared = request.shared
       if (pairingUrl != null) {
         val readable = pairings.offer(pairingUrl, Pairings.Source.Link)
-        if (stack.top !is Route.Pair) stack.push { id -> Route.Pair(id) }
+        val top = stack.top
+        if (top !is Route.Pair) stack.push { id -> Route.Pair(id, (top as? Route.HostNotPaired)?.thread) }
         if (readable && automation) pairings.pair()
       } else if (shared != null || request.sharedImages.isNotEmpty()) {
         if (request.sharedCut) Toast.makeText(intakeContext, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
@@ -238,7 +247,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
     holder.SaveableStateProvider(route.id) {
       when (route) {
         is Route.Pair ->
-          PairScreen(pairings, core.environments.collectAsState().value, onBack = if (stack.routes.size > 1) pop else null)
+          PairScreen(pairings, core.environments.collectAsState().value, routesOf = { core.host(it)?.model?.value }, onBack = if (stack.routes.size > 1) pop else null)
         is Route.Home ->
           HomeScreen(
             core,
@@ -277,7 +286,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             },
           )
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
-        is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("") }, onBack = pop)
+        is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("", route.thread) }, onBack = pop)
         is Route.Archived -> ArchivedScreen(core, onBack = pop)
         is Route.Settings ->
           SettingsScreen(
@@ -292,7 +301,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             core,
             route.environment,
             onBack = pop,
-            onPair = openPairing,
+            onPair = { address -> openPairing(address) },
             onForgotten = { if (stack.top == route) pop() },
           )
         is Route.Licenses -> LicensesScreen(onBack = pop)

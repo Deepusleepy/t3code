@@ -27,6 +27,8 @@ data class LaunchRequest(
   /** Images another app shared, readable while this activity holds the share. */
   val sharedImages: List<Uri> = emptyList(),
 ) {
+  override fun toString() = "LaunchRequest($seq)"
+
   companion object {
     const val EXTRA_OPEN_THREAD = "open"
     const val EXTRA_AUTO_SEND = "autosend"

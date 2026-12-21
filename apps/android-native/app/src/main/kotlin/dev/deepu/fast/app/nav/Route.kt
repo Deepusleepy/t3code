@@ -7,7 +7,8 @@ import dev.deepu.fast.core.ThreadRef
 sealed interface Route {
   val id: String
 
-  data class Pair(override val id: String) : Route
+  /** The pairing form. [thread] is the link it was opened for, waiting right below it. */
+  data class Pair(override val id: String, val thread: ThreadRef? = null) : Route
 
   data class Home(override val id: String) : Route
 
@@ -32,7 +33,7 @@ sealed interface Route {
     /** [route] as separate fields, so an id restores exactly whatever characters it holds. */
     fun encode(route: Route): List<String> =
       when (route) {
-        is Pair -> listOf("pair", route.id)
+        is Pair -> listOfNotNull("pair", route.id, route.thread?.environmentId?.value, route.thread?.threadId?.value)
         is Home -> listOf("home", route.id)
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value)
         is NewThread -> listOf("new-thread", route.id)
@@ -49,7 +50,7 @@ sealed interface Route {
       val id = fields.getOrNull(1) ?: return null
       val given = fields.drop(2)
       return when (fields[0]) {
-        "pair" -> Pair(id)
+        "pair" -> if (given.isEmpty()) Pair(id) else threadOf(given)?.let { Pair(id, it) }
         "home" -> Home(id)
         "thread" -> threadOf(given)?.let { Thread(id, it) }
         "new-thread" -> NewThread(id)

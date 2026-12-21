@@ -12,11 +12,11 @@ class BackStackTest {
   @Test
   fun everyRouteRestoresItsExactIdsWhateverCharactersTheyHold() {
     val odd = ThreadRef(EnvironmentId("env\u001F/a\u0000"), ThreadId("\u001Fthread/\n%2F\u001F"))
-    val routes = listOf(Route.Home("0"), Route.Thread("1", odd), Route.HostNotPaired("2", odd), Route.Host("3", odd.environmentId), Route.Unsupported("4", "a\u001Fb"), Route.Pair("5"))
-    val saved = with(BackStack.Saver) { SaverScope { true }.save(BackStack(routes, 6)) }
+    val routes = listOf(Route.Home("0"), Route.Thread("1", odd), Route.HostNotPaired("2", odd), Route.Host("3", odd.environmentId), Route.Unsupported("4", "a\u001Fb"), Route.Pair("5"), Route.Pair("6", odd))
+    val saved = with(BackStack.Saver) { SaverScope { true }.save(BackStack(routes, 7)) }
     val restored = checkNotNull(BackStack.Saver.restore(checkNotNull(saved)))
     assertEquals(routes, restored.routes)
-    assertEquals("6", restored.newId())
+    assertEquals("7", restored.newId())
   }
 
   @Test
