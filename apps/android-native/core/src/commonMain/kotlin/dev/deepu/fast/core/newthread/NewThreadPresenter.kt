@@ -176,22 +176,14 @@ internal object NewThreadPresenter {
   }
 
   /**
-   * The draft as Start or a keystroke leaves it: [text], and once it is not blank every destination [seen] showed and the
-   * user left to the defaults, held as chosen, so the launch goes where the text was written.
+   * The draft as Start or a keystroke leaves it: [text], and once it is not blank the host and project [seen] showed, held
+   * so the text stays where it was written. How it runs stays the user's picks or the host's current defaults.
    */
   fun edited(draft: Draft, seen: NewThreadModel, text: String): Draft {
     if (text.isBlank()) return draft.copy(text = text)
     val host = seen.host ?: return draft.copy(text = text)
     if (draft.environment != null && draft.environment != host) return draft.copy(text = text)
-    return draft.copy(
-      environment = host,
-      project = draft.project ?: seen.project,
-      model = draft.model ?: seen.model,
-      runtime = draft.runtime ?: seen.runtime,
-      plan = draft.plan ?: seen.plan,
-      workspace = draft.workspace ?: seen.workspace,
-      text = text,
-    )
+    return draft.copy(environment = host, project = draft.project ?: seen.project, text = text)
   }
 
   /** True when [seen] shows exactly the destination [resolved] would launch to. */

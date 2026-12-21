@@ -10,14 +10,14 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * The app's one new-thread draft. Nothing throws and nothing suspends; outcomes are data in [model].
- * Every handle shows the same draft. Its first [model] is built from what this device already holds,
- * so a screen draws it before any socket opens.
+ * Every handle shows the same draft. Its first [model] is built from this device's record of the host
+ * list and threads; the host's models and defaults join it once they load, and Start waits for them.
  *
- * Once the user writes, the host, project, model and the other choices the screen shows are held as
- * picked: a host coming online or a default changing never moves the draft. A held access, Plan first
- * or workspace the host stops offering is never swapped for another; it blocks Start until the user
- * picks again. [start] launches only what the screen drew; if the destination moved after that,
- * nothing is sent and the phase says so.
+ * Once the user writes, the host and project the screen shows are held: another host coming online or
+ * projects reordering never moves the text. Model, access, Plan first and workspace are the user's picks
+ * or else the host's current defaults. A pick the host stops offering is never swapped for another; it
+ * blocks Start until the user picks again. [start] launches only what the screen drew; if anything moved
+ * after that, nothing is sent and the phase says so.
  *
  * [start] launches the thread with ids the draft minted once. From the moment a launch may have left
  * the device until the host answers, the draft is [NewThreadModel.locked]: picks and [edit] change

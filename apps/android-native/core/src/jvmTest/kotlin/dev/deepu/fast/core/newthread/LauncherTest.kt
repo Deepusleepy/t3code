@@ -312,6 +312,31 @@ class LauncherTest {
   }
 
   @Test
+  fun textWrittenBeforeTheHostsDefaultsLoadLaunchesWithThoseDefaults() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
+    val port = rig.ports.getValue(a)
+    val loaded = rig.facts.value.mapValues { (_, facts) -> facts.copy(defaults = facts.defaults.copy(runtimeMode = RuntimeMode.ApprovalRequired, worktree = true)) }
+    rig.facts.value = emptyMap()
+    val handle = rig.launcher.open()
+    rig.pass()
+    handle.receive("Shared from the browser")
+    handle.edit(handle.model.value.text)
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertTrue(port.launches().isEmpty())
+    rig.facts.value = loaded
+    rig.pass()
+    assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.runtime)
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    handle.start()
+    rig.pass()
+    val launch = port.launches().single()
+    assertEquals(WorkspaceKind.Worktree, launch.workspaceStrategy.type)
+    assertEquals(WireRuntimeMode.ApprovalRequired, launch.runtimeMode)
+  }
+
+  @Test
   fun aPinnedWorktreeTheHostStoppedOfferingBlocksStartUntilTheUserPicksAWorkspace() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell)
     val port = rig.ports.getValue(a)

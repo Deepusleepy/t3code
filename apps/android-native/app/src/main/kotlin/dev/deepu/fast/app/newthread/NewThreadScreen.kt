@@ -314,7 +314,7 @@ private fun noteOf(model: NewThreadModel): String? {
     StartBlocker.NoHost -> if (model.hosts.isEmpty()) "Pair a host to start threads." else "Pick a host for this thread."
     StartBlocker.HostOffline -> "The host is offline. Your draft is kept."
     StartBlocker.NeedsPairing -> "This host needs pairing again. Your draft is kept."
-    StartBlocker.NoProject -> if (model.projects.isEmpty()) "This host has no projects yet." else "The project you picked is gone. Pick a project."
+    StartBlocker.NoProject -> if (model.projects.isEmpty()) "This host has no projects yet." else "That project is gone. Pick a project."
     StartBlocker.NoModel -> if (model.providers.none { it.usable }) "No usable model on this host yet." else "The model you picked can't be used now. Pick a model."
     StartBlocker.RuntimeUnsupported -> "This model no longer offers the access you picked. Pick the access to start with."
     StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."
