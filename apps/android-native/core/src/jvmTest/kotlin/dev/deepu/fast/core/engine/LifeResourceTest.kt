@@ -223,9 +223,22 @@ class LifeResourceTest {
     val server = dev.deepu.fast.core.bench.SeededT3Server(simulateHostLatency = false)
     try {
       val thread = OptInSet.shipped(OptInStream.Thread)
-      val snapshot = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(ThreadId("t-heavy-turn"), dev.deepu.fast.core.domain.Seq.None, thread)) as JsonObject).toString()
-      assertTrue(snapshot.contains("\"type\":\"reasoning\""), "the heavy thread has reasoning to keep")
-      assertFalse(snapshot.contains("\"textOmitted\":true"), "a settled reasoning body arrived as a preview")
+      val snapshot = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(ThreadId("t-heavy-turn"), dev.deepu.fast.core.domain.Seq.None, thread)) as JsonObject)
+      val bodies = ArrayList<JsonObject>()
+      fun walk(element: kotlinx.serialization.json.JsonElement) {
+        when (element) {
+          is JsonObject -> {
+            if (element.string("type") == "reasoning" || element.string("type") == "subagent") bodies += element
+            element.values.forEach(::walk)
+          }
+          is kotlinx.serialization.json.JsonArray -> element.forEach(::walk)
+          else -> Unit
+        }
+      }
+      snapshot.forEach(::walk)
+      assertTrue(bodies.isNotEmpty(), "the heavy thread has bodies to keep")
+      val previews = bodies.filter { it.bool("textOmitted") == true && !it.string("text").isNullOrEmpty() }
+      assertEquals(emptyList(), previews.map { it.string("id") }, "a settled body arrived as a preview")
       assertFalse(SubscribeWire.historyPath(ThreadId("t-heavy-turn"), "c", thread).contains("compactItemBodies"))
     } finally {
       server.close()
