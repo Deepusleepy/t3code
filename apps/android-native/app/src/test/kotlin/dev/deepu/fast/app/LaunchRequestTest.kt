@@ -1,10 +1,15 @@
 package dev.deepu.fast.app
 
 import android.content.Intent
+import android.net.Uri
 import android.text.SpannableString
 import android.text.style.StyleSpan
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +27,19 @@ class LaunchRequestTest {
     val request = share(styled)
     assertEquals("Fix the login bug", request.shared)
     assertFalse(request.sharedCut)
+  }
+
+  @Test
+  fun reopeningTheAppFromRecentsDoesNotRunAnOldLinkAgain() {
+    val link = Intent(Intent.ACTION_VIEW, Uri.parse("t3code://pair?pairingUrl=http%3A%2F%2Fhost%2Fpair%23token%3Dused"))
+    assertEquals("http://host/pair#token=used", LaunchRequest.from(link, 1).pairingUrl)
+    assertNull(LaunchRequest.from(link.addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), 2).pairingUrl)
+  }
+
+  @Test
+  fun theOfficialAppsThreadLinksOpenTheSameThreadHere() {
+    val request = LaunchRequest.from(Intent(Intent.ACTION_VIEW, Uri.parse("t3code://threads/env%2Fa/thread%1F1")), 1)
+    assertEquals(ThreadRef(EnvironmentId("env/a"), ThreadId("thread\u001F1")), request.thread)
   }
 
   @Test

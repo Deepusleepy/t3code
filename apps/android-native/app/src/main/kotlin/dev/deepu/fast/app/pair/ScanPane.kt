@@ -138,8 +138,7 @@ private fun Scanner(onText: (String) -> String?, onClose: () -> Unit) {
     return
   }
   val shown = camera ?: return
-  LocalConfiguration.current
-  val displayDegrees = (context.display?.rotation ?: 0) * 90
+  val displayDegrees = remember(LocalConfiguration.current) { (context.display?.rotation ?: 0) * 90 }
   Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(theme.space.cardGap)) {
     key(shown, tries) {
       AndroidExternalSurface(
