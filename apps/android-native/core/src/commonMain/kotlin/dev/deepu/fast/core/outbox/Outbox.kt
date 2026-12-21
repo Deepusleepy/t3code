@@ -173,8 +173,8 @@ private constructor(
   /**
    * Threads with a message into one of their runs that has not left yet, or with a message that has
    * not left yet at all, which must not start paused messages the user was not shown. Such a message
-   * goes only once its thread is current on the live session, so whoever answers the [DispatchGate] keeps
-   * these subscribed, with or without a screen open, and calls [recheck] when one caught up.
+   * may wait for its thread to be current on the live session, so whoever answers the [DispatchGate] keeps
+   * these subscribed, with or without a screen open, and calls [recheck] when one caught up or gave up.
    */
   val awaited: StateFlow<Set<ThreadId>> = _awaited.asStateFlow()
   private var port: CommandPort? = null
@@ -288,24 +288,19 @@ private constructor(
    * proved it refused becomes a new command at the back of its thread's queue once the gate lets it:
    * until then it stays armed here and goes on its own when it can. A control goes through the gate
    * on [session], the one its thread was just checked on, and one the host refused gets its new
-   * command id only as it leaves; a control that must wait is never armed. A message kept back
-   * because it would start paused messages the user was not shown takes the tap as the user having
-   * seen [pausedNow], the paused runs its thread shows at the tap.
+   * command id only as it leaves; a control that must wait is never armed. A message may from then
+   * on start [startsPaused], the paused runs the tapped row warned it would start, and no others.
    */
-  fun retry(id: OperationId, thread: ThreadId, session: Long, pausedNow: Set<RunId> = emptySet()): Deferred<Reopened> =
+  fun retry(id: OperationId, thread: ThreadId, session: Long, startsPaused: Set<RunId> = emptySet()): Deferred<Reopened> =
     ask {
       val op = ops[id]
       if (op == null || op.thread != thread) return@ask Reopened.Unknown
       when (op) {
-        is Message ->
-          when {
-            isHeld(op) -> Reopened.Unknown
-            op.waitingOn == WaitReason.WouldStartPaused -> {
-              op.pausedSeen += pausedNow
-              reopened(op, admit(op))
-            }
-            else -> reopen(op)
-          }
+        is Message -> {
+          if (isHeld(op)) return@ask Reopened.Unknown
+          if (startsPaused.isNotEmpty()) op.pausedSeen += startsPaused
+          if (op.waitingOn == WaitReason.WouldStartPaused) reopened(op, admit(op)) else reopen(op)
+        }
         is Control -> if (op.superseded || op.lostItsCard) Reopened.Unknown else resend(op, session)
         is StoredUnreadable -> Reopened.Unknown
       }

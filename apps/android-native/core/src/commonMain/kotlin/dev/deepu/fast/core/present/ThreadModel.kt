@@ -80,6 +80,7 @@ data class OperationModel internal constructor(
   val canDiscard: Boolean,
   val decision: DecisionSummary?,
   internal val attempt: Long,
+  internal val startsPaused: Set<RunId> = emptySet(),
 )
 
 /** Whether the host may hold what this operation sent. A word that says it did not arrive is said only when this is false. */

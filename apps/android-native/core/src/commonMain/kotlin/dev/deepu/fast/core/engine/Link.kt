@@ -32,7 +32,8 @@ internal class Link(
   val state: StateFlow<LinkState> = published.asStateFlow()
 
   @Volatile var ackWindow: Lazy<Int> = lazyOf(1)
-  @Volatile private var networkAvailable = networkAvailable
+  @Volatile var networkAvailable = networkAvailable
+    private set
   @Volatile private var networkBecameAvailable = false
 
   val isRunning: Boolean

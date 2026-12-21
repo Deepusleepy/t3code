@@ -29,7 +29,9 @@ internal object ThreadGate {
     if (run != null) intoRun(view, run, session).let { if (it != GateAnswer.Go) return it }
     val seen = departure.pausedSeen ?: return GateAnswer.Go
     if (view?.freshness == Freshness.Forbidden || view?.freshness == Freshness.Deleted) return GateAnswer.Go
-    val state = view?.state.takeIf { visit(view, session) } ?: return NOT_CURRENT
+    val gaveUp = view?.freshness is Freshness.Failed
+    val state = view?.state ?: return if (gaveUp) GateAnswer.Go else NOT_CURRENT
+    if (!gaveUp && !visit(view, session) && (seen.isNotEmpty() || state.runs.any { it.queueHeld })) return NOT_CURRENT
     return if (state.runs.any { it.queueHeld && it.id !in seen }) WOULD_START_PAUSED else GateAnswer.Go
   }
 

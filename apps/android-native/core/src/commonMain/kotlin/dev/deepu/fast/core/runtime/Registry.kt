@@ -116,9 +116,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun network(event: NetworkEvent) {
-    val available = event == NetworkEvent.Available
-    networkAvailable.store(available)
-    for (host in hosts.value.byEnv.values) host.engine?.networkChanged(available)
+    networkAvailable.store(event == NetworkEvent.Available)
+    for (host in hosts.value.byEnv.values) host.engine?.networkChanged()
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
@@ -247,7 +246,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             label = registration.label,
             operationsReadAtOpen = readAtOpen,
             grant = grant,
-            networkAvailable = networkAvailable.load(),
+            network = networkAvailable::load,
           )
         )
       Host(env, registration.label, registration.origin, engine)
@@ -337,7 +336,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   private fun begin(engine: EnvironmentEngine) {
-    if (!networkAvailable.load()) engine.networkChanged(false)
+    engine.networkKnown()
     engine.lifecycleChanged()
   }
 

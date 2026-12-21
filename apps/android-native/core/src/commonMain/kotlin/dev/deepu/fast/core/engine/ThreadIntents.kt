@@ -54,8 +54,13 @@ sealed interface ThreadIntent {
   /** [run] is the queued run the user took out. [seen] is its cancel operation as the queue showed it. */
   data class CancelQueued(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
 
-  /** One more tap on an operation of this thread that did not go through. It is checked again like the first. */
-  data class Retry(val operation: OperationId) : ThreadIntent
+  /**
+   * One more tap on an operation of this thread that did not go through. It is checked again like the first. [startsPaused] are
+   * the paused runs the tapped row warned a message would start: the tap lets it start those and no others.
+   */
+  data class Retry(val operation: OperationId, val startsPaused: Set<RunId> = emptySet()) : ThreadIntent {
+    constructor(shown: OperationModel) : this(shown.id, shown.startsPaused)
+  }
 
   /** Drops a refusal, or an operation the outbox can prove did not apply, as [operation] showed it. The outbox has the last word. */
   data class Discard(val operation: OperationModel) : ThreadIntent

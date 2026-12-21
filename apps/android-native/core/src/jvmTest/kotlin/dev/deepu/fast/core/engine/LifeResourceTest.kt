@@ -71,7 +71,7 @@ class LifeResourceTest {
     rig.pass(100)
     val attemptsBeforeOffline = rig.host.connections.size
 
-    rig.engine.networkChanged(false)
+    rig.network(false)
     rig.pass(600_000)
     val offlineAttempts = rig.host.connections.size - attemptsBeforeOffline
     println("life-metric offline_10min: connect_attempts=$offlineAttempts (before=~40)")
@@ -80,7 +80,7 @@ class LifeResourceTest {
 
     rig.host.refuseUpgrades = null
     val regainedAt = testScheduler.currentTime
-    rig.engine.networkChanged(true)
+    rig.network(true)
     rig.pass(50)
     val reconnectMs = testScheduler.currentTime - regainedAt
     println("life-metric network_regain: link=${rig.engine.link.value} within ${reconnectMs}ms (before=up to 15000ms)")
@@ -88,7 +88,7 @@ class LifeResourceTest {
 
     val connBeforeHandoff = rig.host.connections.size
     rig.host.faults.drop { it.connection == connBeforeHandoff - 1 }
-    rig.engine.networkChanged(true)
+    rig.network(true)
     rig.pass(rig.bounds.probeMs + 200)
     assertEquals(connBeforeHandoff + 1, rig.host.connections.size, "Wi-Fi to 5G handoff replaces dead socket immediately after probe")
     assertEquals(LinkState.Online, rig.engine.link.value)

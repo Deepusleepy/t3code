@@ -268,6 +268,48 @@ class T3CoreTest {
   }
 
   @Test
+  fun aNetworkThatReturnsWhileAnOfflineStartIsStillPaintingBringsTheHostOnlineWithNoFurtherCallback() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.driver.failStatement = { sql ->
+      if (sql.startsWith("SELECT basis, state FROM shell_cache")) {
+        rig.driver.failStatement = null
+        rig.registry.holding = true
+      }
+      null
+    }
+    rig.start { network(NetworkEvent.Unavailable) }
+    assertEquals(Startup.Loading, rig.core.startup.value, "first paint is still held")
+    rig.core.network(NetworkEvent.Available)
+    rig.registry.release()
+    rig.pass(1_000)
+    assertEquals(Startup.Ready, rig.core.startup.value)
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun aNetworkLostWhileAnOnlineStartIsStillPaintingParksTheHost() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.driver.failStatement = { sql ->
+      if (sql.startsWith("SELECT basis, state FROM shell_cache")) {
+        rig.driver.failStatement = null
+        rig.registry.holding = true
+      }
+      null
+    }
+    rig.start()
+    rig.core.network(NetworkEvent.Unavailable)
+    rig.host.killAll()
+    rig.registry.release()
+    rig.pass(1_000)
+    val dialed = rig.host.connections.size
+    rig.pass(60_000)
+    assertEquals(listOf(LinkStatus.Offline), rig.core.environments.value.map { it.link })
+    assertEquals(dialed, rig.host.connections.size, "no redial while the network is gone")
+  }
+
+  @Test
   fun aListOfTheOldGrantThatIsStillOnItsWayWhenTheHostIsReplacedIsNeverPublished() = runTest {
     val rig = paired()
     rig.pass(1_000)
