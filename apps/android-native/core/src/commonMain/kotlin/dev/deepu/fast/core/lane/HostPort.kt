@@ -26,10 +26,10 @@ internal sealed interface Outcome<out R> {
   /** The host answered no. For a command it proved it committed nothing. [message] is the host's own words. */
   data class Refused(val tag: String, val message: String?) : Outcome<Nothing>
 
-  /** No session came within the wait, so nothing left this device. */
+  /** No session came within the wait and nothing left this device. */
   data object Offline : Outcome<Nothing>
 
-  /** It left and no answer came. The host may have acted. */
+  /** It left and no answer came, even if no session came back to send it again. The host may have acted. */
   data object Unconfirmed : Outcome<Nothing>
 
   /** The grant may not do this. Only pairing again helps. */
@@ -58,17 +58,26 @@ internal class HostPort(
   private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int): Outcome<R> {
     var left = resends
     var unsent = 1
+    var mayHaveLeft = false
     while (true) {
-      val session = session() ?: return if (link.value == LinkState.Unauthorized) Outcome.NotPermitted else Outcome.Offline
+      val session =
+        session()
+          ?: return when {
+            mayHaveLeft -> Outcome.Unconfirmed
+            link.value == LinkState.Unauthorized -> Outcome.NotPermitted
+            else -> Outcome.Offline
+          }
       try {
         return Outcome.Ok(session.call(rpc.tag, text, rpc.read))
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (notSent: RequestNotSent) {
-        if (unsent-- == 0) return Outcome.Offline
+        if (unsent-- == 0) return if (mayHaveLeft) Outcome.Unconfirmed else Outcome.Offline
       } catch (lost: ConnectionLost) {
+        mayHaveLeft = true
         if (left-- == 0) return Outcome.Unconfirmed
       } catch (timeout: ReplyTimeout) {
+        mayHaveLeft = true
         if (left-- == 0) return Outcome.Unconfirmed
       } catch (failed: RpcFailed) {
         return refused(failed, command = resends > 0)

@@ -163,6 +163,45 @@ class ThreadActionsTest {
   }
 
   @Test
+  fun retryAfterARefusalSendsANewCommandTheHostCanAccept() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    var refuse = true
+    val ledger = CommandLedger(rig.host) { if (refuse) CommandLedger.refusal(it) else null }
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Rename("Scroll fix")))
+    rig.pass()
+    assertEquals(ActionFailure.Refused, (rig.core.actions.value.of(id)?.phase as ActionPhase.Failed).reason)
+    refuse = false
+    rig.core.retryAction(id)
+    rig.pass()
+    assertNull(rig.core.actions.value.of(id))
+    val sent = rig.host.requestsFor(CommandLedger.DISPATCH).map { it.payload.string("commandId") }
+    assertEquals(2, sent.toSet().size)
+    assertEquals(listOf(sent.last()), ledger.committed.keys.toList())
+  }
+
+  @Test
+  fun anArchivedReadThatLeftBeforeAnUnarchiveDoesNotBringTheThreadBack() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.core.perform(ref, ThreadCommand.Archive)
+    rig.pass()
+    val archived = rig.core.archived(env)
+    rig.pass()
+    assertEquals(listOf("Fix scroll jump"), archived.model.value.rows.map { it.title })
+    rig.host.faults.delay(2_000) { it.tag == "Exit" && it.text.contains("Fix scroll jump") }
+    archived.refresh()
+    rig.pass(50)
+    assertNotNull(rig.core.perform(ref, ThreadCommand.Unarchive))
+    rig.pass(200)
+    assertEquals(emptyList(), archived.model.value.rows)
+    rig.pass(3_000)
+    assertEquals(ArchivedState.Ready, archived.model.value.state)
+    assertEquals(emptyList(), archived.model.value.rows)
+    archived.close()
+  }
+
+  @Test
   fun theArchivedListTakesAThreadBackToTheListAtOnce() = runTest {
     val rig = paired()
     val ref = rig.ref(1)
