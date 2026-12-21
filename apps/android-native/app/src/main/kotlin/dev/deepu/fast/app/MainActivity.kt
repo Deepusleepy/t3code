@@ -19,6 +19,8 @@ data class LaunchRequest(
   val autoSend: String? = null,
   val pairingUrl: String? = null,
   val shared: String? = null,
+  /** True when [shared] was cut to [SHARE_LIMIT] characters. */
+  val sharedCut: Boolean = false,
 ) {
   companion object {
     const val EXTRA_OPEN_THREAD = "open"
@@ -26,14 +28,19 @@ data class LaunchRequest(
     const val SCHEME = "deepufast"
     const val PAIRING_SCHEME = "t3code"
 
+    /** Shared text past this many characters is cut at intake, so one share never outgrows a draft or a message. */
+    const val SHARE_LIMIT = 50_000
+
     fun from(intent: Intent?, seq: Long): LaunchRequest {
       val base =
         if (BuildConfig.LAUNCH_AUTOMATION) {
           LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
         } else LaunchRequest(seq)
       if (intent?.action == Intent.ACTION_SEND) {
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
-        return if (text.isNullOrBlank()) base else base.copy(shared = text)
+        val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))?.takeIf { it.isNotBlank() } ?: return base
+        if (text.length <= SHARE_LIMIT) return base.copy(shared = text.toString())
+        val end = if (Character.isHighSurrogate(text[SHARE_LIMIT - 1])) SHARE_LIMIT - 1 else SHARE_LIMIT
+        return base.copy(shared = text.subSequence(0, end).toString(), sharedCut = true)
       }
       val uri = intent?.data ?: return base
       if (uri.scheme == PAIRING_SCHEME) return if (uri.host == "pair") base.copy(pairingUrl = uri.getQueryParameter("pairingUrl")) else base
