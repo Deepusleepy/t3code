@@ -7,6 +7,8 @@ import dev.deepu.fast.core.engine.HeldConfig
 import dev.deepu.fast.core.engine.ServerInfo
 import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.ShellView
+import dev.deepu.fast.core.engine.SubscribeWire
+import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.wire.JsonReader
 import kotlin.coroutines.cancellation.CancellationException
@@ -58,18 +60,18 @@ internal class FactsFeed(
         if (shown == null) storedConfig()?.let { show(it, live = false) }?.let { send(it) }
         return@collectLatest
       }
-      take(info)?.let { send(it) }
-      session.laterConfigs.collect { update -> take(update)?.let { send(it) } }
+      take(info, session)?.let { send(it) }
+      session.laterConfigs.collect { update -> take(update, session)?.let { send(it) } }
     }
   }
 
-  private suspend fun take(info: ServerInfo): HostFacts? {
+  private suspend fun take(info: ServerInfo, session: SessionPort): HostFacts? {
     if (info.unchanged) {
       val held = memory.held()?.takeIf { it.cache.digest == info.digest }
       val config = info.config?.getOrNull() ?: held?.facts ?: held?.let { storedConfig() }
       if (config == null) {
         forgetDigest()
-        return null
+        return askedInFull(session)?.let { take(it, session) }
       }
       return show(config, live = true)
     }
@@ -145,6 +147,23 @@ internal class FactsFeed(
       onError(failure)
       null
     }
+
+  private suspend fun askedInFull(session: SessionPort): ServerInfo? {
+    val info =
+      try {
+        session.call(SubscribeWire.CONFIG, "{}", WireSession::readConfig)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        onError(failure)
+        return null
+      }
+    if (info.unchanged || info.environmentId != environment.value) {
+      onError(IllegalStateException("full config for ${info.environmentId} answered on ${environment.value}"))
+      return null
+    }
+    return info
+  }
 
   private suspend fun infoOf(session: SessionPort): ServerInfo? =
     try {

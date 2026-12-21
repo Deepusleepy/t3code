@@ -200,7 +200,7 @@ class ImageServiceTest {
     assertEquals(2, waiting.preparing)
     assertEquals(0, waiting.room)
     gate.complete(Unit)
-    assertEquals(Intake(added = 2, notAdded = 3, unusable = 0), intake.await())
+    assertEquals(Intake(added = 2, noRoom = 3, notKept = 0, unusable = 0), intake.await())
     assertEquals(2, made)
     val held = rig.images.tray(composer).value
     assertEquals(ImageRules.MAX_PER_MESSAGE, held.images.size)
@@ -212,6 +212,16 @@ class ImageServiceTest {
     runCurrent()
     assertEquals(ImageRules.MAX_PER_MESSAGE - 1, rig.images.tray(composer).value.images.size)
     assertEquals(false, rig.disk.exists(first.path))
+  }
+
+  @Test
+  fun anImageOverTheSizeLimitIsCountedAsUnreadableNotAsAFullMessageAndLeavesNoFiles() = runTest {
+    val rig = rig()
+    rig.disk.files += listOf("own/huge.png", "own/huge.png.thumb")
+    val huge = ImageSource { PreparedImage("own/huge.png", "own/huge.png.thumb", "huge.png", "image/png", ImageRules.MAX_BYTES + 1, 4, 4) }
+    assertEquals(Intake(added = 0, noRoom = 0, notKept = 0, unusable = 1), rig.images.take(listOf(huge)) { composer }.await())
+    assertEquals(HeldImages.NONE, rig.images.tray(composer).value)
+    assertEquals(emptySet(), rig.disk.files)
   }
 
   @Test

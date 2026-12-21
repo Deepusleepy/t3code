@@ -297,7 +297,7 @@ class ConfigDigestTest {
   }
 
   @Test
-  fun storedFactsThatCannotBeReadAreAskedForInFull() = runTest {
+  fun storedFactsThatCannotBeReadAreAskedForInFullInTheSameSession() = runTest {
     val rig = CoreRig(this)
     rig.start()
     rig.pair()
@@ -321,12 +321,18 @@ class ConfigDigestTest {
     assertNotNull(rig.lastOfferedDigest())
     firstFrame.complete(Unit)
     rig.pass()
+    assertEquals(FakeWorld.LABEL, rig.core.facts.value[env]?.label)
+    assertTrue(rig.core.facts.value[env]!!.live)
+    assertEquals(1, rig.host.requestsFor(SubscribeWire.CONFIG).size)
 
     val before = rig.configRequests().size
     rig.host.killAll()
     rig.pass(30_000)
     assertNull((rig.configRequests()[before].payload["knownConfigDigest"] as? JsonPrimitive)?.content)
     assertEquals(FakeWorld.LABEL, rig.core.facts.value[env]?.label)
+    rig.restart()
+    rig.pass()
+    assertNotNull(rig.lastOfferedDigest())
     assertTrue(rig.core.facts.value[env]!!.live)
   }
 
@@ -349,16 +355,17 @@ class ConfigDigestTest {
   }
 
   @Test
-  fun discoveryThatSettlesAfterTheFirstSnapshotReachesTheFactsAndTheDigest() = runTest {
+  fun discoveryThatSettlesAfterTheFirstSnapshotReachesTheFactsAndTheDigestTheNextLaunchOffers() = runTest {
     val rig = CoreRig(this)
     val served = "https://studio.example.ts.net"
+    var settled: JsonObject? = null
     rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
       val first = rig.world.config()
       rig.world.subscribeConfig(stream, first)
       backgroundScope.launch {
         delay(1_500)
         val endpoints = JsonArray(first["directEndpoints"] as JsonArray + JsonObject(mapOf("kind" to JsonPrimitive("tailnet"), "httpBaseUrl" to JsonPrimitive(served))))
-        stream.emit(snapshot(JsonObject(first + ("directEndpoints" to endpoints))))
+        stream.emit(snapshot(JsonObject(first + ("directEndpoints" to endpoints)).also { settled = it }))
       }
     }
     rig.start()
@@ -366,6 +373,14 @@ class ConfigDigestTest {
     rig.pass(5_000)
     assertEquals(listOf(RouteHint(RouteKind.Lan, FakeWorld.ORIGIN), RouteHint(RouteKind.Tailnet, served)), rig.core.facts.value[env]?.routes)
     assertEquals(1, rig.configRequests().size)
+
+    val known = assertNotNull(settled)
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { rig.world.subscribeConfig(it, known) }
+    rig.restart()
+    rig.pass()
+    val offered = rig.configRequests().last()
+    assertNotNull((offered.payload["knownConfigDigest"] as? JsonPrimitive)?.content)
+    assertTrue("\"snapshotUnchanged\"" in rig.host.sent.last { it.requestId == offered.id && it.tag == "Chunk" }.text)
     rig.assertQuiet()
   }
 

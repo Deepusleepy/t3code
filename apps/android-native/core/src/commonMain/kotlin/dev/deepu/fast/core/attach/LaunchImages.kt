@@ -49,7 +49,7 @@ internal interface LaunchImages {
 
     override val kept: StateFlow<HeldImages> = empty
 
-    override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> = CompletableDeferred(Intake(0, sources.size, 0))
+    override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> = CompletableDeferred(Intake.nowhere(sources.size))
 
     override fun detach(id: String, allowed: () -> Boolean) = Unit
 
