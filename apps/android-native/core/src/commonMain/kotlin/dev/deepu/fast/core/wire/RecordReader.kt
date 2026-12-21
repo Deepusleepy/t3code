@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
@@ -12,12 +13,16 @@ import dev.deepu.fast.core.domain.Checkpoint
 import dev.deepu.fast.core.domain.CheckpointFile
 import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.FileTotals
+import dev.deepu.fast.core.domain.GuestAuthor
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.LinkedSender
 import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageOrigin
 import dev.deepu.fast.core.domain.MessageRole
+import dev.deepu.fast.core.domain.MessageSender
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Plan
 import dev.deepu.fast.core.domain.PlanKind
@@ -225,12 +230,38 @@ internal object MessageKeys : KeyTable("message") {
   val threadId = required("threadId")
   val createdAt = time("createdAt")
   val updatedAt = time("updatedAt")
+  val createdBy = required("createdBy")
+  val creationSource = required("creationSource")
+  val senderThreadId = key("senderThreadId")
+  val linkedSender = key("linkedSender")
+  val scheduledTaskId = key("scheduledTaskId")
+  val context = key("context")
 
   init {
-    skip(
-      "context", "createdBy", "creationSource", "delegatedCompletion", "followsThreadSelection", "idleCompaction", "linkedSender",
-      "mediaSizes", "nodeId", "notification", "scheduledTaskId", "senderThreadId", "workflowScript",
-    )
+    skip("delegatedCompletion", "followsThreadSelection", "idleCompaction", "mediaSizes", "nodeId", "notification", "workflowScript")
+  }
+}
+
+internal object LinkedSenderKeys : KeyTable("linkedSender") {
+  val environmentId = required("environmentId")
+  val threadId = required("threadId")
+  val title = required("title")
+}
+
+internal object MessageContextKeys : KeyTable("messageContext") {
+  val guest = key("guest")
+
+  init {
+    skip("version", "records")
+  }
+}
+
+internal object GuestKeys : KeyTable("guest") {
+  val name = required("name")
+  val text = required("text")
+
+  init {
+    skip("guestMessageId", "shareId")
   }
 }
 
@@ -542,6 +573,12 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var attachments: List<Attachment> = emptyList()
     var createdAt = Timestamp.None
     var updatedAt = Timestamp.None
+    var createdBy = ""
+    var creationSource = ""
+    var senderThreadId: String? = null
+    var linked: LinkedSender? = null
+    var scheduledTaskId: String? = null
+    var guest: GuestAuthor? = null
     r.readMembers(MessageKeys) { key ->
       when (key) {
         MessageKeys.id -> id = id()
@@ -553,9 +590,51 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         MessageKeys.threadId -> ownerOfLastRecord = id()
         MessageKeys.createdAt -> createdAt = r.readTimestamp()
         MessageKeys.updatedAt -> updatedAt = r.readTimestamp()
+        MessageKeys.createdBy -> createdBy = pooled()
+        MessageKeys.creationSource -> creationSource = pooled()
+        MessageKeys.senderThreadId -> senderThreadId = idOrNull()
+        MessageKeys.linkedSender -> linked = linkedSenderOrNull()
+        MessageKeys.scheduledTaskId -> scheduledTaskId = idOrNull()
+        MessageKeys.context -> guest = contextGuestOrNull()
       }
     }
-    return Message(MessageId(id), runId?.let(::RunId), role, text, !streaming, attachments, createdAt, updatedAt)
+    val sender = MessageSender.of(senderThreadId, linked, scheduledTaskId, guest)
+    return Message(MessageId(id), runId?.let(::RunId), role, text, !streaming, attachments, createdAt, updatedAt, MessageOrigin.of(role, createdBy, creationSource, sender))
+  }
+
+  fun linkedSenderOrNull(): LinkedSender? {
+    val r = reader
+    if (r.readNull()) return null
+    var environmentId = ""
+    var threadId = ""
+    var title = ""
+    r.readMembers(LinkedSenderKeys) { key ->
+      when (key) {
+        LinkedSenderKeys.environmentId -> environmentId = id()
+        LinkedSenderKeys.threadId -> threadId = id()
+        LinkedSenderKeys.title -> title = r.readString()
+      }
+    }
+    return LinkedSender(EnvironmentId(environmentId), ThreadId(threadId), title)
+  }
+
+  fun contextGuestOrNull(): GuestAuthor? {
+    val r = reader
+    if (r.readNull()) return null
+    var guest: GuestAuthor? = null
+    r.readMembers(MessageContextKeys) {
+      if (r.readNull()) return@readMembers
+      var name = ""
+      var text = ""
+      r.readMembers(GuestKeys) { key ->
+        when (key) {
+          GuestKeys.name -> name = r.readString()
+          GuestKeys.text -> text = r.readString()
+        }
+      }
+      guest = GuestAuthor(name, text)
+    }
+    return guest
   }
 
   fun attachments(): List<Attachment> {

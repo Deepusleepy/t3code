@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RequestStatus
 import dev.deepu.fast.core.domain.Run
+import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.Subagent
 import dev.deepu.fast.core.domain.ThreadState
@@ -109,6 +110,7 @@ internal object Residency {
     state.runs.forEach { run ->
       if (latestRun == null || run.ordinal > latestRun!!.ordinal) latestRun = run
       if (run.status.isActive) runs[run.id.value] = run
+      if (run.status == RunStatus.Queued) state.messages[run.userMessageId.value]?.let { messages[it.id.value] = it }
       if (run.status.isTerminal && (latestTerminal == null || run.ordinal > latestTerminal!!.ordinal)) latestTerminal = run
     }
     latestRun?.let { runs[it.id.value] = it }

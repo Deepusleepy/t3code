@@ -11,6 +11,7 @@ import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.GuestAuthor
 import dev.deepu.fast.core.domain.LinkedSender
+import dev.deepu.fast.core.domain.MessageOrigin
 import dev.deepu.fast.core.domain.MessageSender
 import dev.deepu.fast.core.domain.PushHookCommand
 import dev.deepu.fast.core.domain.PushHooks
@@ -284,6 +285,12 @@ internal object ThreadBlob {
     out.list(message.attachments) { attachment(out, it) }
     out.time(message.createdAt)
     out.time(message.updatedAt)
+    val origin = message.origin
+    out.bool(origin != null)
+    if (origin == null) return
+    out.id(origin.createdBy)
+    out.id(origin.creationSource)
+    sender(out, origin.sender)
   }
 
   private fun message(input: In): Message =
@@ -296,6 +303,7 @@ internal object ThreadBlob {
       input.list { attachment(input) },
       input.time(),
       input.time(),
+      if (input.bool()) MessageOrigin.of(MessageRole.User, input.id(), input.id(), sender(input)) else null,
     )
 
   fun shown(out: Out, shown: RequestShown) {

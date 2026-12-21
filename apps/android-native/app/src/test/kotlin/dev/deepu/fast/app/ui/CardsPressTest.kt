@@ -348,6 +348,23 @@ class CardsPressTest {
   }
 
   @Test
+  fun anAnswerInAChildThatCanNoLongerBeReadCanBeDismissedFromTheParent() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-lost" to "Run ls?"))
+    }
+    awaitNode(hasText("Allow"))
+    onHost { world.revokeRead(CHILD) }
+    host.onClientWrite = { if (RESPOND in it) host.killAll() }
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    val line = hasText("$CHILD_TITLE · Decision: Allow", substring = true)
+    awaitNode(line)
+    compose.onNode(hasText("Dismiss")).performScrollTo().performClick()
+    compose.waitForIdle()
+    compose.onNode(line).assertDoesNotExist()
+  }
+
+  @Test
   fun aRequestReplacedUnderTheTapSaysTheTapDidNotCount() {
     onHost {
       world.nest(CHILD, THREAD)
@@ -368,13 +385,18 @@ class CardsPressTest {
   fun aQueuedMessageNamesWhoWroteItAndShowsTheirOwnWords() {
     onHost {
       world.ask(THREAD, listOf("rq-busy" to "Run ls?"))
-      world.queueFrom(THREAD, "Message from guest Sam, sent by the owner:\n\nPlease add tests", author("""{"context": {"guest": {"name": "Sam", "text": "Please add tests", "guestMessageId": "gm-1", "shareId": "s-1"}}}"""))
-      world.queueFrom(THREAD, "Rebase first", author("""{"createdBy": "agent", "creationSource": "mcp", "senderThreadId": "$CHILD"}"""))
+      world.queue(THREAD, listOf("Message from guest Sam, sent by the owner:\n\nPlease add tests"), paused = false, author("""{"context": {"version": 1, "records": [], "guest": {"name": "Sam", "text": "Please add tests", "guestMessageId": "gm-1", "shareId": "s-1"}}}"""))
+      world.queue(THREAD, listOf("Rebase first"), paused = false, author("""{"createdBy": "agent", "creationSource": "mcp", "senderThreadId": "$CHILD"}"""))
     }
-    awaitNode(hasText("Guest: Sam"))
-    compose.onNode(hasText("Please add tests")).assertExists()
-    compose.onNode(hasText("Message from guest", substring = true)).assertDoesNotExist()
-    compose.onNode(hasText("From $CHILD_TITLE")).assertExists()
+    fun assertNamed() {
+      awaitNode(hasText("Guest: Sam"))
+      compose.onNode(hasText("Please add tests")).assertExists()
+      compose.onNode(hasText("Message from guest", substring = true)).assertDoesNotExist()
+      compose.onNode(hasText("From $CHILD_TITLE")).assertExists()
+    }
+    assertNamed()
+    restoreOnAFreshCore()
+    assertNamed()
   }
 
   @Test

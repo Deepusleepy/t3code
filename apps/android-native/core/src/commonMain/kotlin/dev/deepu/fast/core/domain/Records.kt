@@ -227,6 +227,16 @@ enum class MessageRole {
 
 data class Attachment(val id: String, val name: String, val mimeType: String, val isImage: Boolean)
 
+/** Who besides the user wrote a user message. [createdBy] and [creationSource] are the host's own words. */
+@ConsistentCopyVisibility
+data class MessageOrigin private constructor(val createdBy: String, val creationSource: String, val sender: MessageSender?) {
+  companion object {
+    /** Null for the user's own message and for any message that is not a user message. */
+    fun of(role: MessageRole, createdBy: String, creationSource: String, sender: MessageSender?): MessageOrigin? =
+      if (role == MessageRole.User && (createdBy == "agent" || sender != null)) MessageOrigin(createdBy, creationSource, sender) else null
+  }
+}
+
 class Message private constructor(
   private val flags: Int,
   private val createdAtMs: Long,
@@ -236,7 +246,7 @@ class Message private constructor(
   private val rawText: Any,
   private val extras: Extras?,
 ) {
-  private class Extras(val attachments: List<Attachment>, val updatedAtMs: Long)
+  private class Extras(val attachments: List<Attachment>, val updatedAtMs: Long, val origin: MessageOrigin?)
 
   constructor(
     id: MessageId,
@@ -247,6 +257,7 @@ class Message private constructor(
     attachments: List<Attachment>,
     createdAt: Timestamp,
     updatedAt: Timestamp,
+    origin: MessageOrigin? = null,
   ) : this(
     flags = packFlags(role, complete, createdAt, updatedAt),
     createdAtMs = createdAt.epochMs,
@@ -254,12 +265,7 @@ class Message private constructor(
     rawId = id.value,
     rawRunId = runId?.value,
     rawText = if (role == MessageRole.User && complete && text.chunks.isEmpty()) text.tail else text,
-    extras =
-      if (attachments.isNotEmpty() || timeMode(createdAt, updatedAt) == MODE_EXTRAS) {
-        Extras(attachments, updatedAt.epochMs)
-      } else {
-        null
-      },
+    extras = extrasOf(attachments, createdAt, updatedAt, origin),
   )
 
   internal constructor(
@@ -271,6 +277,7 @@ class Message private constructor(
     attachments: List<Attachment>,
     createdAt: Timestamp,
     updatedAt: Timestamp,
+    origin: MessageOrigin? = null,
   ) : this(
     flags = packFlags(role, complete, createdAt, updatedAt),
     createdAtMs = createdAt.epochMs,
@@ -278,12 +285,7 @@ class Message private constructor(
     rawId = id.value,
     rawRunId = runId?.value,
     rawText = if (role == MessageRole.User && complete) text else TextChunks.of(text),
-    extras =
-      if (attachments.isNotEmpty() || timeMode(createdAt, updatedAt) == MODE_EXTRAS) {
-        Extras(attachments, updatedAt.epochMs)
-      } else {
-        null
-      },
+    extras = extrasOf(attachments, createdAt, updatedAt, origin),
   )
 
   val id: MessageId
@@ -303,6 +305,9 @@ class Message private constructor(
 
   val attachments: List<Attachment>
     get() = extras?.attachments ?: emptyList()
+
+  val origin: MessageOrigin?
+    get() = extras?.origin
 
   val createdAt: Timestamp
     get() = Timestamp(createdAtMs)
@@ -354,7 +359,8 @@ class Message private constructor(
     attachments: List<Attachment> = this.attachments,
     createdAt: Timestamp = this.createdAt,
     updatedAt: Timestamp = this.updatedAt,
-  ): Message = Message(id, runId, role, text, complete, attachments, createdAt, updatedAt)
+    origin: MessageOrigin? = this.origin,
+  ): Message = Message(id, runId, role, text, complete, attachments, createdAt, updatedAt, origin)
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -366,6 +372,7 @@ class Message private constructor(
       createdAtMs == other.createdAtMs &&
       updatedAt == other.updatedAt &&
       attachments == other.attachments &&
+      origin == other.origin &&
       sameText(other)
   }
 
@@ -387,11 +394,12 @@ class Message private constructor(
     result = 31 * result + attachments.hashCode()
     result = 31 * result + createdAtMs.hashCode()
     result = 31 * result + updatedAt.hashCode()
+    result = 31 * result + origin.hashCode()
     return result
   }
 
   override fun toString(): String =
-    "Message(id=$id, runId=$runId, role=$role, text=$text, complete=$complete, attachments=$attachments, createdAt=$createdAt, updatedAt=$updatedAt)"
+    "Message(id=$id, runId=$runId, role=$role, text=$text, complete=$complete, attachments=$attachments, createdAt=$createdAt, updatedAt=$updatedAt, origin=$origin)"
 
   private companion object {
     val ROLES = MessageRole.entries
@@ -421,6 +429,9 @@ class Message private constructor(
         MODE_ABSENT_OR_MALFORMED -> if (value.epochMs == Timestamp.ABSENT) 0 else 1
         else -> 0
       }
+
+    fun extrasOf(attachments: List<Attachment>, createdAt: Timestamp, updatedAt: Timestamp, origin: MessageOrigin?): Extras? =
+      if (attachments.isEmpty() && origin == null && timeMode(createdAt, updatedAt) != MODE_EXTRAS) null else Extras(attachments, updatedAt.epochMs, origin)
 
     fun packFlags(role: MessageRole, complete: Boolean, createdAt: Timestamp, updatedAt: Timestamp): Int =
       (role.ordinal and ROLE_MASK) or

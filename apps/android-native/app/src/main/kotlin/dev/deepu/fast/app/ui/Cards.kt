@@ -380,21 +380,22 @@ fun WaitingCardView(card: WaitingCard, owner: String?, onRetry: (OperationModel)
 
 @Composable
 fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) =
-  OutcomeLine("${Words.operation(operation)} · ${Words.phase(operation)}", 2, operation, { onRetry(operation) }, { onDiscard(operation) })
+  OutcomeLine("${Words.operation(operation)} · ${Words.phase(operation)}", 2, operation, { onRetry(operation) }, { onDiscard(operation) }, unlessDiscardable = null)
 
 @Composable
 fun ChildAnswerLine(answer: ChildAnswer, onRetry: (ChildAnswer) -> Unit, onDismiss: (ChildAnswer) -> Unit) =
-  OutcomeLine(Words.childAnswer(answer), 4, answer.operation, { onRetry(answer) }, { onDismiss(answer) })
+  OutcomeLine(Words.childAnswer(answer), 4, answer.operation, { onRetry(answer) }, { onDismiss(answer) }, unlessDiscardable = "Dismiss")
 
 @Composable
-private fun OutcomeLine(text: String, maxLines: Int, operation: OperationModel, onRetry: () -> Unit, onDiscard: () -> Unit) {
+private fun OutcomeLine(text: String, maxLines: Int, operation: OperationModel, onRetry: () -> Unit, onEnd: () -> Unit, unlessDiscardable: String?) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
+  val end = if (operation.canDiscard) Words.forget(operation) else unlessDiscardable
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
     Txt(text, type.label, colors.foregroundMuted, Modifier.weight(1f), maxLines = maxLines)
     if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap(onClick = onRetry), maxLines = 1)
-    if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap(onClick = onDiscard), maxLines = 1)
+    if (end != null) Txt(end, type.labelMedium, colors.foregroundMuted, Modifier.tap(onClick = onEnd), maxLines = 1)
   }
 }
 

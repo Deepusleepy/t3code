@@ -1,12 +1,15 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.EnvironmentEngine
+import dev.deepu.fast.core.engine.Freshness
 import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
+import dev.deepu.fast.core.engine.ThreadIntents
 import dev.deepu.fast.core.engine.ThreadLease
+import dev.deepu.fast.core.outbox.ControlCommand
+import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.ApprovalChoice
@@ -18,12 +21,16 @@ import dev.deepu.fast.core.present.Operations
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.derive.RequestCards
+import dev.deepu.fast.core.present.mayHaveLanded
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +41,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** A hidden child's requests, held open on its parent's screen. It takes no draft from the child's own screen and marks nothing read. */
 interface ChildRequests {
@@ -54,14 +60,15 @@ interface ChildRequests {
   fun close()
 }
 
-/** An answer the user gave to [request] of [child] on [parent]'s screen, and what became of it. */
+/** An answer the user gave to a request of [child] on [parent]'s screen, and what became of it. It stays until it went through or the user dismisses it. */
 @ConsistentCopyVisibility
 data class ChildAnswer internal constructor(
   val parent: ThreadRef,
   val child: AskingChild,
-  val request: RuntimeRequestId,
   val operation: OperationModel,
   internal val ticket: OperationId,
+  internal val given: OperationKind.Control?,
+  internal val isWatched: Boolean = true,
 ) {
   /** False while it is simply on its way. */
   val needsSaying: Boolean
@@ -83,7 +90,7 @@ internal class ChildAnswers(private val scope: CoroutineScope, private val newId
   fun retry(answer: ChildAnswer) {
     if (!answer.operation.canRetry) return
     val lease = engineOf(answer.child.ref.environmentId)?.open(answer.child.ref.threadId) ?: return
-    lease.submit(answer.operation.id, ThreadIntent.Retry(answer.operation)).invokeOnCompletion { lease.release() }
+    retry(answer.ticket, answer.operation, lease).invokeOnCompletion { lease.release() }
   }
 
   fun dismiss(answer: ChildAnswer) {
@@ -91,7 +98,10 @@ internal class ChildAnswers(private val scope: CoroutineScope, private val newId
     if (answer.operation.canDiscard && answer.operation.phase != OperationPhase.Refused) engineOf(answer.child.ref.environmentId)?.discard(answer.operation)
   }
 
-  fun forget(env: EnvironmentId) = book.update { held -> held.filter { it.child.ref.environmentId != env } }
+  /** [env]'s engine is gone, so nothing more is learned about the answers it carried. */
+  fun hostGone(env: EnvironmentId) = book.update { held -> held.map { if (it.child.ref.environmentId == env) it.unwatched() else it } }
+
+  fun clear() = book.update { emptyList() }
 
   @OptIn(ExperimentalAtomicApi::class)
   private inner class Requests(private val parent: ThreadRef, private val child: AskingChild, private val engine: EnvironmentEngine, private val lease: ThreadLease) : ChildRequests {
@@ -104,17 +114,30 @@ internal class ChildAnswers(private val scope: CoroutineScope, private val newId
 
     override fun respond(choice: ApprovalChoice, feedback: String?) {
       if (!open.load()) return
-      val follow = engine.open(ref.threadId) ?: return
       val ticket = OperationId(newId())
+      val intent = choice.intent(feedback)
       val decision = DecisionSummary.Respond(choice.kind, choice.label, feedback?.trim()?.ifEmpty { null })
-      val answer = ChildAnswer(parent, child, choice.request, Operations.submitting(ticket, ActionKind.Respond).copy(decision = decision), ticket)
-      book.update { held -> (held.filter { it.child.ref != ref || it.request != choice.request } + answer).takeLast(MAX_ANSWERS) }
-      val reply = follow.submit(ticket, choice.intent(feedback))
-      scope.launch { settle(answer, reply, engine, follow) }.invokeOnCompletion { follow.release() }
+      val given = OperationKind.Control(checkNotNull(ThreadIntents.command(intent, ref.threadId)), intent.shown)
+      submit(ChildAnswer(parent, child, Operations.submitting(ticket, ActionKind.Respond).copy(decision = decision), ticket, given), ticket, intent, choice.holder?.id)
     }
 
     override fun retry(operation: OperationModel) {
-      if (open.load() && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation))
+      if (!open.load() || !operation.canRetry) return
+      val known = book.value.firstOrNull { it.isWatched && it.child.ref == ref && it.operation.id == operation.id }
+      if (known != null) {
+        retry(known.ticket, operation, lease)
+        return
+      }
+      val sending = Operations.submitting(operation.id, operation.kind).copy(decision = operation.decision)
+      val given = engine.receipts.value[operation.id]?.kind as? OperationKind.Control
+      submit(ChildAnswer(parent, child, sending, OperationId(newId()), given), operation.id, ThreadIntent.Retry(operation), operation.id)
+    }
+
+    private fun submit(answer: ChildAnswer, operation: OperationId, intent: ThreadIntent, holder: OperationId?) {
+      book.update { it + answer }
+      val follow = engine.open(ref.threadId) ?: return refuse(answer, Refusal.Unpaired)
+      val reply = follow.submit(operation, intent)
+      scope.launch { settle(answer, reply, holder, engine, follow) }.invokeOnCompletion { follow.release() }
     }
 
     override fun discard(operation: OperationModel) {
@@ -126,37 +149,71 @@ internal class ChildAnswers(private val scope: CoroutineScope, private val newId
     }
   }
 
-  private suspend fun settle(answer: ChildAnswer, reply: Deferred<IntentResult>, engine: EnvironmentEngine, lease: ThreadLease) {
-    fun refused(refusal: Refusal) = say(answer.ticket, Operations.refused(answer.ticket, ActionKind.Respond, refusal).copy(decision = answer.operation.decision))
-    val result =
-      try {
-        reply.await()
-      } catch (_: CancellationException) {
-        currentCoroutineContext().ensureActive()
-        null
-      } catch (_: Exception) {
-        null
-      }
-    when (result) {
-      null -> refused(Refusal.Storage)
-      is IntentResult.Refused -> refused(result.reason)
-      is IntentResult.Issued -> follow(answer.ticket, result.operation, engine, lease)
-      else -> refused(Refusal.NotCurrent)
-    }
+  private fun retry(ticket: OperationId, operation: OperationModel, lease: ThreadLease): Job {
+    val reply = lease.submit(operation.id, ThreadIntent.Retry(operation))
+    return scope.launch { if (reply.resultOrNull() == null) say(ticket, operation.copy(phase = OperationPhase.Refused, refusal = Refusal.Storage)) }
   }
 
-  private suspend fun follow(ticket: OperationId, operation: OperationId, engine: EnvironmentEngine, lease: ThreadLease) {
-    if (withTimeoutOrNull(RECEIPT_WAIT_MS) { engine.receipts.first { operation in it } } == null) return drop(ticket)
+  private suspend fun settle(answer: ChildAnswer, reply: Deferred<IntentResult>, holder: OperationId?, engine: EnvironmentEngine, lease: ThreadLease) = coroutineScope {
+    val patience = launch {
+      delay(RECEIPT_WAIT_MS)
+      say(answer.ticket, unconfirmed(answer.operation))
+    }
+    fun refused(refusal: Refusal) {
+      patience.cancel()
+      refuse(answer, refusal)
+    }
+    when (val result = reply.resultOrNull()) {
+      null -> refused(Refusal.Storage)
+      is IntentResult.Refused -> refused(result.reason)
+      is IntentResult.Issued -> follow(answer, result.operation, patience, engine, lease)
+      is IntentResult.Retried -> follow(answer, checkNotNull(holder), patience, engine, lease)
+      is IntentResult.Sent, IntentResult.UnknownOperation -> refused(Refusal.NotCurrent)
+    }
+    patience.cancel()
+  }
+
+  private suspend fun Deferred<IntentResult>.resultOrNull(): IntentResult? =
+    try {
+      await()
+    } catch (_: CancellationException) {
+      currentCoroutineContext().ensureActive()
+      null
+    } catch (_: Exception) {
+      null
+    }
+
+  /** Says what becomes of [operation], which is [answer]'s own only if it carries the same decision on the same card. */
+  private suspend fun follow(answer: ChildAnswer, operation: OperationId, patience: Job, engine: EnvironmentEngine, lease: ThreadLease) {
+    val ticket = answer.ticket
+    if (operation == ticket) replaceOlder(answer)
+    val earlier = book.value.firstOrNull { it.isWatched && it.ticket != ticket && it.operation.id == operation }
+    if (earlier != null) return if (earlier.given == answer.given) drop(ticket) else refuse(answer, Refusal.EarlierAnswer)
     val receipt = engine.receipts.map { it[operation] }.distinctUntilChanged()
-    val outcome = lease.view.map { it.controls[operation] }.distinctUntilChanged()
-    val kept = book.map { held -> held.any { it.ticket == ticket } }.distinctUntilChanged()
-    combine(receipt, outcome, kept) { now, known, isKept -> if (isKept) now?.let { Operations.describe(it, known) } else null }.first { now ->
-      if (now == null || now.phase == OperationPhase.Sent) {
-        drop(ticket)
-        true
-      } else {
-        say(ticket, now)
-        now.isFinal
+    val child = lease.view.map { it.controls[operation] to (it.freshness == Freshness.Forbidden) }.distinctUntilChanged()
+    val watched = book.map { held -> held.any { it.ticket == ticket && it.isWatched } }.distinctUntilChanged()
+    var heard = false
+    combine(receipt, child, watched, ::Triple).first { (now, seen, isWatched) ->
+      val (outcome, isLost) = seen
+      when {
+        !isWatched -> true
+        now == null -> heard.also { if (it) drop(ticket) }
+        answer.given != null && now.kind != answer.given -> {
+          patience.cancel()
+          refuse(answer, Refusal.EarlierAnswer)
+          true
+        }
+        else -> {
+          patience.cancel()
+          if (!heard) claim(ticket, operation)
+          heard = true
+          val known = Operations.describe(now, outcome)
+          when {
+            known == null || known.phase == OperationPhase.Sent -> true.also { drop(ticket) }
+            isLost && !known.isFinal && known.phase != OperationPhase.Sending -> true.also { change(ticket) { it.copy(operation = known).unwatched() } }
+            else -> known.isFinal.also { say(ticket, known) }
+          }
+        }
       }
     }
   }
@@ -164,12 +221,48 @@ internal class ChildAnswers(private val scope: CoroutineScope, private val newId
   private val OperationModel.isFinal: Boolean
     get() = phase == OperationPhase.Over || (phase == OperationPhase.NoReply && canDiscard)
 
-  private fun say(ticket: OperationId, operation: OperationModel) = book.update { held -> held.map { if (it.ticket == ticket) it.copy(operation = operation) else it } }
+  private fun ChildAnswer.answersSameRequest(other: ChildAnswer): Boolean =
+    child.ref == other.child.ref && other.given != null && (given?.command as? ControlCommand.Respond)?.request == (other.given.command as? ControlCommand.Respond)?.request
+
+  private fun unconfirmed(operation: OperationModel) =
+    operation.copy(phase = OperationPhase.NoReply, waitingOn = null, refusal = null, hostMessage = null, canRetry = false, canDiscard = false)
+
+  private fun ChildAnswer.unwatched(): ChildAnswer =
+    if (!isWatched) this
+    else copy(operation = if (operation.mayHaveLanded) unconfirmed(operation) else operation.copy(canRetry = false, canDiscard = false), isWatched = false)
+
+  /** [answer] was saved as an answer of its own, so what was said of earlier ones to the same request no longer matters. */
+  private fun replaceOlder(answer: ChildAnswer) =
+    book.update { held ->
+      val at = held.indexOfFirst { it.ticket == answer.ticket }
+      held.filterIndexed { index, it -> index >= at || !it.answersSameRequest(answer) }
+    }
+
+  /** From here [ticket] speaks for [operation], and no older line does. */
+  private fun claim(ticket: OperationId, operation: OperationId) =
+    book.update { held -> held.filter { it.ticket == ticket || it.operation.id != operation } }
+
+  private fun refuse(answer: ChildAnswer, refusal: Refusal) {
+    val refused = Operations.refused(answer.ticket, ActionKind.Respond, refusal).copy(decision = answer.operation.decision)
+    book.update { held ->
+      held.mapNotNull {
+        when {
+          !it.isWatched -> it
+          it.ticket == answer.ticket -> it.copy(operation = refused)
+          it.given == answer.given && it.child.ref == answer.child.ref && it.operation.phase == OperationPhase.Refused && it.operation.refusal == refusal -> null
+          else -> it
+        }
+      }
+    }
+  }
+
+  private fun say(ticket: OperationId, operation: OperationModel) = change(ticket) { it.copy(operation = operation) }
+
+  private fun change(ticket: OperationId, to: (ChildAnswer) -> ChildAnswer) = book.update { held -> held.map { if (it.ticket == ticket && it.isWatched) to(it) else it } }
 
   private fun drop(ticket: OperationId) = book.update { held -> held.filter { it.ticket != ticket } }
 
   private companion object {
-    const val MAX_ANSWERS = 8
     const val RECEIPT_WAIT_MS = 10_000L
   }
 }

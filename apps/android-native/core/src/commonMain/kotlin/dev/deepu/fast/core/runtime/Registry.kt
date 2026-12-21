@@ -473,7 +473,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
       if (threadActions.isInitialized()) threadActions.value.forget(env)
-      answers.forget(env)
+      answers.hostGone(env)
       swap(hosts.value.byEnv + (env to host))
       begin(host, held.storage)
       held.drafts.hostChanged(env)
@@ -542,7 +542,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val launch = launcher?.hostGone(env)
     hosts.value.byEnv[env]?.engine?.close()
     if (threadActions.isInitialized()) threadActions.value.forget(env)
-    answers.forget(env)
+    answers.hostGone(env)
     swap(hosts.value.byEnv - env)
     held.storage.forgetHost(env, launch)
     guarded { held.images.forget(env) }
@@ -559,8 +559,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           for (host in hosts.value.byEnv.values) {
             host.engine?.close()
             if (threadActions.isInitialized()) threadActions.value.forget(host.env)
-            answers.forget(host.env)
           }
+          answers.clear()
           swap(emptyMap())
           held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)
         } finally {

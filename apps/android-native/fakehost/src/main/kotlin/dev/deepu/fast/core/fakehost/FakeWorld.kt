@@ -57,6 +57,8 @@ class FakeWorld(
   private val shellLog = ArrayList<Pair<Long, String>>()
   private val withheldCards = HashSet<String>()
   private val settledUnseen = HashSet<String>()
+  private val refusedOnce = HashSet<String>()
+  private val unreadable = HashSet<String>()
   private var sequence = 0L
   private var issued = 0
   private var clock = 0L
@@ -234,6 +236,10 @@ class FakeWorld(
         stream.fail(obj("_tag" to str("OrchestrationV2ThreadNotFoundError"), "message" to str("No thread $id")))
         return@synchronized
       }
+      if (id in unreadable) {
+        stream.fail(obj("_tag" to str("EnvironmentAuthorizationError"), "message" to str("No access to $id")))
+        return@synchronized
+      }
       threadStreams.removeAll { !it.second.open }
       threadStreams += world.id to stream
       val after = (stream.request.payload["afterSequence"] as? JsonPrimitive)?.longOrNull
@@ -372,8 +378,11 @@ class FakeWorld(
     return run to at
   }
 
-  /** Queues one message per entry of [texts] on [threadId], each behind the last, all paused when [paused]. */
-  fun queue(threadId: String, texts: List<String>, paused: Boolean) =
+  /**
+   * Queues one message per entry of [texts] on [threadId], each behind the last, all paused when [paused].
+   * [author] is the message fields that name a sender. A queued message has no turn item until its run starts.
+   */
+  fun queue(threadId: String, texts: List<String>, paused: Boolean, author: JsonObject = JsonObject(emptyMap())) =
     synchronized(this) {
       val world = threads.getValue(threadId)
       for ((position, text) in texts.withIndex()) {
@@ -381,21 +390,11 @@ class FakeWorld(
         val at = now()
         val run = "${world.id}-run-$turn"
         val userMessage = "${world.id}-um-$turn"
-        record(world, "message.updated", message(userMessage, world.id, run, "user", text, false, at))
-        record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + mapOf("queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(paused))))
+        val queued = mapOf("startedAt" to JsonNull, "queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(paused))
+        record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + queued))
+        record(world, "message.updated", JsonObject(message(userMessage, world.id, run, "user", text, false, at) + author))
       }
       shellChanged(world)
-    }
-
-  /** Queues [text] on [threadId] as the host words it for the agent, written by [author]: the message fields that name its sender. */
-  fun queueFrom(threadId: String, text: String, author: JsonObject) =
-    synchronized(this) {
-      queue(threadId, listOf(text), paused = false)
-      val world = threads.getValue(threadId)
-      val run = world.runs.last().string("id")!!
-      val message = world.messages.last().string("id")!!
-      val item = userItem("${world.id}-qu-$run", world.id, run, message, text, world.items.size + 1L, now())
-      record(world, "turn-item.updated", JsonObject(item + mapOf("status" to str("pending"), "completedAt" to JsonNull, "inputIntent" to str("queued_turn")) + author))
     }
 
   /** Snapshots leave out the card of [requestId] while its request stays pending, as from a host that has not sent the card yet. */
@@ -415,12 +414,19 @@ class FakeWorld(
   /** Another device answers [requestId], and clients hear of it only once one of them answers it too. The host refuses that answer. */
   fun resolveUnseen(requestId: String) = synchronized(this) { settledUnseen += requestId }
 
+  /** The host refuses the next answer to [requestId] and keeps the request pending. */
+  fun refuseOnce(requestId: String) = synchronized(this) { refusedOnce += requestId }
+
+  /** The client may no longer read [threadId]: every later subscribe to it is refused. */
+  fun revokeRead(threadId: String) = synchronized(this) { unreadable += threadId }
+
   private fun refused(request: ClientRequest): Reply.Fail? =
     synchronized(this) {
       val id = request.payload.string("requestId") ?: return null
+      if (refusedOnce.remove(id)) return CommandLedger.refusal(request)
       if (!settledUnseen.remove(id)) return null
       threads[request.payload.string("threadId")]?.let { answered(it, id) }
-      CommandLedger.refusal(request)
+      ledger.refuseAnswered(request)
     }
 
   private fun answered(world: World, id: String) {
@@ -519,8 +525,9 @@ class FakeWorld(
     obj("parentThreadId" to (world.parent?.let(::str) ?: JsonNull), "relationshipToParent" to if (world.parent == null) JsonNull else str("subagent"), "rootThreadId" to str(world.parent ?: world.id))
 
   private fun pendingRequest(world: World): JsonElement {
-    val request = world.requests.lastOrNull { it.string("status") == "pending" } ?: return JsonNull
-    return obj("id" to request.getValue("id"), "kind" to request.getValue("kind"), "createdAt" to request.getValue("createdAt"))
+    val pending = world.requests.filter { it.string("status") == "pending" }
+    val request = pending.lastOrNull { it.string("kind") != "user_input" } ?: pending.lastOrNull() ?: return JsonNull
+    return obj("id" to request.getValue("id"), "kind" to request.getValue("kind"), "createdAt" to request.getValue("createdAt"), "blocking" to JsonPrimitive(true))
   }
 
   private fun shellThread(world: World): JsonObject {

@@ -280,7 +280,12 @@ data class PushHookCommand(val name: String, val command: String)
  * Who besides the user wrote a user message: the agent of [thread] on this host, the agent of a thread on a
  * [linked] host, the scheduled task [scheduledTaskId], or a [guest] whose own words the host keeps apart.
  */
-data class MessageSender(val thread: ThreadId?, val linked: LinkedSender?, val scheduledTaskId: String?, val guest: GuestAuthor?)
+data class MessageSender(val thread: ThreadId?, val linked: LinkedSender?, val scheduledTaskId: String?, val guest: GuestAuthor?) {
+  companion object {
+    fun of(thread: String?, linked: LinkedSender?, scheduledTaskId: String?, guest: GuestAuthor?): MessageSender? =
+      if (thread == null && linked == null && scheduledTaskId == null && guest == null) null else MessageSender(thread?.let(::ThreadId), linked, scheduledTaskId, guest)
+  }
+}
 
 data class LinkedSender(val environmentId: EnvironmentId, val threadId: ThreadId, val title: String)
 

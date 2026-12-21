@@ -340,6 +340,7 @@ object Words {
       Refusal.Unpaired -> "Pair this host again"
       Refusal.StaleDraft -> "The message changed; check it and send again"
       Refusal.Storage -> "Could not save on this device"
+      Refusal.EarlierAnswer -> "Not sent; your earlier answer went first"
     }
 
   fun queue(queue: QueueModel): String {

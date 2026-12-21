@@ -172,6 +172,9 @@ enum class Refusal {
   Unpaired,
   StaleDraft,
   Storage,
+
+  /** An earlier answer to the request went first, so this one was not sent. */
+  EarlierAnswer,
 }
 
 /**

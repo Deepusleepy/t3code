@@ -4,7 +4,6 @@ import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
-import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.FullAccessOverride
@@ -109,29 +108,6 @@ internal object UserMessageFields : ItemFields("user_message") {
 
   init {
     skip("idleCompaction", "workflowScript")
-  }
-}
-
-internal object LinkedSenderKeys : KeyTable("linkedSender") {
-  val environmentId = required("environmentId")
-  val threadId = required("threadId")
-  val title = required("title")
-}
-
-internal object MessageContextKeys : KeyTable("messageContext") {
-  val guest = key("guest")
-
-  init {
-    skip("version", "records")
-  }
-}
-
-internal object GuestKeys : KeyTable("guest") {
-  val name = required("name")
-  val text = required("text")
-
-  init {
-    skip("guestMessageId", "shareId")
   }
 }
 
@@ -732,14 +708,12 @@ internal class TurnItemReader(private val records: RecordReader) {
         UserMessageFields.freshContext -> freshContext = !r.readNull() && r.readBoolean()
         UserMessageFields.modelSwitch -> modelSwitchTo = if (r.readNull()) null else modelSwitchTarget()
         UserMessageFields.senderThreadId -> senderThreadId = records.idOrNull()
-        UserMessageFields.linkedSender -> linked = if (r.readNull()) null else linkedSender()
+        UserMessageFields.linkedSender -> linked = records.linkedSenderOrNull()
         UserMessageFields.scheduledTaskId -> scheduledTaskId = records.idOrNull()
-        UserMessageFields.context -> guest = if (r.readNull()) null else contextGuest()
+        UserMessageFields.context -> guest = records.contextGuestOrNull()
       }
     }
-    val sender =
-      if (senderThreadId == null && linked == null && scheduledTaskId == null && guest == null) null
-      else MessageSender(senderThreadId?.let(::ThreadId), linked, scheduledTaskId, guest)
+    val sender = MessageSender.of(senderThreadId, linked, scheduledTaskId, guest)
     val item = TurnItem.UserMessage(header.build(), MessageId(messageId), text, attachments, inputIntent, createdBy, creationSource, freshContext, modelSwitchTo, sender)
     return ItemRead(item, if (textOmitted) Omission(Omission.TEXT) else Omission.None)
   }
@@ -1181,39 +1155,6 @@ internal class TurnItemReader(private val records: RecordReader) {
       out.add(QuestionOption(label, description, value))
     }
     return out
-  }
-
-  private fun linkedSender(): LinkedSender {
-    val r = reader
-    var environmentId = ""
-    var threadId = ""
-    var title = ""
-    r.readMembers(LinkedSenderKeys) { key ->
-      when (key) {
-        LinkedSenderKeys.environmentId -> environmentId = records.id()
-        LinkedSenderKeys.threadId -> threadId = records.id()
-        LinkedSenderKeys.title -> title = r.readString()
-      }
-    }
-    return LinkedSender(EnvironmentId(environmentId), ThreadId(threadId), title)
-  }
-
-  private fun contextGuest(): GuestAuthor? {
-    val r = reader
-    var guest: GuestAuthor? = null
-    r.readMembers(MessageContextKeys) {
-      if (r.readNull()) return@readMembers
-      var name = ""
-      var text = ""
-      r.readMembers(GuestKeys) { key ->
-        when (key) {
-          GuestKeys.name -> name = r.readString()
-          GuestKeys.text -> text = r.readString()
-        }
-      }
-      guest = GuestAuthor(name, text)
-    }
-    return guest
   }
 
   private fun pushHooks(): PushHooks {
