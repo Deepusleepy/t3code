@@ -78,7 +78,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     item(key = "forget") {
       Block(Modifier.padding(top = Fast.space.unit * 4)) {
         Txt(
-          "Forget removes this host, its cached threads and its unsent messages from this phone. The host keeps its threads.",
+          "Forget removes this host, its cached threads and its unsent messages from this phone. Text you were starting a new thread with stays as a draft. The host keeps its threads.",
           Fast.type.footnote,
           Fast.colors.foregroundMuted,
         )

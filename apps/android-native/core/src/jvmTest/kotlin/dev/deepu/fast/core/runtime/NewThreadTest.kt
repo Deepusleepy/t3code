@@ -245,6 +245,44 @@ class NewThreadTest {
   }
 
   @Test
+  fun aForgottenHostsLockedLaunchStaysGoneEvenIfTheAppStopsRightAfterForget() = runTest {
+    val rig = paired()
+    rig.world.launchScript = refusal("No.")
+    val handle = rig.core.newThread()
+    handle.edit("Private text for this host")
+    handle.start()
+    rig.until(handle) { it.phase is LaunchPhase.Failed }
+    assertTrue(handle.model.value.locked)
+    rig.core.forget(env)
+    rig.kill()
+    rig.start()
+    rig.pass()
+    val model = rig.core.newThread().model.value
+    assertFalse(model.locked)
+    assertEquals(null, model.host)
+    assertEquals("Private text for this host", model.text)
+  }
+
+  @Test
+  fun textSharedBeforeAnyHostIsPairedIsKeptThroughPairing() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pass()
+    rig.core.newThread().apply {
+      receive("Shared before pairing")
+      close()
+    }
+    rig.pass(1_000)
+    rig.restart()
+    rig.pass()
+    rig.pair()
+    rig.pass()
+    val model = rig.core.newThread().model.value
+    assertEquals("Shared before pairing", model.text)
+    assertEquals(env, model.host)
+  }
+
+  @Test
   fun forgettingTheHostKeepsTheTextAndDropsAnyLaunchStillOutToIt() = runTest {
     val rig = paired()
     rig.world.launchScript = refusal("No.")

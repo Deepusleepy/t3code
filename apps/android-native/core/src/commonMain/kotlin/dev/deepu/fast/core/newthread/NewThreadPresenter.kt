@@ -20,6 +20,7 @@ import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 import dev.deepu.fast.core.lane.wire.WorkspaceKind
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
+import kotlin.concurrent.Volatile
 
 /** The draft as the user left it. A null choice follows the defaults. [sent] is the launch as it may have left this device. */
 internal data class Draft(
@@ -48,7 +49,7 @@ internal class ShellIndex(
 
   fun isRepository(project: ProjectId): Boolean = project.value in repoProjects
 
-  private var held: Pair<String?, List<ProjectChoice>>? = null
+  @Volatile private var held: Pair<String?, List<ProjectChoice>>? = null
 
   /** The project choices, the same list for as long as the shell and [scratchRoot] stay the same. */
   fun choices(scratchRoot: String?): List<ProjectChoice> = held?.takeIf { it.first == scratchRoot }?.second ?: choicesOf(scratchRoot).also { held = scratchRoot to it }
@@ -166,10 +167,22 @@ internal object NewThreadPresenter {
   private val EMPTY_MESSAGE_ONLY = setOf(StartBlocker.EmptyMessage)
   private const val TITLE_LIMIT = 50
 
-  fun hostOf(draft: Draft, hosts: List<EnvironmentModel>): EnvironmentModel? =
-    draft.environment?.let { picked -> hosts.firstOrNull { it.id == picked } } ?: hosts.firstOrNull { it.link == LinkStatus.Online } ?: hosts.firstOrNull()
+  /** The draft's host. A held host that is gone is no host; only a draft that holds none follows the first online host. */
+  fun hostOf(draft: Draft, hosts: List<EnvironmentModel>): EnvironmentModel? {
+    val picked = draft.environment ?: return hosts.firstOrNull { it.link == LinkStatus.Online } ?: hosts.firstOrNull()
+    return hosts.firstOrNull { it.id == picked }
+  }
 
-  fun present(draft: Draft, phase: LaunchPhase, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?): NewThreadModel {
+  /** True when [seen] shows exactly the destination [resolved] would launch to. */
+  fun shows(seen: NewThreadModel, resolved: Resolved): Boolean =
+    seen.host == resolved.host?.id &&
+      seen.project == resolved.project &&
+      seen.model == resolved.model &&
+      seen.runtime == resolved.runtime &&
+      seen.plan == resolved.plan &&
+      seen.workspace == resolved.workspace
+
+  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?): NewThreadModel {
     val resolved = resolve(draft, hosts, facts, index)
     val providers = facts?.providers.orEmpty()
     val sent = draft.sent
@@ -188,6 +201,7 @@ internal object NewThreadPresenter {
       workspaces = resolved.workspaces,
       workspace = resolved.workspace,
       text = text,
+      kept = if (sent != null) Launcher.join(draft.text, incoming) else incoming,
       locked = sent != null,
       phase = phase,
       blockers = blockers(resolved, if (sent != null) sent.initialMessage?.text.orEmpty() else draft.text),
@@ -220,7 +234,7 @@ internal object NewThreadPresenter {
         workspaces = workspacesOf(project, facts, index),
       )
     }
-    val project = projectOf(draft.project, projectChoices)
+    val project = projectOf(draft.project, projectChoices, facts?.scratchRoot)
     val recent = (project as? ProjectPick.Existing)?.let { index?.latestIn(it.id) }
     val model = modelOf(draft.model, providers, recent, index?.latest, facts)
     val provider = if (model != null) providers.firstOrNull { it.instanceId == model.instanceId } else null
@@ -271,8 +285,12 @@ internal object NewThreadPresenter {
 
   private fun choices(index: ShellIndex?, facts: HostFacts?): List<ProjectChoice> = (index ?: ShellIndex.Empty).choices(facts?.scratchRoot)
 
-  private fun projectOf(picked: ProjectPick?, choices: List<ProjectChoice>): ProjectPick? =
-    picked?.takeIf { pick -> choices.any { it.pick == pick } } ?: choices.firstOrNull()?.pick
+  private fun projectOf(picked: ProjectPick?, choices: List<ProjectChoice>, scratchRoot: String?): ProjectPick? {
+    if (picked == null) return choices.firstOrNull()?.pick
+    if (choices.any { it.pick == picked }) return picked
+    if (picked != ProjectPick.Scratch || scratchRoot == null) return null
+    return choices.firstOrNull { it.path?.startsWith(scratchRoot) == true }?.pick
+  }
 
   private fun modelOf(picked: ModelPick?, providers: List<ProviderFacts>, recent: ThreadSummary?, latest: ThreadSummary?, facts: HostFacts?): ModelPick? {
     fun usable(instanceId: String?, model: String?): ModelPick? {
@@ -280,8 +298,8 @@ internal object NewThreadPresenter {
       val provider = providers.firstOrNull { it.instanceId == instanceId && it.usable } ?: return null
       return if (provider.models.any { it.slug == model }) ModelPick(instanceId, model) else null
     }
-    return usable(picked?.instanceId, picked?.model)
-      ?: usable(recent?.providerInstanceId, recent?.model)
+    if (picked != null) return usable(picked.instanceId, picked.model)
+    return usable(recent?.providerInstanceId, recent?.model)
       ?: usable(facts?.defaults?.instanceId, facts?.defaults?.model)
       ?: usable(latest?.providerInstanceId, latest?.model)
       ?: providers.firstOrNull { it.usable && it.models.isNotEmpty() }?.let { provider -> ModelPick(provider.instanceId, (provider.models.firstOrNull { it.isDefault } ?: provider.models.first()).slug) }
