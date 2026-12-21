@@ -1,5 +1,10 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.junit4.createComposeRule
+import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.AuthorLine
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.domain.TextChunks
@@ -10,11 +15,8 @@ import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.NoticeRow
-import dev.deepu.fast.core.present.UserMessageRow
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
-import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.present.OlderHistory
+import dev.deepu.fast.core.present.UserMessageRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -96,7 +98,7 @@ class TranscriptItemsTest {
           rows = hostileRows,
           older = OlderHistory.Available,
           expanded = emptySet(),
-          actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }),
+          actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }),
           handle = rememberTranscriptHandle(),
           modifier = Modifier,
         )

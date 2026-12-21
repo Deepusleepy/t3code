@@ -5,8 +5,14 @@ interface Blobs {
   /** POSTs the file at [path], exactly [sizeBytes] long, as [contentType]. Returns the HTTP status. Throws when no status came back. */
   suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int
 
-  /** GETs [url] into the download cache as [name], refusing more than [maxBytes]. Returns the file, or null when the host answered anything but 200. Throws when no answer came back. */
-  suspend fun download(url: String, name: String, maxBytes: Long): String?
+  /**
+   * GETs [url] into a file of its own that nothing else can find, refusing more than [maxBytes]. The caller must [keep] or
+   * [delete] it. Null when the host answered anything but 200. Throws when no answer came back, and leaves no file then.
+   */
+  suspend fun download(url: String, maxBytes: Long): String?
+
+  /** Moves the file [download] gave at [path] into the download cache as [name] and returns where it is now, or null when it could not be moved. */
+  suspend fun keep(path: String, name: String): String?
 
   /** [name] in the download cache, or null. */
   suspend fun cached(name: String): String?
@@ -30,7 +36,9 @@ interface Blobs {
       object : Blobs {
         override suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int = throw TransportUnreachable("no blob transport")
 
-        override suspend fun download(url: String, name: String, maxBytes: Long): String? = throw TransportUnreachable("no blob transport")
+        override suspend fun download(url: String, maxBytes: Long): String? = throw TransportUnreachable("no blob transport")
+
+        override suspend fun keep(path: String, name: String): String? = null
 
         override suspend fun cached(name: String): String? = null
 

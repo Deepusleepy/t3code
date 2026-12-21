@@ -68,6 +68,7 @@ sealed interface FeedLabel {
     UserMessage,
     AssistantMessage,
     Subagent,
+    ThreadMoved,
   }
 }
 

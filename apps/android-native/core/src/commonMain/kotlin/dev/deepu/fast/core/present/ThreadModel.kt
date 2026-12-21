@@ -2,6 +2,8 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.outbox.AnswerValue
@@ -38,12 +40,14 @@ enum class ThreadStatus { Opening, Syncing, Current, Offline, Retrying, Paused, 
 /**
  * Where the thread runs: [projectRoot] tells two projects with one title apart, [worktreePath] is the worktree's folder once
  * there is one, and [runtime] and [plan] are how the host runs its next turn. Null fields are not known yet.
+ * [family] names the thread this one lives inside and the hidden children below it that wait on the user.
  */
 data class ThreadHeader(
   val title: String,
   val project: String?,
   val providerInstanceId: String?,
   val model: String?,
+  val family: ThreadFamily = ThreadFamily.None,
   val projectRoot: String? = null,
   val branch: String? = null,
   val workspace: ThreadWorkspace? = null,
@@ -117,9 +121,9 @@ data class QueueModel internal constructor(val messages: List<QueuedMessage>, va
   }
 }
 
-/** One queued message. [cancel] is the live request to take it out of the queue. */
+/** One queued message in its writer's own words. [author] is null for the user's own. [cancel] is the live request to take it out of the queue. */
 @ConsistentCopyVisibility
-data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val held: Boolean, val cancel: OperationModel?)
+data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val author: MessageAuthor?, val held: Boolean, val cancel: OperationModel?)
 
 enum class SendOffer { Send, Queue, Unavailable }
 
@@ -224,6 +228,9 @@ enum class Refusal {
   Unpaired,
   StaleDraft,
   Storage,
+
+  /** An earlier answer to the request went first, so this one was not sent. */
+  EarlierAnswer,
 }
 
 /**
@@ -250,6 +257,8 @@ class ApprovalCard internal constructor(
   val prompt: String?,
   val reason: String?,
   val appName: String?,
+  val pushHooks: PushHooks?,
+  val fullAccessOverride: FullAccessOverride?,
   val choices: List<ApprovalChoice>,
   val takesFeedback: Boolean,
   internal val shown: RequestShown,

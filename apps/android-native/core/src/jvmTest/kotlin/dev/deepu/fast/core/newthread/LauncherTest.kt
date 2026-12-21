@@ -132,7 +132,7 @@ class LauncherTest {
     val uploads = ArrayList<Pair<EnvironmentId, List<String>>>()
     var claimed = 0
     var reopened = 0
-    var discarded = 0
+    var cleared = 0
 
     override val tray = MutableStateFlow(HeldImages.NONE)
 
@@ -159,9 +159,11 @@ class LauncherTest {
       reopened++
     }
 
-    override fun discarded() {
-      discarded++
-    }
+    override fun retry() = Unit
+
+    override fun clearing() = Unit
+
+    override suspend fun clear(commit: suspend () -> Boolean): Boolean = commit().also { if (it) cleared++ }
   }
 
   private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null, config: String = Golden.text("plain/HostConfig"), val pictures: Pictures = Pictures()) {
@@ -178,7 +180,7 @@ class LauncherTest {
     private var ids = 0
     val launcher: Launcher =
       Launcher(
-        test.backgroundScope, stored, links.keys, { draft, claim -> disk.save(draft, claim) },
+        test.backgroundScope, stored, links.keys, { draft, claim, _ -> disk.save(draft, claim) },
         { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
         hosts, facts, views::get, { "id-${++ids}" }, 400, errors::add, pictures,
       ) { _, _, _ ->
@@ -390,7 +392,8 @@ class LauncherTest {
     handle.editAgain()
     assertEquals(1, rig.pictures.reopened)
     handle.discard()
-    assertEquals(1, rig.pictures.discarded)
+    rig.pass()
+    assertEquals(1, rig.pictures.cleared)
   }
 
   @Test
@@ -799,6 +802,53 @@ class LauncherTest {
     handle.start()
     runCurrent()
     assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aTapWaitingForImagesSaysWhyWhenTheWorkspaceIsNoLongerSettledOnceTheyAreRead() = runTest {
+    val pictures = Pictures().also { it.tray.value = HeldImages.LOADING }
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = configWith(settings = """{"defaultThreadEnvMode":"worktree"}"""), pictures = pictures)
+    val port = rig.ports.getValue(a)
+    val reply = CompletableDeferred<String>()
+    port.file = { reply.await() }
+    val handle = rig.launcher.open()
+    handle.edit("Fix the flaky test")
+    runCurrent()
+    handle.start()
+    rig.facts { factsOf(it.environment, fileConfig()) }
+    runCurrent()
+    assertEquals(WorkspaceDefault.Reading, handle.model.value.workspaceDefault)
+    pictures.tray.value = HeldImages.NONE
+    runCurrent()
+    reply.complete(Golden.text("plain/ProjectFile"))
+    runCurrent()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    assertEquals(emptyList(), port.launches())
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aTapWaitingForImagesSendsNothingOnceAnImageItShowedIsRemoved() = runTest {
+    val pictures = Pictures().also { it.tray.value = HeldImages(listOf(IMAGE), 0); it.kept.value = HeldImages.LOADING }
+    val rig = Rig(this, mapOf(b to LinkStatus.Online), pictures = pictures)
+    val port = rig.ports.getValue(b)
+    val handle = rig.launcher.open()
+    handle.edit("What is wrong here?")
+    runCurrent()
+    assertEquals(listOf(IMAGE), handle.model.value.images)
+    handle.start()
+    runCurrent()
+    assertEquals(emptyList(), port.launches())
+    pictures.tray.value = HeldImages.NONE
+    pictures.kept.value = HeldImages.NONE
+    rig.pass()
+    assertEquals(emptyList(), port.launches())
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    handle.start()
+    rig.pass()
+    assertEquals(listOf("What is wrong here?"), port.launches().map { it.initialMessage?.text })
   }
 
   @Test

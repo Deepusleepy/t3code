@@ -2,6 +2,8 @@ package dev.deepu.fast.core.net
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -34,20 +36,19 @@ class FileBlobs(
     return call(request) { it.code }
   }
 
-  override suspend fun download(url: String, name: String, maxBytes: Long): String? {
-    val target = File(cache, name)
-    val partial = File(cache, name + PART)
-    withContext(io) { cache.mkdirs() }
-    val request = Request.Builder().url(url).get().build()
-    val saved =
-      try {
+  override suspend fun download(url: String, maxBytes: Long): String? {
+    val partial = withContext(io) { cache.mkdirs(); File.createTempFile("fetch", PART, cache) }
+    var whole = false
+    try {
+      val request = Request.Builder().url(url).get().build()
+      whole =
         call(request) { response ->
           if (response.code != 200) return@call false
           val body = response.body ?: return@call false
           if (body.contentLength() > maxBytes) return@call false
           var total = 0L
           body.byteStream().use { input ->
-            partial.outputStream().use { output ->
+            Files.newOutputStream(partial.toPath(), StandardOpenOption.WRITE).use { output ->
               val buffer = ByteArray(BUFFER)
               while (true) {
                 val read = input.read(buffer)
@@ -58,15 +59,25 @@ class FileBlobs(
               }
             }
           }
-          partial.renameTo(target)
+          true
         }
-      } finally {
-        withContext(NonCancellable + io) { partial.delete() }
-      }
-    if (!saved) return null
-    withContext(io) { trim() }
-    return target.path
+    } finally {
+      if (!whole) withContext(NonCancellable + io) { partial.delete() }
+    }
+    return partial.path.takeIf { whole }
   }
+
+  override suspend fun keep(path: String, name: String): String? =
+    withContext(io) {
+      val from = File(path)
+      val target = File(cache, name)
+      if (!from.renameTo(target)) {
+        from.delete()
+        return@withContext null
+      }
+      trim()
+      target.path
+    }
 
   override suspend fun cached(name: String): String? =
     withContext(io) {

@@ -3,6 +3,7 @@ package dev.deepu.fast.core.present.derive
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.AttachmentChip
@@ -12,6 +13,7 @@ import dev.deepu.fast.core.present.DividerRow
 import dev.deepu.fast.core.present.ErrorRow
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
+import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.NoticeRow
@@ -45,8 +47,8 @@ internal class RowFactory {
     fallbackMap = null
   }
 
-  fun user(id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery) =
-    UserMessageRow(null, id, text, attachments, sentAt, delivery)
+  fun user(id: MessageId, text: String, attachments: List<AttachmentChip>, sentAt: Long, delivery: Delivery, author: MessageAuthor?) =
+    UserMessageRow(null, id, text, attachments, sentAt, delivery, author)
 
   fun assistant(id: MessageId, text: TextChunks, streaming: Boolean) =
     AssistantMessageRow(null, id, text, null, streaming)
@@ -63,8 +65,8 @@ internal class RowFactory {
   fun work(key: String, summary: FeedLabel, live: Boolean, failed: Boolean, entries: List<WorkEntry>) =
     WorkGroupRow(key, null, summary, live, failed, entries)
 
-  fun subagent(key: String, itemId: ItemId, title: FeedLabel, provider: String?, status: SubagentStatus, start: Long?, end: Long?) =
-    SubagentRow(key, null, itemId, title, provider, status, start, end)
+  fun subagent(key: String, itemId: ItemId, title: FeedLabel, provider: String?, status: SubagentStatus, start: Long?, end: Long?, child: ThreadId?) =
+    SubagentRow(key, null, itemId, title, provider, status, start, end, child)
 
   fun plan(key: String, itemId: ItemId, markdown: TextChunks, streaming: Boolean) = PlanRow(key, null, itemId, markdown, null, streaming)
 

@@ -69,10 +69,17 @@ class Pictures(
     return decoded
   }
 
+  fun rename(key: String, picture: ImageBitmap) {
+    if (memory.get(key) == null) memory.put(key, picture)
+  }
+
   /** [path] decoded for a full screen, not kept. */
   suspend fun full(path: String, edge: Int): ImageBitmap? = decode(path, edge)
 
   suspend fun file(environment: EnvironmentId, ref: ImageRef): ImageFile? = core.imageFile(environment, ref)
+
+  /** The file [file] gave for [ref] could not be decoded, so the next ask fetches it again. */
+  suspend fun unreadable(environment: EnvironmentId, ref: ImageRef) = core.imageUnreadable(environment, ref)
 
   /** Hands [uris] to [into] as one batch, made ready only as core asks, and tells the user what did not make it once it is done. */
   fun take(uris: List<Uri>, into: (List<ImageSource>) -> Deferred<Intake>) {
@@ -107,8 +114,8 @@ class Pictures(
     }
 }
 
-/** The cache key of image [index] of [messageId] on [environment]. Forgetting a host drops every key it starts. */
-fun hostImageKey(environment: EnvironmentId, messageId: String, index: Int): String = "${hostPrefix(environment)}$messageId/$index"
+/** The cache key of the host's image [attachmentId] on [environment]. Forgetting a host drops every key it starts. */
+fun hostImageKey(environment: EnvironmentId, attachmentId: String): String = "${hostPrefix(environment)}$attachmentId"
 
 private fun hostPrefix(environment: EnvironmentId): String = "host/${environment.value}/"
 

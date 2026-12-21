@@ -12,13 +12,14 @@ enum class ThreadField {
   LatestRunQuiet, ActivityRunStartedAt, LastError, LastErrorClass, PendingRuntimeRequest, PendingGuestMessageCount,
   LatestVisibleMessage, LatestUserMessageAt, PendingBackgroundTasks, ItemCount, CreatedAt, UpdatedAt, ArchivedAt,
   SettledAt, SettledOverride, UnsettledAt, SnoozedUntil, PinnedAt, PinOrderKey, ActiveOrderKey, Group, LastVisitedAt,
-  DeletedAt;
+  DeletedAt, CreationSource, ActivityRunStatus;
 
   val bit: Long
     get() = 1L shl ordinal
 }
 
-data class PendingRequest(val id: RuntimeRequestId, val kind: RequestKind, val createdAt: Timestamp)
+/** [userOnly] marks a card only the user can answer, never a coordinating agent. */
+data class PendingRequest(val id: RuntimeRequestId, val kind: RequestKind, val createdAt: Timestamp, val userOnly: Boolean = false)
 
 data class ThreadGroup(val id: String?, val name: String?)
 
@@ -44,6 +45,8 @@ data class ThreadSummary(
   val latestRunCompletedAtKnown: Boolean,
   val latestRunQuiet: Boolean,
   val activityRunStartedAt: Timestamp,
+  /** Whether a run is at work now, or null from a host too old to say, where [status] tells instead. */
+  val activityLive: Boolean?,
   val lastError: String?,
   val lastErrorClass: String?,
   val pendingRequest: PendingRequest?,
@@ -66,6 +69,8 @@ data class ThreadSummary(
   val group: ThreadGroup?,
   val lastVisitedAt: Timestamp,
   val deletedAt: Timestamp,
+  /** A subagent the provider itself started; it asks on its parent, never on its own. */
+  val createdByProvider: Boolean = false,
 ) {
   companion object {
     const val PREVIEW_LIMIT = 240

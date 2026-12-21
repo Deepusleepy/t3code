@@ -69,7 +69,7 @@ class PairForgetTest {
     /** The first host's one sent picture, as another device sees it: fetched from the host unless it already was. */
     suspend fun download(): File {
       val id = sent ?: send().also { sent = it }
-      return File(assertNotNull(core.core.imageFile(EnvironmentId(FakeWorld.ENVIRONMENT), ImageRef("elsewhere", 0, id))).path)
+      return File(assertNotNull(core.core.imageFile(EnvironmentId(FakeWorld.ENVIRONMENT), ImageRef("elsewhere", id, "photo.png", "image/png", 900))).path)
     }
 
     private suspend fun send(): String {
