@@ -145,6 +145,9 @@ enum class StartBlocker {
   /** The draft's images together are past what a host takes in one message. */
   ImagesTooLarge,
 
+  /** The draft holds more images than one message takes, after images kept during a launch joined it. */
+  TooManyImages,
+
   /** Neither text nor an image. */
   EmptyMessage,
 }

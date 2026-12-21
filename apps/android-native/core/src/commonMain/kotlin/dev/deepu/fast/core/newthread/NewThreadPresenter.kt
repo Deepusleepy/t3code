@@ -276,6 +276,7 @@ internal object NewThreadPresenter {
       buildSet {
         if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
         if (preparing > 0) add(StartBlocker.ImagesPreparing)
+        if (images.size > ImageRules.MAX_PER_MESSAGE) add(StartBlocker.TooManyImages)
         if (!ImageRules.fitsOneMessage(images)) add(StartBlocker.ImagesTooLarge)
       }
     return blockers(resolved, empty = draft.text.isBlank() && images.isEmpty(), imageBlockers)

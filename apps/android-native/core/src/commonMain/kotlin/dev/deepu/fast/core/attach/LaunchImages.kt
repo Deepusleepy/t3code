@@ -24,6 +24,9 @@ internal interface LaunchImages {
   /** Puts the draft images [ids] on [env]. Uploaded names them in that order. */
   suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome
 
+  /** A launch the host started took [ids]; the draft stops showing them even before the store moves them. */
+  fun sent(ids: List<String>)
+
   /** The store moved a started launch's images to its first message; the draft now shows what is left. */
   suspend fun claimed()
 
@@ -47,6 +50,8 @@ internal interface LaunchImages {
     override fun detach(id: String, allowed: () -> Boolean) = Unit
 
     override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome = UploadOutcome.Uploaded(emptyMap())
+
+    override fun sent(ids: List<String>) = Unit
 
     override suspend fun claimed() = Unit
 

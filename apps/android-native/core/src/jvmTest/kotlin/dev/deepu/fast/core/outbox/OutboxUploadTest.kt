@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
@@ -112,6 +113,29 @@ class OutboxUploadTest {
     after.outbox.awaitStatus(id, ReceiptStatus.Accepted)
     assertEquals(1, uploads)
     assertEquals(listOf(uploaded.id), attachmentIds(after.sent.single()))
+  }
+
+  @Test
+  fun aRefusalStorageCouldNotRecordIsShownOnlyOnceStoredSoARestartStillHoldsIt() = runTest {
+    val driver = CountingDriver()
+    val files = TempStorage()
+    var refusals = 0
+    val before = rig({ _, _ -> UploadOutcome.Refused("ImageMissing").also { refusals++ } }, files.open(backgroundScope, StandardTestDispatcher(testScheduler), driver = driver), files)
+    driver.failStatement = { sql -> IllegalStateException("disk full").takeIf { sql.startsWith("UPDATE outbox SET upload_refused = 1") } }
+    val id = before.message("look", 1, listOf(image))
+    before.outbox.awaitStatus(id, ReceiptStatus.NotSent)
+    assertEquals(2, refusals)
+    before.outbox.close()
+    before.storage.close()
+
+    var uploads = 0
+    val after = rig({ _, _ -> UploadOutcome.Uploaded(mapOf(image.id to uploaded)).also { uploads++ } }, files = files)
+    settle()
+    testScheduler.advanceTimeBy(60_000)
+    runCurrent()
+    assertEquals(ReceiptStatus.NotSent, after.outbox.receipts.value.getValue(id).status)
+    assertEquals(0, uploads)
+    assertEquals(emptyList(), before.sent + after.sent)
   }
 
   @Test

@@ -145,6 +145,10 @@ class LauncherTest {
 
     override fun unkeep() = Unit
 
+    override fun sent(ids: List<String>) {
+      tray.value = tray.value.copy(images = tray.value.images.filterNot { it.id in ids })
+    }
+
     override suspend fun claimed() {
       claimed++
     }

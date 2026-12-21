@@ -659,13 +659,16 @@ private constructor(
       }
       UploadOutcome.Later -> uploadLater(op)
       is UploadOutcome.Refused -> {
-        try {
-          store.refuseUpload(grant, op.id)
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          onError(failure)
-        }
+        val written =
+          try {
+            store.refuseUpload(grant, op.id)
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (failure: Exception) {
+            onError(failure)
+            false
+          }
+        if (!written) return uploadLater(op)
         op.phase = ReceiptStatus.NotSent
         op.waitingOn = WaitReason.UploadFailed
       }

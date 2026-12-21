@@ -338,6 +338,7 @@ internal class Launcher(
         text = joinWritten(before.draft.text, before.incoming), sent = null,
       )
     claim = claimOf(target, launch)
+    images.sent(attempt.images)
     val stored = write(next)
     val started =
       end(attempt) { now ->

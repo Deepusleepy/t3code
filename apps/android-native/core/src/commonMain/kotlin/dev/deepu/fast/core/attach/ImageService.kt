@@ -91,17 +91,24 @@ internal class ImageService(
         for (source in sources.subList(0, taking)) {
           val image = prepared(source)
           locked { user ->
-            left--
-            change(batch) { it.copy(preparing = it.preparing - 1) }
             if (image == null) {
+              left--
+              change(batch) { it.copy(preparing = it.preparing - 1) }
               unusable++
               return@locked
             }
             val slot = slotOf()?.takeIf { trays.load().values.any { it === batch } }
             val tray = slot?.let { loaded(user, it) }
             val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
-            if (tray != null && ImageRules.accepts(image) && user.addImage(slot, local, nowMs())) {
-              change(tray) { it.copy(loaded = it.loaded.orEmpty() + local) }
+            val stored = tray != null && ImageRules.accepts(image) && stores { user.addImage(slot, local, nowMs()) }
+            left--
+            if (stored && tray === batch) {
+              change(batch) { it.copy(preparing = it.preparing - 1, loaded = it.loaded.orEmpty() + local) }
+            } else {
+              if (stored) change(tray!!) { it.copy(loaded = it.loaded.orEmpty() + local) }
+              change(batch) { it.copy(preparing = it.preparing - 1) }
+            }
+            if (stored) {
               added++
             } else {
               drop(image.path, image.thumbPath)
@@ -113,6 +120,16 @@ internal class ImageService(
         if (left > 0) change(batch) { it.copy(preparing = it.preparing - left) }
       }
       Intake(added, notAdded, unusable)
+    }
+
+  private inline fun stores(write: () -> Boolean): Boolean =
+    try {
+      write()
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      onError(failure)
+      false
     }
 
   private suspend fun prepared(source: ImageSource): PreparedImage? =
@@ -177,8 +194,10 @@ internal class ImageService(
       override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome =
         if (ids.isEmpty()) UploadOutcome.Uploaded(emptyMap()) else this@ImageService.upload(env, ids)
 
+      override fun sent(ids: List<String>) = hide(ImageSlot.Launch, ids)
+
       override suspend fun claimed() {
-        written(ImageSlot.Launch) { user, tray -> change(tray) { it.copy(loaded = user.images(ImageSlot.Launch)) } }
+        written(ImageSlot.Launch) { user, tray -> change(tray) { it.copy(loaded = user.images(ImageSlot.Launch), hidden = emptySet()) } }
       }
 
       override fun unkeep() {

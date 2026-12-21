@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageService
 import dev.deepu.fast.core.attach.ImageSource
@@ -188,6 +189,36 @@ class ImagesTest {
     assertEquals(listOf("slow.png"), again.handle.images.value.images.map { it.name })
     assertEquals(0, again.handle.images.value.preparing)
     assertTrue(core.world.ledger.texts().none { it == "Wait for it" })
+  }
+
+  @Test
+  fun anImageTheStoreCannotTakeIsCountedAsNotAddedAndNothingIsLeftPreparing() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val screen = core.screen(core.ref(1))
+    core.pass()
+    core.driver.failStatement = { sql -> IllegalStateException("disk full").takeIf { sql.startsWith("INSERT INTO images(") } }
+    val intake = screen.handle.attach(rig.picked(rig.prepared("lost.png")))
+    core.pass()
+    assertEquals(Intake(added = 0, notAdded = 1, unusable = 0), intake.await())
+    assertEquals(HeldImages.NONE, screen.handle.images.value)
+  }
+
+  @Test
+  fun aStartedLaunchsImagesNeverShowInTheNextDraftWhileStorageKeepsRefusingToMoveThem() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val handle = core.core.newThread()
+    handle.attach(rig.picked(rig.prepared("sent.png")))
+    core.pass()
+    handle.edit("With a picture")
+    core.pass()
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("UPDATE images SET kind = ") } }
+    handle.start(handle.model.value, "With a picture")
+    core.until(handle) { it.phase is LaunchPhase.Started }
+    core.pass(5_000)
+    assertTrue(handle.model.value.images.none { it.name == "sent.png" })
+    assertTrue(core.core.newThread().model.value.images.none { it.name == "sent.png" })
   }
 
   @Test
