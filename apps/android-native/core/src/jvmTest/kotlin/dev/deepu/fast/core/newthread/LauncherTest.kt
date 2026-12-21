@@ -109,7 +109,7 @@ class LauncherTest {
     val sessions = ports.mapValues { MutableStateFlow<SessionPort?>(it.value) }
     val hosts = MutableStateFlow(links.map { (id, link) -> EnvironmentModel(id, id.value, "http://${id.value}", link) })
     val facts = MutableStateFlow(links.keys.associateWith(::factsOf))
-    private val shells = shell?.let { MutableStateFlow(ShellView(1, it, ViewSource.Live, Freshness.Current)) }
+    val shells = shell?.let { MutableStateFlow(ShellView(1, it, ViewSource.Live, Freshness.Current)) }
     val disk = Disk().also { it.stored = stored }
     val errors = ArrayList<Throwable>()
     private var ids = 0
@@ -163,6 +163,24 @@ class LauncherTest {
     assertIs<LaunchPhase.Started>(handle.model.value.phase)
     assertEquals(emptyList(), rig.ports.getValue(a).calls.map { it.tag })
     assertEquals(listOf("Ship the release"), rig.ports.getValue(b).launches().map { it.initialMessage?.text })
+  }
+
+  @Test
+  fun aDraftMovedToAnotherHostKeepsTheProjectItShowsWhenNewActivityReordersProjects() = runTest {
+    val site = ProjectId("p-site")
+    val shell = repoShell.copy(projects = repoShell.projects.put(site.value, Project(site, "Site", "/work/site", null, Timestamp(0), Timestamp(0))))
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online), shell = shell)
+    val handle = rig.launcher.open()
+    handle.edit("Ship the release")
+    rig.pass()
+    handle.pickHost(b)
+    rig.pass()
+    assertEquals(ProjectPick.Existing(repo), handle.model.value.project)
+    val views = assertNotNull(rig.shells)
+    views.value = ShellView(2, shell.copy(projects = shell.projects.put(site.value, shell.projects[site.value]!!.copy(updatedAt = Timestamp(5)))), ViewSource.Live, Freshness.Current)
+    rig.pass()
+    assertEquals(ProjectPick.Existing(site), handle.model.value.projects.first().pick)
+    assertEquals(ProjectPick.Existing(repo), handle.model.value.project)
   }
 
   @Test

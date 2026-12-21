@@ -118,6 +118,14 @@ internal class Launcher(
       }.collect { (now, model) -> if (states.value === now) target.value = model }
     }
 
+  fun holdingShownProject(draft: Draft): Draft {
+    if (draft.text.isBlank() || draft.project != null) return draft
+    val all = hosts.value
+    val host = NewThreadPresenter.hostOf(draft, all) ?: return draft
+    val project = NewThreadPresenter.resolve(draft, all, facts.value[host.id], indexOf(shell(host.id)?.value?.state)).project ?: return draft
+    return draft.copy(project = project)
+  }
+
   fun change(block: (Draft) -> Draft?) {
     while (true) {
       val now = states.value
@@ -424,7 +432,7 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override val model: StateFlow<NewThreadModel> = models.asStateFlow()
 
-  override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else it.copy(environment = environment, project = null, model = null, workspace = null) }
+  override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else launcher.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null)) }
 
   override fun pickProject(pick: ProjectPick) = change { it.copy(environment = models.value.host, project = pick) }
 
