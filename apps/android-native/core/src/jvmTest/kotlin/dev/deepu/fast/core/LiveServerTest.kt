@@ -98,16 +98,19 @@ class LiveServerTest {
   private val port = freePort()
   private val controlPort = freePort()
   private var env: Process? = null
+  private val spawned = LinkedHashSet<ProcessHandle>()
   private val report = StringBuilder()
 
   private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
   @AfterTest
   fun tearDown() {
+    env?.descendants()?.forEach(spawned::add)
     runCatching { control("POST", "/quit") }
     env?.let { process ->
       if (!process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) process.destroy()
     }
+    spawned.filter { it.isAlive }.forEach { it.destroy() }
     scope.cancel()
     File(baseDir, "env.log").takeIf { it.exists() }?.copyTo(File("build/perf/live-env.log"), overwrite = true)
     File(baseDir, "server/server.log").takeIf { it.exists() }?.copyTo(File("build/perf/live-server.log"), overwrite = true)
@@ -146,6 +149,7 @@ class LiveServerTest {
         .start()
     val deadline = System.currentTimeMillis() + 15 * 60_000
     while (System.currentTimeMillis() < deadline) {
+      env!!.descendants().forEach(spawned::add)
       check(env!!.isAlive) { "env.ts exited: " + File(baseDir, "env.log").readText().takeLast(4_000) }
       runCatching { return control("GET", "/info") }
       delay(500)
