@@ -15,7 +15,9 @@ data class Origin(val scheme: String, val host: String, val port: Int?) {
   }
 }
 
-data class PairingTarget(val origin: Origin, val code: String)
+data class PairingTarget(val origin: Origin, val code: String) {
+  override fun toString() = "PairingTarget($origin)"
+}
 
 sealed interface PairingParse {
   data class Ok(val target: PairingTarget) : PairingParse
@@ -41,14 +43,28 @@ object PairingLinks {
     }
     val code = fragmentParam(url.fragment, "token") ?: queryParam(url.query, "token")
     if (code.isNullOrBlank()) return PairingParse.Invalid("missing code")
-    return PairingParse.Ok(PairingTarget(url.origin, code.trim()))
+    return target(url, code.trim())
   }
 
   fun parse(address: String, code: String): PairingParse {
     val url = parseUrl(address.trim()) ?: return PairingParse.Invalid("not an address")
     if (url.scheme != "http" && url.scheme != "https") return PairingParse.Invalid("unsupported address")
     if (code.isBlank()) return PairingParse.Invalid("missing code")
-    return PairingParse.Ok(PairingTarget(url.origin, code.trim()))
+    return target(url, code.trim())
+  }
+
+  private fun target(url: ParsedUrl, code: String): PairingParse {
+    val backend = queryParam(url.query, "host")
+    val origin = when {
+      backend != null -> {
+        val parsed = parseUrl(backend.trim()) ?: return PairingParse.Invalid("invalid host")
+        if (parsed.scheme != "https" && parsed.scheme != "http") return PairingParse.Invalid("unsupported host")
+        parsed.origin
+      }
+      url.origin.host == "app.t3.codes" -> return PairingParse.Invalid("missing host")
+      else -> url.origin
+    }
+    return PairingParse.Ok(PairingTarget(origin, code))
   }
 
   data class ParsedUrl(val scheme: String, val origin: Origin, val query: String?, val fragment: String?)
@@ -73,7 +89,8 @@ object PairingLinks {
     if (scheme != null && scheme != "http" && scheme != "https") {
       return ParsedUrl(scheme, Origin(scheme, authority.lowercase(), null), query, fragment)
     }
-    val hostPort = authority.substringAfterLast('@')
+    if ('@' in authority || '\\' in authority || '%' in authority) return null
+    val hostPort = authority
     val host: String
     val port: Int?
     if (hostPort.startsWith("[")) {
@@ -92,7 +109,7 @@ object PairingLinks {
         port = null
       }
     }
-    if (host.isEmpty() || host.any { it.isWhitespace() }) return null
+    if (host.isEmpty() || host.any { it.isWhitespace() || it.isISOControl() } || port != null && port !in 1..65535) return null
     val resolvedScheme = scheme ?: if (isIpLiteral(host) || host == "localhost") "http" else "https"
     val defaultPort = if (resolvedScheme == "https") 443 else 80
     return ParsedUrl(resolvedScheme, Origin(resolvedScheme, host, port?.takeIf { it != defaultPort }), query, fragment)

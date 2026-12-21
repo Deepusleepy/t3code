@@ -10,6 +10,17 @@ class PairingLinkTest {
   private fun ok(input: String) = (PairingLinks.parse(input) as PairingParse.Ok).target
 
   @Test
+  fun hostedLinksSpendTheCodeOnlyAtTheNamedBackend() {
+    val hosted = "https://app.t3.codes/pair?host=https%3A%2F%2Fdesk.example%3A8443&label=Desk#token=A%2BB"
+    val expected = PairingTarget(Origin("https", "desk.example", 8443), "A+B")
+    assertEquals(expected, ok(hosted))
+    assertEquals(expected, ok("t3code://pair?pairingUrl=" + PairingLinks.formEncode(hosted)))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair#token=PAIR"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair?host=#token=PAIR"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair?host=file:///tmp#token=PAIR"))
+  }
+
+  @Test
   fun directLinks() {
     assertEquals(PairingTarget(Origin("http", "192.168.1.20", 3773), "PAIR"), ok("http://192.168.1.20:3773/pair#token=PAIR"))
     assertEquals(PairingTarget(Origin("https", "dev.example.test", null), "PAIR"), ok("  https://dev.example.test/#token=PAIR \n"))
