@@ -13,6 +13,7 @@ import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
@@ -221,7 +222,9 @@ class LiveServerTest {
       val handle = core.thread(row.ref)
       val opened = handle.model.await("${row.ref.threadId.value} current") { it.status == ThreadStatus.Current && it.rows.isNotEmpty() }
       if (row.ref == shortRef) {
-        val work = opened.rows.filterIsInstance<WorkGroupRow>().flatMap { group -> group.entries.map { it.label } }
+        handle.folds(opened.rows.filterIsInstance<RunFoldRow>().map { it.key }.toSet())
+        val unfolded = handle.model.await("tool work unfolded") { model -> model.rows.any { it is WorkGroupRow } }
+        val work = unfolded.rows.filterIsInstance<WorkGroupRow>().flatMap { group -> group.entries.map { it.label } }
         report.appendLine("tool thread work: $work")
       }
       handle.close()
