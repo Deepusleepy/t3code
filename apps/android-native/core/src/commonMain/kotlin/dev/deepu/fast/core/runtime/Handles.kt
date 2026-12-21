@@ -53,12 +53,18 @@ internal class LiveHandle(
 
   private val composer = ImageSlot.Composer(ref.environmentId, ref.threadId)
 
-  override val images: StateFlow<HeldImages> = pictures?.tray(composer) ?: NO_IMAGES
+  private val held = pictures?.open(composer)
+
+  override val images: StateFlow<HeldImages> = held?.images ?: NO_IMAGES
 
   override fun attach(images: List<ImageSource>): Deferred<Intake> = pictures?.take(images) { composer.takeIf { grant.isCurrent } } ?: notTaken(images)
 
   override fun detach(id: String) {
     pictures?.detach(composer, id, ::engineLive)
+  }
+
+  override fun retryImages() {
+    held?.retry()
   }
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
@@ -136,6 +142,7 @@ internal class LiveHandle(
     if (!open.exchange(false)) return
     lease.release()
     slot.unbind()
+    held?.close()
   }
 }
 
@@ -148,6 +155,8 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override fun attach(images: List<ImageSource>): Deferred<Intake> = notTaken(images)
 
   override fun detach(id: String) = Unit
+
+  override fun retryImages() = Unit
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 

@@ -30,7 +30,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 5
+  const val FORMAT = 6
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =

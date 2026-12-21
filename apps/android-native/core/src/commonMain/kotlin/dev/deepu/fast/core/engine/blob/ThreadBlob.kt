@@ -273,9 +273,10 @@ internal object ThreadBlob {
     out.str(attachment.name)
     out.str(attachment.mimeType)
     out.bool(attachment.isImage)
+    out.long(attachment.sizeBytes)
   }
 
-  private fun attachment(input: In): Attachment = Attachment(input.str(), input.str(), input.str(), input.bool())
+  private fun attachment(input: In): Attachment = Attachment(input.str(), input.str(), input.str(), input.bool(), input.long())
 
   private fun message(out: Out, message: Message) {
     out.id(message.id.value)

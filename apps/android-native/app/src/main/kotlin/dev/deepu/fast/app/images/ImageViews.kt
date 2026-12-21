@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.PressFade
+import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.attach.ImageRef
@@ -63,18 +65,25 @@ private const val MAX_FULL_EDGE = 4096
 
 /**
  * One image drawn from [path], cut to a square of [size]. [path] runs once per [key] when the picture is not already held. One
- * that could not be had shows a retry mark, and a tap on it tries again instead of calling [onTap].
+ * that could not be had shows a retry mark, and a tap on it tries again instead of calling [onTap]. When there was a file that
+ * could not be decoded, the tap gives it to [onUnreadable] first, so only a tap replaces it and scrolling never does. A new
+ * [key] in the same place is the same picture under a new name; another picture needs its own place.
  */
 @Composable
-fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier, path: suspend () -> String?) {
+fun ImageThumb(key: String, size: Dp, label: String, onTap: () -> Unit, modifier: Modifier = Modifier, onUnreadable: suspend () -> Unit = {}, path: suspend () -> String?) {
   val pictures = LocalPictures.current
   val edge = with(LocalDensity.current) { size.roundToPx() }
   var tries by remember(key) { mutableIntStateOf(0) }
   var failed by remember(key) { mutableStateOf(false) }
+  var broken by remember(key) { mutableStateOf(false) }
   val bitmap by
     produceState(pictures?.cached(key), key, pictures, tries) {
-      if (value != null || pictures == null) return@produceState
-      value = path()?.let { file -> pictures.thumb(key, file, edge) }
+      if (pictures == null) return@produceState
+      value?.let { return@produceState pictures.rename(key, it) }
+      if (broken) onUnreadable()
+      val file = path()
+      value = file?.let { pictures.thumb(key, it, edge) }
+      broken = file != null && value == null
       failed = value == null
     }
   val theme = Fast.theme
@@ -95,9 +104,9 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
   var viewing by remember { mutableStateOf<String?>(null) }
   Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
     for (image in images) {
-      androidx.compose.runtime.key(image.id) {
+      key(image.id) {
         Box {
-          ImageThumb("local/${image.id}", TRAY_CELL, image.name, onTap = { viewing = image.path }) { image.thumbPath }
+          ImageThumb("local/${image.id}", TRAY_CELL, image.name, onTap = { viewing = image.id }) { image.thumbPath }
           PressFade(onClick = { onRemove(image.id) }, modifier = Modifier.align(Alignment.TopEnd).size(theme.size.iconSmall * 2), label = "Remove ${image.name}") {
             Box(Modifier.size(theme.size.iconSmall + 4.dp).background(theme.colors.floatingFill, theme.radius.bubbleShape), contentAlignment = Alignment.Center) {
               Icon(Glyphs.Close, theme.colors.foreground, theme.size.iconSmall)
@@ -108,7 +117,17 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
     }
     repeat(preparing) { Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle).semantics { contentDescription = "Preparing an image" }) }
   }
-  viewing?.let { path -> ImageViewer({ path }, onClose = { viewing = null }) }
+  images.firstOrNull { it.id == viewing }?.let { image -> key(image.id) { ImageViewer({ image.path }, onClose = { viewing = null }) } }
+}
+
+/** Says that images stored for a draft could not be read and are kept, with a way to try again. */
+@Composable
+fun UnreadImages(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+  val theme = Fast.theme
+  Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+    Txt("Could not read the images saved with this draft. They are kept and will not be sent.", theme.type.labelMedium, theme.colors.dangerForeground, Modifier.weight(1f), maxLines = 3)
+    Txt("Try again", theme.type.labelMedium, theme.colors.foreground, Modifier.tap(onClick = onRetry).padding(vertical = theme.space.unit * 2), maxLines = 1)
+  }
 }
 
 /** The images of one message in the transcript. Each opens full screen on a tap. */
@@ -118,25 +137,33 @@ fun MessageImages(messageId: String, chips: List<AttachmentChip>, modifier: Modi
   val pictures = LocalPictures.current ?: return
   val host = LocalImageHost.current ?: return
   if (chips.none { it.isImage }) return
-  var viewing by rememberSaveable(messageId) { mutableStateOf(-1) }
+  var viewing by rememberSaveable(messageId) { mutableStateOf<String?>(null) }
   FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2), verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
-    chips.forEachIndexed { index, chip ->
-      if (!chip.isImage) return@forEachIndexed
-      val ref = ImageRef(messageId, index, chip.id)
-      ImageThumb(hostImageKey(host, messageId, index), THUMB_CELL, chip.name, onTap = { viewing = index }) {
-        pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
+    for (chip in chips) {
+      if (!chip.isImage) continue
+      key(chip.place) {
+        val ref = chip.refIn(messageId)
+        ImageThumb(hostImageKey(host, chip.id), THUMB_CELL, chip.name, onTap = { viewing = chip.place }, onUnreadable = { pictures.unreadable(host, ref) }) {
+          pictures.file(host, ref)?.let { it.thumbPath ?: it.path }
+        }
       }
     }
   }
-  chips.getOrNull(viewing)?.let { chip ->
-    val ref = ImageRef(messageId, viewing, chip.id)
-    ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = -1 })
+  chips.firstOrNull { it.place == viewing }?.let { chip ->
+    val ref = chip.refIn(messageId)
+    key(viewing) { ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = null }, onUnreadable = { pictures.unreadable(host, ref) }) }
   }
 }
 
+private fun AttachmentChip.refIn(messageId: String) = ImageRef(messageId, id, name, mimeType, sizeBytes, sentAs)
+
+/** Where this picture sits in its message: as sent while that is sure, so it keeps its cell and viewer when the host gives it another id. */
+private val AttachmentChip.place: String
+  get() = sentAs?.let { "sent/$it" } ?: "host/$id"
+
 /** One image across the whole screen. Pinch or double-tap to zoom, tap or back to close. */
 @Composable
-fun ImageViewer(path: suspend () -> String?, onClose: () -> Unit) {
+fun ImageViewer(path: suspend () -> String?, onClose: () -> Unit, onUnreadable: suspend () -> Unit = {}) {
   Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     val pictures = LocalPictures.current
     val configuration = LocalConfiguration.current
@@ -145,6 +172,7 @@ fun ImageViewer(path: suspend () -> String?, onClose: () -> Unit) {
       produceState<ImageBitmap?>(null, pictures) {
         val file = path() ?: return@produceState
         value = pictures?.full(file, edge)
+        if (value == null) onUnreadable()
       }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }

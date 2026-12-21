@@ -3,6 +3,7 @@ package dev.deepu.fast.core.present.derive
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.domain.ItemRef
+import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.Run
@@ -146,7 +147,7 @@ internal class FeedDeriver {
       val isLast = index == segmentStarts.size - 1
       val context = if (contains || isLast) SegmentContext(if (contains) latestRun else null, latestRun != null && !contains, if (contains) workingSince else null, isLast) else elsewhere
       val unchanged = cached != null && cached.context == context && (if (end <= firstChanged) cached.slots.size == end - start else sameRange(cached.slots, current, start, end))
-      val result = if (unchanged) cached!! else rederive(current, start, end, context, cached, fallbackPrior)
+      val result = if (unchanged) cached!! else rederive(state.messages, current, start, end, context, cached, fallbackPrior)
       next.add(result)
       output.addAll(result.rows)
       if (contains && !compacting) compacting = result.rows.any { it is DividerRow && it.kind == DividerKind.Compaction && it.active }
@@ -276,6 +277,7 @@ internal class FeedDeriver {
   }
 
   private fun rederive(
+    messages: RecordMap<Message>,
     current: List<Slot>,
     start: Int,
     end: Int,
@@ -288,7 +290,7 @@ internal class FeedDeriver {
     rows.begin(cached?.rows, if (cached == null) fallbackPrior else null)
     val derived =
       try {
-        SegmentDeriver(slice, context, rows).derive()
+        SegmentDeriver(slice, context, rows, messages).derive()
       } finally {
         rows.end()
       }
