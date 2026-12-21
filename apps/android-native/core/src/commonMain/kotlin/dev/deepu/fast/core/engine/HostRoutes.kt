@@ -7,7 +7,6 @@ import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.WrongHost
 import dev.deepu.fast.core.auth.kind
 import dev.deepu.fast.core.auth.routeAddress
-import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.runtime.CorePlatform
@@ -18,13 +17,14 @@ import dev.deepu.fast.core.runtime.RouteEdit
 import dev.deepu.fast.core.runtime.RouteKind
 import dev.deepu.fast.core.runtime.RouteState
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -47,16 +47,18 @@ internal class HostRoutes(
   private val wake: () -> Unit,
 ) : HostHandle, SessionConnector, FillPort {
   private val owner = registration.owner
-  private val paired = registration.origin
+  private fun canonical(address: String) =
+    if (address.any { it.code > 127 }) requireNotNull(Origin.parse(address)).value else address
+  private val paired = canonical(registration.origin)
   private fun row(origin: Origin) = HostRoute(origin.value, origin.kind, origin.value == paired)
   private val state = MutableStateFlow(HostModel(registration.routes.map { row(requireNotNull(routeAddress(it))) }, null))
   private val writes = Mutex()
-  @Volatile private var preferred = registration.preferred
+  @Volatile private var preferred = canonical(registration.preferred)
   override val model = state.asStateFlow()
   override val unauthorized get() = auth.unauthorized
 
   private class Attempt(val job: Job) {
-    @Volatile var session: SessionPort? = null
+    val winner = AtomicReference<Won?>(null)
     @Volatile var fills: FillPort? = null
   }
 
@@ -65,7 +67,7 @@ internal class HostRoutes(
   override fun networkChanged() {
     val old = current.exchange(null) ?: return
     old.job.cancel()
-    old.session?.close()
+    old.winner.load()?.session?.close()
     inactive()
   }
 
@@ -142,120 +144,90 @@ internal class HostRoutes(
 
   override suspend fun connect(ackWindow: Int): SessionPort {
     try {
-      return coroutineScope {
-        val attempt = Attempt(coroutineContext.job)
-        current.store(attempt)
-        try {
-          open(attempt, ackWindow)
-        } finally {
-          if (attempt.session == null) current.compareAndSet(attempt, null)
-        }
-      }
+      return coroutineScope { open(Attempt(coroutineContext.job), ackWindow) }
     } catch (cancelled: CancellationException) {
       currentCoroutineContext().ensureActive()
       throw ConnectFailure(ConnectFailureKind.Unreachable)
     }
   }
 
-  private class Won(val route: HostRoute, val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort)
-
   private suspend fun open(attempt: Attempt, ackWindow: Int): SessionPort {
-    val first = preferred
-    val saved = state.value.routes
-    val routes = if (saved.first().origin == first) saved else saved.sortedBy { it.origin != first }
-    val won =
-      if (routes.size == 1) {
-        dial(attempt, routes[0], 15_000L, alternatives = false, ackWindow) ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+    current.store(attempt)
+    try {
+      val first = preferred
+      val saved = state.value.routes
+      if (saved.size == 1) {
+        dial(attempt, saved.single(), false, ackWindow)
       } else {
-        race(attempt, routes, ackWindow)
+        race(attempt, if (saved.first().origin == first) saved else saved.sortedBy { it.origin != first }, ackWindow)
       }
-    val session = won.session
-    attempt.session = session
-    if (current.load() !== attempt) {
-      session.close()
-      throw ConnectFailure(ConnectFailureKind.Unreachable)
-    }
-    attempt.fills = HttpFillPort(won.verified, won.origin)
-    mark(won.route.origin, RouteState.Active)
-    val identityWatch =
-      scope.launch {
-        val info =
-          try {
-            session.info.await()
-          } catch (_: Exception) {
-            return@launch
-          }
-        if (info.environmentId != null && info.environmentId != owner.env.value) {
-          mark(won.route.origin, RouteState.WrongHost)
-          if (current.compareAndSet(attempt, null)) inactive()
-          session.close()
-        }
+      val won = attempt.winner.load() ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+      currentCoroutineContext().ensureActive()
+      if (current.load() !== attempt || won.session.ended.isCompleted) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      attempt.fills = HttpFillPort(won.verified, won.origin)
+      mark(won.origin.value, RouteState.Active)
+      won.session.ended.invokeOnCompletion {
+        if (current.compareAndSet(attempt, null)) inactive()
       }
-    session.ended.invokeOnCompletion {
-      identityWatch.cancel()
-      if (current.compareAndSet(attempt, null)) inactive()
+      remember(won.origin.value)
+      return won.session
+    } catch (failure: Throwable) {
+      current.compareAndSet(attempt, null)
+      attempt.winner.load()?.session?.close()
+      throw failure
     }
-    remember(won.route.origin)
-    return session
   }
 
-  private suspend fun race(attempt: Attempt, routes: List<HostRoute>, ackWindow: Int): Won = coroutineScope {
-    val winner = CompletableDeferred<Won>()
-    val jobs = ArrayList<Job>(routes.size)
-    val unauthorized = AtomicReference<ConnectFailure?>(null)
-    val launcher =
-      launch {
+  private class Won(val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort)
+
+  private suspend fun race(attempt: Attempt, routes: List<HostRoute>, ackWindow: Int) = coroutineScope {
+    val ready = CompletableDeferred<Unit>()
+    val refused = AtomicInt(0)
+    val launcher = launch {
+      coroutineScope {
         for ((index, route) in routes.withIndex()) {
-          if (winner.isCompleted) break
-          val timeout =
-            when {
-              index == routes.lastIndex -> 15_000L
-              route.kind == RouteKind.Lan -> 300L
-              else -> 1500L
+          if (ready.isCompleted) break
+          val job = launch {
+            try {
+              if (dial(attempt, route, true, ackWindow)) ready.complete(Unit)
+            } catch (failure: ConnectFailure) {
+              if (failure.kind != ConnectFailureKind.RouteRefused) throw failure
+              refused.incrementAndFetch()
             }
-          val finished = CompletableDeferred<Unit>()
-          val job =
-            launch {
-              try {
-                val won = dial(attempt, route, timeout, alternatives = true, ackWindow)
-                if (won != null && !winner.complete(won)) won.session.close()
-              } catch (failure: ConnectFailure) {
-                if (failure.kind == ConnectFailureKind.Unauthorized) unauthorized.store(failure)
-              } finally {
-                finished.complete(Unit)
-              }
-            }
-          jobs += job
+          }
           if (index < routes.lastIndex) {
             val headStart = if (route.kind == RouteKind.Lan) LAN_HEAD_START_MS else OTHER_HEAD_START_MS
-            withTimeoutOrNull(headStart) { finished.await() }
+            withTimeoutOrNull(headStart) { job.join() }
           }
         }
-        for (job in jobs) job.join()
-        if (!winner.isCompleted) winner.completeExceptionally(unauthorized.load() ?: ConnectFailure(ConnectFailureKind.Unreachable))
       }
-    try {
-      winner.await()
-    } finally {
-      launcher.cancel()
-      for (job in jobs) job.cancel()
+      if (refused.load() == routes.size && current.load() === attempt) auth.allRoutesRefused()
+      ready.complete(Unit)
     }
+    ready.await()
+    launcher.cancel()
   }
 
-  private suspend fun dial(attempt: Attempt, route: HostRoute, timeout: Long, alternatives: Boolean, ackWindow: Int): Won? {
-    currentCoroutineContext().ensureActive()
+  private suspend fun dial(attempt: Attempt, route: HostRoute, alternatives: Boolean, ackWindow: Int): Boolean {
     val origin = requireNotNull(routeAddress(route.origin))
+    var pending: SessionPort? = null
     val failed =
       try {
-        val verified =
-          auth.route(origin, alternatives = alternatives) {
-            current.load() === attempt && state.value.routes.any { it.origin == route.origin }
+        val won = withTimeoutOrNull(CONNECT_MS) {
+          val verified = auth.route(origin, alternatives) {
+            val winner = attempt.winner.load()
+            current.load() === attempt && (winner == null || winner.origin == origin) && state.value.routes.any { it.origin == route.origin }
           }
-        val connector = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, Liveness(openTimeoutMs = timeout))
-        val session =
-          withTimeoutOrNull(timeout) { connector.connect(ackWindow) }
-            ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
-        return Won(route, origin, verified, session)
+          val session = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs).connect(ackWindow)
+          pending = session
+          Won(origin, verified, session)
+        }
+        if (won != null) {
+          if (won.session.ended.isCompleted || !attempt.winner.compareAndSet(null, won)) return false
+          pending = null
+          return true
+        }
+        RouteState.Unreachable
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: WrongHost) {
@@ -263,16 +235,19 @@ internal class HostRoutes(
       } catch (_: Downgrade) {
         RouteState.Blocked
       } catch (failure: ConnectFailure) {
-        if (failure.kind == ConnectFailureKind.Unauthorized) throw failure
+        if (failure.kind != ConnectFailureKind.Unreachable) throw failure
         RouteState.Unreachable
       } catch (_: Exception) {
         RouteState.Unreachable
+      } finally {
+        pending?.close()
       }
     mark(route.origin, failed)
-    return null
+    return false
   }
 
   private companion object {
+    const val CONNECT_MS = 15_000L
     const val LAN_HEAD_START_MS = 120L
     const val OTHER_HEAD_START_MS = 250L
   }

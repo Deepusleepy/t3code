@@ -398,6 +398,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         }
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
+      threadActions.forget(env)
       swap(hosts.value.byEnv + (env to host))
       host.engine?.let(::begin)
       held.drafts.hostChanged(env)

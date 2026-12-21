@@ -51,7 +51,7 @@ data class SessionLoss(val reason: String)
  * request ids, acknowledgement windows and pings.
  */
 interface SessionPort {
-  /** Asked once per socket. No subscribe waits for the answer. */
+  /** Asked once per socket. Saved routes must match the paired environment before use. */
   val info: Deferred<ServerInfo>
 
   val ended: Deferred<SessionLoss>
@@ -80,6 +80,7 @@ interface SessionPort {
 
 enum class ConnectFailureKind {
   Unreachable,
+  RouteRefused,
 
   /** The host refused the grant. Only pairing again can help. */
   Unauthorized,

@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.data
 
+import android.os.Build
+import android.security.KeyStoreException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -12,6 +14,7 @@ import dev.deepu.fast.core.auth.ProofKeyLost
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -35,7 +38,7 @@ internal class AndroidProofKeys : JcaProofKeys() {
   }
 
   override suspend fun load(alias: String): ProofKey? = withContext(Dispatchers.IO) {
-    val entry = store.getEntry(PREFIX + alias, null) as? KeyStore.PrivateKeyEntry ?: return@withContext null
+    val entry = withProofKey { store.getEntry(PREFIX + alias, null) } as? KeyStore.PrivateKeyEntry ?: return@withContext null
     signingKey(KeyPair(entry.certificate.publicKey, entry.privateKey))
   }
 
@@ -50,15 +53,27 @@ internal class AndroidProofKeys : JcaProofKeys() {
     return object : ProofKey by key {
       override suspend fun sign(input: ByteArray): ByteArray = withContext(Dispatchers.IO) {
         val start = if (BuildConfig.BENCH_BUILD) System.nanoTime() else 0L
-        val raw = try {
-          key.sign(input)
-        } catch (_: KeyPermanentlyInvalidatedException) {
-          throw ProofKeyLost()
-        }
+        val raw = withProofKey { key.sign(input) }
         if (BuildConfig.BENCH_BUILD) Log.i("T3Perf", "dpop_sign_us=${(System.nanoTime() - start) / 1000}")
         raw
       }
     }
+  }
+
+  private inline fun <T> withProofKey(block: () -> T): T = try {
+    block()
+  } catch (failure: Exception) {
+    for (cause in generateSequence<Throwable>(failure) { it.cause }) {
+      if (cause is KeyPermanentlyInvalidatedException) throw ProofKeyLost()
+      if (Build.VERSION.SDK_INT >= 33 && cause is KeyStoreException) {
+        when (cause.numericErrorCode) {
+          KeyStoreException.ERROR_KEY_CORRUPTED, KeyStoreException.ERROR_KEY_DOES_NOT_EXIST -> throw ProofKeyLost()
+          else -> throw failure
+        }
+      }
+    }
+    if (failure is UnrecoverableKeyException && failure.cause == null) throw ProofKeyLost()
+    throw failure
   }
 
   private companion object {

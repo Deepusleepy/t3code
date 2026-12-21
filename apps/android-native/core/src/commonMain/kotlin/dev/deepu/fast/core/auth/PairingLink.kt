@@ -25,6 +25,8 @@ sealed interface PairingParse {
   data class Invalid(val reason: String) : PairingParse
 }
 
+internal expect fun asciiHost(host: String): String?
+
 object PairingLinks {
   /**
    * Accepts a direct link (`http://h:3773/pair#token=X`, `https://h/#token=X`), a QR deep link
@@ -91,7 +93,7 @@ object PairingLinks {
     }
     if ('@' in authority || '\\' in authority || '%' in authority) return null
     val hostPort = authority
-    val host: String
+    var host: String
     val port: Int?
     if (hostPort.startsWith("[")) {
       val close = hostPort.indexOf(']')
@@ -110,6 +112,12 @@ object PairingLinks {
       }
     }
     if (host.isEmpty() || host.any { it.isWhitespace() || it.isISOControl() } || port != null && port !in 1..65535) return null
+    if (host.startsWith("[")) {
+      if (':' !in host || host.substring(1, host.lastIndex).any { it !in "0123456789abcdef:." }) return null
+    } else {
+      if (host.any { it.code > 127 }) host = asciiHost(host)?.lowercase() ?: return null
+      if (host.removeSuffix(".").split('.').any { it.isEmpty() || it.any { c -> c !in 'a'..'z' && c !in '0'..'9' && c != '-' && c != '_' } }) return null
+    }
     val resolvedScheme = scheme ?: if (isIpLiteral(host) || host == "localhost") "http" else "https"
     val defaultPort = if (resolvedScheme == "https") 443 else 80
     return ParsedUrl(resolvedScheme, Origin(resolvedScheme, host, port?.takeIf { it != defaultPort }), query, fragment)
