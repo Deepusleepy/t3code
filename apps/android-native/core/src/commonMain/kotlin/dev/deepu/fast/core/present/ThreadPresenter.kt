@@ -82,6 +82,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private var windowMoved = false
   private var windowTrimmed = false
   private var retained = false
+  private var trimmed = false
 
   var lane: (LaneParse) -> Unit = {}
 
@@ -234,7 +235,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     project: String?,
     refusals: List<OperationModel>,
   ): PresentStep {
-    if (!leased) {
+    if (!leased || trimmed) {
       val freshness = view.freshness
       if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) {
         return PresentStep.Publish(present(view, receipts, project, refusals))
@@ -389,6 +390,10 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   fun viewport(first: String, last: String, state: ThreadState?): Boolean {
+    if (trimmed) {
+      trimmed = false
+      needsDerive = true
+    }
     ensureLookups(state?.items)
     val moved = window.viewport(first, last, index)
     if (moved) windowMoved = true
@@ -402,7 +407,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   fun parsed(key: String, source: TextChunks, doc: StreamingMarkdown?, view: ThreadView, leased: Boolean): ThreadModel? {
-    if (!leased) {
+    if (!leased || trimmed) {
       window.retireParse(key, source)
       return null
     }
@@ -440,6 +445,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   fun trimCaches(): ThreadModel? {
+    trimmed = true
     val hadLane = window.lanePending()
     val beforeBytes = window.bytes
     val next = window.clear(rows, index)
@@ -458,7 +464,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   }
 
   fun cameToFront() {
-    if (!windowTrimmed) return
+    if (!trimmed) return
+    trimmed = false
     windowTrimmed = false
     needsDerive = true
   }
@@ -477,7 +484,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     retained = false
     window.caps = WindowCaps.Foreground
     resetCredit()
-    if (stale || last == null) {
+    if (trimmed || stale || last == null) {
+      trimmed = false
       needsDerive = true
       windowTrimmed = false
     } else {
