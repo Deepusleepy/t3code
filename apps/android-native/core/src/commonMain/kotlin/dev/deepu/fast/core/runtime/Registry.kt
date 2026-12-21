@@ -83,7 +83,7 @@ internal class Host(
   val engine: EnvironmentEngine?,
   val auth: SessionAuthority? = null,
   val routes: HostRoutes? = null,
-  val configMemory: ConfigMemory = ConfigMemory(env.value),
+  val configMemory: ConfigMemory,
   val storedConfigCache: String? = null,
   val nickname: MutableStateFlow<String?> = MutableStateFlow(null),
 ) {
@@ -102,6 +102,8 @@ internal class Hosts(val generation: Long, val byEnv: Map<EnvironmentId, Host>)
 
 @OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
 internal class Registry(private val platform: CorePlatform) : T3Core {
+  private val appBuild by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { platform.appBuild() }
+
   private class Stores(
     val storage: Storage,
     val drafts: Drafts,
@@ -380,7 +382,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val auth = SessionAuthority(platform, registration, origin, grant) {
         warmed.load()?.join()
       }
-      val configMemory = ConfigMemory(env.value, initialJson = storedConfigCache, hasStoredFacts = hasStoredFacts)
+      val configMemory = ConfigMemory.restored(env.value, appBuild, storedConfigCache, hasStoredFacts)
       val routes = HostRoutes(registration, auth, storage.user, platform, scope, configMemory) {
         val active = hosts.value.byEnv[env]?.engine
         if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged()
@@ -402,7 +404,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             faults = { stream, fault -> if (fault.isDefect) platform.onError(StreamFaultError(env, stream, fault)) },
             onError = platform.onError,
             bounds = platform.bounds,
-            ackWindow = lazy { configMemory.cached?.ackWindow ?: ackWindowOf(registration.descriptor) },
+            ackWindow = lazy { configMemory.held()?.cache?.ackWindow ?: ackWindowOf(registration.descriptor) },
             label = registration.label,
             operationsReadAtOpen = readAtOpen,
             grant = grant,
@@ -415,7 +417,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       throw cancelled
     } catch (failure: Throwable) {
       platform.onError(failure)
-      Host(env, registration.label, registration.origin, null, nickname = MutableStateFlow(registration.nickname))
+      Host(env, registration.label, registration.origin, null, configMemory = ConfigMemory(env.value, appBuild), nickname = MutableStateFlow(registration.nickname))
     }
   }
 
@@ -502,10 +504,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         shell = engine.shell,
         published = factsByEnv,
         storedText = text,
-        storedCacheText = host.storedConfigCache,
-        configMemory = host.configMemory,
-        saveFactsAndCache = { facts, cache -> storage.user.saveFactsAndConfigCache(engine.owner, facts, cache) },
-        saveCacheOnly = { cache -> storage.user.saveConfigCache(engine.owner, cache) },
+        savedCache = host.storedConfigCache,
+        memory = host.configMemory,
+        saveFacts = { facts, cache -> storage.user.saveFactsAndConfigCache(engine.owner, facts, cache) },
+        saveCache = { cache -> storage.user.saveConfigCache(engine.owner, cache) },
         onError = platform.onError,
       )
     val restored = factsAtOpen?.let { feed(it[host.env]) }

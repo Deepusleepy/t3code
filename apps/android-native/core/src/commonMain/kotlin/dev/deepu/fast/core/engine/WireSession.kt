@@ -46,6 +46,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -92,6 +95,8 @@ private constructor(
   @Volatile private var firstPingMs = NO_PING
   @Volatile private var lastPingMs = NO_PING
   @Volatile private var configDeadlineMs = Long.MAX_VALUE
+  @Volatile private var lateWindow: Job? = null
+  private val later = Channel<ServerInfo>(Channel.UNLIMITED)
 
   override val ended: Deferred<SessionLoss>
     get() = loss
@@ -100,6 +105,9 @@ private constructor(
 
   override val info: Deferred<ServerInfo>
     get() = config
+
+  override val laterConfigs: Flow<ServerInfo>
+    get() = later.receiveAsFlow()
 
   override val commands: CommandPort = CommandPort { payload ->
     val sent = write(CommandWire.DISPATCH, payload) { it.skipValue() } ?: return@CommandPort NOT_SENT
@@ -366,57 +374,87 @@ private constructor(
 
   private fun startConfigStream() {
     val memory = configMemory
-    val cached = memory?.cached?.takeIf { it.environmentId == memory.environmentId }
-    val sentDigest = cached?.digest
-    val handled = AtomicBoolean(false)
+    val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId }
     val id = nextId()
-    val stream =
-      Stream(
-        id,
-        object : StreamSink {
-          override fun chunk(text: String, start: Int, end: Int) {
-            if (!handled.compareAndSet(false, true)) return
-            if (take(streams, id) != null && !loss.isCompleted) socketRef?.send(RpcFrames.interrupt(id))
-            completeConfigChunk(text, start, end, sentDigest, cached)
-          }
+    put(streams, id, Stream(id, ConfigSink(id, offered)))
+    val sent = !loss.isCompleted && socketRef?.send(request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(offered?.cache?.digest))) == true
+    if (!sent && take(streams, id) != null) failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+  }
 
-          override fun ended(end: StreamEnd) {
-            if (!handled.compareAndSet(false, true)) return
-            when (end) {
-              is StreamEnd.Refused ->
-                if (end.kind != RefusalKind.Forbidden && !loss.isCompleted) {
-                  memory?.streamUnsupported = true
-                  startLegacyConfig()
-                } else {
-                  configDeadlineMs = Long.MAX_VALUE
-                  config.completeExceptionally(WireFault("server config refused: ${end.detail}"))
-                }
-              StreamEnd.Lost -> {
-                configDeadlineMs = Long.MAX_VALUE
-                config.completeExceptionally(ConnectionLost(SessionEnd.Closed(TransportUnreachable("connection lost"), null)))
-              }
-              StreamEnd.Completed -> {
-                configDeadlineMs = Long.MAX_VALUE
-                config.completeExceptionally(WireFault("server config stream ended without a snapshot"))
-              }
-            }
+  private inner class ConfigSink(private val id: String, private val offered: HeldConfig?) : StreamSink {
+    private var first: ServerInfo? = null
+
+    override fun chunk(text: String, start: Int, end: Int) {
+      val known = first
+      if (known == null) {
+        val info =
+          try {
+            readConfigEvent(text, start, end, offered) ?: throw WireFault("unexpected server config event")
+          } catch (fault: RuntimeException) {
+            stopConfigStream(id)
+            failConfig(fault)
+            return
           }
-        },
-      )
-    put(streams, id, stream)
-    val sent = !loss.isCompleted && socketRef?.send(request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(sentDigest))) == true
-    if (!sent && take(streams, id) != null && handled.compareAndSet(false, true)) {
-      configDeadlineMs = Long.MAX_VALUE
-      config.completeExceptionally(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+        configDeadlineMs = Long.MAX_VALUE
+        if (!config.complete(info)) {
+          stopConfigStream(id)
+          return
+        }
+        first = info
+        lateWindow = scope.launch {
+          delay(LATE_DISCOVERY_MS)
+          stopConfigStream(id)
+        }
+      } else {
+        val update =
+          try {
+            readConfigEvent(text, start, end, null)
+          } catch (_: RuntimeException) {
+            null
+          }
+        if (update != null && !update.unchanged && update.environmentId == known.environmentId) later.trySend(update)
+      }
+      val open = streams.load()[id]
+      if (open != null && !loss.isCompleted) socketRef?.send(open.ackFrame)
     }
+
+    override fun ended(end: StreamEnd) {
+      if (first != null) {
+        later.close()
+        return
+      }
+      when (end) {
+        is StreamEnd.Refused ->
+          when {
+            end.failure.isUnknownMethod() -> {
+              configMemory?.streamUnsupported = true
+              startLegacyConfig()
+            }
+            end.kind == RefusalKind.Forbidden -> failConfig(RpcFailed(SubscribeWire.CONFIG_STREAM, end.failure))
+            else -> startLegacyConfig()
+          }
+        StreamEnd.Lost -> failConfig(ConnectionLost(SessionEnd.Closed(TransportUnreachable("connection lost"), null)))
+        StreamEnd.Completed -> failConfig(WireFault("server config stream ended without a snapshot"))
+      }
+    }
+  }
+
+  private fun stopConfigStream(id: String) {
+    if (take(streams, id) != null && !loss.isCompleted) socketRef?.send(RpcFrames.interrupt(id))
+    later.close()
+  }
+
+  private fun failConfig(cause: Throwable) {
+    configDeadlineMs = Long.MAX_VALUE
+    config.completeExceptionally(cause)
+    later.close()
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun startLegacyConfig() {
     val sent = write(SubscribeWire.CONFIG, "{}", ::readConfig)
     if (sent == null) {
-      configDeadlineMs = Long.MAX_VALUE
-      config.completeExceptionally(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+      failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
       return
     }
     sent.call.reply.invokeOnCompletion { cause ->
@@ -424,72 +462,47 @@ private constructor(
       configDeadlineMs = Long.MAX_VALUE
       if (cause != null) config.completeExceptionally(cause)
       else config.complete(sent.call.reply.getCompleted())
+      later.close()
     }
   }
 
-  private fun completeConfigChunk(text: String, start: Int, end: Int, sentDigest: String?, cached: CachedConfig?) {
-    try {
-      val r = JsonReader(text, start, end)
-      r.beginArray()
-      if (!r.nextElement()) throw WireFault("empty server config chunk")
-      if (!r.isObject()) throw WireFault("server config event is not an object")
-      var type: String? = null
-      var configStart = -1
-      var configEnd = -1
-      r.beginObject()
-      while (true) {
-        val key = r.nextKey(ConfigEventKeys)
-        if (key == JsonReader.END) break
-        when (key) {
-          ConfigEventKeys.type -> type = if (r.isString()) r.readString() else null.also { r.skipValue() }
-          ConfigEventKeys.config -> {
-            r.peek()
-            configStart = r.pos
-            r.skipValue()
-            configEnd = r.pos
-          }
-          else -> r.skipValue()
+  /** The info one config event carries, or null for an event that carries none. */
+  private fun readConfigEvent(text: String, start: Int, end: Int, offered: HeldConfig?): ServerInfo? {
+    val r = JsonReader(text, start, end)
+    r.beginArray()
+    if (!r.nextElement()) throw WireFault("empty server config chunk")
+    if (!r.isObject()) throw WireFault("server config event is not an object")
+    var type: String? = null
+    var configStart = -1
+    var configEnd = -1
+    r.beginObject()
+    while (true) {
+      val key = r.nextKey(ConfigEventKeys)
+      if (key == JsonReader.END) break
+      when (key) {
+        ConfigEventKeys.type -> type = if (r.isString()) r.readString() else null.also { r.skipValue() }
+        ConfigEventKeys.config -> {
+          r.peek()
+          configStart = r.pos
+          r.skipValue()
+          configEnd = r.pos
+        }
+        else -> r.skipValue()
+      }
+    }
+    return when (type) {
+      "snapshotUnchanged" -> {
+        if (offered == null) throw WireFault("unexpected snapshotUnchanged")
+        offered.cache.toUnchangedInfo(offered.facts)
+      }
+      "snapshot", "compactSnapshot" -> {
+        if (configStart < 0 || configEnd < configStart) throw WireFault("server config event missing config")
+        r.reset(text, configStart, configEnd)
+        readConfig(r).also { info ->
+          if (configMemory != null && info.config?.isSuccess == true) info.digest = ConfigDigest.ofConfigJson(text, configStart, configEnd, compact = type == "compactSnapshot")
         }
       }
-      when (type) {
-        "snapshotUnchanged" -> {
-          if (sentDigest == null || cached == null) throw WireFault("unexpected snapshotUnchanged")
-          configDeadlineMs = Long.MAX_VALUE
-          config.complete(cached.toUnchangedInfo(configMemory?.hostConfig))
-        }
-        "snapshot", "compactSnapshot" -> {
-          if (configStart < 0 || configEnd < configStart) throw WireFault("server config event missing config")
-          r.reset(text, configStart, configEnd)
-          val info = readConfig(r)
-          val memory = configMemory
-          val envId = info.environmentId
-          if (memory != null && envId == memory.environmentId) {
-            val digest = ConfigDigest.ofConfigJson(text, configStart, configEnd, compact = type == "compactSnapshot")
-            if (digest != null) {
-              val hostConfig = info.config?.getOrNull()
-              memory.recordSnapshot(
-                CachedConfig(
-                  digest = digest,
-                  environmentId = envId,
-                  build = info.build,
-                  migration = info.migration,
-                  threadMarker = info.threadMarker,
-                  shellMarker = info.shellMarker,
-                  ackWindow = info.ackWindow,
-                  hasFacts = hostConfig != null,
-                ),
-                hostConfig,
-              )
-            }
-          }
-          configDeadlineMs = Long.MAX_VALUE
-          config.complete(info)
-        }
-        else -> throw WireFault("unexpected server config event: $type")
-      }
-    } catch (fault: RuntimeException) {
-      configDeadlineMs = Long.MAX_VALUE
-      config.completeExceptionally(fault)
+      else -> null
     }
   }
 
@@ -655,7 +668,7 @@ private constructor(
         PROJECTION in tags -> RefusalKind.Projection
         else -> RefusalKind.Other
       }
-    return StreamEnd.Refused(kind, tags.firstOrNull() ?: "stream failed")
+    return StreamEnd.Refused(kind, tags.firstOrNull() ?: "stream failed", failure)
   }
 
   private fun end(reason: SessionLoss) {
@@ -666,6 +679,8 @@ private constructor(
     val lost = ConnectionLost(SessionEnd.Closed(TransportUnreachable(reason.reason), null))
     configDeadlineMs = Long.MAX_VALUE
     if (!config.isCompleted) config.completeExceptionally(lost)
+    lateWindow?.cancel()
+    later.close()
     for (call in calls.exchange(emptyMap()).values) call.reply.completeExceptionally(lost)
     for (stream in streams.exchange(emptyMap()).values) stream.sink.ended(StreamEnd.Lost)
   }
@@ -784,6 +799,14 @@ private object ConfigEventKeys : KeyTable("serverConfigEvent") {
   val type = key("type")
   val config = key("config")
 }
+
+private fun ExitResult.Failure.isUnknownMethod(): Boolean = causes.any { it is FailureCause.Die && UNKNOWN_REQUEST_TAG in it.defect }
+
+// Effect's RpcServer dies with this defect for a method the host does not have.
+private const val UNKNOWN_REQUEST_TAG = "Unknown request tag"
+
+// Upstream caps late discovery at its 3 s Tailscale probe (DirectEndpoints.TAILSCALE_ENDPOINT_TIMEOUT).
+private const val LATE_DISCOVERY_MS = 4_000L
 
 private const val FORBIDDEN = "EnvironmentAuthorizationError"
 private const val PROJECTION = "OrchestrationV2GetThreadProjectionError"

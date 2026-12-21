@@ -75,7 +75,7 @@ class AppRootLaunchTest {
     val title: String
     val newestMessage: String
     try {
-      val seed = T3Core(corePlatform(dir, vault, host, host, seedScope))
+      val seed = T3Core(corePlatform(dir, vault, host, host, seedScope, { "test" }))
       seed.start()
       seed.lifecycle(AppLifecycle.Foreground)
       runBlocking {
@@ -99,7 +99,7 @@ class AppRootLaunchTest {
       seedScope.cancel()
     }
 
-    val core = T3Core(corePlatform(dir, vault, host, host, scope))
+    val core = T3Core(corePlatform(dir, vault, host, host, scope, { "test" }))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
     runBlocking {
@@ -322,7 +322,7 @@ class AppRootLaunchTest {
 
   private fun readyCore(http: HttpTransport = host): T3Core {
     val dir = File(compose.activity.filesDir, "launch").apply { deleteRecursively() }
-    val core = T3Core(corePlatform(dir, InMemoryVault(), host, http, scope))
+    val core = T3Core(corePlatform(dir, InMemoryVault(), host, http, scope, { "test" }))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
     runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }

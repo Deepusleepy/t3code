@@ -80,6 +80,7 @@ internal class BenchClient(
         elapsedMs = { System.nanoTime() / 1_000_000L },
         newId = { UUID.randomUUID().toString() },
         onError = { errors += it },
+        appBuild = { "test" },
         bounds = EngineBounds(),
       )
     )

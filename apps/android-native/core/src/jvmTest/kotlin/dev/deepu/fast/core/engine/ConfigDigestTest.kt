@@ -1,8 +1,12 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.facts.RouteHint
+import dev.deepu.fast.core.facts.RouteKind
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.persist.CountingDriver
+import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreRig
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -20,8 +24,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -112,11 +120,12 @@ class ConfigDigestTest {
   }
 
   @Test
-  fun cachedConfigSchemaRejectsLegacyEntriesAndRoundTripsCurrent() {
-    val current = CachedConfig("f7daef6c11374949", "env-1", "1.0.0", 2, true, true, 8, true)
-    assertEquals(current, CachedConfig.decodeJson(current.encodeJson()))
-    assertNull(CachedConfig.decodeJson("""{"d":"f7daef6c11374949","e":"env-1","b":"1.0.0","m":2,"t":true,"s":true,"a":8,"f":true}"""))
-    assertNull(CachedConfig.decodeJson("""{"v":1,"d":"f7daef6c11374949","e":"env-1","b":"1.0.0","m":2,"t":true,"s":true,"a":8,"f":true}"""))
+  fun cachedConfigRoundTripsOnlyForTheBuildAndHostThatWroteIt() {
+    val current = CachedConfig("f7daef6c11374949", "env-1", "1.0.0", 2, true, true, 8, "build-1")
+    assertEquals(current, CachedConfig.decodeJson(current.encodeJson(), "env-1", "build-1"))
+    assertNull(CachedConfig.decodeJson(current.encodeJson(), "env-1", "build-2"))
+    assertNull(CachedConfig.decodeJson(current.encodeJson(), "env-2", "build-1"))
+    assertNull(CachedConfig.decodeJson("""{"v":2,"d":"f7daef6c11374949","e":"env-1","b":"1.0.0","m":2,"t":true,"s":true,"a":8,"f":true}""", "env-1", "build-1"))
   }
 
   @Test
@@ -202,6 +211,195 @@ class ConfigDigestTest {
     assertEquals(1, rig.host.requestsFor(SubscribeWire.CONFIG_STREAM).size)
     assertEquals(2, rig.host.requestsFor(SubscribeWire.CONFIG).size)
     rig.assertQuiet()
+  }
+
+  private fun CoreRig.configRequests() = host.requestsFor(SubscribeWire.CONFIG_STREAM)
+
+  private fun CoreRig.lastOfferedDigest(): String? = (configRequests().last().payload["knownConfigDigest"] as? JsonPrimitive)?.content
+
+  private fun snapshot(config: JsonObject) = JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshot"), "config" to config))
+
+  @Test
+  fun aCandidateThatSawAChangedConfigAndDroppedBeforeSelectionLendsNoDigest() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    assertEquals(FakeWorld.LABEL, rig.core.facts.value[env]?.label)
+
+    rig.world.label = "Changed Studio"
+    var dropNext = true
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
+      rig.world.subscribeConfig(stream)
+      if (dropNext) {
+        dropNext = false
+        backgroundScope.launch {
+          delay(rig.host.latencyMs)
+          rig.host.killAll()
+        }
+      }
+    }
+    rig.host.killAll()
+    rig.pass(30_000)
+
+    assertFalse(dropNext)
+    assertEquals("Changed Studio", rig.core.facts.value[env]?.label)
+    assertTrue(rig.core.facts.value[env]!!.live)
+  }
+
+  @Test
+  fun aLegacyConfigClearsTheDigestThroughARestart() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    assertNull(rig.lastOfferedDigest())
+
+    rig.host.clearStream(SubscribeWire.CONFIG_STREAM)
+    rig.world.label = "Legacy Studio"
+    rig.host.killAll()
+    rig.pass(30_000)
+    assertEquals("Legacy Studio", rig.core.facts.value[env]?.label)
+
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { rig.world.subscribeConfig(it) }
+    rig.world.label = FakeWorld.LABEL
+    rig.restart()
+    rig.pass()
+    assertNull(rig.lastOfferedDigest())
+    assertEquals(FakeWorld.LABEL, rig.core.facts.value[env]?.label)
+    assertTrue(rig.core.facts.value[env]!!.live)
+  }
+
+  @Test
+  fun factsThatCannotBeReadButNameTheHostLeaveNoDigest() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    val partial =
+      JsonObject(
+        mapOf(
+          "environment" to JsonObject(mapOf("environmentId" to JsonPrimitive(FakeWorld.ENVIRONMENT), "label" to JsonPrimitive("Partial"), "serverVersion" to JsonPrimitive("0.9.0"), "databaseMigration" to JsonPrimitive(31))),
+          "threadResumeCompletionMarker" to JsonPrimitive(true),
+          "shellResumeCompletionMarker" to JsonPrimitive(true),
+        )
+      )
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { rig.world.subscribeConfig(it, partial) }
+    rig.host.killAll()
+    rig.pass(30_000)
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+
+    rig.restart()
+    rig.pass()
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+    assertNull(rig.lastOfferedDigest())
+    assertFalse(assertNotNull(rig.core.facts.value[env]).live)
+  }
+
+  @Test
+  fun storedFactsThatCannotBeReadAreAskedForInFull() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    rig.kill()
+    runBlocking(Dispatchers.IO) {
+      val (user, startup) = UserStore.open(CountingDriver(), rig.temp.paths.user, Dispatchers.IO)
+      try {
+        val owner = assertNotNull(user.registration(env)).owner
+        assertTrue(user.saveFactsAndConfigCache(owner, "{\"environment\":", assertNotNull(startup.configCaches[env])))
+      } finally {
+        user.close()
+      }
+    }
+
+    val core = T3Core(rig.platform(CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))))
+    rig.core = core
+    val firstFrame = CompletableDeferred<Unit>()
+    core.start(firstFrame)
+    rig.pass()
+    assertNotNull(rig.lastOfferedDigest())
+    firstFrame.complete(Unit)
+    rig.pass()
+
+    val before = rig.configRequests().size
+    rig.host.killAll()
+    rig.pass(30_000)
+    assertNull((rig.configRequests()[before].payload["knownConfigDigest"] as? JsonPrimitive)?.content)
+    assertEquals(FakeWorld.LABEL, rig.core.facts.value[env]?.label)
+    assertTrue(rig.core.facts.value[env]!!.live)
+  }
+
+  @Test
+  fun anAppUpdateAsksForTheFullConfig() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    rig.restart()
+    rig.pass()
+    assertNotNull(rig.lastOfferedDigest())
+
+    rig.appBuild = "build-2"
+    rig.restart()
+    rig.pass()
+    assertNull(rig.lastOfferedDigest())
+    assertTrue(rig.core.facts.value[env]!!.live)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun discoveryThatSettlesAfterTheFirstSnapshotReachesTheFactsAndTheDigest() = runTest {
+    val rig = CoreRig(this)
+    val served = "https://studio.example.ts.net"
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
+      val first = rig.world.config()
+      rig.world.subscribeConfig(stream, first)
+      backgroundScope.launch {
+        delay(1_500)
+        val endpoints = JsonArray(first["directEndpoints"] as JsonArray + JsonObject(mapOf("kind" to JsonPrimitive("tailnet"), "httpBaseUrl" to JsonPrimitive(served))))
+        stream.emit(snapshot(JsonObject(first + ("directEndpoints" to endpoints))))
+      }
+    }
+    rig.start()
+    rig.pair()
+    rig.pass(5_000)
+    assertEquals(listOf(RouteHint(RouteKind.Lan, FakeWorld.ORIGIN), RouteHint(RouteKind.Tailnet, served)), rig.core.facts.value[env]?.routes)
+    assertEquals(1, rig.configRequests().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRefusedConfigStreamIsNotAWrongHost() = runTest {
+    val rig = CoreRig(this)
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
+      stream.fail(JsonObject(mapOf("_tag" to JsonPrimitive("EnvironmentAuthorizationError"), "message" to JsonPrimitive("not allowed"))))
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    assertEquals(RouteState.Unreachable, rig.core.host(env)!!.model.value.routes.single().state)
+  }
+
+  @Test
+  fun anAmbiguousRefusalFallsBackForThatSessionOnly() = runTest {
+    val rig = CoreRig(this)
+    var refuse = true
+    rig.host.onStream(SubscribeWire.CONFIG_STREAM) { stream ->
+      if (refuse) stream.fail(JsonObject(mapOf("_tag" to JsonPrimitive("ServerSettingsError"), "message" to JsonPrimitive("settings unreadable"))))
+      else rig.world.subscribeConfig(stream)
+    }
+    rig.start()
+    rig.pair()
+    rig.pass()
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+    assertEquals(1, rig.host.requestsFor(SubscribeWire.CONFIG).size)
+
+    refuse = false
+    rig.host.killAll()
+    rig.pass(30_000)
+    assertEquals(2, rig.configRequests().size)
+    assertEquals(1, rig.host.requestsFor(SubscribeWire.CONFIG).size)
   }
 
   @Test

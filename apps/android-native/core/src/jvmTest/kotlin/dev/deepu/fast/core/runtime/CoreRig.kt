@@ -54,6 +54,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val errors = ArrayList<Throwable>()
   var bounds = EngineBounds()
   var blobs: Blobs = Blobs.NONE
+  var appBuild = "build-1"
   var wallAheadMs = 1_765_780_000_000L + 41L * 24 * 3_600_000
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
   val pool = CountedDispatcher(dispatcher)
@@ -82,6 +83,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       elapsedMs = { test.testScheduler.currentTime },
       newId = { "id-${++ids}" },
       onError = errors::add,
+      appBuild = { appBuild },
       bounds = bounds,
       blobs = blobs,
     )

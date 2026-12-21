@@ -206,6 +206,7 @@ class LiveServerTest {
           elapsedMs = { System.nanoTime() / 1_000_000L },
           newId = { UUID.randomUUID().toString() },
           onError = { report.appendLine("core error: $it") },
+          appBuild = { "test" },
         )
       )
     core.start()

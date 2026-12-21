@@ -7,7 +7,10 @@ import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.WireFault
 import dev.deepu.fast.core.wire.readMembers
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
+/** The identity part of a host config whose digest [digest] the app may offer, as read by app build [reader]. */
 internal data class CachedConfig(
   val digest: String,
   val environmentId: String,
@@ -16,18 +19,20 @@ internal data class CachedConfig(
   val threadMarker: Boolean,
   val shellMarker: Boolean,
   val ackWindow: Int?,
-  val hasFacts: Boolean,
+  val reader: String,
 ) {
-  fun toUnchangedInfo(hostConfig: HostConfig?): ServerInfo =
+  fun toUnchangedInfo(facts: HostConfig?): ServerInfo =
     ServerInfo(build, migration, threadMarker, shellMarker, ackWindow).also {
       it.environmentId = environmentId
+      it.digest = digest
       it.unchanged = true
-      if (hostConfig != null) it.config = Result.success(hostConfig)
+      if (facts != null) it.config = Result.success(facts)
     }
 
   fun encodeJson(): String =
     buildString(160) {
-      append("{\"v\":").append(SCHEMA)
+      append("{\"r\":")
+      JsonWriter.quote(this, reader)
       append(",\"d\":")
       JsonWriter.quote(this, digest)
       append(",\"e\":")
@@ -38,17 +43,18 @@ internal data class CachedConfig(
       append(",\"t\":").append(threadMarker)
       append(",\"s\":").append(shellMarker)
       if (ackWindow != null) append(",\"a\":").append(ackWindow)
-      append(",\"f\":").append(hasFacts)
       append('}')
     }
 
   companion object {
-    const val SCHEMA = 2
+    fun of(info: ServerInfo, digest: String, environmentId: String, reader: String): CachedConfig =
+      CachedConfig(digest, environmentId, info.build, info.migration, info.threadMarker, info.shellMarker, info.ackWindow, reader)
 
-    fun decodeJson(text: String): CachedConfig? =
+    /** Null unless [text] was written by app build [reader] for [environmentId]. */
+    fun decodeJson(text: String, environmentId: String, reader: String): CachedConfig? =
       try {
         val r = JsonReader(text)
-        var version = 0
+        var writtenBy: String? = null
         var digest: String? = null
         var envId: String? = null
         var build: String? = null
@@ -56,10 +62,9 @@ internal data class CachedConfig(
         var threadMarker = false
         var shellMarker = false
         var ackWindow: Int? = null
-        var hasFacts = false
         r.readMembers(Keys) { key ->
           when (key) {
-            Keys.v -> version = if (r.isNumber()) r.readInt() else 0.also { r.skipValue() }
+            Keys.r -> writtenBy = r.readString()
             Keys.d -> digest = r.readString()
             Keys.e -> envId = r.readString()
             Keys.b -> build = r.readString()
@@ -67,23 +72,18 @@ internal data class CachedConfig(
             Keys.t -> threadMarker = r.readBoolean()
             Keys.s -> shellMarker = r.readBoolean()
             Keys.a -> ackWindow = if (r.readNull()) null else r.readInt()
-            Keys.f -> hasFacts = r.readBoolean()
             else -> r.skipValue()
           }
         }
-        if (version != SCHEMA) null
-        else {
-          val d = digest?.takeIf { it.isNotEmpty() }
-          val e = envId?.takeIf { it.isNotEmpty() }
-          val b = build?.takeIf { it.isNotEmpty() }
-          if (d != null && e != null && b != null) CachedConfig(d, e, b, migration, threadMarker, shellMarker, ackWindow, hasFacts) else null
-        }
+        val d = digest?.takeIf { it.isNotEmpty() }
+        val b = build?.takeIf { it.isNotEmpty() }
+        if (writtenBy == reader && envId == environmentId && d != null && b != null) CachedConfig(d, environmentId, b, migration, threadMarker, shellMarker, ackWindow, reader) else null
       } catch (_: RuntimeException) {
         null
       }
 
     private object Keys : KeyTable("cachedConfig") {
-      val v = key("v")
+      val r = key("r")
       val d = required("d")
       val e = required("e")
       val b = required("b")
@@ -91,48 +91,35 @@ internal data class CachedConfig(
       val t = key("t")
       val s = key("s")
       val a = key("a")
-      val f = key("f")
     }
   }
 }
 
-internal class ConfigMemory(
-  val environmentId: String,
-  initial: CachedConfig? = null,
-  initialJson: String? = null,
-  private val hasStoredFacts: Boolean = false,
-) {
-  @Volatile private var held: CachedConfig? = initial?.takeIf { it.environmentId == environmentId }
-  @Volatile private var pendingJson: String? = if (initial == null) initialJson else null
+/** A digest and exactly the facts it describes. [facts] is null while they are the stored facts, not read yet. */
+internal class HeldConfig(val cache: CachedConfig, val facts: HostConfig?)
 
-  val cached: CachedConfig?
-    get() {
-      val raw = pendingJson
-      if (raw != null) {
-        val parsed =
-          CachedConfig.decodeJson(raw)?.takeIf { c ->
-            c.environmentId == environmentId && (!c.hasFacts || hasStoredFacts)
-          }
-        if (held == null && parsed != null) held = parsed
-        pendingJson = null
-      }
-      return held
-    }
+/**
+ * The config digest a host's next socket may offer. Only the accepted session's facts feed commits
+ * to it, so a digest never outlives the facts it describes.
+ */
+@OptIn(ExperimentalAtomicApi::class)
+internal class ConfigMemory(val environmentId: String, val appBuild: String, initial: HeldConfig? = null) {
+  private val held = AtomicReference(initial)
 
-  @Volatile var hostConfig: HostConfig? = null
-    private set
+  fun held(): HeldConfig? = held.load()
+
+  fun commit(next: HeldConfig?) = held.store(next)
+
+  fun replace(expected: HeldConfig, next: HeldConfig?): Boolean = held.compareAndSet(expected, next)
 
   @Volatile var streamUnsupported: Boolean = false
 
-  fun recordSnapshot(next: CachedConfig, config: HostConfig?) {
-    if (next.environmentId != environmentId) return
-    pendingJson = null
-    hostConfig = config
-    held = next
-  }
-
-  fun rememberHostConfig(config: HostConfig) {
-    hostConfig = config
+  companion object {
+    /** The stored pair, when both halves are present and the cache was written by this app build. */
+    fun restored(environmentId: String, appBuild: String, cacheText: String?, hasStoredFacts: Boolean): ConfigMemory {
+      val cache = if (hasStoredFacts) cacheText?.let { CachedConfig.decodeJson(it, environmentId, appBuild) } else null
+      return ConfigMemory(environmentId, appBuild, cache?.let { HeldConfig(it, null) })
+    }
   }
 }
 

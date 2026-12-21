@@ -351,12 +351,10 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
   suspend fun facts(env: EnvironmentId): String? = onStore { queryOne("SELECT facts FROM registrations WHERE env = ?", env.value) { it.text(0) } }
 
-  /** Stores [facts] for [owner] only while it is still the environment's registration. */
-  suspend fun saveFacts(owner: Owner, facts: String): Boolean = onStore { update("UPDATE registrations SET facts = ? WHERE env = ? AND gen = ?", facts, owner.env.value, owner.gen) > 0 }
-
-  internal suspend fun saveConfigCache(owner: Owner, configCache: String): Boolean =
+  internal suspend fun saveConfigCache(owner: Owner, configCache: String?): Boolean =
     onStore { update("UPDATE registrations SET config_cache = ? WHERE env = ? AND gen = ?", configCache, owner.env.value, owner.gen) > 0 }
 
+  /** Stores [facts] and the digest that describes them for [owner], only while it is still the environment's registration. */
   internal suspend fun saveFactsAndConfigCache(owner: Owner, facts: String, configCache: String?): Boolean =
     onStore { update("UPDATE registrations SET facts = ?, config_cache = ? WHERE env = ? AND gen = ?", facts, configCache, owner.env.value, owner.gen) > 0 }
 

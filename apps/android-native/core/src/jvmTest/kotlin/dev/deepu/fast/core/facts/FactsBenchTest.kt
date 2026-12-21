@@ -106,7 +106,7 @@ class FactsBenchTest {
       val (store, _) = UserStore.open(BundledSQLiteDriver(), path, Dispatchers.IO)
       for (h in 0 until hosts) {
         val registration = store.commitRegistration(EnvironmentId("env-$h"), "Host $h", "http://host-$h.local:3773", "{}", CredentialRef("cred-$h"), 1L)
-        if (facts != null) assertTrue(store.saveFacts(registration.owner, facts))
+        if (facts != null) assertTrue(store.saveFactsAndConfigCache(registration.owner, facts, null))
       }
       store.close()
     }

@@ -176,6 +176,8 @@ class CorePlatform(
   val elapsedMs: () -> Long,
   val newId: () -> String,
   val onError: (Throwable) -> Unit,
+  /** Names the installed app build. What was stored by another build's wire readers is asked for again. Read once, off the main thread. */
+  val appBuild: () -> String,
   val bounds: EngineBounds = EngineBounds(),
   /** Where image files are written and fetched. */
   val blobs: Blobs = Blobs.NONE,

@@ -24,7 +24,7 @@ object CoreFactory {
     val host = FakeHost(socketThread).apply { keepsFrames = false }
     val world = FakeWorld(host, socketThread)
     val blobs = FileBlobs({ world.attachments.transport }, imageDir(app), File(dir, "image-cache"))
-    return PairedBeforeReady(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, blobs = blobs)), world.pairingLink, scope)
+    return PairedBeforeReady(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, installedBuild(app), blobs = blobs)), world.pairingLink, scope)
   }
 }
 

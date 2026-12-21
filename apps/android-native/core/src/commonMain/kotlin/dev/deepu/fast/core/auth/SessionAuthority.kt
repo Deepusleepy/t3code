@@ -17,8 +17,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,17 +61,8 @@ internal class SessionAuthority(
     return Access(credential, proofs, hash(credential.accessToken)).also { current = it }
   }
 
-  private suspend fun load(): Access = coroutineScope {
+  private suspend fun load(): Access {
     warmed()
-    val keyTask = async {
-      try {
-        Result.success(platform.proofKeys.load(ref.key))
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        Result.failure(failure)
-      }
-    }
     val secret = platform.vault.read(ref) ?: signedOut(SignOutReason.KeyLost)
     val credential = try {
       Credential.decodeJson(secret)
@@ -83,8 +72,8 @@ internal class SessionAuthority(
     if (credential.binding == TokenBinding.Bearer) signedOut(SignOutReason.LegacyBearer)
     val sameOrigin = credential.origin == pairedOrigin || credential.origin == origin.value
     if (!sameOrigin || credential.environmentId != env || credential.binding != TokenBinding.Dpop(ref.key)) signedOut(SignOutReason.Refused)
-    val key = keyTask.await().getOrThrow() ?: signedOut(SignOutReason.KeyLost)
-    remember(credential, Proofs(key, platform.nowMs, platform.newId))
+    val key = platform.proofKeys.load(ref.key) ?: signedOut(SignOutReason.KeyLost)
+    return remember(credential, Proofs(key, platform.nowMs, platform.newId))
   }
 
   sealed interface Verified : HttpTransport {

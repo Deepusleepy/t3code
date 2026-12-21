@@ -168,7 +168,7 @@ class FakeWorld(
       else -> HttpResponse(404, "")
     }
 
-  private fun config(): JsonObject =
+  fun config(): JsonObject =
     obj(
       "environment" to
         obj(
@@ -194,8 +194,7 @@ class FakeWorld(
       "shellResumeCompletionMarker" to JsonPrimitive(true),
     )
 
-  private fun subscribeConfig(stream: HostStream) {
-    val cfg = config()
+  fun subscribeConfig(stream: HostStream, cfg: JsonObject = config()) {
     val known = stream.request.payload.string("knownConfigDigest")
     val digest = ConfigDigest.ofConfigJson(cfg.toString())
     val event =

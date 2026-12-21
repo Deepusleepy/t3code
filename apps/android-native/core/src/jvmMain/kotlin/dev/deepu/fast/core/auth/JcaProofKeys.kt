@@ -25,7 +25,6 @@ class JcaProofKey(private val pair: KeyPair) : ProofKey {
   private val point = (pair.public as ECPublicKey).w
   override val x = coordinate(point.affineX)
   override val y = coordinate(point.affineY)
-  private val signers: ThreadLocal<Signature> = ThreadLocal.withInitial { Signature.getInstance("SHA256withECDSA") }
 
   private fun coordinate(value: BigInteger): String {
     val bytes = value.toByteArray()
@@ -34,7 +33,7 @@ class JcaProofKey(private val pair: KeyPair) : ProofKey {
   }
 
   override suspend fun sign(input: ByteArray): ByteArray {
-    val signer = signers.get()
+    val signer = SIGNER.get()
     signer.initSign(pair.private)
     signer.update(input)
     return rawSignature(signer.sign())
@@ -54,6 +53,10 @@ class JcaProofKey(private val pair: KeyPair) : ProofKey {
     }
     require(offset == der.size)
     return raw
+  }
+
+  private companion object {
+    val SIGNER: ThreadLocal<Signature> = ThreadLocal.withInitial { Signature.getInstance("SHA256withECDSA") }
   }
 }
 

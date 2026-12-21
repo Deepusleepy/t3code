@@ -120,11 +120,13 @@ class BlobWriter(private val format: Int, capacity: Int = 256) {
     for (value in values) write(value)
   }
 
+  /** Finishes the writer: its storage goes back to the pool, so nothing may be written after. */
   fun toBlob(): Blob {
     val buf = buffer
+    check(buf !== FINISHED) { "blob writer already finished" }
     val out = buf.copyOf(position)
+    buffer = FINISHED
     if (buf.size <= SCRATCH_MAX) scratch.store(buf)
-    buffer = out
     return Blob.adopt(out)
   }
 
@@ -135,12 +137,14 @@ class BlobWriter(private val format: Int, capacity: Int = 256) {
 
   private fun ensure(extra: Int) {
     if (position + extra <= buffer.size) return
+    check(buffer !== FINISHED) { "blob writer already finished" }
     buffer = buffer.copyOf(maxOf(buffer.size * 2, position + extra))
   }
 
   internal companion object {
     const val MAGIC = 0xB7
     private const val SCRATCH_MAX = 262_144
+    private val FINISHED = ByteArray(0)
     private val scratch = AtomicReference<ByteArray?>(null)
 
     private fun borrow(minCap: Int): ByteArray =

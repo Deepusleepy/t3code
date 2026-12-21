@@ -73,6 +73,11 @@ data class ServerInfo(val build: String, val migration: Int?, val threadMarker: 
   /** The same reply read for host facts, or why it could not be. Set once, before the info is published. */
   internal var config: Result<HostConfig>? = null
   internal var environmentId: String? = null
+
+  /** The digest of exactly [config]'s facts. Null when the host sent none or its facts were unreadable. */
+  internal var digest: String? = null
+
+  /** The host confirmed the facts held for [digest] instead of resending them. */
   internal var unchanged: Boolean = false
 }
 
