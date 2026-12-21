@@ -17431,7 +17431,6 @@ PLdev/deepu/fast/core/newthread/NewThreadPresenter;->blockers(Ldev/deepu/fast/co
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->choices(Ldev/deepu/fast/core/newthread/ShellIndex;Ldev/deepu/fast/core/facts/HostFacts;)Ljava/util/List;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->edited(Ldev/deepu/fast/core/newthread/Draft;Ldev/deepu/fast/core/newthread/NewThreadModel;Ljava/lang/String;)Ldev/deepu/fast/core/newthread/Draft;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->hostOf(Ldev/deepu/fast/core/newthread/Draft;Ljava/util/List;)Ldev/deepu/fast/core/runtime/EnvironmentModel;
-PLdev/deepu/fast/core/newthread/NewThreadPresenter;->projectOf(Ldev/deepu/fast/core/newthread/ProjectPick;Ljava/util/List;Ljava/lang/String;)Ldev/deepu/fast/core/newthread/ProjectPick;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->unsupportedOf(ZZZ)Ljava/util/Set;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter;->workspacesOf(Ldev/deepu/fast/core/newthread/ProjectPick;Ldev/deepu/fast/core/facts/HostFacts;Ldev/deepu/fast/core/newthread/ShellIndex;)Ljava/util/List;
 PLdev/deepu/fast/core/newthread/NewThreadPresenter$WhenMappings;-><clinit>()V
