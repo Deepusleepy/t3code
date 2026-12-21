@@ -74,7 +74,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       return
     }
     is Startup.Failed -> {
-      StartupFailed(current.reason, onReset = { scope.launch { core.reset() } })
+      StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { core.reset() } })
       return
     }
   }
@@ -234,16 +234,17 @@ private class PendingSend(val thread: ThreadRef, val text: String) {
 }
 
 @Composable
-private fun StartupFailed(reason: StartupFailure, onReset: () -> Unit) {
+private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: () -> Unit) {
   var confirming by rememberSaveable(reason) { mutableStateOf(false) }
   val (title, detail) =
     when (reason) {
-      StartupFailure.StorageUnopenable -> "Could not open local data" to "The data saved on this device could not be read."
+      StartupFailure.StorageUnopenable -> "Could not open local data" to "The data saved on this device could not be read. Nothing has been removed."
       StartupFailure.ResetIncomplete -> "Reset did not finish" to "Some local data could not be removed. Reset again to finish."
     }
   Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
     EmptyState(title, detail, Modifier.align(Alignment.Center)) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 3)) {
+        if (reason == StartupFailure.StorageUnopenable) FastButton("Try again", ButtonTone.Primary, onClick = onRetry)
         Txt(
           "Resetting removes cached threads, saved hosts and unsent messages from this device. You will pair again.",
           Fast.type.bodyCentered,

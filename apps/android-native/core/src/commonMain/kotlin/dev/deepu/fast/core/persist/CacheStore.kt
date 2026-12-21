@@ -185,6 +185,8 @@ private constructor(
       )
 
     private const val STALE = 0
+    internal const val WAL_KEPT_BYTES = 1L shl 20
+    private const val SCHEMA_OBJECTS = "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('thread_meta', 'thread_paint', 'thread_resume', 'shell_cache', 'thread_rows_follow_meta')"
     private const val MAX_FENCES = 1024
     private const val MAX_TOMBSTONES = 4096
 
@@ -200,19 +202,11 @@ private constructor(
     ): OpenedReader {
       val serialReader = readerDispatcher.limitedParallelism(1)
       return withContext(serialReader) {
-        val reader = openReader(driver, path) ?: run {
+        openReader(driver, path, serialReader) ?: run {
           deleteFiles(path)
           create(driver, path)
-          openReader(driver, path) ?: error("cache.db unreadable after recreation")
+          openReader(driver, path, serialReader) ?: error("cache.db unreadable after recreation")
         }
-        val oldest =
-          try {
-            reader.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
-          } catch (failure: Throwable) {
-            runCatching { reader.close() }.exceptionOrNull()?.let(failure::addSuppressed)
-            throw failure
-          }
-        OpenedReader(reader, serialReader, oldest)
       }
     }
 
@@ -249,18 +243,18 @@ private constructor(
       budget: CacheBudget = CacheBudget(),
     ): CacheStore = attach(driver, path, openRaw(driver, path, deleteFiles, readerDispatcher), writerDispatcher, scope, events, grants, staleFlag, budget)
 
-    private fun openReader(driver: SQLiteDriver, path: String): Sql? {
+    private fun openReader(driver: SQLiteDriver, path: String, serialReader: CoroutineDispatcher): OpenedReader? {
       val sql = runCatching { Sql(driver.open(path)) }.getOrNull() ?: return null
-      val current =
+      val oldest =
         runCatching {
             sql.queryOne("PRAGMA busy_timeout=5000") {}
-            sql.queryOne("PRAGMA user_version") { it.getLong(0) } == SCHEMA.toLong()
+            check(sql.queryOne("PRAGMA user_version") { it.getLong(0) } == SCHEMA.toLong())
+            check(sql.queryOne(SCHEMA_OBJECTS) { it.getLong(0) } == create.size.toLong())
+            sql.script("PRAGMA query_only=1")
+            sql.query("SELECT env, MIN(gen) FROM (SELECT env, gen FROM thread_meta UNION ALL SELECT env, gen FROM shell_cache) GROUP BY env") { EnvironmentId(it.getText(0)) to it.getLong(1) }
           }
-          .getOrDefault(false)
-      if (current) {
-        sql.script("PRAGMA query_only=1")
-        return sql
-      }
+          .getOrNull()
+      if (oldest != null) return OpenedReader(sql, serialReader, oldest)
       runCatching { sql.close() }
       return null
     }
@@ -268,6 +262,7 @@ private constructor(
     private fun create(driver: SQLiteDriver, path: String) {
       val sql = Sql(driver.open(path))
       try {
+        sql.script("PRAGMA auto_vacuum=FULL")
         sql.queryOne("PRAGMA journal_mode=WAL") {}
         sql.transaction {
           for (statement in create) script(statement)
@@ -720,6 +715,7 @@ private constructor(
     try {
       sql.queryOne("PRAGMA busy_timeout=5000") {}
       sql.script("PRAGMA synchronous=NORMAL")
+      sql.queryOne("PRAGMA journal_size_limit=$WAL_KEPT_BYTES") {}
       return sql
     } catch (failure: Throwable) {
       runCatching { sql.close() }

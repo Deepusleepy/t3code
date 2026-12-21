@@ -92,6 +92,22 @@ class StorageTest {
   }
 
   @Test
+  fun forgettingAHostGivesItsCacheDiskSpaceBack() = runTest {
+    val temp = TempStorage()
+    val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
+    val owner = storage.pair("e1").owner
+    val big = ByteArray(1 shl 20) { (it * 31 + it / 7).toByte() }
+    for (index in 0 until 8) storage.cache.submit(CacheChange.ThreadBase(owner, ThreadId("t$index"), index + 1L, Blob.adopt(byteArrayOf(0)), 1, Blob.adopt(byteArrayOf(1)), Blob.adopt(big.copyOf())))
+    storage.cache.flush()
+    storage.forgetHost(env)
+    storage.cache.submit(CacheChange.ThreadPaint(storage.pair("e2").owner, thread, 100, Blob.adopt(byteArrayOf(2))))
+    storage.cache.flush()
+    val kept = listOf("", "-wal").sumOf { File(temp.paths.cache + it).length() }
+    assertTrue(kept < 2L * (1 shl 20), "cache.db and its WAL still hold $kept bytes after an 8 MB host was forgotten")
+    storage.close()
+  }
+
+  @Test
   fun aBrokenOrOutdatedCacheFileIsReplacedOnOpen() = runTest {
     for (contents in listOf("not a database at all".toByteArray(), null)) {
       val temp = TempStorage()

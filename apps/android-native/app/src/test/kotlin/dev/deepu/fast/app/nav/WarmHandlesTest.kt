@@ -156,6 +156,8 @@ class WarmHandlesTest {
 
     override suspend fun reset() = Unit
 
+    override suspend fun retry() = Unit
+
     override fun acknowledge(notice: StartupNotice) = Unit
   }
 }

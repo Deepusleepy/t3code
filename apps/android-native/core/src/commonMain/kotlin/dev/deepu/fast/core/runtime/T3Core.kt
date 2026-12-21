@@ -47,6 +47,9 @@ interface T3Core {
   /** Never throws. When something could not be removed, startup becomes [Startup.Failed] with [StartupFailure.ResetIncomplete] and reset can run again. */
   suspend fun reset()
 
+  /** Never throws. From [StartupFailure.StorageUnopenable], opens the stores again and keeps everything on them; otherwise does nothing. */
+  suspend fun retry()
+
   fun acknowledge(notice: StartupNotice)
 }
 
@@ -57,12 +60,12 @@ sealed interface Startup {
 
   data class Ready(val notice: StartupNotice?) : Startup
 
-  /** [T3Core.reset] works from here and removes the old database and credentials too. */
+  /** [T3Core.retry] works from [StartupFailure.StorageUnopenable]. [T3Core.reset] works from here and removes the old database and credentials too. */
   data class Failed(val reason: StartupFailure) : Startup
 }
 
 enum class StartupFailure {
-  /** user.db or cache.db cannot be opened. */
+  /** user.db cannot be opened, or cache.db cannot be created. Nothing was removed. */
   StorageUnopenable,
 
   /** A reset could not remove everything. Some local data may still be on the device. */
