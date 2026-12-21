@@ -53,8 +53,9 @@ class Run private constructor(
     completedAt: Timestamp,
     queuePosition: Int = 0,
     queueHeld: Boolean = false,
+    preparesWorktree: Boolean = false,
   ) : this(
-    flags = packFlags(status, ordinal, requestedAt, startedAt, completedAt),
+    flags = packFlags(status, ordinal, requestedAt, startedAt, completedAt) or (if (preparesWorktree) PREPARES_WORKTREE else 0),
     requestedAtMs = requestedAt.epochMs,
     startedDelta = packDelta(requestedAt, startedAt),
     completedDelta = packDelta(requestedAt, completedAt),
@@ -107,6 +108,10 @@ class Run private constructor(
   val queueHeld: Boolean
     get() = status == RunStatus.Queued && extras?.queueHeld == true
 
+  /** The host makes a worktree for this run before its agent starts. */
+  val preparesWorktree: Boolean
+    get() = flags and PREPARES_WORKTREE != 0
+
   val neverStarted: Boolean
     get() = status == RunStatus.Queued || (status == RunStatus.Cancelled && !startedAt.isPresent)
 
@@ -129,7 +134,8 @@ class Run private constructor(
     completedAt: Timestamp = this.completedAt,
     queuePosition: Int = this.queuePosition,
     queueHeld: Boolean = extras?.queueHeld == true,
-  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld)
+    preparesWorktree: Boolean = this.preparesWorktree,
+  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree)
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -143,6 +149,7 @@ class Run private constructor(
       startedAt == other.startedAt &&
       completedAt == other.completedAt &&
       queuePosition == other.queuePosition &&
+      preparesWorktree == other.preparesWorktree &&
       (extras?.queueHeld == true) == (other.extras?.queueHeld == true)
   }
 
@@ -160,7 +167,7 @@ class Run private constructor(
   }
 
   override fun toString(): String =
-    "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt, queuePosition=$queuePosition, queueHeld=${extras?.queueHeld == true})"
+    "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt, queuePosition=$queuePosition, queueHeld=${extras?.queueHeld == true}, preparesWorktree=$preparesWorktree)"
 
   private companion object {
     val STATUSES = RunStatus.entries
@@ -169,7 +176,8 @@ class Run private constructor(
     const val COMPLETED_SHIFT = 6
     const val MODE_MASK = 0x3
     const val ORDINAL_SHIFT = 8
-    const val ORDINAL_MASK = 0xFFFFFF
+    const val ORDINAL_MASK = 0x7FFFFF
+    const val PREPARES_WORKTREE = 1 shl 31
     const val ORDINAL_EXTRAS = ORDINAL_MASK
     const val MAX_INLINE_ORDINAL = (ORDINAL_EXTRAS - 1).toLong()
 

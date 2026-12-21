@@ -54,7 +54,7 @@ class CommandLedger(host: FakeHost, private val script: (ClientRequest) -> Reply
   companion object {
     const val DISPATCH = "orchestration.dispatchCommand"
 
-    fun refusal(request: ClientRequest): Reply.Fail =
-      Reply.Fail(HostWire.dispatchFailure(request.payload.string("commandId")!!, request.payload.string("type")!!, "OrchestratorCommandRejectedError"))
+    fun refusal(request: ClientRequest, detail: String = "Command rejected"): Reply.Fail =
+      Reply.Fail(HostWire.dispatchFailure(request.payload.string("commandId")!!, request.payload.string("type")!!, "OrchestratorCommandRejectedError", detail))
   }
 }

@@ -45,6 +45,7 @@ import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalHostLabels
+import dev.deepu.fast.app.ui.LocalManyHosts
 import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
@@ -149,7 +150,7 @@ fun HomeScreen(
     if (environments.none { it.label != it.hostLabel }) emptyMap() else environments.associate { it.id to it.label }
   }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
-  CompositionLocalProvider(LocalHostLabels provides hostLabels) {
+  CompositionLocalProvider(LocalHostLabels provides hostLabels, LocalManyHosts provides (environments.size > 1)) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.header)) {

@@ -34,6 +34,7 @@ import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
 import dev.deepu.fast.core.reduce.ThreadReducer
 import dev.deepu.fast.core.reduce.ThreadReduction
+import dev.deepu.fast.core.present.derive.TypedFeed
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.HeavyThread
 import dev.deepu.fast.core.testing.assertSameThread
@@ -90,6 +91,13 @@ class ModelBlobsTest {
   @Test fun everyStepOfTheWindowTraceComesBackTheSame() = everyStep("window")
 
   @Test fun everyStepOfTheLiveWindowTraceComesBackTheSame() = everyStep("window-live")
+
+  @Test
+  fun aRunThatPreparesAWorktreeComesBackAsOne() {
+    val state = TypedFeed.inline("""{"runs": [{"id": "r0", "ordinal": 1, "status": "interrupted", "workspacePreparation": {"type": "worktree", "baseRef": "main"}}, {"id": "r1", "ordinal": 2, "status": "running", "startedAt": 5}], "items": []}""")
+    val back = ModelBlobs.thread.decode(ModelBlobs.thread.encode(state))
+    assertEquals(listOf(true, false), listOf("r0", "r1").map { back.runs[it]!!.preparesWorktree })
+  }
 
   @Test
   fun aHeavyThreadComesBackTheSame() {

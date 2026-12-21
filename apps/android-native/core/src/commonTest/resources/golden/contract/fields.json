@@ -114,6 +114,15 @@
     "options",
     "provider"
   ],
+  "workspacePreparation": [
+    "baseRef",
+    "branch",
+    "discoveredOptional",
+    "repositories",
+    "startFromOrigin",
+    "type",
+    "worktreePath"
+  ],
   "lineage": [
     "parentThreadId",
     "relationshipToParent",
@@ -1547,6 +1556,11 @@
     "assistant",
     "system",
     "user"
+  ],
+  "workspaceStrategies": [
+    "existing_worktree",
+    "root",
+    "worktree"
   ],
   "capabilityTypes": [
     "live",
