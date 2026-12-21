@@ -16,13 +16,13 @@ interface Blobs {
   /** True when no file is left at [path]. */
   suspend fun delete(path: String): Boolean
 
-  /** Deletes every download whose name starts with [prefix]. True when none is left. */
+  /** Deletes every download whose name starts with [prefix]. True when none is left, false when that cannot be told. */
   suspend fun purge(prefix: String): Boolean
 
   /** Deletes every file of this device's own images that [keep] does not name, and every unfinished download, older than [olderThanMs]. */
   suspend fun sweep(keep: Set<String>, olderThanMs: Long)
 
-  /** Deletes every image file, this device's own and those fetched from hosts. True when none is left. */
+  /** Deletes every image file, this device's own and those fetched from hosts. True when none is left, false when that cannot be told. */
   suspend fun clear(): Boolean
 
   companion object {

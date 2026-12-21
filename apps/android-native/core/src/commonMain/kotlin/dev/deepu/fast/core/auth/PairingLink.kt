@@ -31,19 +31,26 @@ object PairingLinks {
   /**
    * Accepts a direct link (`http://h:3773/pair#token=X`, `https://h/#token=X`), a hosted link that names its host, a QR deep
    * link wrapping either (`t3code://pair?pairingUrl=...`), or an address followed by the code. The target is where the code
-   * would go.
+   * would go. Nothing longer than [MAX_LENGTH] is read.
    */
   fun parse(input: String): PairingParse {
+    if (input.length > MAX_LENGTH) return PairingParse.Invalid("This is too long to be a pairing link.")
     val trimmed = input.trim()
     if (trimmed.isEmpty()) return PairingParse.Invalid("Paste a pairing link, or type the address and code.")
     val parts = trimmed.split(Regex("\\s+"))
     if (parts.size == 2) return parse(parts[0], parts[1])
     if (parts.size > 2) return PairingParse.Invalid("This is not a pairing link.")
     val url = parseUrl(trimmed) ?: return PairingParse.Invalid("This is not a pairing link.")
-    if (url.scheme != "http" && url.scheme != "https") {
-      val inner = queryParam(url.query, "pairingUrl") ?: return PairingParse.Invalid("This is not a pairing link.")
-      return parse(inner)
-    }
+    val named = if (url.isWeb) url else unwrapped(url) ?: return PairingParse.Invalid("This is not a pairing link.")
+    return linked(named)
+  }
+
+  private fun unwrapped(link: ParsedUrl): ParsedUrl? {
+    if (WRAPPERS[link.scheme] != link.origin.host) return null
+    return queryParam(link.query, "pairingUrl")?.let { parseUrl(it.trim()) }?.takeIf { it.isWeb }
+  }
+
+  private fun linked(url: ParsedUrl): PairingParse {
     val code = fragmentParam(url.fragment, "token") ?: queryParam(url.query, "token")
     if (code.isNullOrBlank()) return PairingParse.Invalid("There is no pairing code. Make a new link on the host.")
     return target(url, code.trim())
@@ -51,10 +58,11 @@ object PairingLinks {
 
   /** The code goes to [address] itself. A query on it cannot name another destination. */
   fun parse(address: String, code: String): PairingParse {
+    if (address.length + code.length > MAX_LENGTH) return PairingParse.Invalid("This is too long to be an address and a code.")
     val url = parseUrl(address.trim()) ?: return PairingParse.Invalid("This address cannot be read. Use one like http://192.168.1.20:3773.")
-    if (url.scheme != "http" && url.scheme != "https") return PairingParse.Invalid("This address cannot be read. Use one like http://192.168.1.20:3773.")
+    if (!url.isWeb) return PairingParse.Invalid("This address cannot be read. Use one like http://192.168.1.20:3773.")
     if (code.isBlank()) return PairingParse.Invalid("There is no pairing code. Make a new link on the host.")
-    if (url.origin.host == HOSTED_APP) return PairingParse.Invalid("This link does not name its host. Make a new link on the host.")
+    if (url.origin.isHostedApp) return PairingParse.Invalid("This link does not name its host. Make a new link on the host.")
     return PairingParse.Ok(PairingTarget(url.origin, code.trim()))
   }
 
@@ -63,18 +71,28 @@ object PairingLinks {
     val origin = when {
       backend != null -> {
         val parsed = parseUrl(backend.trim()) ?: return PairingParse.Invalid("This link names a host that cannot be read.")
-        if (parsed.scheme != "https" && parsed.scheme != "http") return PairingParse.Invalid("This link names a host that cannot be read.")
+        if (!parsed.isWeb || parsed.origin.isHostedApp) return PairingParse.Invalid("This link names a host that cannot be read.")
         parsed.origin
       }
-      url.origin.host == HOSTED_APP -> return PairingParse.Invalid("This link does not name its host. Make a new link on the host.")
+      url.origin.isHostedApp -> return PairingParse.Invalid("This link does not name its host. Make a new link on the host.")
       else -> url.origin
     }
     return PairingParse.Ok(PairingTarget(origin, code))
   }
 
   private const val HOSTED_APP = "app.t3.codes"
+  const val MAX_LENGTH = 4_096
 
-  data class ParsedUrl(val scheme: String, val origin: Origin, val query: String?, val fragment: String?)
+  /** The links that carry a pairing link into an app: this app's own, and those of each official app. */
+  private val WRAPPERS = listOf("t3code", "t3code-dev", "t3code-preview", "t3nitro", "t3nitro-dev").associateWith { "pair" } + ("deepufast" to "connections")
+
+  private val Origin.isHostedApp: Boolean
+    get() = host.removeSuffix(".") == HOSTED_APP
+
+  data class ParsedUrl(val scheme: String, val origin: Origin, val query: String?, val fragment: String?) {
+    val isWeb: Boolean
+      get() = scheme == "http" || scheme == "https"
+  }
 
   fun parseUrl(raw: String): ParsedUrl? {
     if (raw.isEmpty()) return null

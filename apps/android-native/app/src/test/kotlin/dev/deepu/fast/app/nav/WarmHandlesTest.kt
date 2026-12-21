@@ -222,6 +222,8 @@ class WarmHandlesTest {
 
     override suspend fun forget(environment: EnvironmentId) = error("not called")
 
+    override suspend fun finishForgetting() = error("not called")
+
     override suspend fun reset() = Unit
 
     override suspend fun retry() = Unit

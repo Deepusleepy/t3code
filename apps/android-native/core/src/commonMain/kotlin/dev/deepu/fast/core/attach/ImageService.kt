@@ -167,7 +167,7 @@ internal class ImageService(
     scope.launch { written(slot) { user, tray -> change(tray) { it.copy(loaded = user.images(slot), hidden = it.hidden - ids.toSet()) } } }
   }
 
-  /** Forgets every composer of [env] and what was fetched from it, so pairing it again starts from the store and stray work for the old pairing adds nothing. */
+  /** Forgets every composer of [env], so pairing it again starts from the store and stray work for the old pairing adds nothing. */
   suspend fun forget(env: EnvironmentId) {
     writes.withLock {
       while (true) {
@@ -180,7 +180,6 @@ internal class ImageService(
         }
       }
     }
-    blobs.purge(safe(env.value) + "_")
   }
 
   /** The new-thread draft's images, bound to this service. */

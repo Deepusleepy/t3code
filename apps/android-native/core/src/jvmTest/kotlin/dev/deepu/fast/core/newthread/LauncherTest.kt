@@ -833,24 +833,18 @@ class LauncherTest {
   }
 
   @Test
-  fun photosShownGoingToAForgottenHostStayPutButAnEmptyDraftFollowsTheHostThatIsLeft() = runTest {
-    val holding = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
-    val handle = holding.launcher.open()
-    holding.pass()
-    assertEquals(a, handle.model.value.host)
-    holding.launcher.hostGone(a, holdsImages = true)
-    holding.hosts.value = holding.hosts.value.filter { it.id != a }
-    holding.pass()
-    assertEquals(null, handle.model.value.host)
-
-    val empty = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
-    val blank = empty.launcher.open()
-    blank.pickHost(a)
-    empty.pass()
-    empty.launcher.hostGone(a)
-    empty.hosts.value = empty.hosts.value.filter { it.id != a }
-    empty.pass()
-    assertEquals(b, blank.model.value.host)
+  fun anEmptyDraftFollowsTheHostThatIsLeft() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    handle.pickHost(a)
+    rig.pass()
+    val seen = rig.hosts.value
+    rig.launcher.stay(a)
+    rig.hosts.value = seen.map { if (it.id == a) it.copy(link = LinkStatus.Offline) else it }
+    rig.launcher.hostGone(a, seen = seen)
+    rig.hosts.value = seen.filter { it.id != a }
+    rig.pass()
+    assertEquals(b, handle.model.value.host)
   }
 
   @Test

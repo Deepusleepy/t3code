@@ -8,6 +8,8 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.routesPairedAt
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.OverReason
@@ -388,18 +390,20 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
-  internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long): Registration =
+  internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long, fetched: String? = null): Registration =
     changingRegistrations {
       transaction {
         val previous = registrationOf(env)
         val gen = allocateGen()
+        val routes = Origin.parse(origin)?.let { routesPairedAt(it, previous?.routes.orEmpty()) } ?: listOf(origin)
         exec(
-          "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential, routes = NULL, preferred = NULL, config_cache = NULL",
-          env.value, gen, label, origin, descriptor, credential.key, nowMs,
+          "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at, routes, preferred) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential, routes = excluded.routes, preferred = excluded.preferred, config_cache = NULL",
+          env.value, gen, label, origin, descriptor, credential.key, nowMs, routes.joinToString("\n"), origin,
         )
+        if (fetched != null) exec("DELETE FROM forgotten_files WHERE name = ? AND fetched = 1", fetched)
         exec("DELETE FROM orphan_credentials WHERE credential = ?", credential.key)
         if (previous != null && previous.credential != credential) exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", previous.credential.key)
-        Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs, nickname = previous?.nickname)
+        Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs, routes, origin, previous?.nickname)
       }
     }
 

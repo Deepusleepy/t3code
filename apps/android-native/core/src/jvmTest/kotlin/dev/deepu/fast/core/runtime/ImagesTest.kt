@@ -377,6 +377,17 @@ class ImagesTest {
   }
 
   @Test
+  fun aFolderThatCannotBeListedIsNotTakenForAnEmptyOne() = runTest {
+    val folder = File(CoreRig(this).temp.dir, "unlisted").apply { writeBytes(ByteArray(1)) }
+    val absent = File(folder.parentFile, "absent")
+    val io = StandardTestDispatcher(testScheduler)
+    assertFalse(FileBlobs({ error("no network") }, absent, folder, io = io).purge("env_"))
+    assertFalse(FileBlobs({ error("no network") }, folder, absent, io = io).clear())
+    assertTrue(FileBlobs({ error("no network") }, absent, absent, io = io).purge("env_"))
+    assertTrue(FileBlobs({ error("no network") }, absent, absent, io = io).clear())
+  }
+
+  @Test
   fun aForgetCutOffRightAfterItsCommitStillDeletesTheImagesAtTheNextStart() = runTest {
     val rig = rigHoldingImages()
     val core = rig.core

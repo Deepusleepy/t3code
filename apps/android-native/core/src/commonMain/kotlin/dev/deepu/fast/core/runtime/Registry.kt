@@ -26,6 +26,7 @@ import dev.deepu.fast.core.auth.PairingFailed
 import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.auth.allows
 import dev.deepu.fast.core.engine.CacheFeed
 import dev.deepu.fast.core.engine.ConfigMemory
 import dev.deepu.fast.core.engine.EngineConfig
@@ -42,6 +43,7 @@ import dev.deepu.fast.core.newthread.EndedNewThread
 import dev.deepu.fast.core.newthread.Launcher
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.outbox.Uploader
+import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -60,6 +62,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -75,6 +78,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class Host(
   val env: EnvironmentId,
@@ -270,9 +275,22 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return ActionHost(host.port ?: return null, host.engine ?: return null) { facts.value[env]?.abilities?.forceStop == true }
   }
 
-  override suspend fun pair(target: PairingTarget): PairResult = scope.async { lifecycleLock.withLock { paired(target) } }.await()
+  override suspend fun pair(target: PairingTarget): PairResult {
+    var result: PairResult? = null
+    val pairing = scope.async { paired(target).also { result = it } }
+    return try {
+      pairing.await()
+    } catch (cancelled: CancellationException) {
+      pairing.cancel()
+      withContext(NonCancellable) { pairing.join() }
+      result ?: throw cancelled
+    }
+  }
 
   override suspend fun forget(environment: EnvironmentId): ForgetResult = scope.async { lifecycleLock.withLock { forgotten(environment) } }.await()
+
+  override suspend fun finishForgetting(): Boolean =
+    scope.async { lifecycleLock.withLock { stores.load()?.storage?.clearForgotten(platform.blobs, platform.onError) == true } }.await()
 
   override suspend fun reset() {
     scope.async { lifecycleLock.withLock { wiped() } }.await()
@@ -420,38 +438,58 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
   }
 
+  /** The network's part comes first and holds no lock, so a host that never answers holds up no other one. Once the host granted the code, the rest cannot be called off. */
   private suspend fun paired(target: PairingTarget): PairResult {
-    val held = stores.load() ?: return PairResult.Failed(PairFailure.Unknown, "Storage is not open")
-    val descriptor: EnvironmentDescriptor
-    try {
-      descriptor = http.discover(target.origin)
-      if (!descriptor.capability("accessTokenRenewal")) {
-        return PairResult.Failed(PairFailure.ProtocolMismatch, "Update the host to support renewable sessions")
-      }
+    val held = lifecycleLock.withLock { stores.load() } ?: return PairResult.Failed(PairFailure.Unknown, "Storage is not open")
+    var staged: CredentialRef? = null
+    return try {
+      val descriptor =
+        withTimeoutOrNull(PAIR_REQUEST_MS) { http.discover(target.origin) }
+          ?: return PairResult.Failed(PairFailure.Unreachable, "${target.origin.value} did not answer. Check the address and that this phone can reach it.")
+      if (!descriptor.capability("accessTokenRenewal")) return PairResult.Failed(PairFailure.ProtocolMismatch, "Update the host to support renewable sessions")
+      val env = EnvironmentId(descriptor.environmentId)
+      refusal(held, env, target.origin)?.let { return it }
+      withTimeoutOrNull(PAIR_REQUEST_MS) {
+        held.storage.stage { ref ->
+          val proofs = Proofs(platform.proofKeys.create(ref.key), platform.nowMs, platform.newId)
+          Credential.encodeJson(http.pair(target, env, ref.key, proofs, platform.nowMs))
+        }.also { staged = it }
+      } ?: return PairResult.Failed(PairFailure.Unreachable, "${target.origin.value} stopped answering while pairing. If the code no longer works, make a new one on the host.")
+      withContext(NonCancellable) { lifecycleLock.withLock { registered(held, descriptor, target.origin, checkNotNull(staged)) } }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: PairingFailed) {
-      return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
+      PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
     } catch (failure: Exception) {
-      return PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
+      platform.onError(failure)
+      PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
+    } finally {
+      staged?.let { withContext(NonCancellable) { guarded { held.storage.unstage(it) } } }
     }
+  }
+
+  /** Why [origin], which says it is [env], may not have a code, or null when it may: a saved host is paired again only at an address it still has. */
+  private suspend fun refusal(held: Stores, env: EnvironmentId, origin: Origin): PairResult.Failed? {
+    val hosts = guarded { held.storage.user.registrations() } ?: return PairResult.Failed(PairFailure.Unknown, "Your saved hosts could not be read, so nothing was sent. Try again.")
+    val saved = hosts.firstOrNull { it.owner.env == env } ?: return null
+    if (saved.routes.any { Origin.parse(it) == origin }) return null
+    val name = saved.nickname ?: saved.label
+    val known = saved.preferred
+    val advice =
+      if (Origin.parse(saved.origin)?.allows(origin) == true) "Pair at $known, or add this address in that host's settings."
+      else "Pair at $known, or forget $name first and pair again here."
+    return PairResult.Failed(PairFailure.AlreadySaved, "This address says it is $name, which is saved at another address. $advice")
+  }
+
+  private suspend fun registered(held: Stores, descriptor: EnvironmentDescriptor, origin: Origin, staged: CredentialRef): PairResult {
+    if (stores.load() !== held) return PairResult.Failed(PairFailure.Unknown, "This app's data was reset while pairing. Make a new code and pair again.")
     val env = EnvironmentId(descriptor.environmentId)
-    val saved = guarded { held.storage.user.registrations() }?.firstOrNull { it.owner.env == env }
-    if (saved != null && (saved.routes + saved.origin).none { Origin.parse(it) == target.origin }) {
-      return PairResult.Failed(PairFailure.AlreadySaved, "That address says it is ${saved.nickname ?: saved.label}, which is already saved. Add it as an address in that host's settings instead.")
-    }
+    refusal(held, env, origin)?.let { return it }
     var done = false
     try {
+      held.drafts.flush(env)
       val registration =
-        held.storage.register(
-          env, descriptor.label, target.origin.value, EnvironmentDescriptor.encodeJson(descriptor),
-          platform.nowMs(),
-        ) { ref ->
-          val proofs = Proofs(platform.proofKeys.create(ref.key), platform.nowMs, platform.newId)
-          val credential = http.pair(target, env, ref.key, proofs, platform.nowMs)
-          held.drafts.flush(env)
-          Credential.encodeJson(credential)
-        }
+        held.storage.register(env, descriptor.label, origin.value, EnvironmentDescriptor.encodeJson(descriptor), platform.nowMs(), staged, ImageService.fetchedPrefix(env))
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
       if (threadActions.isInitialized()) threadActions.value.forget(env)
@@ -460,13 +498,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       held.drafts.hostChanged(env)
       done = true
       return PairResult.Paired(env)
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: PairingFailed) {
-      return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
-    } catch (failure: Exception) {
-      platform.onError(failure)
-      return PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
     } finally {
       if (!done) restore(env, held)
     }
@@ -526,14 +557,16 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private suspend fun forgotten(env: EnvironmentId): ForgetResult {
     val held = stores.load() ?: return ForgetResult.Failed
-    var launcher: Launcher? = null
+    val seen = environments.value
+    var launcher = held.launcherOrNull()
     var holdsImages = false
     var leaving: Launcher.Leaving? = null
-    hosts.value.byEnv[env]?.engine?.close()
+    launcher?.stay(env)
     try {
+      hosts.value.byEnv[env]?.engine?.close()
       holdsImages = LAUNCH_SLOTS.any { held.storage.user.images(it).isNotEmpty() }
-      launcher = held.launcherOrNull() ?: if (holdsImages || held.storage.launchDraftAtOpen != null) held.launcher else null
-      leaving = launcher?.leaving(env, holdsImages)
+      if (launcher == null && (holdsImages || held.storage.launchDraftAtOpen != null)) launcher = held.launcher
+      leaving = launcher?.leaving(env, holdsImages, seen)
       held.storage.forgetHost(env, leaving?.stored, ImageService.fetchedPrefix(env))
     } catch (cancelled: CancellationException) {
       throw cancelled
@@ -543,7 +576,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       if (env in hosts.value.byEnv) return ForgetResult.Failed
     }
     for (slot in held.drafts.close(env)) slot.end()
-    launcher?.hostGone(env, holdsImages, leaving)
+    launcher?.hostGone(env, holdsImages, leaving, seen)
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     swap(hosts.value.byEnv - env)
     guarded { held.images.forget(env) }
@@ -624,6 +657,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
 
   private companion object {
+    /** As long as the official apps wait for each request of a pairing. */
+    const val PAIR_REQUEST_MS = 8_000L
     val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
 

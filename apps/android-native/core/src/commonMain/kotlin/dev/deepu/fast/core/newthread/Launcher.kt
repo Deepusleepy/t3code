@@ -289,10 +289,26 @@ internal class Launcher(
   /** The draft of [before] with its host forgotten, to store in the commit that forgets the host. */
   class Leaving(val before: State, val after: State, val stored: StoredLaunchDraft)
 
-  /** What [hostGone] would make of the draft now, or null when the draft is not on [environment]. Changes nothing. */
-  fun leaving(environment: EnvironmentId, holdsImages: Boolean = false): Leaving? {
+  /**
+   * Pins a draft that holds work to [environment] while it still shows that host. A host about to be forgotten goes offline
+   * first, and an unpinned draft would follow another host that is online.
+   */
+  fun stay(environment: EnvironmentId) {
+    while (true) {
+      val now = states.value
+      if (now.draft.environment != null || NewThreadPresenter.hostOf(now.draft, hosts.value)?.id != environment) return
+      if (now.draft.text.isBlank() && now.incoming.isBlank() && !holdsImages()) return
+      if (states.compareAndSet(now, State(now.draft.copy(revision = now.draft.revision + 1, environment = environment), now.phase, now.attempt, now.incoming))) break
+    }
+    dirty.trySend(Unit)
+  }
+
+  private fun holdsImages(): Boolean = listOf(images.tray.value, images.kept.value).any { it.images.isNotEmpty() || it.preparing > 0 }
+
+  /** What [hostGone] would make of the draft now, or null when the draft was not on [environment] while the hosts were as in [seen]. Changes nothing. */
+  fun leaving(environment: EnvironmentId, holdsImages: Boolean = false, seen: List<EnvironmentModel> = hosts.value): Leaving? {
     val now = states.value
-    val next = without(now, environment, holdsImages) ?: return null
+    val next = without(now, environment, holdsImages, seen) ?: return null
     return Leaving(now, next, next.draft.stored())
   }
 
@@ -300,11 +316,11 @@ internal class Launcher(
    * A forgotten host takes every pick made on it, any launch locked to it and any attempt starting on it. Text and images
    * stay as an editable draft that waits for the user to pick another host. [leaving] is what was stored with the removal.
    */
-  fun hostGone(environment: EnvironmentId, holdsImages: Boolean = false, leaving: Leaving? = null) {
+  fun hostGone(environment: EnvironmentId, holdsImages: Boolean = false, leaving: Leaving? = null, seen: List<EnvironmentModel> = hosts.value) {
     files.update { it - environment }
     while (true) {
       val now = states.value
-      val next = if (leaving != null && now === leaving.before) leaving.after else without(now, environment, holdsImages) ?: return
+      val next = if (leaving != null && now === leaving.before) leaving.after else without(now, environment, holdsImages, seen) ?: return
       if (states.compareAndSet(now, next)) {
         dirty.trySend(Unit)
         return
@@ -312,11 +328,11 @@ internal class Launcher(
     }
   }
 
-  private fun without(now: State, environment: EnvironmentId, holdsImages: Boolean): State? {
+  private fun without(now: State, environment: EnvironmentId, holdsImages: Boolean, seen: List<EnvironmentModel>): State? {
     val draft = now.draft
     val held = draft.environment == environment || now.attempt?.environment == environment
-    if (!held && (draft.environment != null || NewThreadPresenter.hostOf(draft, hosts.value)?.id != environment)) return null
-    val next = gone(draft, now.incoming, fresh = now.attempt != null, holdsImages)
+    if (!held && (draft.environment != null || NewThreadPresenter.hostOf(draft, seen)?.id != environment)) return null
+    val next = gone(draft, now.incoming, fresh = now.attempt != null, holdsImages || holdsImages())
     return if (held || next.needsHost) State(next, LaunchPhase.Editing) else null
   }
 

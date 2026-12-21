@@ -96,7 +96,10 @@ interface T3Core {
 
   fun cancelPrefetch(ref: ThreadRef)
 
-  /** Never throws. Asks the host at [target] who it is, then spends the code there. */
+  /**
+   * Asks the host at [target] who it is, then spends the code there. It ends on its own when the host stops answering, and
+   * cancelling calls it off until the host granted the code; from then on it returns what became of it. Throws nothing else.
+   */
   suspend fun pair(target: PairingTarget): PairResult
 
   suspend fun pair(link: String): PairResult =
@@ -107,6 +110,9 @@ interface T3Core {
 
   /** Never throws. */
   suspend fun forget(environment: EnvironmentId): ForgetResult
+
+  /** Never throws. Deletes what an [ForgetResult.Unfinished] forget left on this device, and no paired host's data. True once nothing is left. */
+  suspend fun finishForgetting(): Boolean
 
   /** Never throws. When something could not be removed, startup becomes [Startup.Failed] with [StartupFailure.ResetIncomplete] and reset can run again. */
   suspend fun reset()
@@ -166,7 +172,7 @@ sealed interface PairResult {
 enum class ForgetResult {
   Forgotten,
 
-  /** The host is gone, but some of what it left on this device could not be deleted yet. Forgetting it again tries again, and so does the next start. */
+  /** The host is gone, but some of what it left on this device could not be deleted yet. [T3Core.finishForgetting] tries again, and so does the next start. */
   Unfinished,
 
   /** Nothing was forgotten. The host is still paired. */

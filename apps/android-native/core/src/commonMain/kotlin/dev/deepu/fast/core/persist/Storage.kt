@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
@@ -205,7 +206,8 @@ private constructor(
   }
 
   private val lifecycle = Mutex()
-  private var forgottenRows: Deferred<Unit>? = null
+  private val forgottenRows = HashMap<EnvironmentId, ForgottenRows>()
+  private val staging = AtomicReference<Set<CredentialRef>>(emptySet())
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
   private val abandoned = AtomicReference(abandoned)
   private val startupOperations = AtomicReference(startupOperations)
@@ -230,10 +232,7 @@ private constructor(
    * staged since open, by a pairing still running.
    */
   suspend fun releaseAbandoned() {
-    for (ref in abandoned.exchange(emptyList())) {
-      vault.delete(ref)
-      user.unstage(ref)
-    }
+    for (ref in abandoned.exchange(emptyList())) release(ref)
   }
 
   /**
@@ -255,34 +254,60 @@ private constructor(
    * first, so two generations of one environment never send side by side; it must not be called
    * from work that the stop waits for. The new secret is staged under its own key before the
    * registration points at it; the old secret, the old generation's cache and any staged key a
-   * crash abandoned are all cleaned up after the switch commits.
+   * crash abandoned are all cleaned up after the switch commits. It keeps the host's other addresses that
+   * a sign-in at [origin] may use.
    */
   suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, secret: String, nowMs: Long): Registration =
-    register(env, label, origin, descriptor, nowMs) { secret }
+    register(env, label, origin, descriptor, nowMs, stage { secret })
 
-  internal suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, nowMs: Long, prepare: suspend (CredentialRef) -> String): Registration =
-    lifecycle.withLock {
-      val ref = CredentialRef(newCredentialKey())
+  /**
+   * Stores the secret [prepare] makes under a key no registration names yet, for [register]. It takes no lifecycle lock,
+   * so a host that is slow to give one holds up nothing. Whatever ends it leaves nothing behind.
+   */
+  internal suspend fun stage(prepare: suspend (CredentialRef) -> String): CredentialRef {
+    val ref = CredentialRef(newCredentialKey())
+    changeStaging { it + ref }
+    try {
       user.stageCredential(ref)
+      vault.write(ref, prepare(ref))
+      return ref
+    } catch (failure: Throwable) {
       try {
-        vault.write(ref, prepare(ref))
-      } catch (failure: Throwable) {
-        withContext(NonCancellable) {
-          try {
-            vault.delete(ref)
-            user.unstage(ref)
-          } catch (cleanup: Exception) {
-            failure.addSuppressed(cleanup)
-          }
-        }
-        throw failure
+        unstage(ref)
+      } catch (cleanup: Exception) {
+        failure.addSuppressed(cleanup)
       }
-      revoke(env)
-      val registration = user.commitRegistration(env, label, origin, descriptor, ref, nowMs)
-      cache.retire(env, registration.owner.gen)
-      releaseOrphans()
-      registration
+      throw failure
     }
+  }
+
+  /** Deletes a secret [stage] stored that no registration took. */
+  internal suspend fun unstage(ref: CredentialRef) {
+    if (ref !in staging.load()) return
+    changeStaging { it - ref }
+    withContext(NonCancellable) { release(ref) }
+  }
+
+  /** [staged] becomes the secret of [env]. [fetched] is how its downloads' names start; what a forget still had to delete of them is this pairing's now. */
+  internal suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, nowMs: Long, staged: CredentialRef, fetched: String? = null): Registration =
+    lifecycle.withLock {
+      try {
+        revoke(env)
+        val registration = user.commitRegistration(env, label, origin, descriptor, staged, nowMs, fetched)
+        cache.retire(env, registration.owner.gen)
+        registration
+      } finally {
+        changeStaging { it - staged }
+        releaseOrphans()
+      }
+    }
+
+  private inline fun changeStaging(change: (Set<CredentialRef>) -> Set<CredentialRef>) {
+    while (true) {
+      val now = staging.load()
+      if (staging.compareAndSet(now, change(now))) return
+    }
+  }
 
   /**
    * Forgets one host in one commit: its registration, drafts, outbox and images. [launch] replaces a launch draft that was on
@@ -292,16 +317,29 @@ private constructor(
   suspend fun forgetHost(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: String? = null) =
     lifecycle.withLock {
       revoke(env)
-      forgottenRows = cache.retire(env, belowGen = user.forget(env, launch, fetched))
+      val belowGen = user.forget(env, launch, fetched)
+      forgottenRows[env] = ForgottenRows(belowGen, cache.retire(env, belowGen))
     }
+
+  private class ForgottenRows(val belowGen: Long, val gone: Deferred<Unit>)
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun releaseForgottenRows() {
+    for ((env, rows) in forgottenRows.toList()) {
+      val gone = if (rows.gone.isCompleted && rows.gone.getCompletionExceptionOrNull() != null) cache.retire(env, rows.belowGen) else rows.gone
+      forgottenRows[env] = ForgottenRows(rows.belowGen, gone)
+      gone.await()
+      forgottenRows.remove(env)
+    }
+  }
 
   /**
    * Deletes the secrets, cache rows and image files forgotten hosts left on disk. True once none is left. What cannot be
-   * deleted is reported to [onError], stays listed, and goes with a later forget or the next start.
+   * deleted is reported to [onError], stays listed, and goes with a later call or the next start. A paired host loses nothing.
    */
   suspend fun clearForgotten(blobs: Blobs, onError: (Throwable) -> Unit): Boolean =
     lifecycle.withLock {
-      val steps = listOf<suspend () -> Unit>({ releaseOrphans() }, { forgottenRows?.await() }, { releaseForgottenFiles(blobs) })
+      val steps = listOf<suspend () -> Unit>({ releaseOrphans() }, { releaseForgottenRows() }, { deleteForgottenFiles(blobs) })
       steps.map { step ->
         try {
           step()
@@ -316,7 +354,9 @@ private constructor(
     }
 
   /** Deletes the image files forgotten hosts left. Throws when one stays; it is still listed for the next try. */
-  suspend fun releaseForgottenFiles(blobs: Blobs) {
+  suspend fun releaseForgottenFiles(blobs: Blobs) = lifecycle.withLock { deleteForgottenFiles(blobs) }
+
+  private suspend fun deleteForgottenFiles(blobs: Blobs) {
     var left = 0
     for (files in user.forgottenFiles()) {
       if (if (files.fetched) blobs.purge(files.name) else blobs.delete(files.name)) user.filesGone(files) else left++
@@ -361,9 +401,11 @@ private constructor(
   }
 
   private suspend fun releaseOrphans() {
-    for (ref in user.stagedRefs()) {
-      vault.delete(ref)
-      user.unstage(ref)
-    }
+    for (ref in user.stagedRefs()) if (ref !in staging.load()) release(ref)
+  }
+
+  private suspend fun release(ref: CredentialRef) {
+    vault.delete(ref)
+    user.unstage(ref)
   }
 }
