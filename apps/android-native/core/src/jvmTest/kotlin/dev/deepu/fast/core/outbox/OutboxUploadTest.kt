@@ -10,6 +10,7 @@ import dev.deepu.fast.core.persist.TempStorage
 import dev.deepu.fast.core.persist.pair
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -31,10 +32,10 @@ class OutboxUploadTest {
   private val image = AttachmentRef("image", "local-a", "a.png", "image/png", 10)
   private val uploaded = AttachmentRef("image", "pending-a", "a.png", "image/png", 10)
 
-  private class Rig(val storage: Storage, val outbox: Outbox, val sent: MutableList<String>)
+  private class Rig(val files: TempStorage, val storage: Storage, val outbox: Outbox, val sent: MutableList<String>)
 
-  private suspend fun TestScope.rig(uploader: Uploader, storage: Storage? = null): Rig {
-    val opened = storage ?: TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+  private suspend fun TestScope.rig(uploader: Uploader, storage: Storage? = null, files: TempStorage = TempStorage()): Rig {
+    val opened = storage ?: files.open(backgroundScope, StandardTestDispatcher(testScheduler))
     val gen = opened.user.registration(env)?.owner?.gen ?: opened.pair("e1").owner.gen
     val outbox = Outbox.open(opened.hold(Owner(env, gen)), opened.user, backgroundScope, { testScheduler.currentTime }, {}, { _, _ -> GateAnswer.Go }, uploader = uploader)
     val sent = ArrayList<String>()
@@ -45,7 +46,7 @@ class OutboxUploadTest {
       },
       1,
     )
-    return Rig(opened, outbox, sent)
+    return Rig(files, opened, outbox, sent)
   }
 
   private suspend fun Outbox.message(text: String, revision: Long, attachments: List<AttachmentRef> = emptyList()): OperationId =
@@ -84,16 +85,58 @@ class OutboxUploadTest {
   }
 
   @Test
-  fun aRefusedImageHoldsTheMessageNotSentUntilATapUploadsItAgain() = runTest {
-    val outcomes = ArrayDeque(listOf(UploadOutcome.Refused("ImageMissing"), UploadOutcome.Uploaded(mapOf(image.id to uploaded))))
-    val rig = rig({ _, _ -> outcomes.removeFirst() })
-    val id = rig.outbox.message("look", 1, listOf(image))
-    rig.outbox.awaitStatus(id, ReceiptStatus.NotSent)
-    assertEquals(WaitReason.UploadFailed, rig.outbox.receipts.value.getValue(id).waitingOn)
-    assertEquals(emptyList(), rig.sent)
-    assertEquals(Reopened.Waiting, rig.outbox.retry(id, t1, 1).await())
-    rig.outbox.awaitStatus(id, ReceiptStatus.Accepted)
-    assertEquals(listOf(uploaded.id), attachmentIds(rig.sent.single()))
+  fun aRefusedImageHoldsTheMessageNotSentUntilATapUploadsItAgainEvenAfterARestart() = runTest {
+    val before = rig({ _, _ -> UploadOutcome.Refused("ImageMissing") })
+    val id = before.outbox.message("look", 1, listOf(image))
+    before.outbox.awaitStatus(id, ReceiptStatus.NotSent)
+    assertEquals(WaitReason.UploadFailed, before.outbox.receipts.value.getValue(id).waitingOn)
+    before.outbox.close()
+    before.storage.close()
+
+    var uploads = 0
+    val after = rig({ _, _ -> UploadOutcome.Uploaded(mapOf(image.id to uploaded)).also { uploads++ } }, files = before.files)
+    settle()
+    testScheduler.advanceTimeBy(60_000)
+    runCurrent()
+    val restored = after.outbox.receipts.value.getValue(id)
+    assertEquals(ReceiptStatus.NotSent, restored.status)
+    assertEquals(WaitReason.UploadFailed, restored.waitingOn)
+    assertEquals(0, uploads)
+    assertEquals(emptyList(), before.sent + after.sent)
+
+    assertEquals(Reopened.Waiting, after.outbox.retry(id, t1, 1).await())
+    after.outbox.awaitStatus(id, ReceiptStatus.Accepted)
+    assertEquals(1, uploads)
+    assertEquals(listOf(uploaded.id), attachmentIds(after.sent.single()))
+  }
+
+  @Test
+  fun discardingAMessageWhileItsImagesUploadStopsTheRestAndFreesTheUploadForOthers() = runTest {
+    val firstPost = CompletableDeferred<UploadOutcome>()
+    val asked = ArrayList<List<String>>()
+    var stopped = false
+    val rig = rig({ _, ids ->
+      asked += ids
+      if (asked.size > 1) return@rig UploadOutcome.Uploaded(ids.associateWith { uploaded.copy(id = "pending-$it") })
+      try {
+        firstPost.await()
+      } catch (cancelled: CancellationException) {
+        stopped = true
+        throw cancelled
+      }
+    })
+    val other = ThreadId("t2")
+    val discarded = rig.outbox.message("", 1, listOf(image))
+    settle()
+    val next = (rig.outbox.send(OperationId(rig.outbox.freshId()), rig.outbox.freshId(), MessageCommand(other, "elsewhere", listOf(image.copy(id = "local-b")), SendMode.Auto), 1).await() as SubmitResult.Submitted).operation.id
+    settle()
+    assertEquals(1, asked.size)
+    val seen = Seen(discarded, rig.outbox.receipts.value.getValue(discarded).attempt)
+    assertEquals(true, rig.outbox.discard(seen).await())
+    rig.outbox.awaitStatus(next, ReceiptStatus.Accepted)
+    assertEquals(listOf(listOf(image.id), listOf("local-b")), asked)
+    assertEquals(true, stopped)
+    assertEquals(listOf("elsewhere"), texts(rig.sent))
   }
 
   @Test

@@ -102,6 +102,8 @@ data class StoredOperation(
   val unreadable: Unreadable?,
   val isControl: Boolean = false,
   val shown: Blob? = null,
+  /** A message the host refused one of its images for. It waits for a tap and never uploads on its own. */
+  val uploadRefused: Boolean = false,
 )
 
 /** A stored status or reason this version cannot read: [stored] is the reason column as found. */
@@ -204,13 +206,14 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE INDEX images_slot ON images(kind, env, key, ord)",
           ),
         ),
+        Migration(9, listOf("ALTER TABLE outbox ADD COLUMN upload_refused INTEGER NOT NULL DEFAULT 0")),
       )
 
     private const val NEXT_GEN = "next_gen"
     private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
-      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown"
+      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
 
     internal suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): Pair<UserStore, UserStartup> {
       val serial = dispatcher.limitedParallelism(1)
@@ -497,12 +500,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun markUnconfirmed(grant: GrantLease, id: OperationId, reason: OverReason) = recording(grant) { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason.name, id.value) }
 
-  internal suspend fun reopen(grant: GrantLease, id: OperationId) = through(grant) { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0 WHERE op = ?", id.value) }
+  internal suspend fun reopen(grant: GrantLease, id: OperationId) = through(grant) { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0, upload_refused = 0 WHERE op = ?", id.value) }
+
+  /** The host refused an image of a message that never left. It stays this way across restarts until [reopen]. */
+  internal suspend fun refuseUpload(grant: GrantLease, id: OperationId): Boolean =
+    through(grant) { update("UPDATE outbox SET upload_refused = 1 WHERE op = ? AND status = '$PENDING' AND attempts = 0 AND first_sent_at IS NULL", id.value) > 0 }
 
   internal suspend fun requeue(grant: GrantLease, id: OperationId, commandId: String, payload: String): Long =
     through(grant) {
       val order = nextOrder()
-      exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', reason = NULL, attempts = 0, first_sent_at = NULL WHERE op = ?", order, commandId, payload, id.value)
+      exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', reason = NULL, attempts = 0, first_sent_at = NULL, upload_refused = 0 WHERE op = ?", order, commandId, payload, id.value)
       order
     }
 
@@ -697,7 +704,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         REJECTED -> reason?.let(ReceiptStatus::Rejected) ?: ReceiptStatus.Failed
         WITHHELD -> over?.let(ReceiptStatus::Withheld) ?: ReceiptStatus.Failed
         UNCONFIRMED -> over?.let(ReceiptStatus::Unconfirmed) ?: ReceiptStatus.Failed
-        else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+        else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else if (row.getLong(17) != 0L) ReceiptStatus.NotSent else ReceiptStatus.Saved
       }
     return StoredOperation(
       id = id,
@@ -715,6 +722,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       unreadable = if (unreadable) Unreadable(reason) else null,
       isControl = row.getLong(15) != 0L,
       shown = row.blob(16),
+      uploadRefused = row.getLong(17) != 0L,
     )
   }
 }

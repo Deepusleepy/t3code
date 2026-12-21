@@ -129,6 +129,8 @@ private constructor(
     private const val MAX_UPLOAD_BACKOFF_MS = 30_000L
   }
 
+  private class Upload(val id: OperationId, val job: Job)
+
   private sealed class Op(val id: OperationId, val thread: ThreadId, var commandId: String, var payload: String, var phase: ReceiptStatus.Progress) {
     abstract val kind: OperationKind
     var dispatch = 0L
@@ -194,7 +196,7 @@ private constructor(
   private var session = NO_SESSION
   private var dispatches = 0L
   private var refundsDue = false
-  private var uploading: OperationId? = null
+  private var uploading: Upload? = null
   private val supervisor = SupervisorJob(scope.coroutineContext[Job])
   private val sends = SupervisorJob(supervisor)
   private val sendScope = CoroutineScope(scope.coroutineContext + sends)
@@ -349,6 +351,10 @@ private constructor(
       if (op is Control && !provablyNotApplied(op)) return@ask false
       store.discard(grant, op.id)
       ops.remove(op.id)
+      uploading?.takeIf { it.id == op.id }?.let { upload ->
+        upload.job.cancel()
+        uploading = null
+      }
       true
     }
 
@@ -611,23 +617,24 @@ private constructor(
     val now = nowMs()
     val next = ops.values.filterIsInstance<Message>().filter { it.locals.isNotEmpty() && it.phase == ReceiptStatus.Saved && !isHeld(it) && it.uploadAfter <= now }.minByOrNull { it.order } ?: return
     val images = next.locals
-    uploading = next.id
-    sendScope.launch {
-      val outcome =
-        try {
-          uploader.upload(next.thread, images)
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          onError(failure)
-          UploadOutcome.Later
-        }
-      post { uploaded(next.id, images, outcome) }
-    }
+    val job =
+      sendScope.launch {
+        val outcome =
+          try {
+            uploader.upload(next.thread, images)
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (failure: Exception) {
+            onError(failure)
+            UploadOutcome.Later
+          }
+        post { uploaded(next.id, images, outcome) }
+      }
+    uploading = Upload(next.id, job)
   }
 
   private suspend fun uploaded(id: OperationId, images: List<String>, outcome: UploadOutcome) {
-    uploading = null
+    if (uploading?.id == id) uploading = null
     val op = ops[id] as? Message ?: return
     if (op.locals != images || op.phase != ReceiptStatus.Saved || isHeld(op)) return
     when (outcome) {
@@ -652,6 +659,13 @@ private constructor(
       }
       UploadOutcome.Later -> uploadLater(op)
       is UploadOutcome.Refused -> {
+        try {
+          store.refuseUpload(grant, op.id)
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (failure: Exception) {
+          onError(failure)
+        }
         op.phase = ReceiptStatus.NotSent
         op.waitingOn = WaitReason.UploadFailed
       }
@@ -832,7 +846,10 @@ private constructor(
 
   private fun restore(row: StoredOperation): Op =
     when (val kind = row.kind) {
-      is OperationKind.Message -> Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0, pausedSeen = emptySet())
+      is OperationKind.Message ->
+        Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0, pausedSeen = emptySet()).also { op ->
+          if (row.uploadRefused) op.waitingOn = WaitReason.UploadFailed
+        }
       is OperationKind.Control, OperationKind.UnreadableControl -> restoreControl(row) ?: StoredUnreadable(row)
     }
 
