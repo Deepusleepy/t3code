@@ -56,7 +56,7 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
   }
 
   override fun retry(operation: OperationModel) {
-    if (engineLive && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation.id))
+    if (engineLive && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation))
   }
 
   override fun discard(operation: OperationModel) {

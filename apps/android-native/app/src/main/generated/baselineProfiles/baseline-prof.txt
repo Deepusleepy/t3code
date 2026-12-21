@@ -14782,8 +14782,6 @@ PLdev/deepu/fast/core/engine/EngineBounds;->getSettleMs()J
 SPLdev/deepu/fast/core/engine/EngineBounds;->getSoftPendingChars()J
 PLdev/deepu/fast/core/engine/EngineBounds;->getUnpresentedPatches()I
 Ldev/deepu/fast/core/engine/EngineConfig;
-SPLdev/deepu/fast/core/engine/EngineConfig;-><init>(Ldev/deepu/fast/core/Owner;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ldev/deepu/fast/core/engine/SessionConnector;Ldev/deepu/fast/core/engine/FillPort;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/engine/EngineDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/Residents;Ldev/deepu/fast/core/engine/FaultSink;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/engine/StreamLimits;Lkotlin/Lazy;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/auth/Grant;Z)V
-SPLdev/deepu/fast/core/engine/EngineConfig;-><init>(Ldev/deepu/fast/core/Owner;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ldev/deepu/fast/core/engine/SessionConnector;Ldev/deepu/fast/core/engine/FillPort;Lkotlinx/coroutines/CoroutineScope;Ldev/deepu/fast/core/engine/EngineDispatchers;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/Residents;Ldev/deepu/fast/core/engine/FaultSink;Lkotlin/jvm/functions/Function1;Ldev/deepu/fast/core/engine/EngineBounds;Ldev/deepu/fast/core/engine/StreamLimits;Lkotlin/Lazy;Ljava/lang/String;Ljava/util/List;Ldev/deepu/fast/core/auth/Grant;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 SPLdev/deepu/fast/core/engine/EngineConfig;->getAckWindow()Lkotlin/Lazy;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getBounds()Ldev/deepu/fast/core/engine/EngineBounds;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getCacheFeed()Ldev/deepu/fast/core/engine/CacheFeed;
@@ -14796,7 +14794,6 @@ SPLdev/deepu/fast/core/engine/EngineConfig;->getFront$core()Lkotlin/jvm/function
 SPLdev/deepu/fast/core/engine/EngineConfig;->getGrant()Ldev/deepu/fast/core/auth/Grant;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getLabel()Ljava/lang/String;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getLimits()Ldev/deepu/fast/core/engine/StreamLimits;
-SPLdev/deepu/fast/core/engine/EngineConfig;->getNetworkAvailable()Z
 SPLdev/deepu/fast/core/engine/EngineConfig;->getNowMs()Lkotlin/jvm/functions/Function0;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getOnError()Lkotlin/jvm/functions/Function1;
 SPLdev/deepu/fast/core/engine/EngineConfig;->getOperationsReadAtOpen$core()Ljava/util/List;
@@ -14902,7 +14899,6 @@ PLdev/deepu/fast/core/engine/EnvironmentEngine;->start$lambda$8(Ldev/deepu/fast/
 SPLdev/deepu/fast/core/engine/EnvironmentEngine;->start()V
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->stream(Ldev/deepu/fast/core/engine/EnvironmentEngine$Entry;Ldev/deepu/fast/core/engine/SessionPort;)V
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->takePrefetch-QD7iAJ8(Ljava/lang/String;)Ldev/deepu/fast/core/engine/EnvironmentEngine$PrefetchedPaint;
-PLdev/deepu/fast/core/engine/EnvironmentEngine;->visit$lambda$16(Ldev/deepu/fast/core/engine/ThreadOwner;Ldev/deepu/fast/core/engine/VisitRequest;Lkotlinx/coroutines/Deferred;Ljava/lang/Throwable;)Lkotlin/Unit;
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->visit(Ldev/deepu/fast/core/engine/ThreadOwner;Ldev/deepu/fast/core/engine/VisitRequest;)V
 PLdev/deepu/fast/core/engine/EnvironmentEngine;->write-vb8Lbnc(Ldev/deepu/fast/core/persist/CacheChange;J)V
 Ldev/deepu/fast/core/engine/EnvironmentEngine$$ExternalSyntheticLambda0;
@@ -14949,7 +14945,6 @@ SPLdev/deepu/fast/core/engine/EnvironmentEngine$Call$MirrorRead;->getManifests()
 Ldev/deepu/fast/core/engine/EnvironmentEngine$Call$MirrorUnreadable;
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$Call$MirrorUnreadable;-><clinit>()V
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$Call$MirrorUnreadable;-><init>()V
-Ldev/deepu/fast/core/engine/EnvironmentEngine$Call$Network;
 Ldev/deepu/fast/core/engine/EnvironmentEngine$Call$Receipts;
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$Call$Receipts;-><init>(Ljava/util/Map;)V
 SPLdev/deepu/fast/core/engine/EnvironmentEngine$Call$Receipts;->getReceipts()Ljava/util/Map;
@@ -17193,7 +17188,6 @@ PLdev/deepu/fast/core/present/ThreadPresenter;->access$getSEND$cp()Ldev/deepu/fa
 PLdev/deepu/fast/core/present/ThreadPresenter;->access$getUNAVAILABLE$cp()Ldev/deepu/fast/core/present/ComposerModel;
 PLdev/deepu/fast/core/present/ThreadPresenter;->applyWindow(Ldev/deepu/fast/core/engine/ThreadView;)Ldev/deepu/fast/core/present/ThreadModel;
 PLdev/deepu/fast/core/present/ThreadPresenter;->clearDirty()V
-PLdev/deepu/fast/core/present/ThreadPresenter;->composer(Ldev/deepu/fast/core/present/ThreadStatus;Ldev/deepu/fast/core/domain/ThreadState;)Ldev/deepu/fast/core/present/ComposerModel;
 PLdev/deepu/fast/core/present/ThreadPresenter;->controls(Ljava/util/Collection;Ljava/util/Map;)Ldev/deepu/fast/core/present/ThreadPresenter$Controls;
 PLdev/deepu/fast/core/present/ThreadPresenter;->ensureLookups(Ldev/deepu/fast/core/domain/RecordMap;)V
 PLdev/deepu/fast/core/present/ThreadPresenter;->foldedMessagesAlsoShown()Ljava/util/HashSet;
@@ -17213,7 +17207,6 @@ PLdev/deepu/fast/core/present/ThreadPresenter;->noteMessage(Ljava/lang/String;Lj
 PLdev/deepu/fast/core/present/ThreadPresenter;->older(Ldev/deepu/fast/core/domain/ThreadState;)Ldev/deepu/fast/core/present/OlderHistory;
 PLdev/deepu/fast/core/present/ThreadPresenter;->patch(Ldev/deepu/fast/core/engine/ThreadView;Z)Ldev/deepu/fast/core/present/ThreadModel;
 PLdev/deepu/fast/core/present/ThreadPresenter;->patchesInline(Ldev/deepu/fast/core/domain/ThreadState;)Z
-PLdev/deepu/fast/core/present/ThreadPresenter;->pending(Ldev/deepu/fast/core/domain/ThreadState;Ljava/util/Collection;Z)Ldev/deepu/fast/core/present/ThreadPresenter$Pending;
 PLdev/deepu/fast/core/present/ThreadPresenter;->place(Ljava/util/List;Ldev/deepu/fast/core/domain/ThreadState;)V
 PLdev/deepu/fast/core/present/ThreadPresenter;->present(Ldev/deepu/fast/core/engine/ThreadView;Ljava/util/Collection;Ljava/lang/String;Ljava/util/List;)Ldev/deepu/fast/core/present/ThreadModel;
 PLdev/deepu/fast/core/present/ThreadPresenter;->presented(J)V

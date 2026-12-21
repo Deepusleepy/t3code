@@ -82,8 +82,8 @@ class EngineConfig internal constructor(
   internal val operationsReadAtOpen: List<StoredOperation>? = null,
   /** What the host's credential allows, which the registry learns when it first reads the credential. */
   val grant: Grant = Grant(),
-  /** Whether the device had a usable network when the engine opened. Without one it dials nothing until [EnvironmentEngine.networkChanged] says so. */
-  val networkAvailable: Boolean = true,
+  /** Whether the device has a usable network now. Without one the engine dials nothing. Read on every [EnvironmentEngine.networkChanged] and [EnvironmentEngine.networkKnown]. */
+  internal val network: () -> Boolean = { true },
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -211,7 +211,9 @@ private constructor(
 
     data object Lifecycle : Call
 
-    class Network(val available: Boolean) : Call
+    data object NetworkChanged : Call
+
+    data object NetworkKnown : Call
 
     class TrimMemory(val pressure: MemoryPressure) : Call
 
@@ -269,7 +271,7 @@ private constructor(
   private val shellOwner = ShellOwner(parts, config.label)
   private val wire =
     Link(
-      config.connector, bounds, config.elapsedMs, scope, config.networkAvailable,
+      config.connector, bounds, config.elapsedMs, scope, config.network(),
       object : LinkEvents {
         override fun up(session: SessionPort) {
           mailbox.post(Call.SessionUp(session))
@@ -494,8 +496,12 @@ private constructor(
     mailbox.post(Call.Lifecycle)
   }
 
-  internal fun networkChanged(available: Boolean) {
-    mailbox.post(Call.Network(available))
+  internal fun networkChanged() {
+    mailbox.post(Call.NetworkChanged)
+  }
+
+  internal fun networkKnown() {
+    mailbox.post(Call.NetworkKnown)
   }
 
   internal fun trimMemory(pressure: MemoryPressure) {
@@ -581,7 +587,8 @@ private constructor(
         val now = config.front()
         if (now.inFront) cameToFront(now.epoch) else leftFront()
       }
-      is Call.Network -> networkChangedOnTurn(call.available)
+      Call.NetworkChanged -> networkChangedOnTurn(config.network())
+      Call.NetworkKnown -> config.network().let { if (it != wire.networkAvailable) networkChangedOnTurn(it) }
       is Call.TrimMemory -> trimMemoryOnTurn(call.pressure)
       Call.Shed -> reconcile(trim = false)
       is Call.FromOwner -> fromOwner(call.message)

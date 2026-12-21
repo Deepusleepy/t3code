@@ -18,13 +18,17 @@ import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.withConnection
+import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.testing.T1
 import dev.deepu.fast.core.testing.replacing
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -490,9 +494,9 @@ class EngineDispatchSafetyTest {
     rig.pass(1_000)
     assertTrue(rig.messages().isEmpty(), "the composer never showed the paused message this send would start")
     assertEquals(WaitReason.WouldStartPaused, rig.engine.receipts.value[send]?.waitingOn)
-    assertIs<IntentResult.Retried>(lease.submit(ThreadIntent.Retry(send)))
+    lease.tap(lease.shown(send))
     rig.pass(100)
-    assertEquals(1, rig.messages().size, "a tap sends it anyway")
+    assertEquals(1, rig.messages().size, "a tap on the warning sends it anyway")
     rig.assertQuiet()
   }
 
@@ -529,6 +533,116 @@ class EngineDispatchSafetyTest {
     rig.pass(60_000)
     assertEquals(1, rig.messages().mapNotNull { it.payload.string("commandId") }.distinct().size)
     assertTrue(rig.messages().size > 1, "the resend of a send that may have landed is never held back")
+    rig.assertQuiet()
+  }
+
+  private fun ThreadLease.shown(operation: OperationId): OperationModel =
+    model.value.rows.filterIsInstance<UserMessageRow>().mapNotNull { (it.delivery as? Delivery.Pending)?.operation }.single { it.id == operation }
+
+  private suspend fun ThreadLease.tap(row: OperationModel) {
+    assertTrue(row.canRetry)
+    assertIs<IntentResult.Retried>(submit(ThreadIntent.Retry(row)))
+  }
+
+  @Test
+  fun aRetryTapStartsOnlyThePausedMessagesItsOwnRowWarnedAbout() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("ra", 74, held = true))
+    rig.pass(100)
+    rig.host.refuseUpgrades = 503
+    rig.host.killAll()
+    rig.pass(100)
+    val sent = lease.submit(ThreadIntent.Send("go", emptyList(), SendMode.Auto, 1, pausedSeen = setOf(RunId("ra"))))
+    val send = assertIs<SubmitResult.Submitted>(assertIs<IntentResult.Sent>(sent).result).operation.id
+    rig.pass(100)
+    val offline = lease.shown(send)
+    assertEquals(WaitReason.NoSession, offline.waitingOn)
+    thread.happen(queued("rb", 75, held = true))
+    rig.host.refuseUpgrades = null
+    rig.pass(60_000)
+    assertEquals(WaitReason.WouldStartPaused, rig.engine.receipts.value[send]?.waitingOn)
+    lease.tap(offline)
+    rig.pass(1_000)
+    assertTrue(rig.messages().isEmpty(), "a tap on a row that warned of nothing starts nothing paused")
+    val warned = lease.shown(send)
+    assertEquals(WaitReason.WouldStartPaused, warned.waitingOn)
+    assertEquals(setOf(RunId("ra"), RunId("rb")), warned.startsPaused)
+    thread.happen(queued("rd", 76, held = true))
+    rig.pass(100)
+    lease.tap(warned)
+    rig.pass(1_000)
+    assertTrue(rig.messages().isEmpty(), "a pause that appeared after the warning needs a tap of its own")
+    lease.tap(lease.shown(send))
+    rig.pass(1_000)
+    assertEquals(1, rig.messages().size, "a tap on the warning that names every paused message sends it")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendBesidePausedWorkIntoAThreadWhoseStreamGaveUpGoesByWhatTheThreadLastShowed() = runTest {
+    val rig = EngineRig(this)
+    rig.limits = StreamLimits(maxFaults = 2)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    thread.refusal = json("""{"_tag":"ThreadUnavailable"}""")
+    thread.endStreams()
+    rig.pass(100)
+    assertIs<IntentResult.Sent>(lease.submit(ThreadIntent.Send("go", emptyList(), SendMode.Auto, 1, pausedSeen = setOf(RunId("rb")))))
+    rig.pass(100)
+    assertTrue(rig.messages().isEmpty(), "while the thread may still catch up, a send beside paused work waits for it")
+    rig.pass(60_000)
+    assertIs<Freshness.Failed>(lease.view.value.freshness)
+    assertEquals(1, rig.messages().size, "a thread that gave up is judged by what it last showed")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendIntoAThreadWhoseStreamGaveUpWarnsOfPausedWorkItLastShowedAndATapSendsIt() = runTest {
+    val rig = EngineRig(this)
+    rig.limits = StreamLimits(maxFaults = 2)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.refusal = json("""{"_tag":"ThreadUnavailable"}""")
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    thread.endStreams()
+    rig.pass(100)
+    val send = lease.send("go", SendMode.Auto, 1)
+    rig.pass(60_000)
+    assertIs<Freshness.Failed>(lease.view.value.freshness)
+    assertTrue(rig.messages().isEmpty())
+    val warned = lease.shown(send)
+    assertEquals(WaitReason.WouldStartPaused, warned.waitingOn)
+    lease.tap(warned)
+    rig.pass(60_000)
+    assertEquals(1, rig.messages().size, "a tap on the warning sends it though the thread never catches up")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendWithNoPausedWorkShownOrKnownGoesWithoutWaitingForTheThreadToCatchUp() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.refusal = json("""{"_tag":"ThreadUnavailable"}""")
+    thread.endStreams()
+    rig.pass(100)
+    assertNotEquals<Freshness>(Freshness.Current, lease.view.value.freshness)
+    lease.send("go", SendMode.Auto, 1)
+    rig.pass(100)
+    assertEquals(1, rig.messages().size)
     rig.assertQuiet()
   }
 }

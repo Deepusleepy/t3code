@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.engine
 
-import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.HistoryPage
 import dev.deepu.fast.core.domain.LoadState
@@ -665,7 +664,7 @@ internal class ThreadOwner(
         }
         stored.answer(reply, IntentResult::Sent)
       }
-      is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
+      is ThreadIntent.Retry -> retry(intent, state, freshness, reply)
       else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
     }
   }
@@ -731,7 +730,8 @@ internal class ThreadOwner(
     }
   }
 
-  private fun retry(operation: OperationId, state: ThreadState?, freshness: Freshness, reply: CompletableDeferred<IntentResult>) {
+  private fun retry(intent: ThreadIntent.Retry, state: ThreadState?, freshness: Freshness, reply: CompletableDeferred<IntentResult>) {
+    val operation = intent.operation
     val receipt = outbox.receipts.value[operation]
     if (receipt == null || receipt.thread != thread) {
       reply.complete(IntentResult.UnknownOperation)
@@ -745,14 +745,8 @@ internal class ThreadOwner(
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn, paused(state))
+    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn, intent.startsPaused)
     reopened.answer(reply, IntentResult::Retried)
-  }
-
-  private fun paused(state: ThreadState?): Set<RunId> {
-    val paused = HashSet<RunId>()
-    state?.runs?.forEach { if (it.queueHeld) paused.add(it.id) }
-    return paused
   }
 
   private fun <T> Deferred<T>.answer(reply: CompletableDeferred<IntentResult>, result: (T) -> IntentResult) {
