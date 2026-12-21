@@ -42,7 +42,6 @@ private fun defaultClient(): OkHttpClient.Builder =
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(60, TimeUnit.SECONDS)
     .pingInterval(0, TimeUnit.SECONDS)
-    .minWebSocketMessageToCompress(128L)
 
 class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : HttpTransport, WireSocketFactory {
   companion object {
