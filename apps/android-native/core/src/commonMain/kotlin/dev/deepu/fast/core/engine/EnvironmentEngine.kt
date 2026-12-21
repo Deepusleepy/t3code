@@ -82,6 +82,8 @@ class EngineConfig internal constructor(
   internal val operationsReadAtOpen: List<StoredOperation>? = null,
   /** What the host's credential allows, which the registry learns when it first reads the credential. */
   val grant: Grant = Grant(),
+  /** Whether the device had a usable network when the engine opened. Without one it dials nothing until [EnvironmentEngine.networkChanged] says so. */
+  val networkAvailable: Boolean = true,
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -267,7 +269,7 @@ private constructor(
   private val shellOwner = ShellOwner(parts, config.label)
   private val wire =
     Link(
-      config.connector, bounds, config.elapsedMs, scope,
+      config.connector, bounds, config.elapsedMs, scope, config.networkAvailable,
       object : LinkEvents {
         override fun up(session: SessionPort) {
           mailbox.post(Call.SessionUp(session))
