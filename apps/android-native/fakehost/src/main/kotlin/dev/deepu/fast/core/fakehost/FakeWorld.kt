@@ -249,6 +249,21 @@ class FakeWorld(
     return run to at
   }
 
+  /** Queues one message per entry of [texts] on [threadId], each behind the last, all paused when [paused]. */
+  fun queue(threadId: String, texts: List<String>, paused: Boolean) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      for ((position, text) in texts.withIndex()) {
+        val turn = world.runs.size + 1
+        val at = now()
+        val run = "${world.id}-run-$turn"
+        val userMessage = "${world.id}-um-$turn"
+        record(world, "message.updated", message(userMessage, world.id, run, "user", text, false, at))
+        record(world, "run.created", JsonObject(run(run, world.id, turn.toLong(), "queued", at, userMessage, null) + mapOf("queuePosition" to JsonPrimitive(position), "queueHeld" to JsonPrimitive(paused))))
+      }
+      shellChanged(world)
+    }
+
   /** Snapshots leave out the card of [requestId] while its request stays pending, as from a host that has not sent the card yet. */
   fun withholdCard(requestId: String) = synchronized(this) { withheldCards += requestId }
 
