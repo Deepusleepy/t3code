@@ -535,8 +535,8 @@ class OutboxTest {
       CommandLedger(host)
       val rig = rig(storage)
       val linked = link(host, rig)
-      withTimeout(60_000) { rig.outbox.receipts.first { (it[id]?.status as? ReceiptStatus.Held)?.reason == HoldReason.Imported } }
-      assertEquals(OperationKind.ImportedControl, rig.outbox.receipts.value[id]?.kind)
+      withTimeout(60_000) { rig.outbox.receipts.first { (it[id]?.status as? ReceiptStatus.Held)?.reason == HoldReason.Unreadable } }
+      assertEquals(OperationKind.UnreadableControl, rig.outbox.receipts.value[id]?.kind)
       assertEquals(Reopened.Unknown, rig.outbox.confirm(id, rig.outbox.receipts.value.getValue(id).thread).await(), "nothing records what the user saw when deciding")
       assertFalse(rig.outbox.tap(id))
       testScheduler.advanceTimeBy(10_000)
@@ -545,7 +545,7 @@ class OutboxTest {
       linked.cancel()
       rig.outbox.close()
       val restarted = rig(storage)
-      assertEquals(HoldReason.Imported, (restarted.outbox.status(id) as? ReceiptStatus.Held)?.reason)
+      assertEquals(HoldReason.Unreadable, (restarted.outbox.status(id) as? ReceiptStatus.Held)?.reason)
       assertTrue(restarted.outbox.discard(restarted.outbox.seen(id)).await())
       assertEquals(emptyList(), storage.user.operations(env))
     }
@@ -971,7 +971,7 @@ class OutboxTest {
       val payload = edit(stored).toString().replace("'", "''")
       withConnection(rig.temp!!.paths.user) { it.execSQL("UPDATE outbox SET payload = '$payload' WHERE op = '${id.value}'") }
       val again = rig(rig.storage)
-      restored[case] = again.outbox.receipts.value[id]?.kind == OperationKind.ImportedControl
+      restored[case] = again.outbox.receipts.value[id]?.kind == OperationKind.UnreadableControl
       again.outbox.close()
       rig.storage.close()
     }
@@ -986,7 +986,7 @@ class OutboxTest {
     rig.outbox.close()
     withConnection(rig.temp!!.paths.user) { it.execSQL("UPDATE outbox SET status = 'Withheld', reason = 'ReasonFromANewerVersion' WHERE op = '${id.value}'") }
     val again = rig(rig.storage)
-    assertEquals(OperationKind.ImportedControl, again.outbox.receipts.value[id]?.kind)
+    assertEquals(OperationKind.UnreadableControl, again.outbox.receipts.value[id]?.kind)
     assertEquals(1, again.errors.size, "the unreadable row is reported")
   }
 

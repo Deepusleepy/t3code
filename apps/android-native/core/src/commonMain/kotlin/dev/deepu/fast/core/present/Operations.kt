@@ -18,7 +18,7 @@ internal object Operations {
     return when (val kind = receipt.kind) {
       is OperationKind.Message -> if (receipt.armed) model(receipt, ActionKind.Send, OperationPhase.Waiting, retry = false, discard = true) else message(receipt, status)
       is OperationKind.Control -> control(receipt, kind, status, outcome)
-      OperationKind.ImportedControl -> model(receipt, ActionKind.Imported, OperationPhase.Held, retry = false, discard = true)
+      OperationKind.UnreadableControl -> model(receipt, ActionKind.Unreadable, OperationPhase.Held, retry = false, discard = true)
     }
   }
 

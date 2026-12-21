@@ -54,7 +54,7 @@ class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long
  * device. [unreadable] is set when its stored status or reason is one this version cannot read; it
  * then loads as [ReceiptStatus.Failed], so only a tap sends it, and the gate is asked again first.
  * A stop or decision made on this device loads with [isControl] set, [kind] as
- * [OperationKind.ImportedControl] and, for a decision, [shown] as the outbox stored it.
+ * [OperationKind.UnreadableControl] and, for a decision, [shown] as the outbox stored it.
  */
 data class StoredOperation(
   val id: OperationId,
@@ -466,7 +466,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       env = EnvironmentId(row.getText(1)),
       thread = ThreadId(row.getText(2)),
       gen = row.getLong(3),
-      kind = row.text(4)?.let { id -> CommandWire.readMessage(row.getText(8), row.getLong(13))?.let { OperationKind.Message(id, row.getText(5), it) } } ?: OperationKind.ImportedControl,
+      kind = row.text(4)?.let { id -> CommandWire.readMessage(row.getText(8), row.getLong(13))?.let { OperationKind.Message(id, row.getText(5), it) } } ?: OperationKind.UnreadableControl,
       commandId = row.getText(7),
       payload = row.getText(8),
       status = status,

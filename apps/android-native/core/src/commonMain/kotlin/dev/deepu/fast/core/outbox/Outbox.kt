@@ -160,8 +160,8 @@ private constructor(
     var superseded = false
   }
 
-  private class Imported(row: StoredOperation) : Op(row.id, row.thread, row.commandId, row.payload, row.status) {
-    override val kind = OperationKind.ImportedControl
+  private class StoredUnreadable(row: StoredOperation) : Op(row.id, row.thread, row.commandId, row.payload, row.status) {
+    override val kind = OperationKind.UnreadableControl
   }
 
   private class Task(val run: suspend () -> Unit, val caller: CompletableDeferred<*>?)
@@ -298,7 +298,7 @@ private constructor(
       when (op) {
         is Message -> if (isHeld(op)) Reopened.Unknown else reopen(op)
         is Control -> if (op.superseded) Reopened.Unknown else resend(op, session)
-        is Imported -> Reopened.Unknown
+        is StoredUnreadable -> Reopened.Unknown
       }
     }
 
@@ -636,7 +636,7 @@ private constructor(
     when (op) {
       is Message -> op.phase == ReceiptStatus.Echoed || op.phase == ReceiptStatus.Accepted
       is Control -> op.phase == ReceiptStatus.Accepted || (op.superseded && op.phase != ReceiptStatus.Sending)
-      is Imported -> false
+      is StoredUnreadable -> false
     }
 
   private fun mayHaveApplied(op: Control): Boolean = op.phase !is ReceiptStatus.Rejected && (op.mayHaveLeft || op.unresolvedSends.isNotEmpty())
@@ -725,14 +725,14 @@ private constructor(
   private fun isHeld(op: Op): Boolean =
     when (op) {
       is Message -> op.gen < owner.gen && op.phase != ReceiptStatus.Accepted && op.phase != ReceiptStatus.Echoed
-      is Imported -> true
+      is StoredUnreadable -> true
       is Control -> op.gen < owner.gen && !op.superseded && op.phase != ReceiptStatus.Accepted
     }
 
   private fun restore(row: StoredOperation): Op =
     when (val kind = row.kind) {
       is OperationKind.Message -> Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0)
-      is OperationKind.Control, OperationKind.ImportedControl -> restoreControl(row) ?: Imported(row)
+      is OperationKind.Control, OperationKind.UnreadableControl -> restoreControl(row) ?: StoredUnreadable(row)
     }
 
   private fun restoreControl(row: StoredOperation): Control? {
@@ -765,7 +765,7 @@ private constructor(
     if (awaited != _awaited.value) _awaited.value = awaited
   }
 
-  private fun holdReason(op: Op): HoldReason = if (op is Imported) HoldReason.Imported else HoldReason.OlderGrant
+  private fun holdReason(op: Op): HoldReason = if (op is StoredUnreadable) HoldReason.Unreadable else HoldReason.OlderGrant
 
   private fun post(task: suspend () -> Unit) {
     inbox.trySend(Task(task, null))

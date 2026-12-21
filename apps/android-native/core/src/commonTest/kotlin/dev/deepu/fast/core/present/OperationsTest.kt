@@ -121,8 +121,8 @@ class OperationsTest {
 
   @Test
   fun anUnreadableStoredDecisionIsHeldAndCanOnlyBeDiscarded() {
-    val model = Operations.describe(Receipt(id, thread, OperationKind.ImportedControl, ReceiptStatus.Held(HoldReason.Imported, ReceiptStatus.NotSent)), null)!!
-    assertEquals(ActionKind.Imported, model.kind)
+    val model = Operations.describe(Receipt(id, thread, OperationKind.UnreadableControl, ReceiptStatus.Held(HoldReason.Unreadable, ReceiptStatus.NotSent)), null)!!
+    assertEquals(ActionKind.Unreadable, model.kind)
     assertEquals(Row(OperationPhase.Held, retry = false, discard = true), Row(model.phase, model.canRetry, model.canDiscard))
   }
 

@@ -229,7 +229,7 @@ object Words {
       ActionKind.Dismiss -> "Dismissal"
       ActionKind.ResumeQueue -> "Resume queue"
       ActionKind.CancelQueued -> "Cancel queued message"
-      ActionKind.Imported -> "Saved by the previous version"
+      ActionKind.Unreadable -> "Saved action this version can't read"
     }
 
   fun phase(operation: OperationModel): String {

@@ -16,10 +16,10 @@ sealed interface OperationKind {
   data class Control(val command: ControlCommand, val shown: RequestShown?) : OperationKind
 
   /** A stored stop or decision this version cannot read back. Nothing proves what the user saw, so it is never sent and can only be discarded. */
-  data object ImportedControl : OperationKind
+  data object UnreadableControl : OperationKind
 }
 
-enum class HoldReason { OlderGrant, Imported }
+enum class HoldReason { OlderGrant, Unreadable }
 
 /** The local outcome of one operation. Separate from what the thread shows: [Accepted] is the host's reply, [Echoed] is the thread showing the message. */
 sealed interface ReceiptStatus {

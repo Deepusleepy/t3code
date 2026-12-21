@@ -108,7 +108,7 @@ sealed interface DecisionSummary {
 @ConsistentCopyVisibility
 data class AnsweredPrompt internal constructor(val prompt: String?, val choices: List<String>)
 
-enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, ResumeQueue, CancelQueued, Imported }
+enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, ResumeQueue, CancelQueued, Unreadable }
 
 /**
  * What became of an operation, as far as this device can prove. Each phase says one thing about whether the
@@ -139,7 +139,7 @@ enum class OperationPhase(val mayHaveLanded: Boolean) {
   /** The host refused it and kept nothing. */
   Rejected(false),
 
-  /** Saved under an earlier pairing or by the previous version, never sent from this pairing; it goes once the user says so. */
+  /** Saved under an earlier pairing or unreadable by this version, never sent from this pairing; it goes once the user says so. */
   Held(false),
 
   /** It never landed and never will: what it acted on is over. */
