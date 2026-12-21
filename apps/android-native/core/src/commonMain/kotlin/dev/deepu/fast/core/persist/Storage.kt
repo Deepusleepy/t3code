@@ -94,9 +94,8 @@ private constructor(
   private val files: DatabaseFiles,
   private val vault: SecretVault,
   private val newCredentialKey: () -> String,
-  private val openCache: suspend () -> CacheStore,
   val user: UserStore,
-  cache: CacheStore,
+  val cache: CacheStore,
   val cacheEvents: CacheEventStream,
   abandoned: List<CredentialRef>,
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
@@ -138,19 +137,13 @@ private constructor(
             }
           Triple(user, startup, cache)
         }
-      val cacheAfter: suspend (Boolean, GrantFloors) -> CacheStore = { stale, floors ->
-        if (stale) {
-          files.delete(paths.cache)
-          user.cacheStale.lower()
-        }
-        CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, floors, user.cacheStale, budget)
-      }
-      val reopenCache = suspend { cacheAfter(user.cacheIsStale(), user.grantFloors()) }
       val cache =
         try {
           if (startup.cacheStale) {
             openedCache.close()
-            cacheAfter(true, startup.floors)
+            files.delete(paths.cache)
+            user.cacheStale.lower()
+            CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
           } else {
             CacheStore.attach(driver, paths.cache, openedCache, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
           }
@@ -159,7 +152,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.operations, startup.facts, startup.launchDraft)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.launchDraft)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -212,11 +205,8 @@ private constructor(
   private val startupOperations = AtomicReference(startupOperations)
   private val startupFacts = AtomicReference(startupFacts)
 
-  /** Revisions for every cache change of this process. They outlive a cache that is thrown away and reopened. */
+  /** Revisions for every cache change of this process. */
   val cacheRevisions = CacheRevisions()
-
-  var cache: CacheStore = cache
-    private set
 
   internal fun takeOperationsReadAtOpen(): Map<EnvironmentId, List<StoredOperation>> = startupOperations.exchange(emptyMap())
 
@@ -296,14 +286,6 @@ private constructor(
       val cleared = cache.retire(env, belowGen = user.forget(env))
       releaseOrphans()
       cleared.await()
-    }
-
-  /** Throws the cache away and starts an empty one. User data is untouched. */
-  suspend fun repairCache() =
-    lifecycle.withLock {
-      cache.close()
-      files.delete(paths.cache)
-      cache = openCache()
     }
 
   /**

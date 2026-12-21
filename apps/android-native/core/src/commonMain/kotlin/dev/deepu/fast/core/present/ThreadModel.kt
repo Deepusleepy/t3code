@@ -46,7 +46,10 @@ data class StopControl internal constructor(val run: RunId, val startedAtEpochMs
 
 /** [releasesHeld] is how many held queued messages a send starts too: the host lets the held queue go with the next message the user sends. */
 @ConsistentCopyVisibility
-data class ComposerModel internal constructor(val offer: SendOffer, val releasesHeld: Int = 0)
+data class ComposerModel internal constructor(val offer: SendOffer, internal val paused: Set<RunId> = emptySet()) {
+  val releasesHeld: Int
+    get() = paused.size
+}
 
 /**
  * The thread's queue: messages the host took that wait for a run of their own, in the host's order. [held] is true while
@@ -77,6 +80,7 @@ data class OperationModel internal constructor(
   val canDiscard: Boolean,
   val decision: DecisionSummary?,
   internal val attempt: Long,
+  internal val startsPaused: Set<RunId> = emptySet(),
 )
 
 /** Whether the host may hold what this operation sent. A word that says it did not arrive is said only when this is false. */

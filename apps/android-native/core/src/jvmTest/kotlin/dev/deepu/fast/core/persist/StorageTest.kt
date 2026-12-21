@@ -76,22 +76,6 @@ class StorageTest {
   }
 
   @Test
-  fun repairingTheCacheEmptiesItAndKeepsUserData() = runTest {
-    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
-    val owner = storage.pair("e1").owner
-    storage.user.saveDraft(held(owner), thread, 1, "draft")
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
-    storage.cache.flush()
-    storage.repairCache()
-    assertNull(storage.cache.paint(owner, thread))
-    assertEquals("draft", storage.user.draft(env, thread)?.text)
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(3))))
-    storage.cache.flush()
-    assertEquals(Blob.adopt(byteArrayOf(3)), storage.cache.paint(owner, thread))
-    storage.close()
-  }
-
-  @Test
   fun forgettingAHostGivesItsCacheDiskSpaceBack() = runTest {
     val temp = TempStorage()
     val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))

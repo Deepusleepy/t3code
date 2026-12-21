@@ -18,7 +18,14 @@ internal interface LinkEvents {
   fun down(session: SessionPort)
 }
 
-internal class Link(private val connector: SessionConnector, private val bounds: EngineBounds, private val nowMs: () -> Long, private val scope: CoroutineScope, private val events: LinkEvents) {
+internal class Link(
+  private val connector: SessionConnector,
+  private val bounds: EngineBounds,
+  private val nowMs: () -> Long,
+  private val scope: CoroutineScope,
+  networkAvailable: Boolean,
+  private val events: LinkEvents,
+) {
   private val published = MutableStateFlow<LinkState>(LinkState.Connecting)
   private val hurried = Channel<Unit>(Channel.CONFLATED)
   private var job: Job? = null
@@ -26,7 +33,8 @@ internal class Link(private val connector: SessionConnector, private val bounds:
   val state: StateFlow<LinkState> = published.asStateFlow()
 
   @Volatile var ackWindow: Lazy<Int> = lazyOf(1)
-  @Volatile private var networkAvailable = true
+  @Volatile var networkAvailable = networkAvailable
+    private set
   @Volatile private var networkBecameAvailable = false
 
   val isRunning: Boolean

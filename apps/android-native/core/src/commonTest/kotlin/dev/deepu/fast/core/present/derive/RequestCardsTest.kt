@@ -69,7 +69,7 @@ class RequestCardsTest {
 
     assertTrue(cards.of("rq1").answerable)
     assertTrue(cards.of("rq2").answerable)
-    for (card in cards) assertEquals(card.answerable, RequestCards.answerable(RequestShown.find(retained, card.request)!!), card.request.value)
+    for (card in cards) assertEquals(card.answerable, RequestCards.answerable(RequestShown.find(retained, card.request)!!, Grant()), card.request.value)
   }
 
   @Test

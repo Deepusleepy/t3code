@@ -91,6 +91,7 @@ private constructor(
 
   override val commands: CommandPort = CommandPort { payload ->
     val sent = write(CommandWire.DISPATCH, payload) { it.skipValue() } ?: return@CommandPort NOT_SENT
+    if (nowMs() - lastInboundMs >= liveness.actionProbeAfterMs) scope.launch { if (!probe(liveness.actionProbeMs)) stoppedAnswering() }
     scope.async(start = CoroutineStart.UNDISPATCHED) { dispatchOutcome { reply(sent) } }
   }
 
@@ -390,6 +391,12 @@ private constructor(
     for (stream in streams.exchange(emptyMap()).values) stream.sink.ended(StreamEnd.Lost)
   }
 
+  private fun stoppedAnswering() {
+    if (loss.isCompleted) return
+    socket.cancel()
+    end(SessionLoss("the host stopped answering"))
+  }
+
   private suspend fun watchLiveness() {
     while (!loss.isCompleted) {
       if (background) {
@@ -405,8 +412,7 @@ private constructor(
       }
       val firstPing = firstPingMs
       if (firstPing != NO_PING && now >= maxOf(lastInboundMs + liveness.inboundTimeoutMs, firstPing + liveness.pongGraceMs)) {
-        socket.cancel()
-        end(SessionLoss("the host stopped answering"))
+        stoppedAnswering()
         return
       }
       val nextPing = if (lastPingMs == NO_PING) lastInboundMs + liveness.idleBeforePingMs else lastPingMs + liveness.pingEveryMs

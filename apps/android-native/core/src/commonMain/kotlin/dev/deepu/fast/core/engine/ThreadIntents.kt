@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
@@ -23,7 +24,10 @@ import dev.deepu.fast.core.persist.OperationId
 
 /** Something the user did on a thread. Each names what the user saw, so it can be checked against what is true now. */
 sealed interface ThreadIntent {
-  /** [remainder] is the draft the send leaves behind, written with it; null keeps the store's own rule. [messageId] null: the outbox mints one. */
+  /**
+   * [remainder] is the draft the send leaves behind, written with it; null keeps the store's own rule. [messageId] null: the outbox mints one.
+   * [pausedSeen] are the paused runs the composer showed, which the user accepted this send starts.
+   */
   data class Send(
     val text: String,
     val attachments: List<AttachmentRef>,
@@ -31,6 +35,7 @@ sealed interface ThreadIntent {
     val draftRevision: Long,
     val remainder: DraftRemainder? = null,
     val messageId: String? = null,
+    val pausedSeen: Set<RunId> = emptySet(),
   ) : ThreadIntent
 
   /** [run] is the run the stop button was drawn for. A stop is never moved to another run. [seen] is the stop's operation as the button showed it. */
@@ -49,8 +54,13 @@ sealed interface ThreadIntent {
   /** [run] is the queued run the user took out. [seen] is its cancel operation as the queue showed it. */
   data class CancelQueued(val run: RunId, val seen: OperationModel? = null) : ThreadIntent
 
-  /** One more tap on an operation of this thread that did not go through. It is checked again like the first. */
-  data class Retry(val operation: OperationId) : ThreadIntent
+  /**
+   * One more tap on an operation of this thread that did not go through. It is checked again like the first. [startsPaused] are
+   * the paused runs the tapped row warned a message would start: the tap lets it start those and no others.
+   */
+  data class Retry(val operation: OperationId, val startsPaused: Set<RunId> = emptySet()) : ThreadIntent {
+    constructor(shown: OperationModel) : this(shown.id, shown.startsPaused)
+  }
 
   /** Drops a refusal, or an operation the outbox can prove did not apply, as [operation] showed it. The outbox has the last word. */
   data class Discard(val operation: OperationModel) : ThreadIntent
@@ -71,7 +81,7 @@ sealed interface IntentResult {
 }
 
 internal object ThreadIntents {
-  fun refusal(intent: ThreadIntent, state: ThreadState?, freshness: Freshness): Refusal? {
+  fun refusal(intent: ThreadIntent, state: ThreadState?, freshness: Freshness, grant: Grant): Refusal? {
     terminal(state, freshness)?.let { return it }
     return when (intent) {
       is ThreadIntent.Send ->
@@ -81,22 +91,22 @@ internal object ThreadIntents {
           is SendMode.Restart -> target(mode.run, state)
         }
       is ThreadIntent.Stop -> stop(intent.run, state, freshness)
-      is ThreadIntent.Respond -> decision(intent.request, intent.shown, state, freshness)
-      is ThreadIntent.Answer -> decision(intent.request, intent.shown, state, freshness)
-      is ThreadIntent.Dismiss -> decision(intent.request, intent.shown, state, freshness)
+      is ThreadIntent.Respond -> decision(intent.request, intent.shown, state, freshness, grant, intent.decision)
+      is ThreadIntent.Answer -> decision(intent.request, intent.shown, state, freshness, grant)
+      is ThreadIntent.Dismiss -> decision(intent.request, intent.shown, state, freshness, grant)
       is ThreadIntent.ResumeQueue -> resume(state, freshness)
       is ThreadIntent.CancelQueued -> cancel(intent.run, state, freshness)
       is ThreadIntent.Retry, is ThreadIntent.Discard -> null
     }
   }
 
-  fun refusal(command: ControlCommand, shown: RequestShown?, state: ThreadState?, freshness: Freshness): Refusal? {
+  fun refusal(command: ControlCommand, shown: RequestShown?, state: ThreadState?, freshness: Freshness, grant: Grant): Refusal? {
     terminal(state, freshness)?.let { return it }
     return when (command) {
       is ControlCommand.Stop -> stop(command.run, state, freshness)
-      is ControlCommand.Respond -> decision(command.request, shown, state, freshness)
-      is ControlCommand.Answer -> decision(command.request, shown, state, freshness)
-      is ControlCommand.Dismiss -> decision(command.request, shown, state, freshness)
+      is ControlCommand.Respond -> decision(command.request, shown, state, freshness, grant, command.decision)
+      is ControlCommand.Answer -> decision(command.request, shown, state, freshness, grant)
+      is ControlCommand.Dismiss -> decision(command.request, shown, state, freshness, grant)
       is ControlCommand.ResumeQueue -> resume(state, freshness)
       is ControlCommand.CancelQueued -> cancel(command.run, state, freshness)
     }
@@ -178,7 +188,7 @@ internal object ThreadIntents {
     return if (state.runs[run.value]?.status == RunStatus.Queued) null else Refusal.NotQueued
   }
 
-  private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness): Refusal? {
+  private fun decision(request: RuntimeRequestId, shown: RequestShown?, state: ThreadState?, freshness: Freshness, grant: Grant, decision: ApprovalDecision? = null): Refusal? {
     if (freshness != Freshness.Current || state == null) return Refusal.NotCurrent
     val record = RequestShown.find(state, request) ?: return Refusal.UnknownRequest
     val now = record.shown
@@ -186,7 +196,8 @@ internal object ThreadIntents {
       now.request.status != RequestStatus.Pending -> Refusal.RequestClosed
       now != shown -> Refusal.RequestChanged
       now.card == null -> Refusal.PromptNotShown
-      !RequestCards.answerable(record) -> Refusal.NotAnswerable
+      !RequestCards.answerable(record, grant) -> Refusal.NotAnswerable
+      decision != null && !RequestCards.offers(now, decision, grant) -> Refusal.NotAnswerable
       else -> null
     }
   }

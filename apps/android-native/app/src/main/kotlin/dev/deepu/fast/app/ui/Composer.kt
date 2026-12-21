@@ -74,31 +74,32 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
-      val note =
+      val stopNote =
         when {
           forceStop.note != null -> forceStop.note
           stop?.unresponsive == true && forceStop.ask != null -> "The agent isn't responding to Stop."
           stop?.unresponsive == true -> "The agent isn't responding to Stop. Force stop it in T3 Code on the host."
           stop?.failed() == true -> Words.phase(stop.operation!!) + ". Tap Stop to try again."
-          composer.releasesHeld > 0 -> Words.releases(composer.releasesHeld)
           else -> null
         }
-      if (note != null) {
+      val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
+      if (stopNote != null) {
         Row(
-          Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f),
+          notePadding,
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
         ) {
           Txt(
-            note,
+            stopNote,
             type.labelMedium,
-            if (forceStop.note == null && (stop?.unresponsive == true || stop?.failed() == true)) colors.dangerForeground else colors.foregroundMuted,
+            if (forceStop.note == null) colors.dangerForeground else colors.foregroundMuted,
             Modifier.weight(1f).then(forceStop.dismiss?.let { Modifier.tap(onClick = it) } ?: Modifier),
             maxLines = 3,
           )
           forceStop.ask?.let { ask -> Txt("Force stop", type.labelMedium, colors.dangerForeground, Modifier.tap(onClick = ask).padding(vertical = theme.space.unit * 2), maxLines = 1) }
         }
       }
+      if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
       Row(
         Modifier
           .fillMaxWidth()

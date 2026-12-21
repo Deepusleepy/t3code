@@ -79,10 +79,11 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       bounds = bounds,
     )
 
-  fun start(): T3Core {
+  fun start(beforeStart: T3Core.() -> Unit = {}): T3Core {
     val job = Job(test.backgroundScope.coroutineContext[Job])
     process = job
     core = T3Core(platform(CoroutineScope(test.backgroundScope.coroutineContext + job)))
+    core.beforeStart()
     core.start()
     test.runCurrent()
     return core

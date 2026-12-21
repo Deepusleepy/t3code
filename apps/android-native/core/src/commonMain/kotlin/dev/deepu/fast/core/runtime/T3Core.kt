@@ -6,8 +6,6 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ArchivedHandle
-import dev.deepu.fast.core.actions.ArchivedState
-import dev.deepu.fast.core.actions.ClosedArchived
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.ProofKeys
@@ -15,7 +13,6 @@ import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.net.HttpTransport
-import dev.deepu.fast.core.newthread.EndedNewThread
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
@@ -25,9 +22,7 @@ import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.ThreadListModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
 interface T3Core {
@@ -37,39 +32,37 @@ interface T3Core {
 
   /** What each paired host offers, from this device's last record of it until its session says otherwise. Present before any socket opens. */
   val facts: StateFlow<Map<EnvironmentId, HostFacts>>
-    get() = NO_FACTS
 
   /** Thread actions in flight, failed, or with a result to read. */
   val actions: StateFlow<ActionsModel>
-    get() = NO_ACTIONS
 
   /**
    * Main-safe, never suspends, never throws. The list shows the result on its next frame, marked
    * pending until the host accepts; a refusal puts the row back and the action says why. Null when
    * the host is not open or the command would change nothing.
    */
-  fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? = null
+  fun perform(ref: ThreadRef, command: ThreadCommand): ActionId?
 
   /** Sends a failed action again under the same command id, so the host never applies it twice. */
-  fun retryAction(id: ActionId) = Unit
+  fun retryAction(id: ActionId)
 
   /** Forgets a failed action or a result the user has read. An action still sending stays. */
-  fun dismissAction(id: ActionId) = Unit
+  fun dismissAction(id: ActionId)
 
   /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
-  fun archived(environment: EnvironmentId): ArchivedHandle = ClosedArchived(ArchivedState.Failed)
+  fun archived(environment: EnvironmentId): ArchivedHandle
 
   /** The app's one new-thread draft. Main-safe and never suspends; its first model comes from this device's data. Before Ready it is an ended handle. */
-  fun newThread(): NewThreadHandle = EndedNewThread()
+  fun newThread(): NewThreadHandle
 
   /** Idempotent. Returns at once; the work runs on the core's own scope. */
   fun start()
 
   fun lifecycle(event: AppLifecycle)
 
-  fun network(event: NetworkEvent) = Unit
+  fun network(event: NetworkEvent)
 
-  fun trimMemory(pressure: MemoryPressure) = Unit
+  fun trimMemory(pressure: MemoryPressure)
 
   /**
    * Main-safe, never suspends, never blocks, never throws. Before Ready, or for a host that is not
@@ -78,17 +71,17 @@ interface T3Core {
    */
   fun thread(ref: ThreadRef): ThreadHandle
 
-  fun host(environment: EnvironmentId): HostHandle? = null
+  fun host(environment: EnvironmentId): HostHandle?
 
   /**
    * Main-safe, returns at once. Names [environment] on this device only; [EnvironmentModel.label]
    * shows it right away and it outlives pairing again. Null or blank goes back to the host's own label.
    */
-  fun rename(environment: EnvironmentId, nickname: String?) = Unit
+  fun rename(environment: EnvironmentId, nickname: String?)
 
-  fun prefetch(ref: ThreadRef) = Unit
+  fun prefetch(ref: ThreadRef)
 
-  fun cancelPrefetch(ref: ThreadRef) = Unit
+  fun cancelPrefetch(ref: ThreadRef)
 
   suspend fun pair(link: String): PairResult
 
@@ -178,6 +171,4 @@ class CorePlatform(
 
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)
 
-private val NO_ACTIONS: StateFlow<ActionsModel> = MutableStateFlow(ActionsModel(emptyList(), emptyList())).asStateFlow()
 
-private val NO_FACTS: StateFlow<Map<EnvironmentId, HostFacts>> = MutableStateFlow(emptyMap<EnvironmentId, HostFacts>()).asStateFlow()

@@ -270,6 +270,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   var wallAheadMs = 0L
   private var front = Front(inFront = true, epoch = 0)
+  private var networkAvailable = true
   lateinit var storage: Storage
   lateinit var owner: Owner
   lateinit var engine: EnvironmentEngine
@@ -350,6 +351,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           nowMs = now,
           elapsedMs = elapsed,
           front = { front },
+          network = { networkAvailable },
           residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,
@@ -363,6 +365,11 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   fun background() {
     front = Front(inFront = false, epoch = front.epoch)
     engine.lifecycleChanged()
+  }
+
+  fun network(available: Boolean) {
+    networkAvailable = available
+    engine.networkChanged()
   }
 
   fun foreground() {

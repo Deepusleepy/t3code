@@ -157,9 +157,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun network(event: NetworkEvent) {
-    val available = event == NetworkEvent.Available
-    networkAvailable.store(available)
-    for (host in hosts.value.byEnv.values) host.engine?.networkChanged(available)
+    networkAvailable.store(event == NetworkEvent.Available)
+    for (host in hosts.value.byEnv.values) host.engine?.networkChanged()
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
@@ -306,10 +305,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in installed) host.engine?.firstListPaint?.await()
     for (host in installed) host.facts?.publish()
     swap(installed.associateBy { it.env })
-    for (host in installed) host.engine?.let { engine ->
-      if (!networkAvailable.load()) engine.networkChanged(false)
-      engine.lifecycleChanged()
-    }
+    for (host in installed) host.engine?.let(::begin)
     startups.value = Startup.Ready
     startObserving()
     storesScope.launch {
@@ -326,7 +322,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val auth = SessionAuthority(platform, registration, origin, grant) { warmed.load()?.join() }
       val routes = HostRoutes(registration, auth, storage.user, platform, scope) {
         val active = hosts.value.byEnv[env]?.engine
-        if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged(true)
+        if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged()
       }
       val engine =
         EnvironmentEngine.open(
@@ -349,6 +345,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             label = registration.label,
             operationsReadAtOpen = readAtOpen,
             grant = grant,
+            network = networkAvailable::load,
           )
         )
       val facts = FactsFeed(env, engine.sessions, engine.shell, factsByEnv, { storage.user.facts(env) }, { storage.user.saveFacts(registration.owner, it) }, platform.onError)
@@ -397,10 +394,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
       swap(hosts.value.byEnv + (env to host))
-      host.engine?.let { engine ->
-        if (!networkAvailable.load()) engine.networkChanged(false)
-        engine.lifecycleChanged()
-      }
+      host.engine?.let(::begin)
       held.drafts.hostChanged(env)
       done = true
       return PairResult.Paired(env)
@@ -426,8 +420,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val host = install(registration, held.storage, held.feed)
     held.drafts.open(env)
     swap(hosts.value.byEnv + (env to host))
-    host.engine?.lifecycleChanged()
+    host.engine?.let(::begin)
     held.drafts.hostChanged(env)
+  }
+
+  private fun begin(engine: EnvironmentEngine) {
+    engine.networkKnown()
+    engine.lifecycleChanged()
   }
 
   private suspend fun forgotten(env: EnvironmentId) {

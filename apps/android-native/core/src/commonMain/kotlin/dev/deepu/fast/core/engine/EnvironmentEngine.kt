@@ -84,6 +84,8 @@ class EngineConfig internal constructor(
   internal val operationsReadAtOpen: List<StoredOperation>? = null,
   /** What the host's credential allows, which the registry learns when it first reads the credential. */
   val grant: Grant = Grant(),
+  /** Whether the device has a usable network now. Without one the engine dials nothing. Read on every [EnvironmentEngine.networkChanged] and [EnvironmentEngine.networkKnown]. */
+  internal val network: () -> Boolean = { true },
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -176,7 +178,7 @@ private constructor(
       job.invokeOnCompletion { grant.release() }
       val threads = AtomicReference<Map<ThreadId, ThreadOwner>?>(emptyMap())
       val gate = DispatchGate { departure, session ->
-        if (grant.isCurrent) ThreadGate.answer(threads.load()?.get(departure.thread)?.view?.value, departure, session) else GRANT_REPLACED
+        if (grant.isCurrent) ThreadGate.answer(threads.load()?.get(departure.thread)?.view?.value, departure, session, config.grant) else GRANT_REPLACED
       }
       val outbox =
         try {
@@ -211,7 +213,9 @@ private constructor(
 
     data object Lifecycle : Call
 
-    class Network(val available: Boolean) : Call
+    data object NetworkChanged : Call
+
+    data object NetworkKnown : Call
 
     class TrimMemory(val pressure: MemoryPressure) : Call
 
@@ -269,7 +273,7 @@ private constructor(
   private val shellOwner = ShellOwner(parts, config.label)
   private val wire =
     Link(
-      config.connector, bounds, config.elapsedMs, scope,
+      config.connector, bounds, config.elapsedMs, scope, config.network(),
       object : LinkEvents {
         override fun up(session: SessionPort) {
           mailbox.post(Call.SessionUp(session))
@@ -504,8 +508,12 @@ private constructor(
     mailbox.post(Call.Lifecycle)
   }
 
-  internal fun networkChanged(available: Boolean) {
-    mailbox.post(Call.Network(available))
+  internal fun networkChanged() {
+    mailbox.post(Call.NetworkChanged)
+  }
+
+  internal fun networkKnown() {
+    mailbox.post(Call.NetworkKnown)
   }
 
   internal fun trimMemory(pressure: MemoryPressure) {
@@ -591,7 +599,8 @@ private constructor(
         val now = config.front()
         if (now.inFront) cameToFront(now.epoch) else leftFront()
       }
-      is Call.Network -> networkChangedOnTurn(call.available)
+      Call.NetworkChanged -> networkChangedOnTurn(config.network())
+      Call.NetworkKnown -> config.network().let { if (it != wire.networkAvailable) networkChangedOnTurn(it) }
       is Call.TrimMemory -> trimMemoryOnTurn(call.pressure)
       Call.Shed -> reconcile(trim = false)
       is Call.FromOwner -> fromOwner(call.message)
@@ -938,14 +947,6 @@ private constructor(
     val dropCount = (retained.size - keep).coerceAtLeast(0)
     for (index in 0 until dropCount) evict(retained[index].owner.thread)
     for (index in dropCount until retained.size) retained[index].owner.trimPresentation()
-    if (pressure == MemoryPressure.Low && !inFront) {
-      for (entry in residents.values) {
-        if (entry.owner.isLeased) {
-          entry.owner.trimPresentation()
-          entry.owner.trim(bounds.minThreadBytes)
-        }
-      }
-    }
     reconcile(trim = false)
   }
 

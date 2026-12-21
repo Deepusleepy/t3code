@@ -33,6 +33,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.SolidColor
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
@@ -369,7 +370,7 @@ fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, 
 }
 
 @Composable
-fun QueueView(queue: QueueModel, onResume: () -> Unit, onCancel: (QueuedMessage) -> Unit, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
+fun QueueView(queue: QueueModel, listMaxHeight: Dp, onResume: () -> Unit, onCancel: (QueuedMessage) -> Unit, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -382,7 +383,17 @@ fun QueueView(queue: QueueModel, onResume: () -> Unit, onCancel: (QueuedMessage)
       }
     }
     queue.resume?.let { OperationLine(it, onRetry, onDiscard) }
-    for (message in queue.messages) {
+    if (queue.messages.isNotEmpty()) QueuedMessages(queue.messages, listMaxHeight, gap, onCancel, onRetry, onDiscard)
+  }
+}
+
+@Composable
+private fun QueuedMessages(messages: List<QueuedMessage>, maxHeight: Dp, gap: Arrangement.Horizontal, onCancel: (QueuedMessage) -> Unit, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+    for (message in messages) {
       key(message.run.value) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
           val line = message.text.trim().substringBefore('\n').ifEmpty { "Queued message" }

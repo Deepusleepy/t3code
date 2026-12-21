@@ -32,8 +32,12 @@ sealed interface DispatchOutcome {
 sealed interface Departure {
   val thread: ThreadId
 
-  /** A message. [run] is the run the user aimed it at, or null for one the host places itself. */
-  data class Message(override val thread: ThreadId, val run: RunId?) : Departure
+  /**
+   * A message. [run] is the run the user aimed it at, or null for one the host places itself. The host starts every paused
+   * run of the thread when a message from this device arrives; [pausedSeen] are the paused runs the composer showed when the
+   * user sent it, or null once it may already have reached the host, when nothing it would start can hold it back.
+   */
+  data class Message(override val thread: ThreadId, val run: RunId?, val pausedSeen: Set<RunId>? = emptySet()) : Departure
 
   /** A stop or a decision. [shown] is the request as the user saw it when deciding; a stop names its run and has none. */
   data class Control(val command: ControlCommand, val shown: RequestShown?) : Departure {
@@ -60,6 +64,9 @@ enum class WaitReason {
 
   /** This device could not record that it is about to send, so it did not send. It tries again with the next change. */
   Storage,
+
+  /** Sending it would start paused messages the user was never shown. A tap sends it anyway. */
+  WouldStartPaused,
 }
 
 /**

@@ -7,6 +7,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ActionId
+import dev.deepu.fast.core.actions.ActionsModel
+import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ComposerModel
@@ -15,6 +19,8 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.MemoryPressure
+import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
@@ -147,11 +153,39 @@ class WarmHandlesTest {
 
     override fun lifecycle(event: AppLifecycle) = Unit
 
+    override fun network(event: NetworkEvent) = Unit
+
+    override fun trimMemory(pressure: MemoryPressure) = Unit
+
+    override val facts: StateFlow<Map<EnvironmentId, HostFacts>>
+      get() = error("not read")
+
+    override val actions: StateFlow<ActionsModel>
+      get() = error("not read")
+
+    override fun perform(ref: ThreadRef, command: ThreadCommand) = error("not called")
+
+    override fun retryAction(id: ActionId) = error("not called")
+
+    override fun dismissAction(id: ActionId) = error("not called")
+
+    override fun archived(environment: EnvironmentId) = error("not called")
+
+    override fun newThread() = error("not called")
+
+    override fun host(environment: EnvironmentId) = error("not called")
+
+    override fun rename(environment: EnvironmentId, nickname: String?) = error("not called")
+
+    override fun prefetch(ref: ThreadRef) = Unit
+
+    override fun cancelPrefetch(ref: ThreadRef) = Unit
+
     override fun thread(ref: ThreadRef): ThreadHandle = CountingHandle(ref).also { opened += it }
 
     override suspend fun pair(link: String): PairResult = error("not called")
 
-    override suspend fun forget(environment: dev.deepu.fast.core.EnvironmentId) = Unit
+    override suspend fun forget(environment: EnvironmentId) = Unit
 
     override suspend fun reset() = Unit
 

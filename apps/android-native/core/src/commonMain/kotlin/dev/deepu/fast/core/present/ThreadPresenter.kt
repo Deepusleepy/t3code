@@ -26,6 +26,7 @@ import dev.deepu.fast.core.outbox.MessageShown
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.derive.Activity
 import dev.deepu.fast.core.present.derive.FeedDeriver
@@ -104,9 +105,6 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   val published: ThreadModel?
     get() = last
-
-  internal val isRetained: Boolean
-    get() = retained
 
   internal val lookupCount: Int
     get() = index.size + itemSlots.size + foldedMessages.size + foldedItems.size
@@ -579,7 +577,8 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val shows = state != null && status != ThreadStatus.Forbidden && status != ThreadStatus.Deleted
     derivedTimeline = if (shows) state!!.timeline else null
     val blocked = status == ThreadStatus.Forbidden || status == ThreadStatus.Deleted
-    val pending = pending(if (blocked) null else state, receipts, blocked)
+    val paused = if (shows) paused(state!!) else emptySet()
+    val pending = pending(if (blocked) null else state, receipts, blocked, paused)
     val timeline = if (shows) visible(deriver.derive(state!!)) else emptyList()
     place(if (pending.rows.isEmpty()) timeline else timeline + pending.rows, if (shows) state else null)
     window.rebuilt()
@@ -607,7 +606,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         older = if (shows) older(state) else OlderHistory.None,
         stop = stop,
         requests = requests,
-        composer = composer(status, state),
+        composer = composer(status, state, paused),
         operations = operations,
         queue = queue,
         owner = owner,
@@ -643,12 +642,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
 
   private class Held(val operation: OperationModel, val shown: MessageShown)
 
-  private fun pending(state: ThreadState?, receipts: Collection<Receipt>, blocked: Boolean): Pending {
+  private fun pending(state: ThreadState?, receipts: Collection<Receipt>, blocked: Boolean, paused: Set<RunId>): Pending {
     var held: ArrayList<Held>? = null
     for (receipt in receipts) {
       val kind = receipt.kind as? OperationKind.Message ?: continue
       submitting.remove(receipt.id)
-      val operation = Operations.describe(receipt, null) ?: continue
+      val described = Operations.describe(receipt, null) ?: continue
+      val operation = if (described.waitingOn == WaitReason.WouldStartPaused) described.copy(startsPaused = paused) else described
       (held ?: ArrayList<Held>().also { held = it }).add(Held(operation, kind.shown))
     }
     for ((id, shown) in submitting) (held ?: ArrayList<Held>().also { held = it }).add(Held(Operations.submitting(id), shown))
@@ -873,7 +873,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
         is ControlCommand.Respond -> byRequest[command.request.value] = model
         is ControlCommand.Answer -> byRequest[command.request.value] = model
         is ControlCommand.Dismiss -> byRequest[command.request.value] = model
-        is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent) resume = model
+        is ControlCommand.ResumeQueue -> if (model.phase != OperationPhase.Sent && model.phase != OperationPhase.Over) resume = model
         is ControlCommand.CancelQueued -> byQueuedRun[command.run.value] = model
         null -> {}
       }
@@ -958,13 +958,17 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     }
   }
 
-  private fun composer(status: ThreadStatus, state: ThreadState?): ComposerModel {
+  private fun paused(state: ThreadState): Set<RunId> {
+    summarizeRuns(state.runs)
+    return if (summaryQueued.any { it.queueHeld }) summaryQueued.filter { it.queueHeld }.mapTo(HashSet()) { it.id } else emptySet()
+  }
+
+  private fun composer(status: ThreadStatus, state: ThreadState?, paused: Set<RunId>): ComposerModel {
     if (status == ThreadStatus.Deleted || status == ThreadStatus.Forbidden || status == ThreadStatus.Failed || status == ThreadStatus.Unpaired) return UNAVAILABLE
     if (state == null) return SEND
     summarizeRuns(state.runs)
     val offer = if (summaryHasActive) SendOffer.Queue else SendOffer.Send
-    val releases = summaryQueued.count { it.queueHeld }
-    if (releases > 0) return ComposerModel(offer, releases)
+    if (paused.isNotEmpty()) return ComposerModel(offer, paused)
     return if (offer == SendOffer.Send) SEND else QUEUE
   }
 

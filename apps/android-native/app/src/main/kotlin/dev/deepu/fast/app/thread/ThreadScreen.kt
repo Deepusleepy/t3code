@@ -223,6 +223,7 @@ private fun BottomPanels(
         if (queued) {
           QueueView(
             queue,
+            listMaxHeight = if (card != null || operations.isNotEmpty()) maxPanel * theme.size.panelOperationsMaxShare else maxPanel,
             onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
             onCancel = { message -> handle.act(ThreadAction.CancelQueued(message)) },
             onRetry = handle::retry,

@@ -303,7 +303,7 @@ class T3CoreTest {
     val authority = SessionAuthority(platform, registration, origin, Grant()) {}
     val route = authority.verify(origin)
     val connector = WireConnector(rig.host, origin, route, backgroundScope, platform.elapsedMs)
-    val link = Link(connector, rig.bounds, platform.elapsedMs, backgroundScope, object : LinkEvents {
+    val link = Link(connector, rig.bounds, platform.elapsedMs, backgroundScope, true, object : LinkEvents {
       override fun up(session: SessionPort) = Unit
       override fun down(session: SessionPort) = Unit
     })
@@ -592,6 +592,62 @@ class T3CoreTest {
     rig.host.startingUp = false
     rig.pass(60_000)
     assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun aColdStartWithoutNetworkOpensNoSocketUntilTheNetworkReturns() = runTest {
+    val rig = paired()
+    rig.kill()
+    val opened = rig.host.connections.size
+    rig.start { network(NetworkEvent.Unavailable) }
+    rig.pass(60_000)
+    assertEquals(opened, rig.host.connections.size, "an offline start never dials the host")
+    assertEquals(listOf(LinkStatus.Offline), rig.core.environments.value.map { it.link })
+    rig.core.network(NetworkEvent.Available)
+    rig.pass()
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun aNetworkThatReturnsWhileAnOfflineStartIsStillPaintingBringsTheHostOnlineWithNoFurtherCallback() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.driver.failStatement = { sql ->
+      if (sql.startsWith("SELECT basis, state FROM shell_cache")) {
+        rig.driver.failStatement = null
+        rig.registry.holding = true
+      }
+      null
+    }
+    rig.start { network(NetworkEvent.Unavailable) }
+    assertEquals(Startup.Loading, rig.core.startup.value, "first paint is still held")
+    rig.core.network(NetworkEvent.Available)
+    rig.registry.release()
+    rig.pass(1_000)
+    assertEquals(Startup.Ready, rig.core.startup.value)
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun aNetworkLostWhileAnOnlineStartIsStillPaintingParksTheHost() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.driver.failStatement = { sql ->
+      if (sql.startsWith("SELECT basis, state FROM shell_cache")) {
+        rig.driver.failStatement = null
+        rig.registry.holding = true
+      }
+      null
+    }
+    rig.start()
+    rig.core.network(NetworkEvent.Unavailable)
+    rig.host.killAll()
+    rig.registry.release()
+    rig.pass(1_000)
+    val dialed = rig.host.connections.size
+    rig.pass(60_000)
+    assertEquals(listOf(LinkStatus.Offline), rig.core.environments.value.map { it.link })
+    assertEquals(dialed, rig.host.connections.size, "no redial while the network is gone")
   }
 
   @Test
