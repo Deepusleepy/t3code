@@ -28,9 +28,6 @@ fun KeystoreSecretVault(noBackupDir: File): SealedSecretVault =
     Log.w("SealedSecretVault", "The vault can't be opened; discarding it so hosts can be paired again", unusable)
   }
 
-fun KeystoreLegacyCredentials(noBackupDir: File): LegacyCredentials =
-  LegacyCredentials(File(noBackupDir, "credentials.bin"), KeystoreSealer(AndroidKeystoreKeys("fast.credentials")))
-
 /** The key that seals one file. [existing] is null only when the key is gone; any failure to reach it throws. */
 interface SealingKeys {
   fun existing(): SecretKey?

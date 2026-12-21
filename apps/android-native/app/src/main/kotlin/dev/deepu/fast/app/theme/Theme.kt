@@ -82,7 +82,6 @@ class FastColors(
   val sendDisabledIcon = foreground.copy(alpha = 0.38f)
   val failedIcon = dangerForeground.copy(alpha = 0.4f)
   val navContainer = headerForeground.copy(alpha = 0.05f).compositeOver(header)
-  val scrim = Color.Black.copy(alpha = if (isDark) 0.6f else 0.32f)
   val busyForeground = foreground.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundMuted = foregroundMuted.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundTertiary = foregroundTertiary.copy(alpha = BUSY_ROW_ALPHA)
@@ -208,7 +207,6 @@ class FastSpace(
 
 @Immutable
 class FastRadius(
-  val row: Dp,
   val bubble: Dp,
   val card: Dp,
   val code: Dp,
@@ -220,7 +218,6 @@ class FastRadius(
   val fab: Dp,
   val field: Dp,
 ) {
-  val rowShape = RoundedCornerShape(row)
   val bubbleShape = RoundedCornerShape(bubble)
   val cardShape = RoundedCornerShape(card)
   val codeShape = RoundedCornerShape(code)
@@ -567,7 +564,6 @@ private val space =
 
 private val radius =
   FastRadius(
-    row = 20.dp,
     bubble = 20.dp,
     card = 20.dp,
     code = 8.dp,

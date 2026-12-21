@@ -22,7 +22,7 @@ object CoreFactory {
     val socketThread = fakeSocketThread()
     val host = FakeHost(socketThread).apply { keepsFrames = false }
     val world = FakeWorld(host, socketThread)
-    return PairedBeforeReady(T3Core(corePlatform(dir, File(dir, "fast.db"), InMemoryVault(), null, host, host, scope)), world.pairingLink, scope)
+    return PairedBeforeReady(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope)), world.pairingLink, scope)
   }
 }
 

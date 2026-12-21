@@ -184,11 +184,10 @@ class LiveServerTest {
       T3Core(
         CorePlatform(
           driver = BundledSQLiteDriver(),
-          paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, File(dir, "fast.db").path),
+          paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
           files = JvmDatabaseFiles,
           fileExists = { File(it).exists() },
           vault = MemoryVault(),
-          legacySecrets = null,
           sockets = sockets,
           http = transport,
           scope = scope,

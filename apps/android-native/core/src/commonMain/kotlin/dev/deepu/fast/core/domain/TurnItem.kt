@@ -626,9 +626,6 @@ sealed interface TurnItem {
     val total: FileTotals?,
     val detail: Detail,
   ) : TurnItem {
-    val fileCount: Int
-      get() = total?.count ?: files.size
-
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 

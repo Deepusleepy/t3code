@@ -27,8 +27,6 @@ import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.CredentialRef
-import dev.deepu.fast.core.persist.LegacyCommand
-import dev.deepu.fast.core.persist.LegacyHost
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.TempStorage
@@ -185,7 +183,7 @@ class OutboxTest {
     assertEquals(listOf("hi"), ledger.texts())
     val messageId = json(first.operation.payload).string("messageId")!!
     val shown = MessageShown(MessageId(messageId), "hi", emptyList(), SendTarget.Auto, first.operation.createdAtMs)
-    assertEquals(OperationKind.Message(messageId, "hi", 4, shown), rig.outbox.receipts.value.getValue(id).kind)
+    assertEquals(OperationKind.Message(messageId, "hi", shown), rig.outbox.receipts.value.getValue(id).kind)
   }
 
   @Test
@@ -524,25 +522,19 @@ class OutboxTest {
     assertEquals(json("""{"size":"Small"}"""), ledger.committed.values.single { it.string("type") == "runtime-request.respond" }["answers"])
   }
 
-  private suspend fun TestScope.importedDecision(attempts: Int): Pair<Storage, String> {
-    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
-    val payload = """{"type":"runtime-request.respond","commandId":"c-old","threadId":"t1","requestId":"q1","decision":"accept"}"""
-    storage.user.commitLegacyImport(
-      listOf(LegacyHost(env, "Desk", "https://desk", "{}", 1) to CredentialRef("cred-desk")),
-      listOf(LegacyCommand("c-old", env, t1, OperationKind.ImportedControl, payload, if (attempts > 0) ReceiptStatus.Uncertain else ReceiptStatus.Saved, attempts, 2, 3)),
-    )
-    return storage to payload
-  }
-
   @Test
-  fun aDecisionImportedFromTheOldAppIsNeverSentAndCanOnlyBeDiscarded() = runTest {
+  fun aStoredDecisionThatCannotBeReadBackIsNeverSentAndCanOnlyBeDiscarded() = runTest {
     for (attempts in listOf(0, 1)) {
-      val (storage, _) = importedDecision(attempts)
+      val first = rig()
+      val id = (first.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Accept, null), shownQ1, SESSION).await() as ControlResult.Stored).id
+      settle()
+      first.outbox.close()
+      withConnection(first.temp!!.paths.user) { it.execSQL("UPDATE outbox SET shown = NULL, attempts = $attempts WHERE op = '${id.value}'") }
+      val storage = first.storage
       val host = FakeHost(backgroundScope)
       CommandLedger(host)
       val rig = rig(storage)
       val linked = link(host, rig)
-      val id = OperationId("c-old")
       withTimeout(60_000) { rig.outbox.receipts.first { (it[id]?.status as? ReceiptStatus.Held)?.reason == HoldReason.Imported } }
       assertEquals(OperationKind.ImportedControl, rig.outbox.receipts.value[id]?.kind)
       assertEquals(Reopened.Unknown, rig.outbox.confirm(id, rig.outbox.receipts.value.getValue(id).thread).await(), "nothing records what the user saw when deciding")

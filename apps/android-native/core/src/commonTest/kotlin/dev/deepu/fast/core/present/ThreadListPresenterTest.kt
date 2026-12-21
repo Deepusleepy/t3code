@@ -75,7 +75,7 @@ class ThreadListPresenterTest {
 
   private fun ShellState.with(id: String, change: (ThreadSummary) -> ThreadSummary): ShellState = copy(threads = threads.put(id, change(threads[id]!!)))
 
-  private fun message(thread: String, status: ReceiptStatus) = Receipt(OperationId("op-$thread-$status"), ThreadId(thread), OperationKind.Message("m-$thread", "hi", 1, MessageShown(MessageId("m-$thread"), "hi", emptyList(), SendTarget.Auto, 0)), status)
+  private fun message(thread: String, status: ReceiptStatus) = Receipt(OperationId("op-$thread-$status"), ThreadId(thread), OperationKind.Message("m-$thread", "hi", MessageShown(MessageId("m-$thread"), "hi", emptyList(), SendTarget.Auto, 0)), status)
 
   @Test
   fun listRowsKeepSameTitledThreadsApartAndSection() {

@@ -53,7 +53,6 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
-import dev.deepu.fast.core.runtime.StartupNotice
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -77,11 +76,6 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { core.reset() } })
       return
     }
-  }
-  val notice = (startup as? Startup.Ready)?.notice
-  if (notice != null) {
-    StartupNoticeScreen(notice, onAcknowledge = { core.acknowledge(notice) })
-    return
   }
   val warm = remember(core) { WarmHandles(core) }
   val initial = remember { launches.value }
@@ -270,22 +264,6 @@ private fun HostNotPairedScreen(onBack: () -> Unit) {
         "This link opens a thread on a host that is not paired with this device. Pair that host, then open the link again.",
         Modifier.align(Alignment.Center),
       )
-    }
-  }
-}
-
-@Composable
-private fun StartupNoticeScreen(notice: StartupNotice, onAcknowledge: () -> Unit) {
-  val (title, detail) =
-    when (notice) {
-      StartupNotice.LegacyDataUnreadable ->
-        "Saved hosts could not be read" to "The hosts and unsent messages saved by the previous version could not be read. Pair your hosts again."
-      StartupNotice.LegacyDataDelayed ->
-        "Saved hosts were not read" to "Your saved hosts could not be read this time. They will be tried again next time the app starts."
-    }
-  Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    EmptyState(title, detail, Modifier.align(Alignment.Center)) {
-      FastButton("Continue", ButtonTone.Primary, onClick = onAcknowledge)
     }
   }
 }

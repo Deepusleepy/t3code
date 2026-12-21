@@ -61,7 +61,7 @@ internal object StreamingParser {
     if (longestLine(added, 0, previous.openHead.length - lastLine) > MarkdownLimits.MAX_LINE_CHARS) return null
     val open = previous.openHead + added
     if (count > 0 && growsOpenParagraph(previous, lastLine, added)) {
-      val paragraph = MdParagraph(StreamingInline.parse(paragraphContent(open)))
+      val paragraph = MdParagraph(InlineParser.parse(paragraphContent(open)))
       val cost = previous.cost + 2L * added.length - MarkdownCost.block(previous.blocks[count - 1]) + MarkdownCost.block(paragraph)
       return StreamingMarkdown(text, previous.blocks.set(count - 1, paragraph), previous.openStart, previous.joinStart, open, false, previous.afterText, cost)
     }

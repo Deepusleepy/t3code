@@ -110,7 +110,7 @@ class CardsPressTest {
 
   private fun pairedCore(name: String): ScreenCore {
     val dir = File(compose.activity.filesDir, name).apply { deleteRecursively() }
-    val core = ScreenCore(T3Core(corePlatform(dir, File(dir, "fast.db"), InMemoryVault(), null, host, host, scope, nowMs = ::realMs, elapsedMs = ::realMs)))
+    val core = ScreenCore(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, nowMs = ::realMs, elapsedMs = ::realMs)))
     core.start()
     core.lifecycle(AppLifecycle.Foreground)
     runBlocking {

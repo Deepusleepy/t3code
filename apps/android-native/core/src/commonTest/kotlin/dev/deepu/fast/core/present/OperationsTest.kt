@@ -23,7 +23,7 @@ import kotlin.test.assertNull
 class OperationsTest {
   private val thread = ThreadId("t1")
   private val id = OperationId("op1")
-  private val message = OperationKind.Message("m1", "hello", 3, MessageShown(MessageId("m1"), "hello", emptyList(), SendTarget.Auto, 0))
+  private val message = OperationKind.Message("m1", "hello", MessageShown(MessageId("m1"), "hello", emptyList(), SendTarget.Auto, 0))
   private val stop = OperationKind.Control(ControlCommand.Stop(thread, RunId("r1")), null)
 
   private data class Row(val phase: OperationPhase, val retry: Boolean, val discard: Boolean)
@@ -120,7 +120,7 @@ class OperationsTest {
   }
 
   @Test
-  fun anImportedDecisionIsHeldAndCanOnlyBeDiscarded() {
+  fun anUnreadableStoredDecisionIsHeldAndCanOnlyBeDiscarded() {
     val model = Operations.describe(Receipt(id, thread, OperationKind.ImportedControl, ReceiptStatus.Held(HoldReason.Imported, ReceiptStatus.NotSent)), null)!!
     assertEquals(ActionKind.Imported, model.kind)
     assertEquals(Row(OperationPhase.Held, retry = false, discard = true), Row(model.phase, model.canRetry, model.canDiscard))
