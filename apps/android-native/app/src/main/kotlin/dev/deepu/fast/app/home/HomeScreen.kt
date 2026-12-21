@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -34,12 +35,9 @@ import dev.deepu.fast.app.ui.NavTab
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.thread.MutableSetHolder
-import dev.deepu.fast.app.thread.stringSetSaver
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.DividerHeader
@@ -47,6 +45,7 @@ import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalHostLabels
+import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.ShelfHeader
@@ -54,6 +53,7 @@ import dev.deepu.fast.app.ui.ShowMoreFooter
 import dev.deepu.fast.app.ui.ThreadCardRow
 import dev.deepu.fast.app.ui.ThreadSlimRow
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
@@ -132,11 +132,12 @@ fun HomeScreen(
   onSettings: () -> Unit,
 ) {
   val theme = Fast.theme
-  val list by core.threads.collectAsStateWithLifecycle()
-  val notes = remember(core) { ActionNotes(core) }
+  val list by core.threads.collectAsState()
+  val actions by core.actions.collectAsState()
+  var notes by remember(core) { mutableStateOf<ActionNotes?>(null) }
   var menu by remember { mutableStateOf<ThreadRef?>(null) }
   val openMenu: (ThreadRef) -> Unit = remember { { ref -> menu = ref } }
-  val environments by core.environments.collectAsStateWithLifecycle()
+  val environments by core.environments.collectAsState()
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
   val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
@@ -144,7 +145,9 @@ fun HomeScreen(
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
   val currentSettings by rememberUpdatedState(onSettings)
-  val hostLabels = remember(environments) { environments.associate { it.id to it.label } }
+  val hostLabels = remember(environments) {
+    if (environments.none { it.label != it.hostLabel }) emptyMap() else environments.associate { it.id to it.label }
+  }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   CompositionLocalProvider(LocalHostLabels provides hostLabels) {
     ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
@@ -166,9 +169,8 @@ fun HomeScreen(
               LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
+                contentPadding = PaddingValues(top = theme.space.listTop, bottom = theme.size.fabHeight + theme.space.gutter * 2),
               ) {
-                item(key = TOP_SPACER_KEY, contentType = TYPE_TOP) { Spacer(Modifier.height(theme.space.listTop)) }
                 items(
                   items.size,
                   key = { items[it].key },
@@ -194,11 +196,14 @@ fun HomeScreen(
                 }
               }
             }
-            ActionBar(
-              core,
-              notes,
-              Modifier.align(Alignment.BottomCenter).padding(start = theme.space.gutter, end = theme.space.gutter, bottom = theme.size.fabHeight + theme.space.gutter * 2),
-            )
+            if (actions.actions.isNotEmpty() || notes?.issued != null) {
+              val activeNotes = notes ?: remember(core) { ActionNotes(core) }
+              ActionBar(
+                core,
+                activeNotes,
+                Modifier.align(Alignment.BottomCenter).padding(start = theme.space.gutter, end = theme.space.gutter, bottom = theme.size.fabHeight + theme.space.gutter * 2),
+              )
+            }
             if (environments.isNotEmpty()) {
               NewThreadFab(
                 onClick = onNewThread,
@@ -228,7 +233,8 @@ fun HomeScreen(
             shown,
             archived = false,
             onPick = { command ->
-              notes.perform(shown.ref, command, shown.title)
+              val activeNotes = notes ?: ActionNotes(core).also { notes = it }
+              activeNotes.perform(shown.ref, command, shown.title)
               menu = null
             },
             onClose = { menu = null },
@@ -293,8 +299,6 @@ private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {
   }
 }
 
-private const val TOP_SPACER_KEY = "home-top"
-private const val TYPE_TOP = 0
 private const val TYPE_DIVIDER = 1
 private const val TYPE_CARD = 2
 private const val TYPE_SLIM = 3

@@ -147,14 +147,18 @@ internal interface ArchivedSink {
 
 internal class ActionHost(val port: HostPort, val engine: EnvironmentEngine, val canForceStop: () -> Boolean)
 
-internal class ThreadActions(private val scope: CoroutineScope, private val hostOf: (EnvironmentId) -> ActionHost?, private val newId: () -> String) {
+internal class ThreadActions(
+  private val scope: CoroutineScope,
+  private val hostOf: (EnvironmentId) -> ActionHost?,
+  private val newId: () -> String,
+  private val book: MutableStateFlow<ActionsModel> = MutableStateFlow(ActionsModel(emptyList(), emptyList())),
+) {
   private sealed interface Result {
     class Accepted(val sequence: Seq) : Result
 
     class Ended(val phase: ActionPhase) : Result
   }
 
-  private val book = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
   private val sinks = MutableStateFlow<List<ArchivedSink>>(emptyList())
   private val jobs = MutableStateFlow<Map<EnvironmentId, Job>>(emptyMap())
 

@@ -20,11 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal class AndroidProofKeys : JcaProofKeys() {
-  private val store by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
-
-  override suspend fun warm() {
-    withContext(Dispatchers.IO) { store }
-  }
+  private val store: KeyStore
+    get() = AndroidKeyStore.instance
 
   override suspend fun create(alias: String) = withContext(Dispatchers.IO) {
     val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")

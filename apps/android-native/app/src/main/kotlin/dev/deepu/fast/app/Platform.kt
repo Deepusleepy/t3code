@@ -79,7 +79,7 @@ fun realCore(app: Application): T3Core {
     T3Core(
       corePlatform(
         dir = databases,
-        vault = KeystoreSecretVault(app.noBackupFilesDir),
+        vault = KeystoreSecretVault { app.noBackupFilesDir },
         proofKeys = AndroidProofKeys(),
         sockets = benchSockets(transport),
         http = transport,

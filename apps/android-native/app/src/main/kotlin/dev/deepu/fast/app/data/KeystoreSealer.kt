@@ -23,10 +23,16 @@ interface SecretSealer {
   fun discardKey()
 }
 
-fun KeystoreSecretVault(noBackupDir: File): SealedSecretVault =
-  SealedSecretVault(File(noBackupDir, "vault.bin"), KeystoreSealer(AndroidKeystoreKeys("fast.vault"))) { unusable ->
+fun KeystoreSecretVault(noBackupDir: File): SealedSecretVault = KeystoreSecretVault { noBackupDir }
+
+fun KeystoreSecretVault(noBackupDir: () -> File): SealedSecretVault =
+  SealedSecretVault({ File(noBackupDir(), "vault.bin") }, KeystoreSealer(AndroidKeystoreKeys("fast.vault"))) { unusable ->
     Log.w("SealedSecretVault", "The vault can't be opened; discarding it so hosts can be paired again", unusable)
   }
+
+internal object AndroidKeyStore {
+  val instance: KeyStore by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
+}
 
 /** The key that seals one file. [existing] is null only when the key is gone; any failure to reach it throws. */
 interface SealingKeys {
@@ -56,7 +62,7 @@ class AndroidKeystoreKeys(private val alias: String) : SealingKeys {
     store().deleteEntry(alias)
   }
 
-  private fun store(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+  private fun store(): KeyStore = AndroidKeyStore.instance
 
   private companion object {
     const val KEYSTORE = "AndroidKeyStore"

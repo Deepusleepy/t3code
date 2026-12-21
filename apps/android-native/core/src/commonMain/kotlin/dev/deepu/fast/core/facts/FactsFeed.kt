@@ -8,11 +8,13 @@ import dev.deepu.fast.core.engine.SessionPort
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.wire.JsonReader
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -42,14 +44,39 @@ internal class FactsFeed(
 
   private val known = AtomicReference<Known?>(null)
   private val last = AtomicReference<Last?>(null)
+  private val pendingText = AtomicReference<String?>(null)
+  private val watchingShell = AtomicBoolean(false)
+  private val feedScope = AtomicReference<CoroutineScope?>(null)
 
-  /** Publishes [storedText] at once, so the facts are there before this returns. */
-  fun start(scope: CoroutineScope, storedText: String?): Job {
-    storedText?.let(::restore)
-    return scope.launch {
-      if (storedText == null) stored()?.let(::restore)
-      launch { shell.map { it.state?.projects }.distinctUntilChanged { a, b -> a === b }.collect { publish() } }
+  fun start(scope: CoroutineScope, storedText: String?, storedKnown: Boolean = false): Job {
+    val job = SupervisorJob(scope.coroutineContext[Job])
+    val owned = CoroutineScope(scope.coroutineContext + job)
+    feedScope.store(owned)
+    if (storedText != null) pendingText.store(storedText)
+    owned.launch {
+      if (storedText == null && !storedKnown) {
+        val loaded = stored()
+        if (loaded != null) {
+          if (watchingShell.load()) restore(loaded) else pendingText.compareAndSet(null, loaded)
+        }
+      }
       sessions.collectLatest { session -> if (session != null) heard(session) }
+    }
+    return job
+  }
+
+  fun materialize() {
+    val text = pendingText.exchange(null)
+    if (text != null) restore(text)
+    ensureWatchingShell()
+  }
+
+  private fun ensureWatchingShell() {
+    if (watchingShell.compareAndSet(false, true)) {
+      publish()
+      feedScope.load()?.launch { shell.map { it.state?.projects }.distinctUntilChanged { a, b -> a === b }.collect { publish() } }
+    } else if (known.load() != null) {
+      publish()
     }
   }
 
@@ -86,6 +113,7 @@ internal class FactsFeed(
         return
       }
     val config = info.config?.getOrElse { onError(it); null } ?: return
+    val priorText = pendingText.exchange(null)
     val before = known.load()
     val nextBase =
       if (before != null && before.config == config) {
@@ -94,14 +122,23 @@ internal class FactsFeed(
         config.facts(environment, null, live = true)
       }
     val prev = known.exchange(Known(config, nextBase, live = true))
-    publish()
+    ensureWatchingShell()
     if (prev?.config == config) return
+    val encoded = StringBuilder(2048).also(config::write).toString()
+    if (priorText != null && (encoded == priorText || sameConfig(priorText, config))) return
     try {
-      save(StringBuilder(2048).also(config::write).toString())
+      save(encoded)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
       onError(failure)
     }
   }
+
+  private fun sameConfig(text: String, config: HostConfig): Boolean =
+    try {
+      HostConfig.read(JsonReader(text)) == config
+    } catch (_: RuntimeException) {
+      false
+    }
 }

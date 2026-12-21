@@ -1,7 +1,6 @@
 package dev.deepu.fast.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -30,26 +29,23 @@ fun AppBar(
   val colors = theme.colors
   val type = theme.type
   val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-  Box(
+  Row(
     modifier
       .fillMaxWidth()
       .background(colors.header)
-      .padding(top = maxOf(statusTop, theme.size.appBarMinTopPad), bottom = theme.size.appBarBottomPad)
+      .padding(top = maxOf(statusTop, theme.size.appBarMinTopPad), bottom = theme.size.appBarBottomPad, end = theme.space.unit)
+      .height(theme.size.appBarHeight),
+    verticalAlignment = Alignment.CenterVertically,
   ) {
-    Row(
-      Modifier.fillMaxWidth().height(theme.size.appBarHeight).padding(end = theme.space.unit),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      if (onBack != null) {
-        IconButton(Glyphs.ArrowLeft, "Back", onClick = onBack, modifier = Modifier.padding(start = theme.space.unit))
-      }
-      Column(Modifier.weight(1f).padding(start = if (onBack != null) theme.space.unit else theme.space.gutter)) {
-        Txt(title, type.title, colors.headerForeground, maxLines = 1)
-        if (!subtitle.isNullOrEmpty()) {
-          Txt(subtitle, type.label, if (subtitleAccent) colors.primaryText else colors.foregroundMuted, maxLines = 1)
-        }
-      }
-      actions()
+    if (onBack != null) {
+      IconButton(Glyphs.ArrowLeft, "Back", onClick = onBack, modifier = Modifier.padding(start = theme.space.unit))
     }
+    Column(Modifier.weight(1f).padding(start = if (onBack != null) theme.space.unit else theme.space.gutter)) {
+      Txt(title, type.title, colors.headerForeground, maxLines = 1)
+      if (!subtitle.isNullOrEmpty()) {
+        Txt(subtitle, type.label, if (subtitleAccent) colors.primaryText else colors.foregroundMuted, maxLines = 1)
+      }
+    }
+    actions()
   }
 }

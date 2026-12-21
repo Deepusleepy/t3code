@@ -18,10 +18,13 @@ import kotlinx.coroutines.withContext
  * discarded with its key and reported to [onDiscard]; its hosts then need pairing again.
  */
 class SealedSecretVault(
-  private val file: File,
+  private val fileProvider: () -> File,
   private val sealer: SecretSealer,
   private val onDiscard: (UnusableSecrets) -> Unit,
 ) : SecretVault {
+  constructor(file: File, sealer: SecretSealer, onDiscard: (UnusableSecrets) -> Unit) : this({ file }, sealer, onDiscard)
+
+  private val file: File by lazy(LazyThreadSafetyMode.PUBLICATION, fileProvider)
   private val lock = Mutex()
   private var cache: Map<String, String>? = null
 

@@ -143,26 +143,57 @@ class FastType(
   val semibold: FontWeight,
   val bold: FontWeight,
 ) {
-  val captionMedium = caption.copy(fontWeight = medium)
-  val captionMono = caption.copy(fontFamily = mono)
-  val eyebrow = caption.copy(fontWeight = bold, letterSpacing = eyebrowTracking)
+  private class Extras(
+    val captionMedium: TextStyle,
+    val captionMono: TextStyle,
+    val eyebrow: TextStyle,
+    val footnoteBold: TextStyle,
+    val footnoteMono: TextStyle,
+    val footnoteMonoTnum: TextStyle,
+    val bodyBold: TextStyle,
+    val bodyCentered: TextStyle,
+    val headlineBold: TextStyle,
+    val titleCentered: TextStyle,
+    val code: TextStyle,
+    val headings: List<TextStyle>,
+  )
+
+  private val extras by lazy(LazyThreadSafetyMode.NONE) {
+    Extras(
+      captionMedium = caption.copy(fontWeight = medium),
+      captionMono = caption.copy(fontFamily = mono),
+      eyebrow = caption.copy(fontWeight = bold, letterSpacing = eyebrowTracking),
+      footnoteBold = footnote.copy(fontWeight = bold),
+      footnoteMono = footnote.copy(fontFamily = mono),
+      footnoteMonoTnum = footnote.copy(fontFamily = mono, fontFeatureSettings = TABULAR),
+      bodyBold = body.copy(fontWeight = bold),
+      bodyCentered = body.copy(textAlign = TextAlign.Center),
+      headlineBold = headline.copy(fontWeight = bold),
+      titleCentered = title.copy(fontWeight = bold, textAlign = TextAlign.Center),
+      code = body.copy(fontFamily = mono, fontSize = body.fontSize * codeScale, lineHeight = body.lineHeight * codeScale),
+      headings = headingSizes.map { size -> body.copy(fontSize = size, lineHeight = (size.value * headingLineHeightScale).sp, fontWeight = bold) },
+    )
+  }
+
+  val captionMedium: TextStyle get() = extras.captionMedium
+  val captionMono: TextStyle get() = extras.captionMono
+  val eyebrow: TextStyle get() = extras.eyebrow
   val microBadge = micro.copy(fontWeight = bold, textAlign = TextAlign.Center)
   val labelMedium = label.copy(fontWeight = medium)
   val labelTnum = label.copy(fontFeatureSettings = TABULAR)
   val labelBoldTnum = label.copy(fontWeight = bold, fontFeatureSettings = TABULAR)
   val labelMediumTnum = labelMedium.copy(fontFeatureSettings = TABULAR)
   val footnoteMedium = footnote.copy(fontWeight = medium)
-  val footnoteBold = footnote.copy(fontWeight = bold)
-  val footnoteMono = footnote.copy(fontFamily = mono)
-  val footnoteMonoTnum = footnote.copy(fontFamily = mono, fontFeatureSettings = TABULAR)
+  val footnoteBold: TextStyle get() = extras.footnoteBold
+  val footnoteMono: TextStyle get() = extras.footnoteMono
+  val footnoteMonoTnum: TextStyle get() = extras.footnoteMonoTnum
   val bodyMedium = body.copy(fontWeight = medium)
-  val bodyBold = body.copy(fontWeight = bold)
-  val bodyCentered = body.copy(textAlign = TextAlign.Center)
-  val headlineBold = headline.copy(fontWeight = bold)
-  val titleCentered = title.copy(fontWeight = bold, textAlign = TextAlign.Center)
-  val code = body.copy(fontFamily = mono, fontSize = body.fontSize * codeScale, lineHeight = body.lineHeight * codeScale)
-  val headings: List<TextStyle> =
-    headingSizes.map { size -> body.copy(fontSize = size, lineHeight = (size.value * headingLineHeightScale).sp, fontWeight = bold) }
+  val bodyBold: TextStyle get() = extras.bodyBold
+  val bodyCentered: TextStyle get() = extras.bodyCentered
+  val headlineBold: TextStyle get() = extras.headlineBold
+  val titleCentered: TextStyle get() = extras.titleCentered
+  val code: TextStyle get() = extras.code
+  val headings: List<TextStyle> get() = extras.headings
 }
 
 private const val TABULAR = "tnum"
@@ -218,15 +249,39 @@ class FastRadius(
   val fab: Dp,
   val field: Dp,
 ) {
-  val bubbleShape = RoundedCornerShape(bubble)
-  val cardShape = RoundedCornerShape(card)
-  val codeShape = RoundedCornerShape(code)
-  val composerShape = RoundedCornerShape(composer)
-  val buttonShape = RoundedCornerShape(button)
-  val optionGroupShape = RoundedCornerShape(optionGroup)
-  val smallShape = RoundedCornerShape(small)
+  private class ExtraShapes(
+    val bubbleShape: RoundedCornerShape,
+    val cardShape: RoundedCornerShape,
+    val codeShape: RoundedCornerShape,
+    val composerShape: RoundedCornerShape,
+    val buttonShape: RoundedCornerShape,
+    val optionGroupShape: RoundedCornerShape,
+    val smallShape: RoundedCornerShape,
+    val fieldShape: RoundedCornerShape,
+  )
+
+  private val extras by lazy(LazyThreadSafetyMode.NONE) {
+    ExtraShapes(
+      bubbleShape = RoundedCornerShape(bubble),
+      cardShape = RoundedCornerShape(card),
+      codeShape = RoundedCornerShape(code),
+      composerShape = RoundedCornerShape(composer),
+      buttonShape = RoundedCornerShape(button),
+      optionGroupShape = RoundedCornerShape(optionGroup),
+      smallShape = RoundedCornerShape(small),
+      fieldShape = RoundedCornerShape(field),
+    )
+  }
+
+  val bubbleShape: RoundedCornerShape get() = extras.bubbleShape
+  val cardShape: RoundedCornerShape get() = extras.cardShape
+  val codeShape: RoundedCornerShape get() = extras.codeShape
+  val composerShape: RoundedCornerShape get() = extras.composerShape
+  val buttonShape: RoundedCornerShape get() = extras.buttonShape
+  val optionGroupShape: RoundedCornerShape get() = extras.optionGroupShape
+  val smallShape: RoundedCornerShape get() = extras.smallShape
   val fabShape = RoundedCornerShape(fab)
-  val fieldShape = RoundedCornerShape(field)
+  val fieldShape: RoundedCornerShape get() = extras.fieldShape
 }
 
 @Immutable
@@ -322,8 +377,10 @@ class MdPalette(
     )
 }
 
-private val sharedItalicSpan = SpanStyle(fontStyle = FontStyle.Italic)
-private val sharedStrikeSpan = SpanStyle(textDecoration = TextDecoration.LineThrough)
+private object MdSpans {
+  val italic = SpanStyle(fontStyle = FontStyle.Italic)
+  val strike = SpanStyle(textDecoration = TextDecoration.LineThrough)
+}
 
 fun FastColors.assistantMarkdown(type: FastType): MdPalette {
   val linkSpan = SpanStyle(color = mdLink)
@@ -337,8 +394,8 @@ fun FastColors.assistantMarkdown(type: FastType): MdPalette {
     rule = mdRule,
     quoteBar = mdRule,
     boldSpan = SpanStyle(fontWeight = type.bold, color = mdStrong),
-    italicSpan = sharedItalicSpan,
-    strikeSpan = sharedStrikeSpan,
+    italicSpan = MdSpans.italic,
+    strikeSpan = MdSpans.strike,
     codeSpan = SpanStyle(fontFamily = type.mono, fontSize = type.codeScale.em, color = foregroundMuted),
     linkSpan = linkSpan,
     linkStyles = TextLinkStyles(linkSpan),
@@ -348,17 +405,44 @@ fun FastColors.assistantMarkdown(type: FastType): MdPalette {
 @Immutable
 class FastTheme(
   val colors: FastColors,
-  val syntax: SyntaxColors,
+  syntaxFactory: () -> SyntaxColors,
   val type: FastType,
   val space: FastSpace,
   val radius: FastRadius,
   val size: FastSizes,
   val motion: FastMotion,
 ) {
+  constructor(
+    colors: FastColors,
+    syntax: SyntaxColors,
+    type: FastType,
+    space: FastSpace,
+    radius: FastRadius,
+    size: FastSizes,
+    motion: FastMotion,
+  ) : this(colors, { syntax }, type, space, radius, size, motion)
+
+  private class Extras(
+    val syntax: SyntaxColors,
+    val composerTextStyle: TextStyle,
+    val cursorBrush: SolidColor,
+    val assistantMd: MdPalette,
+  )
+
+  private val extras by lazy(LazyThreadSafetyMode.NONE) {
+    Extras(
+      syntax = syntaxFactory(),
+      composerTextStyle = type.body.copy(color = colors.foreground),
+      cursorBrush = SolidColor(colors.primary),
+      assistantMd = colors.assistantMarkdown(type),
+    )
+  }
+
+  val syntax: SyntaxColors get() = extras.syntax
   val textSelectionColors = TextSelectionColors(colors.primary, colors.selection)
-  val composerTextStyle = type.body.copy(color = colors.foreground)
-  val cursorBrush = SolidColor(colors.primary)
-  val assistantMd: MdPalette by lazy { colors.assistantMarkdown(type) }
+  val composerTextStyle: TextStyle get() = extras.composerTextStyle
+  val cursorBrush: SolidColor get() = extras.cursorBrush
+  val assistantMd: MdPalette get() = extras.assistantMd
 }
 
 private fun makeLightColors() =
@@ -629,12 +713,12 @@ private val motion =
     disabledAlpha = 0.5f,
   )
 
-val LightTheme: FastTheme by lazy {
-  FastTheme(makeLightColors(), makeLightSyntax(), sharedType, space, radius, sizes, motion)
+val LightTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
+  FastTheme(makeLightColors(), ::makeLightSyntax, sharedType, space, radius, sizes, motion)
 }
 
-val DarkTheme: FastTheme by lazy {
-  FastTheme(makeDarkColors(), makeDarkSyntax(), sharedType, space, radius, sizes, motion)
+val DarkTheme: FastTheme by lazy(LazyThreadSafetyMode.NONE) {
+  FastTheme(makeDarkColors(), ::makeDarkSyntax, sharedType, space, radius, sizes, motion)
 }
 
 val LocalFastTheme = staticCompositionLocalOf { LightTheme }
