@@ -219,29 +219,14 @@ class LifeResourceTest {
   }
 
   @Test
-  fun shippedOptInsIncludeOmitIdleSubagentsAndCompactItemBodies() {
-    val shell = OptInSet.shipped(OptInStream.Shell)
-    val thread = OptInSet.shipped(OptInStream.Thread)
-    assertTrue(OptIn.OmitIdleSubagents in shell)
-    assertTrue(OptIn.CompactItemBodies in thread)
-    assertTrue(SubscribeWire.shell(dev.deepu.fast.core.domain.Seq.None, shell).contains("\"omitIdleSubagents\":true"))
-    assertTrue(SubscribeWire.thread(T1, dev.deepu.fast.core.domain.Seq.None, thread).contains("\"acceptCompactItemBodies\":true"))
-
+  fun underTheShippedOptInsASnapshotKeepsEverySettledBodyWholeBecauseNothingFetchesTheRest() {
     val server = dev.deepu.fast.core.bench.SeededT3Server(simulateHostLatency = false)
     try {
-      val shellWithout = server.handleSubscribeShell(WireJson.parseToJsonElement(SubscribeWire.shell(dev.deepu.fast.core.domain.Seq.None, shell - OptIn.OmitIdleSubagents)) as JsonObject).toString().length
-      val shellWith = server.handleSubscribeShell(WireJson.parseToJsonElement(SubscribeWire.shell(dev.deepu.fast.core.domain.Seq.None, shell)) as JsonObject).toString().length
-      val heavyId = ThreadId("t-heavy-turn")
-      val threadWithout = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(heavyId, dev.deepu.fast.core.domain.Seq.None, thread - OptIn.CompactItemBodies)) as JsonObject).toString().length
-      val threadWith = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(heavyId, dev.deepu.fast.core.domain.Seq.None, thread)) as JsonObject).toString().length
-      println(
-        "life-metric optins_wire: shell(omitIdleSubagents) $shellWithout->$shellWith B (-%.1f%%); thread(acceptCompactItemBodies) $threadWithout->$threadWith B (-%.1f%%)".format(
-          (shellWithout - shellWith) * 100.0 / maxOf(1, shellWithout),
-          (threadWithout - threadWith) * 100.0 / maxOf(1, threadWithout),
-        )
-      )
-      assertTrue(shellWith <= shellWithout, "omitIdleSubagents must not grow shell snapshot")
-      assertTrue(threadWith < threadWithout, "acceptCompactItemBodies must shrink heavy thread snapshot ($threadWithout -> $threadWith)")
+      val thread = OptInSet.shipped(OptInStream.Thread)
+      val snapshot = server.handleSubscribeThread(WireJson.parseToJsonElement(SubscribeWire.thread(ThreadId("t-heavy-turn"), dev.deepu.fast.core.domain.Seq.None, thread)) as JsonObject).toString()
+      assertTrue(snapshot.contains("\"type\":\"reasoning\""), "the heavy thread has reasoning to keep")
+      assertFalse(snapshot.contains("\"textOmitted\":true"), "a settled reasoning body arrived as a preview")
+      assertFalse(SubscribeWire.historyPath(ThreadId("t-heavy-turn"), "c", thread).contains("compactItemBodies"))
     } finally {
       server.close()
     }

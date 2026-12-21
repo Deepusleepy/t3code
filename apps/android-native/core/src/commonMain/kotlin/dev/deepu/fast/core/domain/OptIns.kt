@@ -21,7 +21,7 @@ enum class OptIn(val wireKey: String, val stream: OptInStream, val support: OptI
   CompactTurnItems("acceptCompactTurnItems", OptInStream.Thread, OptInSupport.Lossless),
   DedupedBodies("acceptDedupedBodies", OptInStream.Thread, OptInSupport.Lossless),
   ThreadCompactIds("acceptCompactIds", OptInStream.Thread, OptInSupport.Lossless),
-  CompactItemBodies("acceptCompactItemBodies", OptInStream.Thread, OptInSupport.Supported),
+  CompactItemBodies("acceptCompactItemBodies", OptInStream.Thread, OptInSupport.Partial),
   DeferredWork("acceptDeferredWork", OptInStream.Thread, OptInSupport.Partial),
   DeferredTurns("acceptDeferredTurns", OptInStream.Thread, OptInSupport.Partial),
   HistoryGap("acceptHistoryGap", OptInStream.Thread, OptInSupport.Partial),
