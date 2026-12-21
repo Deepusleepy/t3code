@@ -1,0 +1,250 @@
+package dev.deepu.fast.app.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.theme.Fast
+import dev.deepu.fast.app.ui.AppBar
+import dev.deepu.fast.app.ui.ButtonTone
+import dev.deepu.fast.app.ui.EmptyState
+import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.HostHandle
+import dev.deepu.fast.core.runtime.HostModel
+import dev.deepu.fast.core.runtime.HostRoute
+import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.RouteEdit
+import dev.deepu.fast.core.runtime.RouteState
+import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.launch
+
+@Composable
+fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: () -> Unit, onForgotten: () -> Unit) {
+  val environments by core.environments.collectAsStateWithLifecycle()
+  val allFacts by core.facts.collectAsStateWithLifecycle()
+  val scope = rememberCoroutineScope()
+  var forgetting by rememberSaveable { mutableStateOf(false) }
+  val model = environments.firstOrNull { it.id == environment }
+  if (model == null) {
+    Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
+      AppBar(title = "Host", subtitle = null, onBack = onBack)
+      Box(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen)) {
+        EmptyState("Host removed", "This host is no longer paired with this phone.", Modifier.align(Alignment.Center))
+      }
+    }
+    return
+  }
+  val handle = core.host(environment)
+  val host = handle?.model?.collectAsStateWithLifecycle()?.value
+  val facts = allFacts[environment]
+  val status = HostWords.status(model, host)
+  SettingsPage(model.label, status.text, onBack) {
+    item(key = "status") { StatusBlock(model, status, handle, onPair) }
+    section("Name")
+    item(key = "name") { NameBlock(core, model) }
+    section("Addresses")
+    if (handle == null || host == null) {
+      item(key = "no-routes") { Block { Txt(model.origin, Fast.type.footnoteMono, Fast.colors.foreground) } }
+    } else {
+      items(host.routes.size, key = { "route:${host.routes[it].origin}" }, contentType = { "route" }) { index ->
+        RouteRow(host.routes[index], host, handle)
+      }
+      item(key = "add-route") { AddRouteBlock(host, facts, handle) }
+    }
+    section("About this host")
+    item(key = "about") { AboutBlock(model, facts) }
+    item(key = "forget") {
+      Block(Modifier.padding(top = Fast.space.unit * 4)) {
+        Txt(
+          "Forget removes this host, its cached threads and its unsent messages from this phone. The host keeps its threads.",
+          Fast.type.footnote,
+          Fast.colors.foregroundMuted,
+        )
+        ConfirmButton(
+          if (forgetting) "Forgetting…" else "Forget this host",
+          "Tap again to forget",
+          enabled = !forgetting,
+          modifier = Modifier.fillMaxWidth(),
+          onConfirm = {
+            forgetting = true
+            scope.launch {
+              core.forget(environment)
+              onForgotten()
+            }
+          },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun StatusBlock(model: EnvironmentModel, status: HostStatus, handle: HostHandle?, onPair: () -> Unit) {
+  val theme = Fast.theme
+  Block {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+      ToneDot(status.tone)
+      Txt(status.text, theme.type.bodyMedium, theme.colors.foreground)
+    }
+    Txt(HostWords.session(model.session), theme.type.footnote, theme.colors.foregroundMuted)
+    when (model.link) {
+      LinkStatus.NeedsPairing -> FastButton("Pair again", ButtonTone.Primary, onClick = onPair, modifier = Modifier.fillMaxWidth())
+      LinkStatus.Online, LinkStatus.Connecting -> Unit
+      LinkStatus.Offline, LinkStatus.Failed ->
+        if (handle != null) FastButton("Try now", ButtonTone.Secondary, onClick = handle::reconnect, modifier = Modifier.fillMaxWidth())
+    }
+  }
+}
+
+@Composable
+private fun NameBlock(core: T3Core, model: EnvironmentModel) {
+  val theme = Fast.theme
+  val nickname = model.label.takeIf { it != model.hostLabel }
+  val field = rememberTextFieldState(nickname.orEmpty())
+  Block {
+    Txt("A name for this host on this phone only. The host keeps its own name.", theme.type.footnote, theme.colors.foregroundMuted)
+    Field(field, model.hostLabel)
+    Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+      val typed = field.text.toString().trim()
+      FastButton("Save name", ButtonTone.Primary, enabled = typed.isNotEmpty() && typed != nickname, onClick = { core.rename(model.id, typed) })
+      if (nickname != null) {
+        FastButton(
+          "Use host's name",
+          ButtonTone.Secondary,
+          onClick = {
+            field.clearText()
+            core.rename(model.id, null)
+          },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun RouteRow(route: HostRoute, host: HostModel, handle: HostHandle) {
+  val theme = Fast.theme
+  val parts = listOfNotNull(HostWords.kind(route.kind), HostWords.state(route.state), "paired address".takeIf { route.paired })
+  val tone =
+    when (route.state) {
+      RouteState.Active -> HostTone.Good
+      RouteState.Standby -> HostTone.Busy
+      RouteState.Unreachable -> HostTone.Warn
+      RouteState.WrongHost, RouteState.Blocked -> HostTone.Bad
+    }
+  Row(
+    Modifier.fillMaxWidth().padding(horizontal = theme.space.gutter, vertical = theme.space.unit * 2),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
+  ) {
+    ToneDot(tone)
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.space.unit)) {
+      Txt(route.origin, theme.type.footnoteMono, theme.colors.foreground, maxLines = 2)
+      Txt(parts.joinToString(" · "), theme.type.label, theme.colors.foregroundMuted, maxLines = 2)
+    }
+    if (host.routes.size > 1) {
+      FastButton("Remove", ButtonTone.Secondary, enabled = host.edit != RouteEdit.Checking, onClick = { handle.removeRoute(route.origin) })
+    }
+  }
+}
+
+@Composable
+private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle) {
+  val theme = Fast.theme
+  val field = rememberTextFieldState()
+  var asked by rememberSaveable { mutableStateOf(false) }
+  val checking = host.edit == RouteEdit.Checking
+  LaunchedEffect(host.edit, asked) { if (asked && host.edit == RouteEdit.Added) field.clearText() }
+  Block {
+    Txt(
+      "Add another address for this host, such as its Tailscale name or a tunnel. The app uses the last one that worked and tries the others in order.",
+      theme.type.footnote,
+      theme.colors.foregroundMuted,
+    )
+    Field(field, "http://studio.tailnet.ts.net:3773", keyboard = KeyboardType.Uri)
+    FastButton(
+      if (checking) "Checking…" else "Add address",
+      ButtonTone.Secondary,
+      enabled = !checking && field.text.isNotBlank(),
+      modifier = Modifier.fillMaxWidth(),
+      onClick = {
+        asked = true
+        handle.addRoute(field.text.toString())
+      },
+    )
+    val message = if (asked) HostWords.edit(host.edit) else null
+    if (message != null) Txt(message, theme.type.footnote, if (HostWords.editFailed(host.edit)) theme.colors.dangerForeground else theme.colors.foregroundMuted)
+    val suggestions = facts?.let { host.suggestions(it.routes) }.orEmpty()
+    if (suggestions.isNotEmpty()) {
+      Txt("The host also says it answers at", theme.type.labelMedium, theme.colors.foregroundTertiary)
+      for (hint in suggestions) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+          Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(theme.space.unit)) {
+            Txt(hint.url, theme.type.footnoteMono, theme.colors.foreground, maxLines = 2)
+            Txt(HostWords.kind(hint.kind), theme.type.label, theme.colors.foregroundMuted, maxLines = 1)
+          }
+          FastButton(
+            "Add",
+            ButtonTone.Secondary,
+            enabled = !checking,
+            onClick = {
+              asked = true
+              handle.addRoute(hint.url)
+            },
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AboutBlock(model: EnvironmentModel, facts: HostFacts?) {
+  val theme = Fast.theme
+  val muted = theme.colors.foregroundMuted
+  Block {
+    if (facts == null) {
+      Txt("Details appear after the first connection.", theme.type.footnote, muted)
+    } else {
+      if (!facts.live) Txt("From the last connection", theme.type.labelMedium, theme.colors.foregroundTertiary)
+      Fact("Server version", facts.serverVersion)
+      Fact("Calls itself", facts.label ?: model.hostLabel)
+      val providers = facts.providers.joinToString("\n") { provider ->
+        if (provider.usable) "${provider.label}: ${provider.models.size} ${if (provider.models.size == 1) "model" else "models"}" else "${provider.label}: ${provider.unavailableReason ?: "not available"}"
+      }
+      if (providers.isNotEmpty()) Fact("Providers", providers)
+      Fact("Projects", facts.projects.size.toString())
+    }
+    Fact("Environment", model.id.value)
+  }
+}
+
+@Composable
+private fun Fact(name: String, value: String) {
+  val theme = Fast.theme
+  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit / 2)) {
+    Txt(name, theme.type.label, theme.colors.foregroundTertiary, maxLines = 1)
+    Txt(value, theme.type.footnote, theme.colors.foreground)
+  }
+}

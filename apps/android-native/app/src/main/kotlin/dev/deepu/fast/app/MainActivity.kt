@@ -24,6 +24,7 @@ data class LaunchRequest(
     const val EXTRA_OPEN_THREAD = "open"
     const val EXTRA_AUTO_SEND = "autosend"
     const val SCHEME = "deepufast"
+    const val PAIRING_SCHEME = "t3code"
 
     fun from(intent: Intent?, seq: Long): LaunchRequest {
       val base =
@@ -34,7 +35,9 @@ data class LaunchRequest(
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
         return if (text.isNullOrBlank()) base else base.copy(shared = text)
       }
-      val uri = intent?.data?.takeIf { it.scheme == SCHEME } ?: return base
+      val uri = intent?.data ?: return base
+      if (uri.scheme == PAIRING_SCHEME) return if (uri.host == "pair") base.copy(pairingUrl = uri.getQueryParameter("pairingUrl")) else base
+      if (uri.scheme != SCHEME) return base
       val segments = uri.pathSegments
       return when (uri.host) {
         "connections" -> base.copy(pairingUrl = uri.getQueryParameter("pairingUrl"))

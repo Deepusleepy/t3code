@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import dev.deepu.fast.app.ui.DividerHeader
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
+import dev.deepu.fast.app.ui.LocalHostLabels
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.ShelfHeader
@@ -127,6 +129,7 @@ fun HomeScreen(
   onPair: () -> Unit,
   onOpenArchived: () -> Unit,
   onNewThread: () -> Unit,
+  onSettings: () -> Unit,
 ) {
   val theme = Fast.theme
   val list by core.threads.collectAsStateWithLifecycle()
@@ -140,93 +143,97 @@ fun HomeScreen(
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
+  val currentSettings by rememberUpdatedState(onSettings)
+  val hostLabels = remember(environments) { environments.associate { it.id to it.label } }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
-  ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
-    Box(Modifier.fillMaxSize()) {
-      Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-        AppBar(
-          title = "Fast",
-          subtitle = linkSubtitle(environments),
-          subtitleAccent = false,
-          onBack = null,
-        ) {
-          if (environments.isNotEmpty()) IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
-          IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-          if (items.isEmpty()) {
-            HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
-          } else {
-            LazyColumn(
-              state = listState,
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
-            ) {
-              item(key = TOP_SPACER_KEY, contentType = TYPE_TOP) { Spacer(Modifier.height(theme.space.listTop)) }
-              items(
-                items.size,
-                key = { items[it].key },
-                contentType = { index ->
+  CompositionLocalProvider(LocalHostLabels provides hostLabels) {
+    ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
+      Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+          AppBar(
+            title = "Fast",
+            subtitle = linkSubtitle(environments),
+            subtitleAccent = false,
+            onBack = null,
+          ) {
+            if (environments.isNotEmpty()) IconButton(Glyphs.Archive, "Archived threads", onClick = onOpenArchived)
+            IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
+          }
+          Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+            if (items.isEmpty()) {
+              HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
+            } else {
+              LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
+              ) {
+                item(key = TOP_SPACER_KEY, contentType = TYPE_TOP) { Spacer(Modifier.height(theme.space.listTop)) }
+                items(
+                  items.size,
+                  key = { items[it].key },
+                  contentType = { index ->
+                    when (val item = items[index]) {
+                      is HomeItem.Divider -> TYPE_DIVIDER
+                      is HomeItem.Thread -> if (item.slim) TYPE_SLIM else TYPE_CARD
+                      is HomeItem.Shelf -> TYPE_SHELF
+                      is HomeItem.ShowMore -> TYPE_MORE
+                    }
+                  },
+                ) { index ->
                   when (val item = items[index]) {
-                    is HomeItem.Divider -> TYPE_DIVIDER
-                    is HomeItem.Thread -> if (item.slim) TYPE_SLIM else TYPE_CARD
-                    is HomeItem.Shelf -> TYPE_SHELF
-                    is HomeItem.ShowMore -> TYPE_MORE
+                    is HomeItem.Divider -> DividerHeader(item.label)
+                    is HomeItem.Thread -> {
+                      if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
+                      else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
+                    }
+                    is HomeItem.Shelf ->
+                      ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
+                    is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
                   }
-                },
-              ) { index ->
-                when (val item = items[index]) {
-                  is HomeItem.Divider -> DividerHeader(item.label)
-                  is HomeItem.Thread -> {
-                    if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
-                    else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = openMenu)
-                  }
-                  is HomeItem.Shelf ->
-                    ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
-                  is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
                 }
               }
             }
-          }
-          ActionBar(
-            core,
-            notes,
-            Modifier.align(Alignment.BottomCenter).padding(start = theme.space.gutter, end = theme.space.gutter, bottom = theme.size.fabHeight + theme.space.gutter * 2),
-          )
-          if (environments.isNotEmpty()) {
-            NewThreadFab(
-              onClick = onNewThread,
-              modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
+            ActionBar(
+              core,
+              notes,
+              Modifier.align(Alignment.BottomCenter).padding(start = theme.space.gutter, end = theme.space.gutter, bottom = theme.size.fabHeight + theme.space.gutter * 2),
             )
+            if (environments.isNotEmpty()) {
+              NewThreadFab(
+                onClick = onNewThread,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
+              )
+            }
+          }
+          if (environments.isNotEmpty()) {
+            BottomNav(
+              remember {
+                listOf(
+                  NavTab("Chats", Glyphs.Message) {},
+                  NavTab("Pulls", Glyphs.PullRequest) { currentOpenUnsupported("Pull requests") },
+                  NavTab("Usage", Glyphs.Usage) { currentOpenUnsupported("Usage") },
+                  NavTab("Settings", Glyphs.Settings) { currentSettings() },
+                )
+              },
+              selected = 0,
+            )
+          } else {
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
           }
         }
-        if (environments.isNotEmpty()) {
-          BottomNav(
-            remember {
-              listOf(
-                NavTab("Chats", Glyphs.Message) {},
-                NavTab("Pulls", Glyphs.PullRequest) { currentOpenUnsupported("Pull requests") },
-                NavTab("Usage", Glyphs.Usage) { currentOpenUnsupported("Usage") },
-                NavTab("Settings", Glyphs.Settings) { currentOpenUnsupported("Settings") },
-              )
+        val shown = menu?.let { ref -> list.rows.firstOrNull { it.ref == ref } }
+        if (shown != null) {
+          RowMenu(
+            shown,
+            archived = false,
+            onPick = { command ->
+              notes.perform(shown.ref, command, shown.title)
+              menu = null
             },
-            selected = 0,
+            onClose = { menu = null },
           )
-        } else {
-          Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
         }
-      }
-      val shown = menu?.let { ref -> list.rows.firstOrNull { it.ref == ref } }
-      if (shown != null) {
-        RowMenu(
-          shown,
-          archived = false,
-          onPick = { command ->
-            notes.perform(shown.ref, command, shown.title)
-            menu = null
-          },
-          onClose = { menu = null },
-        )
       }
     }
   }

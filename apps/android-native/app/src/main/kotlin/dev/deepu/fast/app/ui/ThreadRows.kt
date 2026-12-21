@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -27,6 +28,7 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.PerfMarks
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
@@ -34,6 +36,8 @@ import dev.deepu.fast.core.present.ThreadListSection
 import kotlinx.coroutines.withTimeoutOrNull
 
 data class StatusLook(val glyph: Glyph, val label: String, val color: Color, val timed: Boolean)
+
+val LocalHostLabels = compositionLocalOf<Map<EnvironmentId, String>> { emptyMap() }
 
 fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
   when (this) {
@@ -192,7 +196,7 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
             maxLines = 1,
           )
         } else {
-          val env = row.environmentLabel
+          val env = LocalHostLabels.current[row.ref.environmentId] ?: row.environmentLabel
           if (env != null) Txt(env, type.label, tertiaryColor, maxLines = 1)
           Box(Modifier.weight(1f))
           val provider = row.providerLabel
