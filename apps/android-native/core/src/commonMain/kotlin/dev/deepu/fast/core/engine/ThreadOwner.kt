@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.HistoryPage
 import dev.deepu.fast.core.domain.LoadState
@@ -650,7 +651,7 @@ internal class ThreadOwner(
         val messageId = intent.messageId ?: outbox.freshId()
         val command = MessageCommand(thread, intent.text, intent.attachments, intent.mode)
         presenter?.submitting(operation, CommandWire.shown(command, messageId, parts.nowMs()))
-        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder)
+        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder, intent.pausedSeen)
         stored.invokeOnCompletion { failure ->
           val refusal =
             if (failure != null) Refusal.Storage
@@ -744,8 +745,14 @@ internal class ThreadOwner(
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
+    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn, paused(state))
     reopened.answer(reply, IntentResult::Retried)
+  }
+
+  private fun paused(state: ThreadState?): Set<RunId> {
+    val paused = HashSet<RunId>()
+    state?.runs?.forEach { if (it.queueHeld) paused.add(it.id) }
+    return paused
   }
 
   private fun <T> Deferred<T>.answer(reply: CompletableDeferred<IntentResult>, result: (T) -> IntentResult) {

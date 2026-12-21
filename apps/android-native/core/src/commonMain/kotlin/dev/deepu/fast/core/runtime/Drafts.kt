@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.IntentResult
@@ -35,6 +36,7 @@ internal class ParkedSubmit(
   val attachments: List<AttachmentRef>,
   val submit: (OperationId, ThreadIntent) -> Deferred<IntentResult>,
   val unsent: (OperationId, Refusal) -> Unit,
+  val pausedSeen: Set<RunId> = emptySet(),
 )
 
 @OptIn(ExperimentalAtomicApi::class)
@@ -356,7 +358,7 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
     val remainder = join(current.pieces.filter { it !== piece }.map(Piece::text) + current.text)
     val next = current.copy(local = local, pieces = current.pieces.map { if (it === piece) released else it }, busy = true)
     if (!state.compareAndSet(current, next)) return
-    val intent = ThreadIntent.Send(piece.text, parked.attachments, parked.mode, base + send.revision, DraftRemainder(base + local, remainder), parked.messageId)
+    val intent = ThreadIntent.Send(piece.text, parked.attachments, parked.mode, base + send.revision, DraftRemainder(base + local, remainder), parked.messageId, parked.pausedSeen)
     val result =
       try {
         parked.submit(send.operation, intent).await()

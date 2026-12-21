@@ -12,15 +12,25 @@ internal object ThreadGate {
   private val DENIED = GateAnswer.Wait(WaitReason.AccessDenied)
   private val TARGET_RUN_ENDED = GateAnswer.Over(OverReason.TargetRunEnded)
   private val TARGET_THREAD_GONE = GateAnswer.Over(OverReason.TargetThreadGone)
+  private val WOULD_START_PAUSED = GateAnswer.Wait(WaitReason.WouldStartPaused)
 
   fun visit(view: ThreadView?, session: Long): Boolean =
     view != null && view.source == ViewSource.Live && view.freshness == Freshness.Current && view.currentOn == session
 
   fun answer(view: ThreadView?, departure: Departure, session: Long): GateAnswer =
     when (departure) {
-      is Departure.Message -> if (departure.run == null) GateAnswer.Go else intoRun(view, departure.run, session)
+      is Departure.Message -> message(view, departure, session)
       is Departure.Control -> control(view, departure, session)
     }
+
+  private fun message(view: ThreadView?, departure: Departure.Message, session: Long): GateAnswer {
+    val run = departure.run
+    if (run != null) intoRun(view, run, session).let { if (it != GateAnswer.Go) return it }
+    val seen = departure.pausedSeen ?: return GateAnswer.Go
+    if (view?.freshness == Freshness.Forbidden || view?.freshness == Freshness.Deleted) return GateAnswer.Go
+    val state = view?.state.takeIf { visit(view, session) } ?: return NOT_CURRENT
+    return if (state.runs.any { it.queueHeld && it.id !in seen }) WOULD_START_PAUSED else GateAnswer.Go
+  }
 
   private fun intoRun(view: ThreadView?, run: RunId, session: Long): GateAnswer {
     if (view == null) return NOT_CURRENT

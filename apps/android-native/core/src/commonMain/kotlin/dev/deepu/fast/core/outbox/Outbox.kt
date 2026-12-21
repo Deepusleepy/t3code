@@ -140,16 +140,14 @@ private constructor(
     }
   }
 
-  private class Message(row: StoredOperation, override val kind: OperationKind.Message, target: RunId?, mayHaveLeft: Boolean) :
+  private class Message(row: StoredOperation, override val kind: OperationKind.Message, val target: RunId?, mayHaveLeft: Boolean, var pausedSeen: Set<RunId>) :
     Sendable(row.id, row.thread, row.commandId, row.payload, row.status, row.attempts, mayHaveLeft) {
     var gen = row.gen
-    override val departure = Departure.Message(row.thread, target)
+    override val departure: Departure.Message
+      get() = Departure.Message(thread, target, pausedSeen.takeUnless { mayHaveLeft || unresolvedSends.isNotEmpty() })
     var order = row.order
 
     var armed = false
-
-    val target: RunId?
-      get() = departure.run
   }
 
   private class Control(id: OperationId, command: ControlCommand, commandId: String, payload: String, shown: RequestShown?, var checkedOn: Long, phase: ReceiptStatus.Progress, attempts: Int, mayHaveLeft: Boolean, var gen: Long) :
@@ -173,8 +171,9 @@ private constructor(
   private val _awaited = MutableStateFlow<Set<ThreadId>>(emptySet())
 
   /**
-   * Threads with a message into one of their runs that has not left yet. Such a message goes only
-   * once its thread is current on the live session, so whoever answers the [DispatchGate] keeps
+   * Threads with a message into one of their runs that has not left yet, or with a message that has
+   * not left yet at all, which must not start paused messages the user was not shown. Such a message
+   * goes only once its thread is current on the live session, so whoever answers the [DispatchGate] keeps
    * these subscribed, with or without a screen open, and calls [recheck] when one caught up.
    */
   val awaited: StateFlow<Set<ThreadId>> = _awaited.asStateFlow()
@@ -205,17 +204,17 @@ private constructor(
    * through [leave] like everything else, so the gate is asked again after the commit and an attempt
    * that did not leave is given back.
    */
-  fun send(operation: OperationId, messageId: String, command: MessageCommand, draftRevision: Long, remainder: DraftRemainder? = null): Deferred<SubmitResult> =
+  fun send(operation: OperationId, messageId: String, command: MessageCommand, draftRevision: Long, remainder: DraftRemainder? = null, pausedSeen: Set<RunId> = emptySet()): Deferred<SubmitResult> =
     ask {
       val commandId = newId()
       val payload = CommandWire.message(command, commandId, messageId)
       val now = nowMs()
       val target = command.mode.targetRun
       val isFree = ops.values.none { op -> op.thread == command.thread && blocksThread(op) }
-      val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target), session) == GateAnswer.Go
+      val goesNow = isFree && port != null && gate.ask(Departure.Message(command.thread, target, pausedSeen), session) == GateAnswer.Go
       val result = store.submit(NewSubmission(operation, grant, command.thread, messageId, command.text, draftRevision, commandId, payload, now, firstAttemptAtMs = if (goesNow) now else null, remainder = remainder))
       if (result is SubmitResult.Submitted) {
-        val op = Message(result.operation, OperationKind.Message(messageId, command.text, checkNotNull(CommandWire.readMessage(payload, now))), target, mayHaveLeft = false)
+        val op = Message(result.operation, OperationKind.Message(messageId, command.text, checkNotNull(CommandWire.readMessage(payload, now))), target, mayHaveLeft = false, pausedSeen)
         ops[op.id] = op
         if (goesNow && !leaveOrSettle(op)) {
           if (op.phase == ReceiptStatus.Uncertain) op.phase = ReceiptStatus.Saved
@@ -289,14 +288,24 @@ private constructor(
    * proved it refused becomes a new command at the back of its thread's queue once the gate lets it:
    * until then it stays armed here and goes on its own when it can. A control goes through the gate
    * on [session], the one its thread was just checked on, and one the host refused gets its new
-   * command id only as it leaves; a control that must wait is never armed.
+   * command id only as it leaves; a control that must wait is never armed. A message kept back
+   * because it would start paused messages the user was not shown takes the tap as the user having
+   * seen [pausedNow], the paused runs its thread shows at the tap.
    */
-  fun retry(id: OperationId, thread: ThreadId, session: Long): Deferred<Reopened> =
+  fun retry(id: OperationId, thread: ThreadId, session: Long, pausedNow: Set<RunId> = emptySet()): Deferred<Reopened> =
     ask {
       val op = ops[id]
       if (op == null || op.thread != thread) return@ask Reopened.Unknown
       when (op) {
-        is Message -> if (isHeld(op)) Reopened.Unknown else reopen(op)
+        is Message ->
+          when {
+            isHeld(op) -> Reopened.Unknown
+            op.waitingOn == WaitReason.WouldStartPaused -> {
+              op.pausedSeen += pausedNow
+              reopened(op, admit(op))
+            }
+            else -> reopen(op)
+          }
         is Control -> if (op.superseded) Reopened.Unknown else resend(op, session)
         is StoredUnreadable -> Reopened.Unknown
       }
@@ -731,7 +740,7 @@ private constructor(
 
   private fun restore(row: StoredOperation): Op =
     when (val kind = row.kind) {
-      is OperationKind.Message -> Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0)
+      is OperationKind.Message -> Message(row, kind, CommandWire.targetRun(row.payload), mayHaveLeft = row.firstSentAtMs != null || row.attempts > 0, pausedSeen = emptySet())
       is OperationKind.Control, OperationKind.UnreadableControl -> restoreControl(row) ?: StoredUnreadable(row)
     }
 
@@ -760,7 +769,7 @@ private constructor(
     }
     if (next != _receipts.value) _receipts.value = next
     var waiting: HashSet<ThreadId>? = null
-    for (op in ops.values) if (op is Message && op.target != null && (isWaiting(op) || op.armed) && !isHeld(op)) (waiting ?: HashSet<ThreadId>().also { waiting = it }).add(op.thread)
+    for (op in ops.values) if (op is Message && (op.target != null || op.departure.pausedSeen != null) && (isWaiting(op) || op.armed) && !isHeld(op)) (waiting ?: HashSet<ThreadId>().also { waiting = it }).add(op.thread)
     val awaited = waiting ?: emptySet()
     if (awaited != _awaited.value) _awaited.value = awaited
   }

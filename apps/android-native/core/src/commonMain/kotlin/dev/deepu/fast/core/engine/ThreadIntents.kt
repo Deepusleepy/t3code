@@ -23,7 +23,10 @@ import dev.deepu.fast.core.persist.OperationId
 
 /** Something the user did on a thread. Each names what the user saw, so it can be checked against what is true now. */
 sealed interface ThreadIntent {
-  /** [remainder] is the draft the send leaves behind, written with it; null keeps the store's own rule. [messageId] null: the outbox mints one. */
+  /**
+   * [remainder] is the draft the send leaves behind, written with it; null keeps the store's own rule. [messageId] null: the outbox mints one.
+   * [pausedSeen] are the paused runs the composer showed, which the user accepted this send starts.
+   */
   data class Send(
     val text: String,
     val attachments: List<AttachmentRef>,
@@ -31,6 +34,7 @@ sealed interface ThreadIntent {
     val draftRevision: Long,
     val remainder: DraftRemainder? = null,
     val messageId: String? = null,
+    val pausedSeen: Set<RunId> = emptySet(),
   ) : ThreadIntent
 
   /** [run] is the run the stop button was drawn for. A stop is never moved to another run. [seen] is the stop's operation as the button showed it. */

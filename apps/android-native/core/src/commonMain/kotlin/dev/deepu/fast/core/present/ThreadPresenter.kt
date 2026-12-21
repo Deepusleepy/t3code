@@ -963,8 +963,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     if (state == null) return SEND
     summarizeRuns(state.runs)
     val offer = if (summaryHasActive) SendOffer.Queue else SendOffer.Send
-    val releases = summaryQueued.count { it.queueHeld }
-    if (releases > 0) return ComposerModel(offer, releases)
+    if (summaryQueued.any { it.queueHeld }) return ComposerModel(offer, summaryQueued.filter { it.queueHeld }.mapTo(HashSet()) { it.id })
     return if (offer == SendOffer.Send) SEND else QUEUE
   }
 

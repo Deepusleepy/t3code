@@ -731,7 +731,7 @@ class OutboxTest {
     val steer = rig.outbox.message("steer", 1, mode = SendMode.Steer(RunId("r1")))
     val behind = rig.outbox.message("behind", 2)
     val elsewhere = rig.outbox.message("elsewhere", 1, t2)
-    assertEquals(setOf(t1), rig.outbox.awaited.value)
+    assertEquals(setOf(t1, t2), rig.outbox.awaited.value, "every thread with a message that has not left catches up before it leaves")
     link(host, rig)
     rig.outbox.awaitStatus(elsewhere, ReceiptStatus.Accepted)
     settle()

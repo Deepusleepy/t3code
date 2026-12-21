@@ -71,22 +71,15 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
-      val note =
+      val stopNote =
         when {
           stop?.unresponsive == true -> "The agent isn't responding to Stop. Force stop it in T3 Code on the host."
           stop?.failed() == true -> Words.phase(stop.operation!!) + ". Tap Stop to try again."
-          composer.releasesHeld > 0 -> Words.releases(composer.releasesHeld)
           else -> null
         }
-      if (note != null) {
-        Txt(
-          note,
-          type.labelMedium,
-          if (stop?.unresponsive == true || stop?.failed() == true) colors.dangerForeground else colors.foregroundMuted,
-          Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f),
-          maxLines = 2,
-        )
-      }
+      val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
+      if (stopNote != null) Txt(stopNote, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
+      if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
       Row(
         Modifier
           .fillMaxWidth()

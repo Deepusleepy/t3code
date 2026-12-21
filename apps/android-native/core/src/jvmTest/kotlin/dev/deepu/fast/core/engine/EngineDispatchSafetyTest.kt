@@ -456,4 +456,61 @@ class EngineDispatchSafetyTest {
     assertTrue(resumes.none { it == null })
     rig.assertQuiet()
   }
+
+  private fun EngineRig.messages() = dispatches().filter { it.payload.string("type") == "message.dispatch" }
+
+  @Test
+  fun aSendThatWouldStartPausedMessagesTheUserNeverSawWaitsForATap() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    val send = lease.send("go", SendMode.Auto, 1)
+    rig.pass(1_000)
+    assertTrue(rig.messages().isEmpty(), "the composer never showed the paused message this send would start")
+    assertEquals(WaitReason.WouldStartPaused, rig.engine.receipts.value[send]?.waitingOn)
+    assertIs<IntentResult.Retried>(lease.submit(ThreadIntent.Retry(send)))
+    rig.pass(100)
+    assertEquals(1, rig.messages().size, "a tap sends it anyway")
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendWhoseComposerShowedThePausedMessagesGoesAtOnce() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    assertEquals(1, lease.model.value.composer.releasesHeld)
+    lease.submit(ThreadIntent.Send("go", emptyList(), SendMode.Auto, 1, pausedSeen = setOf(RunId("rb"))))
+    rig.pass(100)
+    assertEquals(1, rig.messages().size)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aSendThatMayHaveLandedGoesAgainUnderItsOwnIdEvenOnceSomethingPaused() = runTest {
+    val rig = EngineRig(this)
+    val thread = rig.thread(lifecycle, through = 73)
+    rig.host.faults.drop { it.connection == 0 && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+    rig.start()
+    val lease = rig.engine.lease(T1)
+    rig.pass(1_000)
+    lease.send("go", SendMode.Auto, 1)
+    rig.pass(100)
+    assertEquals(1, rig.messages().size)
+    thread.happen(queued("rb", 74, held = true))
+    rig.pass(100)
+    rig.host.killAll()
+    rig.pass(60_000)
+    assertEquals(1, rig.messages().mapNotNull { it.payload.string("commandId") }.distinct().size)
+    assertTrue(rig.messages().size > 1, "the resend of a send that may have landed is never held back")
+    rig.assertQuiet()
+  }
 }
