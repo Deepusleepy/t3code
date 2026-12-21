@@ -18,7 +18,7 @@ data class OlderSettledSummary(
 }
 
 /** Pre-grouped, pre-sorted rows for every section. */
-class ThreadListSections internal constructor(private val lists: Array<List<ThreadListRow>>) {
+class ThreadListSections internal constructor(private val lists: Array<out List<ThreadListRow>>) {
   operator fun get(section: ThreadListSection): List<ThreadListRow> = lists[section.ordinal]
 
   val totalSize: Int = lists.sumOf { it.size }

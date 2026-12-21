@@ -115,9 +115,13 @@ internal class MultiHostMerger {
     val settledVisible = sliceSettled(settledFull, frontier)
     listedSettledCount = settledVisible.size
 
-    val sectionLists = Array<List<ThreadListRow>>(SECTION_COUNT) { if (it == SETTLED_ORDINAL) settledVisible else nextSections[it] }
-    val summary = OlderSettledSummary(unloadedCount = unloaded, hasMore = frontier != null || failed, loading = loading, failed = failed)
-    val next = ThreadListModel(Revisions.next(), ThreadListSections(sectionLists), anyTicking, summary)
+    val sectionsObj =
+      if (settledVisible === settledFull) ThreadListSections(nextSections)
+      else ThreadListSections(Array<List<ThreadListRow>>(SECTION_COUNT) { if (it == SETTLED_ORDINAL) settledVisible else nextSections[it] })
+    val summary =
+      if (unloaded == 0 && frontier == null && !loading && !failed) OlderSettledSummary.None
+      else OlderSettledSummary(unloadedCount = unloaded, hasMore = frontier != null || failed, loading = loading, failed = failed)
+    val next = ThreadListModel(Revisions.next(), sectionsObj, anyTicking, summary)
     lastPublished = next
     return next
   }

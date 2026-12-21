@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -215,7 +214,10 @@ fun HomeScreen(
                       else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = menuOnPress)
                     }
                     is HomeItem.Shelf ->
-                      ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
+                      ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) {
+                        if (item.section == ThreadListSection.Settled && item.expanded) settledLimit.intValue = SETTLED_FIRST_PAGE
+                        shelves.toggle(item.section.name)
+                      }
                     is HomeItem.ShowMore ->
                       ShowMoreFooter(item.count, loading = item.loading, failed = item.failed) {
                         core.retryOlderSettled()

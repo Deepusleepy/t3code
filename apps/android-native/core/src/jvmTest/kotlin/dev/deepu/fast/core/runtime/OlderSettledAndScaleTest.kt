@@ -3,7 +3,6 @@ package dev.deepu.fast.core.runtime
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
-import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.Project
@@ -16,12 +15,9 @@ import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.isoInstant
-import dev.deepu.fast.core.fakehost.FakeHost
-import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.HostStream
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.fakehost.Reply
-import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.bool
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.obj
@@ -41,7 +37,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive

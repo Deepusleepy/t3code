@@ -18,7 +18,7 @@ internal class PersistentSortedList<T : Any> private constructor(
   fun insert(item: T, comparator: Comparator<T>): PersistentSortedList<T> {
     if (size == 0) {
       val single = arrayOf<Any>(item)
-      return PersistentSortedList(arrayOf(single), intArrayOf(1), 1)
+      return PersistentSortedList(arrayOf(single), singleChunkOffsets(1), 1)
     }
     val chunkIndex = chunkForItem(item, comparator)
     val chunk = chunks[chunkIndex]
@@ -32,8 +32,9 @@ internal class PersistentSortedList<T : Any> private constructor(
       chunk.copyInto(updated, at + 1, at, chunk.size)
       @Suppress("UNCHECKED_CAST")
       val nextChunks = chunks.copyOf().also { it[chunkIndex] = updated as Array<Any> }
-      val nextOffsets = offsets.copyOf()
-      for (i in chunkIndex until nextOffsets.size) nextOffsets[i]++
+      val nextOffsets =
+        if (chunks.size == 1) singleChunkOffsets(nextLen)
+        else offsets.copyOf().also { for (i in chunkIndex until it.size) it[i]++ }
       return PersistentSortedList(nextChunks, nextOffsets, size + 1)
     }
     val half = nextLen ushr 1
@@ -122,8 +123,9 @@ internal class PersistentSortedList<T : Any> private constructor(
     chunk.copyInto(updated, at, at + 1, chunk.size)
     @Suppress("UNCHECKED_CAST")
     val nextChunks = chunks.copyOf().also { it[chunkIndex] = updated as Array<Any> }
-    val nextOffsets = offsets.copyOf()
-    for (i in chunkIndex until nextOffsets.size) nextOffsets[i]--
+    val nextOffsets =
+      if (chunks.size == 1) singleChunkOffsets(nextLen)
+      else offsets.copyOf().also { for (i in chunkIndex until it.size) it[i]-- }
     return PersistentSortedList(nextChunks, nextOffsets, size - 1)
   }
 
@@ -216,7 +218,10 @@ internal class PersistentSortedList<T : Any> private constructor(
     private const val CHUNK_MERGE_MAX = 96
     private val EMPTY_CHUNKS = emptyArray<Array<Any>>()
     private val EMPTY_OFFSETS = IntArray(0)
+    private val SMALL_OFFSETS = Array(CHUNK_MAX + 1) { intArrayOf(it) }
     private val EMPTY = PersistentSortedList<Any>(EMPTY_CHUNKS, EMPTY_OFFSETS, 0)
+
+    private fun singleChunkOffsets(n: Int): IntArray = if (n <= CHUNK_MAX) SMALL_OFFSETS[n] else intArrayOf(n)
 
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> empty(): PersistentSortedList<T> = EMPTY as PersistentSortedList<T>
@@ -227,7 +232,7 @@ internal class PersistentSortedList<T : Any> private constructor(
       if (n == 0) return empty()
       if (n <= CHUNK_MAX) {
         val chunk = Array<Any>(n) { items[it] }
-        return PersistentSortedList(arrayOf(chunk), intArrayOf(n), n)
+        return PersistentSortedList(arrayOf(chunk), singleChunkOffsets(n), n)
       }
       val chunkCount = (n + CHUNK_TARGET - 1) / CHUNK_TARGET
       val chunks = arrayOfNulls<Array<Any>>(chunkCount)

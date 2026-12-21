@@ -30,7 +30,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     val row: ThreadListRow,
   )
 
-  private var held = HashMap<String, Held>(0)
+  private var held: HashMap<String, Held>? = null
   private val sections = Array<PersistentSortedList<ThreadListRow>>(SECTION_COUNT) { PersistentSortedList.empty() }
   private var snoozedDeadlines: HashMap<String, Long>? = null
   private var childSignaledParent: HashMap<String, String>? = null
@@ -235,8 +235,8 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
         }
       if (!ok) return null
       if (renamedProjects.isNotEmpty()) {
-        for ((id, entry) in held) {
-          val pid = entry.summary?.projectId?.value ?: continue
+        held?.forEach { (id, entry) ->
+          val pid = entry.summary?.projectId?.value ?: return@forEach
           if (pid in renamedProjects) dirty.add(id)
         }
       }
@@ -372,7 +372,8 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     olderBefore: Timestamp,
     deltas: Array<SectionDelta>,
   ): Boolean {
-    val prior = held[id]
+    val heldMap = held!!
+    val prior = heldMap[id]
     val mine = patched?.get(id)
     val rawSummary = state.threads[id] ?: extraSettled[id]
     val summary = rawSummary?.takeIf(::isListed)
@@ -385,7 +386,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
           val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
           val childSignal = (parentChildCount?.get(id) ?: 0) > 0
           val snoozedUntil = summary.snoozedUntil.msOrNull()
-          val raised = raisedHand(summary, childSignal)
+          val raised = snoozedUntil != null && raisedHand(summary, childSignal)
           val woke = snoozedUntil != null && (raised || snoozedUntil <= nowMs)
           val older = isOlderSettledThread(summary, olderBefore)
           if (
@@ -430,7 +431,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
 
     if (nextEntry === prior) return false
     if (prior != null && nextEntry != null && prior.row == nextEntry.row && prior.isOlderSettled == nextEntry.isOlderSettled) {
-      held[id] = nextEntry
+      heldMap[id] = nextEntry
       return false
     }
 
@@ -444,19 +445,19 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     }
 
     if (nextEntry == null) {
-      held.remove(id)
+      heldMap.remove(id)
       val oldRow = prior!!.row
       val sec = oldRow.section.ordinal
       sections[sec] = sections[sec].remove(oldRow, ROW_ORDER)
       recordDelta(deltas, sec, oldRow, null)
     } else if (prior == null) {
-      held[id] = nextEntry
+      heldMap[id] = nextEntry
       val newRow = nextEntry.row
       val sec = newRow.section.ordinal
       sections[sec] = sections[sec].insert(newRow, ROW_ORDER)
       recordDelta(deltas, sec, null, newRow)
     } else {
-      held[id] = nextEntry
+      heldMap[id] = nextEntry
       val oldRow = prior.row
       val newRow = nextEntry.row
       val oldSec = oldRow.section.ordinal
@@ -491,7 +492,8 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
   ): HostListOutput {
     val prevHeld = held
     val expectedSize = (state?.threads?.size ?: 0) + extraSettled.size
-    held = HashMap(maxOf(16, expectedSize * 4 / 3 + 2))
+    val nextHeld = HashMap<String, Held>(maxOf(16, expectedSize * 4 / 3 + 2))
+    held = nextHeld
     snoozedDeadlines?.clear()
     childSignaledParent?.clear()
     parentChildCount?.clear()
@@ -524,7 +526,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       if (mine != null && hasHide(mine)) return
       val projectTitle = state?.projects?.get(summary.projectId.value)?.title.orEmpty()
       val snoozedUntil = summary.snoozedUntil.msOrNull()
-      val raised = raisedHand(summary, childSignal)
+      val raised = snoozedUntil != null && raisedHand(summary, childSignal)
       if (snoozedUntil != null && snoozedUntil > nowMs && !raised && !isIndefiniteSnooze(snoozedUntil)) {
         (snoozedDeadlines ?: HashMap<String, Long>(4).also { snoozedDeadlines = it })[id] = snoozedUntil
         if (flip == null || snoozedUntil < flip!!) flip = snoozedUntil
@@ -532,7 +534,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       val woke = snoozedUntil != null && (raised || snoozedUntil <= nowMs)
       val isUnsent = id in unsent
       val older = isOlderSettledThread(summary, olderBefore)
-      val prior = prevHeld[id]
+      val prior = prevHeld?.get(id)
       val keep =
         prior != null &&
           (prior.summary === summary || prior.summary == summary) &&
@@ -545,7 +547,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       val entry =
         if (keep) prior!!
         else Held(summary, projectTitle, isUnsent, woke, childSignal, mine, older, row(summary, projectTitle, isUnsent, nowMs, childSignal).patchedBy(mine)).also { changed = true }
-      held[id] = entry
+      nextHeld[id] = entry
       if (entry.row.status.ticks()) tickingCount++
       if (older) olderSettledLoaded++
       addRowToBucket(entry.row)
@@ -571,7 +573,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
         updateChildSignal(child.id.value, child, state, affected)
       }
       for (parentId in affected) {
-        val existing = held[parentId] ?: continue
+        val existing = nextHeld[parentId] ?: continue
         val summary = existing.summary ?: continue
         val oldRow = existing.row
         buckets[oldRow.section.ordinal]?.remove(oldRow)
@@ -585,30 +587,30 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     }
     if (extraSettled.isNotEmpty()) {
       for ((id, summary) in extraSettled) {
-        if (state?.threads?.get(id) != null || id in held) continue
+        if (state?.threads?.get(id) != null || id in nextHeld) continue
         acceptSummary(summary, childSignal = false)
       }
     }
     patched?.forEach { (id, mine) ->
-      if (id in held || hasHide(mine)) return@forEach
+      if (id in nextHeld || hasHide(mine)) return@forEach
       val summary = mine.firstNotNullOfOrNull { (it.effect as? RowEffect.Show)?.summary } ?: return@forEach
       val projectTitle = state?.projects?.get(summary.projectId.value)?.title.orEmpty()
       val older = isOlderSettledThread(summary, olderBefore)
-      val prior = prevHeld[id]
+      val prior = prevHeld?.get(id)
       val keep = prior != null && prior.summary === summary && prior.projectTitle == projectTitle && prior.patches == mine && prior.isOlderSettled == older
       val entry =
         if (keep) prior!!
         else Held(summary, projectTitle, false, false, false, mine, older, row(summary, projectTitle, false, nowMs, false).patchedBy(mine)).also { changed = true }
-      held[id] = entry
+      nextHeld[id] = entry
       if (entry.row.status.ticks()) tickingCount++
       if (older) olderSettledLoaded++
       addRowToBucket(entry.row)
     }
     for (id in unsent) {
-      if (id in held) continue
-      val prior = prevHeld[id]
+      if (id in nextHeld) continue
+      val prior = prevHeld?.get(id)
       val entry = if (prior != null && prior.summary == null) prior else Held(null, "", true, false, false, null, false, unsentOnly(ThreadId(id))).also { changed = true }
-      held[id] = entry
+      nextHeld[id] = entry
       addRowToBucket(entry.row)
     }
 
@@ -628,8 +630,21 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
         olderLoading == lastOlderLoading &&
         olderFailed == lastOlderFailed
 
-    if (!changed && held.size == prevHeld.size && cachedOutput != null) {
+    if (!changed && prevHeld != null && nextHeld.size == prevHeld.size && cachedOutput != null) {
       return if (olderMetaSame) cachedOutput!! else publishSameSections(olderBefore, olderTotalCount, olderFrontier, olderLoading, olderFailed)
+    }
+
+    if (cachedOutput == null) {
+      for (s in 0 until SECTION_COUNT) {
+        val bucket = buckets[s]
+        sections[s] =
+          if (bucket == null || bucket.isEmpty()) PersistentSortedList.empty()
+          else {
+            if (bucket.size > 1) bucket.sortWith(ROW_ORDER)
+            PersistentSortedList.fromSorted(bucket)
+          }
+      }
+      return publishSections(REBUILT_DELTAS, olderBefore, olderTotalCount, olderFrontier, olderLoading, olderFailed)
     }
 
     val deltas = Array<SectionDelta>(SECTION_COUNT) { SectionDelta.Unchanged }
@@ -650,7 +665,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       }
     }
 
-    if (cachedOutput != null && olderMetaSame && deltas.all { it === SectionDelta.Unchanged }) {
+    if (olderMetaSame && deltas.all { it === SectionDelta.Unchanged }) {
       return cachedOutput!!
     }
     return publishSections(deltas, olderBefore, olderTotalCount, olderFrontier, olderLoading, olderFailed)
@@ -679,12 +694,13 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     lastOlderFailed = olderFailed
 
     val snapshot = sections.copyOf()
-    val sectionLists = Array<List<ThreadListRow>>(SECTION_COUNT) { snapshot[it] }
     val unloaded = maxOf(0, olderTotalCount - olderSettledLoaded)
-    val summary = OlderSettledSummary(unloadedCount = unloaded, hasMore = olderFrontier != null || olderFailed, loading = olderLoading, failed = olderFailed)
+    val summary =
+      if (unloaded == 0 && olderFrontier == null && !olderLoading && !olderFailed) OlderSettledSummary.None
+      else OlderSettledSummary(unloadedCount = unloaded, hasMore = olderFrontier != null || olderFailed, loading = olderLoading, failed = olderFailed)
     val rev = Revisions.next()
     val prevRev = cachedOutput?.revision ?: 0L
-    val model = ThreadListModel(rev, ThreadListSections(sectionLists), tickingCount > 0, summary)
+    val model = ThreadListModel(rev, ThreadListSections(snapshot), tickingCount > 0, summary)
     val out =
       HostListOutput(
         revision = rev,
@@ -848,6 +864,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
   companion object {
     private const val SECTION_COUNT = 6
     private val UNCHANGED_DELTAS = Array<SectionDelta>(SECTION_COUNT) { SectionDelta.Unchanged }
+    private val REBUILT_DELTAS = Array<SectionDelta>(SECTION_COUNT) { SectionDelta.Rebuilt }
 
     internal val ROW_ORDER: Comparator<ThreadListRow> = Comparator { a, b ->
       val c = a.sortKey.compareTo(b.sortKey)
