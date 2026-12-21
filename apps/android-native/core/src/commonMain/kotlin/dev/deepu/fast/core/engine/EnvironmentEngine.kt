@@ -12,6 +12,7 @@ import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
+import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.Reopened
 import dev.deepu.fast.core.outbox.WaitReason
@@ -84,6 +85,8 @@ class EngineConfig internal constructor(
   internal val operationsReadAtOpen: List<StoredOperation>? = null,
   /** What the host's credential allows, which the registry learns when it first reads the credential. */
   val grant: Grant = Grant(),
+  /** Puts a message's images on the host before the message leaves. */
+  val uploader: Uploader = Uploader.NONE,
   /** Whether the device has a usable network now. Without one the engine dials nothing. Read on every [EnvironmentEngine.networkChanged] and [EnvironmentEngine.networkKnown]. */
   internal val network: () -> Boolean = { true },
 )
@@ -182,7 +185,7 @@ private constructor(
       }
       val outbox =
         try {
-          Outbox.open(grant, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate, readAtOpen = config.operationsReadAtOpen)
+          Outbox.open(grant, config.storage.user, CoroutineScope(config.scope.coroutineContext + job + config.dispatchers.engine), config.nowMs, config.onError, gate, readAtOpen = config.operationsReadAtOpen, uploader = config.uploader)
         } catch (failure: Throwable) {
           job.cancel()
           throw failure

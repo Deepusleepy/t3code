@@ -66,6 +66,9 @@ class FakeWorld(
   /** The name discovery gives the host. A pairing after a change stores the new one. */
   @Volatile var label: String = LABEL
 
+  /** Images clients put on this host, and the routes that take and serve them. */
+  val attachments = FakeAttachments(this, System::currentTimeMillis)
+
   init {
     for ((index, title) in TITLES.withIndex()) {
       val world = World("thread-${index + 1}", if (index % 2 == 0) "project-app" else "project-site", title)
@@ -82,6 +85,7 @@ class FakeWorld(
     ledger = CommandLedger(host) { request -> command(request.payload); null }
     ledger.stamp = { synchronized(this) { sequence } }
     host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
+    attachments.register(host)
   }
 
   /** Threads launched so far, by the command id that made each. A repeat of a command id made none. */
@@ -108,7 +112,7 @@ class FakeWorld(
       threads[threadId] = world
       launches[commandId] = threadId
       val message = input["initialMessage"] as? JsonObject
-      if (message != null) reply(world, message.string("messageId") ?: "$threadId-um-1", message.string("text").orEmpty()) else shellChanged(world)
+      if (message != null) reply(world, message.string("messageId") ?: "$threadId-um-1", message.string("text").orEmpty(), attachments.claim(threadId, message["attachments"])) else shellChanged(world)
       launchReply(threadId, resumed = false)
     }
 
@@ -169,7 +173,7 @@ class FakeWorld(
       "environment" to
         obj(
           "environmentId" to str(environment), "label" to str(label), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31),
-          "capabilities" to obj("threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(true)),
+          "capabilities" to obj("threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(attachments.enabled)),
         ),
       "homeDirectory" to str("/Users/fake"),
       "providers" to
@@ -242,7 +246,7 @@ class FakeWorld(
     synchronized(this) {
       val world = threads[command.string("threadId")] ?: return
       when (command.string("type")) {
-        "message.dispatch" -> reply(world, command.string("messageId") ?: return, command.string("text").orEmpty())
+        "message.dispatch" -> reply(world, command.string("messageId") ?: return, command.string("text").orEmpty(), attachments.claim(world.id, command["attachments"]))
         "run.interrupt" -> interrupt(world)
         "runtime-request.respond" -> answered(world, command.string("requestId") ?: return)
         "thread.visit" -> {
@@ -273,7 +277,7 @@ class FakeWorld(
     }
   }
 
-  private fun reply(world: World, userMessage: String, prompt: String) {
+  private fun reply(world: World, userMessage: String, prompt: String, images: JsonArray = EMPTY) {
     world.reply?.cancel()
     val turn = world.runs.size + 1
     val at = now()
@@ -283,8 +287,8 @@ class FakeWorld(
     val ordinal = world.items.size + 2L
     world.activeRun = run
     record(world, "run.created", run(run, world.id, turn.toLong(), "running", at, userMessage, null))
-    record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at))
-    record(world, "turn-item.updated", userItem("${world.id}-ui-$turn", world.id, run, userMessage, prompt, ordinal - 1, at))
+    record(world, "message.updated", message(userMessage, world.id, run, "user", prompt, false, at, images))
+    record(world, "turn-item.updated", userItem("${world.id}-ui-$turn", world.id, run, userMessage, prompt, ordinal - 1, at, images))
     record(world, "message.updated", message(assistant, world.id, run, "assistant", "", true, at))
     record(world, "turn-item.updated", assistantItem(item, world.id, run, assistant, "", ordinal, at, streaming = true))
     shellChanged(world)
@@ -622,11 +626,11 @@ class FakeWorld(
         "providerInstanceId" to str("codex"), "requestedAt" to str(at), "startedAt" to str(at), "completedAt" to (completedAt?.let(::str) ?: JsonNull),
       )
 
-    private fun message(id: String, thread: String, run: String, role: String, text: String, streaming: Boolean, at: String) =
+    private fun message(id: String, thread: String, run: String, role: String, text: String, streaming: Boolean, at: String, attachments: JsonArray = EMPTY) =
       obj(
         "createdBy" to str(if (role == "user") "user" else "agent"), "creationSource" to str(if (role == "user") "mobile" else "provider"),
         "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "role" to str(role), "text" to str(text),
-        "attachments" to EMPTY, "streaming" to JsonPrimitive(streaming), "createdAt" to str(at), "updatedAt" to str(at),
+        "attachments" to attachments, "streaming" to JsonPrimitive(streaming), "createdAt" to str(at), "updatedAt" to str(at),
       )
 
     private fun request(id: String, status: String, at: String, kind: String = "command", feedback: Boolean = false) =
@@ -669,13 +673,13 @@ class FakeWorld(
           ),
       )
 
-    private fun userItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String) =
+    private fun userItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String, attachments: JsonArray = EMPTY) =
       obj(
         "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to str("pth-$thread"),
         "providerTurnId" to str("pturn-$run"), "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal),
         "status" to str("completed"), "title" to JsonNull, "startedAt" to str(at), "completedAt" to str(at), "updatedAt" to str(at),
         "createdBy" to str("user"), "creationSource" to str("mobile"), "type" to str("user_message"), "messageId" to str(message),
-        "text" to str(text), "attachments" to EMPTY, "inputIntent" to str("turn_start"),
+        "text" to str(text), "attachments" to attachments, "inputIntent" to str("turn_start"),
       )
 
     private fun assistantItem(id: String, thread: String, run: String, message: String, text: String, ordinal: Long, at: String, streaming: Boolean) =

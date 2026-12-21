@@ -1,0 +1,47 @@
+package dev.deepu.fast.core.net
+
+/** This device's image files, and moving them to and from a host over plain HTTP. Every path is one this interface handed out or the app wrote. Never touches the disk on the caller's thread. */
+interface Blobs {
+  /** POSTs the file at [path], exactly [sizeBytes] long, as [contentType]. Returns the HTTP status. Throws when no status came back. */
+  suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int
+
+  /** GETs [url] into the download cache as [name], refusing more than [maxBytes]. Returns the file, or null when the host answered anything but 200. Throws when no answer came back. */
+  suspend fun download(url: String, name: String, maxBytes: Long): String?
+
+  /** [name] in the download cache, or null. */
+  suspend fun cached(name: String): String?
+
+  suspend fun exists(path: String): Boolean
+
+  suspend fun delete(path: String)
+
+  /** Deletes every download whose name starts with [prefix]. */
+  suspend fun purge(prefix: String)
+
+  /** Deletes every file of this device's own images that [keep] does not name, and every unfinished download, older than [olderThanMs]. */
+  suspend fun sweep(keep: Set<String>, olderThanMs: Long)
+
+  /** Deletes every image file, this device's own and those fetched from hosts. True when none is left. */
+  suspend fun clear(): Boolean
+
+  companion object {
+    val NONE: Blobs =
+      object : Blobs {
+        override suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int = throw TransportUnreachable("no blob transport")
+
+        override suspend fun download(url: String, name: String, maxBytes: Long): String? = throw TransportUnreachable("no blob transport")
+
+        override suspend fun cached(name: String): String? = null
+
+        override suspend fun exists(path: String): Boolean = false
+
+        override suspend fun delete(path: String) = Unit
+
+        override suspend fun purge(prefix: String) = Unit
+
+        override suspend fun sweep(keep: Set<String>, olderThanMs: Long) = Unit
+
+        override suspend fun clear(): Boolean = true
+      }
+  }
+}

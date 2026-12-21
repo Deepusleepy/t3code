@@ -4,6 +4,9 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.ShellState
@@ -20,6 +23,8 @@ import dev.deepu.fast.core.lane.wire.LaunchWorkspace
 import dev.deepu.fast.core.lane.wire.ModelPick as WireModelPick
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 import dev.deepu.fast.core.lane.wire.WorkspaceKind
+import dev.deepu.fast.core.outbox.AttachmentRef
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
 import kotlin.concurrent.Volatile
@@ -186,6 +191,7 @@ internal object NewThreadPresenter {
   private val LOCAL_ONLY = listOf(WorkspaceMode.Local)
   private val LOCAL_AND_WORKTREE = listOf(WorkspaceMode.Local, WorkspaceMode.NewWorktree)
   private val EMPTY_MESSAGE_ONLY = setOf(StartBlocker.EmptyMessage)
+  private val NO_IMAGE_BLOCKERS = emptySet<StartBlocker>()
   private const val TITLE_LIMIT = 50
   private const val ANTIGRAVITY = "antigravity"
 
@@ -215,10 +221,19 @@ internal object NewThreadPresenter {
       seen.plan == resolved.plan &&
       seen.workspace == resolved.workspace
 
-  fun present(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead> = emptyMap()): NewThreadModel =
-    show(draft, phase, incoming, hosts, facts, resolve(draft, hosts, facts, index, files))
+  fun present(
+    draft: Draft,
+    phase: LaunchPhase,
+    incoming: String,
+    hosts: List<EnvironmentModel>,
+    facts: HostFacts?,
+    index: ShellIndex?,
+    images: HeldImages,
+    kept: HeldImages,
+    files: Map<ProjectId, FileRead> = emptyMap(),
+  ): NewThreadModel = show(draft, phase, incoming, hosts, facts, resolve(draft, hosts, facts, index, files), images, kept)
 
-  fun show(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved): NewThreadModel {
+  fun show(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved, images: HeldImages, kept: HeldImages): NewThreadModel {
     val sent = draft.sent
     val text = sent?.initialMessage?.text ?: draft.text
     return NewThreadModel(
@@ -235,16 +250,37 @@ internal object NewThreadPresenter {
       workspaces = resolved.workspaces,
       workspace = resolved.workspace,
       text = text,
+      images = images.images,
+      preparing = images.preparing + kept.preparing,
+      takesImages = facts?.abilities?.attachments == true,
       kept = if (sent != null) joinWritten(draft.text, incoming) else incoming,
+      keptImages = kept.images.size,
       locked = sent != null,
       phase = phase,
-      blockers = blockers(resolved, if (sent != null) sent.initialMessage?.text.orEmpty() else draft.text),
+      blockers = blockersOf(draft, resolved, images.images, images.preparing + kept.preparing, facts),
       factsLive = facts?.live == true,
     )
   }
 
-  fun canStart(resolved: Resolved, text: String, phase: LaunchPhase): Boolean =
-    phase != LaunchPhase.Starting && blockers(resolved, text).isEmpty()
+  fun canStart(draft: Draft, resolved: Resolved, images: List<LocalImage>, preparing: Int, facts: HostFacts?, phase: LaunchPhase): Boolean =
+    phase != LaunchPhase.Starting && blockersOf(draft, resolved, images, preparing, facts).isEmpty()
+
+  /** Why a launch of [draft] with [images] could not go to [resolved] now. A locked launch is judged by what it carries. */
+  private fun blockersOf(draft: Draft, resolved: Resolved, images: List<LocalImage>, preparing: Int, facts: HostFacts?): Set<StartBlocker> {
+    val sent = draft.sent
+    if (sent != null) {
+      val first = sent.initialMessage
+      return blockers(resolved, empty = first == null || (first.text.isBlank() && CommandWire.attachmentList(first.attachments).isEmpty()), NO_IMAGE_BLOCKERS)
+    }
+    val imageBlockers =
+      buildSet {
+        if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
+        if (preparing > 0) add(StartBlocker.ImagesPreparing)
+        if (images.size > ImageRules.MAX_PER_MESSAGE) add(StartBlocker.TooManyImages)
+        if (!ImageRules.fitsOneMessage(images)) add(StartBlocker.ImagesTooLarge)
+      }
+    return blockers(resolved, empty = draft.text.isBlank() && images.isEmpty(), imageBlockers)
+  }
 
   /**
    * What a launch would send. Each choice the draft leaves open follows the official app: access is the project's own
@@ -306,15 +342,15 @@ internal object NewThreadPresenter {
     return out
   }
 
-  /** The launch a tap sends now into [projectId], or null while there is no model or no text. */
-  fun launchOf(draft: Draft, resolved: Resolved, projectId: ProjectId): LaunchThread? {
+  /** The launch a tap sends now into [projectId], or null while there is no model, or neither text nor an image. */
+  fun launchOf(draft: Draft, resolved: Resolved, projectId: ProjectId, attachments: List<AttachmentRef> = emptyList()): LaunchThread? {
     val model = resolved.model ?: return null
     val text = draft.text.trim()
-    if (text.isEmpty()) return null
+    if (text.isEmpty() && attachments.isEmpty()) return null
     return LaunchThread(
       commandId = draft.commandId,
       projectId = projectId,
-      title = titleOf(text),
+      title = if (text.isEmpty()) imagesTitle(attachments.size) else titleOf(text),
       modelSelection = WireModelPick(model = model.model, instanceId = model.instanceId),
       runtimeMode = wireRuntime(resolved.runtime),
       interactionMode = if (resolved.plan) WireInteractionMode.Plan else WireInteractionMode.Default,
@@ -322,7 +358,7 @@ internal object NewThreadPresenter {
       creationSource = CreationSource.Mobile,
       threadId = draft.threadId,
       generateTitle = true,
-      initialMessage = LaunchMessage(text = text, attachments = "[]", messageId = draft.messageId),
+      initialMessage = LaunchMessage(text = text, attachments = CommandWire.attachments(attachments), messageId = draft.messageId),
     )
   }
 
@@ -333,6 +369,9 @@ internal object NewThreadPresenter {
     if (line[end - 1].isHighSurrogate()) end--
     return line.substring(0, end).trimEnd() + "..."
   }
+
+  /** The title of a thread whose first message is only images, as upstream's clients name it. */
+  fun imagesTitle(count: Int): String = if (count == 1) "Attached image" else "Attached images"
 
   private val WHITESPACE = Regex("\\s+")
 
@@ -436,7 +475,7 @@ internal object NewThreadPresenter {
     return if (isRepository && facts?.abilities?.worktreeWithoutBaseRef == true) LOCAL_AND_WORKTREE else LOCAL_ONLY
   }
 
-  private fun blockers(resolved: Resolved, text: String): Set<StartBlocker> {
+  private fun blockers(resolved: Resolved, empty: Boolean, imageBlockers: Set<StartBlocker>): Set<StartBlocker> {
     val hostBlocker =
       when (resolved.host?.link) {
         null -> StartBlocker.NoHost
@@ -446,13 +485,13 @@ internal object NewThreadPresenter {
       }
     val noProject = resolved.project == null
     val noModel = resolved.model == null
-    val emptyMessage = text.isBlank()
-    if (hostBlocker == null && !noProject && !noModel && resolved.unsupported.isEmpty()) return if (emptyMessage) EMPTY_MESSAGE_ONLY else emptySet()
+    if (hostBlocker == null && !noProject && !noModel && imageBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
     val out = HashSet<StartBlocker>(resolved.unsupported)
     if (hostBlocker != null) out += hostBlocker
     if (noProject) out += StartBlocker.NoProject
     if (noModel) out += StartBlocker.NoModel
-    if (emptyMessage) out += StartBlocker.EmptyMessage
+    out += imageBlockers
+    if (empty) out += StartBlocker.EmptyMessage
     return out
   }
 

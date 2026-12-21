@@ -4,6 +4,7 @@ import android.app.Application
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
+import dev.deepu.fast.core.net.FileBlobs
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import java.io.File
@@ -22,7 +23,8 @@ object CoreFactory {
     val socketThread = fakeSocketThread()
     val host = FakeHost(socketThread).apply { keepsFrames = false }
     val world = FakeWorld(host, socketThread)
-    return PairedBeforeReady(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope)), world.pairingLink, scope)
+    val blobs = FileBlobs({ world.attachments.transport }, imageDir(app), File(dir, "image-cache"))
+    return PairedBeforeReady(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, blobs = blobs)), world.pairingLink, scope)
   }
 }
 

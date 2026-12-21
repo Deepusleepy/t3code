@@ -5,6 +5,9 @@ import androidx.sqlite.SQLiteStatement
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.ImageSlot
+import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.OverReason
@@ -102,6 +105,8 @@ data class StoredOperation(
   val unreadable: Unreadable?,
   val isControl: Boolean = false,
   val shown: Blob? = null,
+  /** A message the host refused one of its images for. It waits for a tap and never uploads on its own. */
+  val uploadRefused: Boolean = false,
 )
 
 /** A stored status or reason this version cannot read: [stored] is the reason column as found. */
@@ -127,7 +132,17 @@ class NewSubmission(
   val createdAtMs: Long,
   val firstAttemptAtMs: Long? = null,
   val remainder: DraftRemainder? = null,
+  /** Composer images the message takes, which move to it in the same commit. */
+  val images: List<String> = emptyList(),
 )
+
+/** A launch the host made: the draft images that went up as [uploadIds] now belong to its first message [messageId] on [env], in that order. */
+class LaunchClaim(val env: EnvironmentId, val messageId: String, val uploadIds: List<String>)
+
+/** A host's id for an image this device uploaded, and when. */
+internal class StoredUpload(val env: EnvironmentId, val id: String, val atMs: Long)
+
+internal class StoredImage(val image: LocalImage, val upload: StoredUpload?)
 
 internal class NewControl(val id: OperationId, val thread: ThreadId, val commandId: String, val payload: String, val shown: Blob?, val createdAtMs: Long, val firstAttemptAtMs: Long?)
 
@@ -191,14 +206,22 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         ),
         Migration(7, listOf("ALTER TABLE registrations ADD COLUMN nickname TEXT")),
         Migration(8, listOf("ALTER TABLE launch_draft ADD COLUMN last_instance TEXT", "ALTER TABLE launch_draft ADD COLUMN last_model TEXT")),
-        Migration(9, listOf("ALTER TABLE registrations ADD COLUMN config_cache TEXT")),
+        Migration(
+          9,
+          listOf(
+            "CREATE TABLE images(id TEXT PRIMARY KEY, kind INTEGER NOT NULL CHECK (kind IN (0, 1, 2)), env TEXT, key TEXT NOT NULL, ord INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, path TEXT NOT NULL, thumb TEXT NOT NULL, upload_env TEXT, upload_id TEXT, uploaded_at INTEGER, created_at INTEGER NOT NULL, CHECK ((kind = 1) = (env IS NULL)), CHECK ((upload_id IS NULL) = (upload_env IS NULL) AND (upload_id IS NULL) = (uploaded_at IS NULL))) WITHOUT ROWID",
+            "CREATE INDEX images_slot ON images(kind, env, key, ord)",
+            "ALTER TABLE outbox ADD COLUMN upload_refused INTEGER NOT NULL DEFAULT 0",
+          ),
+        ),
+        Migration(10, listOf("ALTER TABLE registrations ADD COLUMN config_cache TEXT")),
       )
 
     private const val NEXT_GEN = "next_gen"
     private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, last_instance, last_model"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
-      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown"
+      "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
 
     internal suspend fun open(driver: SQLiteDriver, path: String, dispatcher: CoroutineDispatcher): Pair<UserStore, UserStartup> {
       val serial = dispatcher.limitedParallelism(1)
@@ -315,7 +338,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
 
   /** True once [draft] is what is stored. A late save of an older revision changes nothing and is false; one revision is only ever one draft. */
-  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft): Boolean = onStore { storeLaunchDraft(draft) }
+  /** Saves [draft] unless a newer one is stored, and moves the images [claim] names to their message in the same commit. */
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, claim: LaunchClaim? = null): Boolean =
+    onStore {
+      transaction {
+        val stored = storeLaunchDraft(draft)
+        if (claim != null) claimLaunch(claim)
+        stored
+      }
+    }
 
   /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
   suspend fun facts(env: EnvironmentId): String? = onStore { queryOne("SELECT facts FROM registrations WHERE env = ?", env.value) { it.text(0) } }
@@ -375,6 +406,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         exec("DELETE FROM registrations WHERE env = ?", env.value)
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
+        exec("DELETE FROM images WHERE env = ?", env.value)
         registration?.credential?.also { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", it.key) }
         unallocatedGen()
       }
@@ -439,10 +471,17 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           if (stored != null && remainder.revision <= stored) return@transaction SubmitResult.Stale
         }
         if (!holds(submission.grant)) return@transaction SubmitResult.NotRegistered
+        if (submission.images.isNotEmpty()) {
+          val held = submission.images.count { id -> queryOne("SELECT 1 FROM images WHERE id = ? AND kind = $COMPOSER AND env = ? AND key = ?", id, env, thread) { true } != null }
+          if (held != submission.images.size) return@transaction SubmitResult.Stale
+        }
         exec(
           "INSERT INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, attempts, first_sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '$PENDING', ?, ?, ?)",
           submission.id.value, env, thread, submission.grant.owner.gen, submission.messageId, submission.text, revision, submission.commandId, submission.payload, if (submission.firstAttemptAtMs == null) 0 else 1, submission.firstAttemptAtMs, submission.createdAtMs,
         )
+        submission.images.forEachIndexed { index, id ->
+          exec("UPDATE images SET kind = $SENT, key = ?, ord = ? WHERE id = ? AND kind = $COMPOSER AND env = ? AND key = ?", submission.messageId, index, id, env, thread)
+        }
         if (remainder == null) {
           exec(
             "INSERT INTO drafts(env, thread, revision, text, sent_revision, sent_op) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(env, thread) DO UPDATE SET sent_revision = excluded.sent_revision, sent_op = excluded.sent_op, text = CASE WHEN drafts.revision <= excluded.revision THEN NULL ELSE drafts.text END, revision = MAX(drafts.revision, excluded.revision)",
@@ -493,12 +532,16 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun markUnconfirmed(grant: GrantLease, id: OperationId, reason: OverReason) = recording(grant) { exec("UPDATE outbox SET status = '$UNCONFIRMED', reason = ? WHERE op = ?", reason.name, id.value) }
 
-  internal suspend fun reopen(grant: GrantLease, id: OperationId) = through(grant) { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0 WHERE op = ?", id.value) }
+  internal suspend fun reopen(grant: GrantLease, id: OperationId) = through(grant) { exec("UPDATE outbox SET status = '$PENDING', reason = NULL, attempts = 0, upload_refused = 0 WHERE op = ?", id.value) }
+
+  /** The host refused an image of a message that never left. It stays this way across restarts until [reopen]. */
+  internal suspend fun refuseUpload(grant: GrantLease, id: OperationId): Boolean =
+    through(grant) { update("UPDATE outbox SET upload_refused = 1 WHERE op = ? AND status = '$PENDING' AND attempts = 0 AND first_sent_at IS NULL", id.value) > 0 }
 
   internal suspend fun requeue(grant: GrantLease, id: OperationId, commandId: String, payload: String): Long =
     through(grant) {
       val order = nextOrder()
-      exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', reason = NULL, attempts = 0, first_sent_at = NULL WHERE op = ?", order, commandId, payload, id.value)
+      exec("UPDATE outbox SET seq = ?, command_id = ?, payload = ?, status = '$PENDING', reason = NULL, attempts = 0, first_sent_at = NULL, upload_refused = 0 WHERE op = ?", order, commandId, payload, id.value)
       order
     }
 
@@ -510,7 +553,103 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun confirmControl(grant: GrantLease, id: OperationId): Boolean = through(grant) { update("UPDATE outbox SET gen = ? WHERE op = ? AND control = 1", grant.owner.gen, id.value) > 0 }
 
-  internal suspend fun discard(grant: GrantLease, id: OperationId) = through(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
+  internal suspend fun discard(grant: GrantLease, id: OperationId) =
+    through(grant) {
+      exec("DELETE FROM images WHERE kind = $SENT AND env = ? AND key = (SELECT message_id FROM outbox WHERE op = ?)", grant.owner.env.value, id.value)
+      exec("DELETE FROM outbox WHERE op = ?", id.value)
+    }
+
+  /** Writes the payload a message's uploads made, only while no attempt of it ever started. */
+  internal suspend fun uploaded(grant: GrantLease, id: OperationId, payload: String): Boolean =
+    through(grant) { update("UPDATE outbox SET payload = ? WHERE op = ? AND attempts = 0 AND first_sent_at IS NULL", payload, id.value) > 0 }
+
+  suspend fun images(slot: ImageSlot): List<LocalImage> =
+    onStore { val (kind, env, key) = slot.columns(); query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = ? AND env IS ? AND key = ? ORDER BY ord", kind, env, key, row = ::image) }
+
+  /** Adds [image] at the end of [slot]. False when the slot is full or its host is not paired. */
+  internal suspend fun addImage(slot: ImageSlot, image: LocalImage, nowMs: Long): Boolean =
+    onStore {
+      transaction {
+        val (kind, env, key) = slot.columns()
+        if (env != null && queryOne("SELECT 1 FROM registrations WHERE env = ?", env) { true } == null) return@transaction false
+        val count = queryOne("SELECT COUNT(*) FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key) { it.getLong(0) } ?: 0
+        if (count >= ImageRules.MAX_PER_MESSAGE) return@transaction false
+        val ord = queryOne("SELECT COALESCE(MAX(ord), -1) + 1 FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key) { it.getLong(0) } ?: 0
+        exec(
+          "INSERT INTO images(id, kind, env, key, ord, name, mime, size, width, height, path, thumb, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          image.id, kind, env, key, ord, image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath, nowMs,
+        )
+        true
+      }
+    }
+
+  internal suspend fun removeImage(slot: ImageSlot, id: String): Boolean =
+    onStore { val (kind, env, key) = slot.columns(); update("DELETE FROM images WHERE id = ? AND kind = ? AND env IS ? AND key = ?", id, kind, env, key) > 0 }
+
+  internal suspend fun storedImages(ids: List<String>): Map<String, StoredImage> =
+    onStore {
+      ids.mapNotNull { id ->
+        queryOne("SELECT $IMAGE_COLUMNS, upload_env, upload_id, uploaded_at FROM images WHERE id = ?", id) { row ->
+          StoredImage(image(row), row.text(8)?.let { StoredUpload(EnvironmentId(it), row.getText(9), row.getLong(10)) })
+        }
+      }.associateBy { it.image.id }
+    }
+
+  internal suspend fun recordUpload(id: String, env: EnvironmentId, uploadId: String, atMs: Long) =
+    onStore { exec("UPDATE images SET upload_env = ?, upload_id = ?, uploaded_at = ? WHERE id = ?", env.value, uploadId, atMs, id) }
+
+  /** Forgets every host id [slot]'s images were uploaded as, so the next send uploads them again. */
+  internal suspend fun clearUploads(slot: ImageSlot) =
+    onStore { val (kind, env, key) = slot.columns(); exec("UPDATE images SET upload_env = NULL, upload_id = NULL, uploaded_at = NULL WHERE kind = ? AND env IS ? AND key = ?", kind, env, key) }
+
+  private fun Sql.claimLaunch(claim: LaunchClaim) {
+    claim.uploadIds.forEachIndexed { index, uploadId ->
+      exec("UPDATE images SET kind = $SENT, env = ?, key = ?, ord = ? WHERE kind = $LAUNCH AND key = '' AND upload_env = ? AND upload_id = ?", claim.env.value, claim.messageId, index, claim.env.value, uploadId)
+    }
+  }
+
+  /** Moves the kept images to the end of the new-thread draft, in their order. False when none was kept. */
+  internal suspend fun unkeep(): Boolean =
+    onStore {
+      transaction {
+        val next = queryOne("SELECT COALESCE(MAX(ord), -1) + 1 FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = ''") { it.getLong(0) } ?: 0
+        update("UPDATE images SET key = '', ord = ord + ? WHERE kind = $LAUNCH AND env IS NULL AND key = ?", next, KEPT_KEY) > 0
+      }
+    }
+
+  /** Deletes every image of [slot] and returns them, so their files can go too. */
+  internal suspend fun dropImages(slot: ImageSlot): List<LocalImage> =
+    onStore {
+      transaction {
+        val (kind, env, key) = slot.columns()
+        val dropped = query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key, row = ::image)
+        exec("DELETE FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key)
+        dropped
+      }
+    }
+
+  internal suspend fun sentImage(env: EnvironmentId, messageId: String, index: Int): LocalImage? =
+    onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE kind = $SENT AND env = ? AND key = ? AND ord = ?", env.value, messageId, index, row = ::image) }
+
+  internal suspend fun image(id: String): LocalImage? = onStore { queryOne("SELECT $IMAGE_COLUMNS FROM images WHERE id = ?", id, row = ::image) }
+
+  /**
+   * Drops the oldest sent images past [keepBytes] whose message no longer waits in the outbox, and returns the files every
+   * remaining image still uses.
+   */
+  internal suspend fun pruneImages(keepBytes: Long): Set<String> =
+    onStore {
+      transaction {
+        val settled =
+          query("SELECT id, size FROM images WHERE kind = $SENT AND NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.env = images.env AND outbox.message_id = images.key) ORDER BY created_at DESC, ord DESC") { it.getText(0) to it.getLong(1) }
+        var kept = 0L
+        for ((id, size) in settled) {
+          kept += size
+          if (kept > keepBytes) exec("DELETE FROM images WHERE id = ?", id)
+        }
+        query("SELECT path, thumb FROM images") { listOf(it.getText(0), it.getText(1)) }.flatten().toSet()
+      }
+    }
 
   internal suspend fun settle(grant: GrantLease, id: OperationId) = recording(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
 
@@ -593,7 +732,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         REJECTED -> reason?.let(ReceiptStatus::Rejected) ?: ReceiptStatus.Failed
         WITHHELD -> over?.let(ReceiptStatus::Withheld) ?: ReceiptStatus.Failed
         UNCONFIRMED -> over?.let(ReceiptStatus::Unconfirmed) ?: ReceiptStatus.Failed
-        else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else ReceiptStatus.Saved
+        else -> if (attempts > 0 || row.long(12) != null) ReceiptStatus.Uncertain else if (row.getLong(17) != 0L) ReceiptStatus.NotSent else ReceiptStatus.Saved
       }
     return StoredOperation(
       id = id,
@@ -611,9 +750,27 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       unreadable = if (unreadable) Unreadable(reason) else null,
       isControl = row.getLong(15) != 0L,
       shown = row.blob(16),
+      uploadRefused = row.getLong(17) != 0L,
     )
   }
 }
+
+private const val COMPOSER = 0
+private const val LAUNCH = 1
+private const val SENT = 2
+private const val KEPT_KEY = "kept"
+private const val IMAGE_COLUMNS = "id, name, mime, size, width, height, path, thumb"
+
+private fun ImageSlot.columns(): Triple<Int, String?, String> =
+  when (this) {
+    is ImageSlot.Composer -> Triple(COMPOSER, env.value, thread.value)
+    ImageSlot.Launch -> Triple(LAUNCH, null, "")
+    ImageSlot.Kept -> Triple(LAUNCH, null, KEPT_KEY)
+    is ImageSlot.Sent -> Triple(SENT, env.value, messageId)
+  }
+
+private fun image(row: SQLiteStatement) =
+  LocalImage(row.getText(0), row.getText(1), row.getText(2), row.getLong(3), row.getLong(4).toInt(), row.getLong(5).toInt(), row.getText(6), row.getText(7))
 
 private const val PENDING = "Pending"
 private const val FAILED = "Failed"

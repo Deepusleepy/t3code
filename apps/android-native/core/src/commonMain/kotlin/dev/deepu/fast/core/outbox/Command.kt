@@ -4,6 +4,7 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.RawJson
@@ -153,7 +154,7 @@ data class RequestRecord(val shown: RequestShown, val item: TurnItem?)
 /** `orchestration.dispatchCommand` payloads, byte-stable for a given command and ids. */
 object CommandWire {
   const val DISPATCH = "orchestration.dispatchCommand"
-  private const val IMAGE = "image"
+  private const val IMAGE = ImageRules.WIRE_TYPE
 
   fun message(command: MessageCommand, commandId: String, messageId: String): String =
     buildString(command.text.length + 256) {
@@ -165,12 +166,9 @@ object CommandWire {
       JsonWriter.quote(this, messageId)
       append(",\"text\":")
       JsonWriter.quote(this, command.text)
-      append(",\"attachments\":[")
-      for (i in command.attachments.indices) {
-        if (i > 0) append(',')
-        appendAttachment(command.attachments[i])
-      }
-      append("],\"dispatchMode\":")
+      append(",\"attachments\":")
+      appendAttachments(command.attachments)
+      append(",\"dispatchMode\":")
       when (val mode = command.mode) {
         SendMode.Auto -> {
           appendDispatchMode("start_immediately", null)
@@ -453,7 +451,7 @@ object CommandWire {
       if (expectedThread != null && threadId != expectedThread) return null
       if (expectedCommandId != null && commandId != expectedCommandId) return null
       if (expectedMessageId != null && messageId != expectedMessageId) return null
-      val validText = text?.takeIf { it.isNotBlank() } ?: return null
+      val validText = text?.takeIf { it.isNotBlank() || attachments.isNotEmpty() } ?: return null
       if (!hasDispatchMode) return null
       val run = modeTargetRun?.let(::RunId)
       if (modeKeyCount != (if (run == null) 1 else 2)) return null
@@ -521,7 +519,63 @@ object CommandWire {
     }
   }
 
-  internal fun rekey(payload: String, commandId: String): String {
+  internal fun rekey(payload: String, commandId: String): String = replaced(payload, "commandId", JsonWriter.quote(commandId))
+
+  /** The ids of [payload]'s attachments that are still this device's own images, in order. */
+  internal fun localImages(payload: String): List<String> = attachmentRefs(payload).map { it.id }.filter(ImageRules::isLocal)
+
+  /** [payload] with each of its attachments that [uploads] names replaced by the host's reference. */
+  internal fun withUploads(payload: String, uploads: Map<String, AttachmentRef>): String =
+    withAttachments(payload, attachmentRefs(payload).map { uploads[it.id] ?: it })
+
+  /** [payload] with its attachments named by the local images they were made from, which are [images] in the same order. */
+  internal fun withLocals(payload: String, images: List<AttachmentRef>): String {
+    val current = attachmentRefs(payload)
+    return if (current.size != images.size) payload else withAttachments(payload, images)
+  }
+
+  private fun withAttachments(payload: String, refs: List<AttachmentRef>): String =
+    replaced(payload, "attachments", buildString(refs.size * 128 + 2) { appendAttachments(refs) })
+
+  private fun attachmentRefs(payload: String): List<AttachmentRef> {
+    val r = JsonReader(payload)
+    r.beginObject()
+    while (true) {
+      val key = r.nextKeyString() ?: return emptyList()
+      if (key == "attachments" && r.isArray()) return readAttachments(r)
+      r.skipValue()
+    }
+  }
+
+  /** The attachments of a raw `ChatAttachment` array. */
+  internal fun attachmentList(raw: String): List<AttachmentRef> = readAttachments(JsonReader(raw))
+
+  private fun readAttachments(r: JsonReader): List<AttachmentRef> {
+    val out = ArrayList<AttachmentRef>()
+    r.beginArray()
+    while (r.nextElement()) {
+      var type = ""
+      var id = ""
+      var name = ""
+      var mimeType = ""
+      var sizeBytes = 0L
+      r.beginObject()
+      while (true) {
+        when (r.nextKeyString() ?: break) {
+          "type" -> type = r.readString()
+          "id" -> id = r.readString()
+          "name" -> name = r.readString()
+          "mimeType" -> mimeType = r.readString()
+          "sizeBytes" -> sizeBytes = r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      out += AttachmentRef(type, id, name, mimeType, sizeBytes)
+    }
+    return out
+  }
+
+  private fun replaced(payload: String, name: String, raw: String): String {
     val r = JsonReader(payload)
     val entries = LinkedHashMap<String, String>()
     r.beginObject()
@@ -530,7 +584,7 @@ object CommandWire {
       entries[key] = r.readRaw()
     }
     r.expectEnd()
-    entries["commandId"] = JsonWriter.quote(commandId)
+    entries[name] = raw
     return buildString(payload.length + 32) {
       append('{')
       var first = true
@@ -573,6 +627,18 @@ object CommandWire {
       JsonWriter.quote(this, target.value)
     }
     append('}')
+  }
+
+  /** A JSON array of [refs] in the wire's `ChatAttachment` shape. */
+  fun attachments(refs: List<AttachmentRef>): String = buildString(refs.size * 128 + 2) { appendAttachments(refs) }
+
+  private fun StringBuilder.appendAttachments(refs: List<AttachmentRef>) {
+    append('[')
+    for (i in refs.indices) {
+      if (i > 0) append(',')
+      appendAttachment(refs[i])
+    }
+    append(']')
   }
 
   private fun StringBuilder.appendAttachment(ref: AttachmentRef) {

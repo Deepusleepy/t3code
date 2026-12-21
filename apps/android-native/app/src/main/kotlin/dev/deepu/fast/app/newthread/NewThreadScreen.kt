@@ -38,6 +38,9 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.images.ImageTray
+import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
@@ -47,6 +50,7 @@ import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
@@ -119,7 +123,11 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
   val type = theme.type
   val host = model.hosts.firstOrNull { it.id == model.host }
   val enabled = !model.locked && model.phase != LaunchPhase.Starting
+  val images = model.images
   val note = noteOf(model)
+  val pictures = LocalPictures.current
+  val room = if (enabled && model.takesImages) (ImageRules.MAX_PER_MESSAGE - images.size - model.preparing).coerceAtLeast(0) else 0
+  val pick = rememberImagePicker(room) { uris -> pictures?.take(uris, handle::attach) }
   Column(Modifier.fillMaxSize().background(colors.header)) {
     AppBar(title = "New thread", subtitle = host?.label, onBack = onBack)
     Box(
@@ -147,9 +155,10 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
         )
         Column(Modifier.fillMaxWidth().background(colors.composerPanel).padding(theme.space.gutter), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
           val shape = theme.radius.fieldShape
+          ImageTray(images, if (model.locked) 0 else model.preparing, onRemove = { id -> if (enabled) handle.detach(id) })
           if (model.locked) {
             Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
-            if (model.kept.isNotBlank()) Txt("Shared text is kept for your next thread. Edit adds it to this one.", type.footnote, colors.foregroundMuted, maxLines = 2)
+            keptNote(model)?.let { Txt(it, type.footnote, colors.foregroundMuted, maxLines = 2) }
           } else {
             BasicTextField(
               state = field,
@@ -175,13 +184,14 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
           Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
             if (model.locked && model.phase != LaunchPhase.Starting) {
               FastButton("Edit", ButtonTone.Secondary, onClick = handle::editAgain)
-            } else if (!model.locked && field.text.isNotEmpty() && model.phase != LaunchPhase.Starting) {
+            } else if (!model.locked && (field.text.isNotEmpty() || images.isNotEmpty()) && model.phase != LaunchPhase.Starting) {
               FastButton("Clear", ButtonTone.Secondary, onClick = {
                 field.clearText()
                 handle.discard()
               })
             }
-            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank())
+            pick?.let { FastButton("Image", ButtonTone.Secondary, onClick = it) }
+            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank() || images.isNotEmpty())
             FastButton(
               when {
                 model.phase == LaunchPhase.Starting || model.phase is LaunchPhase.Started -> "Starting…"
@@ -322,6 +332,8 @@ private fun failureText(failure: LaunchPhase.Failed): String =
     LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Try again sends the same request."
     LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
     LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
+    LaunchFailure.ImageRefused -> "The host did not take an image (${failure.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
+    LaunchFailure.ImagesNotUploaded -> "The images could not be uploaded yet. Nothing was sent. Tap Start to try again."
   }
 
 private fun blockerText(model: NewThreadModel): String? {
@@ -335,9 +347,26 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.RuntimeUnsupported -> "This model no longer offers the access you picked. Pick the access to start with."
     StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
+    StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
+    StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
+    StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."
+    StartBlocker.TooManyImages -> "A message holds 10 images. Remove some to start."
     StartBlocker.EmptyMessage -> null
   }
 }
+
+private fun keptNote(model: NewThreadModel): String? {
+  val text = model.kept.isNotBlank()
+  val images = model.keptImages
+  return when {
+    text && images > 0 -> "Shared text and ${imagesWord(images)} are kept for your next thread. Edit adds them to this one."
+    text -> "Shared text is kept for your next thread. Edit adds it to this one."
+    images > 0 -> "${imagesWord(images).replaceFirstChar(Char::uppercase)} ${if (images == 1) "is" else "are"} kept for your next thread. Edit adds ${if (images == 1) "it" else "them"} to this one."
+    else -> null
+  }
+}
+
+private fun imagesWord(count: Int): String = if (count == 1) "a shared image" else "$count shared images"
 
 /** Text another app shared, waiting for the open new-thread screen. Each piece is handed out once. */
 class SharedText {

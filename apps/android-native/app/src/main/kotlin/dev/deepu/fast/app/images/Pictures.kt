@@ -1,0 +1,91 @@
+package dev.deepu.fast.app.images
+
+import android.content.Context
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.util.LruCache
+import android.widget.Toast
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.attach.ImageFile
+import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
+import dev.deepu.fast.core.runtime.T3Core
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Decoded images for the screen, and picked or shared images on their way into core. Thumbnails stay in memory up to
+ * [memoryBytes], so scrolling back over a message shows its images on the first frame. Full-size images are decoded only for
+ * the viewer and never kept.
+ */
+class Pictures(
+  private val core: T3Core,
+  private val prep: ImagePrep?,
+  private val context: Context,
+  memoryBytes: Int,
+  private val decoding: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
+) {
+  private val telling = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+  private val memory =
+    object : LruCache<String, ImageBitmap>(memoryBytes) {
+      override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().allocationByteCount
+    }
+
+  fun cached(key: String): ImageBitmap? = memory.get(key)
+
+  /** [path] decoded to at most [edge] pixels on its long side and kept as [key]. Null when it cannot be read. */
+  suspend fun thumb(key: String, path: String, edge: Int): ImageBitmap? {
+    memory.get(key)?.let { return it }
+    val decoded = decode(path, edge) ?: return null
+    memory.put(key, decoded)
+    return decoded
+  }
+
+  /** [path] decoded for a full screen, not kept. */
+  suspend fun full(path: String, edge: Int): ImageBitmap? = decode(path, edge)
+
+  suspend fun file(environment: EnvironmentId, ref: ImageRef): ImageFile? = core.imageFile(environment, ref)
+
+  /** Hands [uris] to [into] as one batch, made ready only as core asks, and tells the user what did not make it once it is done. */
+  fun take(uris: List<Uri>, into: (List<ImageSource>) -> Deferred<Intake>) {
+    if (uris.isEmpty()) return
+    val intake = into(uris.map { uri -> ImageSource { (prep?.prepare(uri) as? ImagePrep.Result.Ready)?.image } })
+    telling.launch {
+      val done = intake.await()
+      intakeWords(done)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    }
+  }
+
+  fun trim() = memory.evictAll()
+
+  private suspend fun decode(path: String, edge: Int): ImageBitmap? =
+    withContext(decoding) {
+      try {
+        ImagePrep.decode(ImageDecoder.createSource(File(path)), edge, ImageDecoder.ALLOCATOR_DEFAULT).asImageBitmap()
+      } catch (failure: IOException) {
+        null
+      } catch (failure: RuntimeException) {
+        null
+      }
+    }
+}
+
+/** What to tell the user about a pick or share, or null when every image made it. */
+fun intakeWords(intake: Intake): String? {
+  val full = intake.notAdded.takeIf { it > 0 }?.let { if (it == 1) "One image was not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." else "$it images were not added: a message holds ${ImageRules.MAX_PER_MESSAGE}." }
+  val unread = intake.unusable.takeIf { it > 0 }?.let { if (it == 1) "One image could not be read or is over 10 MB." else "$it images could not be read or are over 10 MB." }
+  return listOfNotNull(full, unread).joinToString(" ").ifEmpty { null }
+}

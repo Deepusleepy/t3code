@@ -11,6 +11,7 @@ import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.engine.HeldDispatcher
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.CountingDriver
@@ -52,6 +53,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val driver = CountingDriver()
   val errors = ArrayList<Throwable>()
   var bounds = EngineBounds()
+  var blobs: Blobs = Blobs.NONE
   var wallAheadMs = 1_765_780_000_000L + 41L * 24 * 3_600_000
   private val dispatcher = StandardTestDispatcher(test.testScheduler)
   val pool = CountedDispatcher(dispatcher)
@@ -81,6 +83,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       newId = { "id-${++ids}" },
       onError = errors::add,
       bounds = bounds,
+      blobs = blobs,
     )
 
   fun start(beforeStart: T3Core.() -> Unit = {}): T3Core {

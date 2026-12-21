@@ -42,6 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.images.LocalImageHost
+import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
@@ -81,7 +84,9 @@ import dev.deepu.fast.core.present.shown
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun ThreadScreen(
@@ -125,7 +130,7 @@ fun ThreadScreen(
   val theme = Fast.theme
   val context = LocalContext.current
   val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
-  CompositionLocalProvider(LocalIs24Hour provides is24Hour) {
+  CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId) {
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.header)) {
@@ -144,7 +149,13 @@ fun ThreadScreen(
             Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
             ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
           }
-          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript)
+          val env = route.ref.environmentId
+          val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }
+            .collectAsState(core.facts.value[env]?.abilities?.attachments == true)
+          BottomPanels(
+            model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
+            attachments = attachments,
+          )
         }
         PresentedMark(handle, model, fronts)
       }
@@ -196,6 +207,7 @@ private fun BottomPanels(
   field: TextFieldState,
   claims: IntState,
   transcript: TranscriptHandle,
+  attachments: Boolean,
 ) {
   countComposition("BottomPanels")
   val theme = Fast.theme
@@ -249,6 +261,9 @@ private fun BottomPanels(
         }
       }
     }
+    val images by handle.images.collectAsState()
+    val pictures = LocalPictures.current
+    val pick = rememberImagePicker(images.room) { uris -> pictures?.take(uris, handle::attach) }
     if (card !is QuestionCard) {
       Composer(
         text = field,
@@ -258,9 +273,13 @@ private fun BottomPanels(
         forceStop = forceStop,
         onSend = {
           transcript.followNextAppend()
-          handle.send(field.text.toString(), composer)?.let { field.clearText() }
+          handle.send(field.text.toString(), composer, images.images)?.let { field.clearText() }
         },
         onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
+        images = images,
+        onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
+        onRemoveImage = handle::detach,
+        takesImages = attachments,
       )
     }
   }

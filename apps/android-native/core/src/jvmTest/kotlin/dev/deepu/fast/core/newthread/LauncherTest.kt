@@ -3,6 +3,11 @@ package dev.deepu.fast.core.newthread
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
+import dev.deepu.fast.core.attach.LaunchImages
+import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RecordMap
@@ -34,7 +39,11 @@ import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RpcFailed
 import dev.deepu.fast.core.net.WireJson
+import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.CommandPort
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.UploadOutcome
+import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -104,9 +113,11 @@ class LauncherTest {
     var stored: StoredLaunchDraft? = null
     var failing = false
     val saved = ArrayList<StoredLaunchDraft>()
+    val claims = ArrayList<Triple<EnvironmentId, String, List<String>>>()
 
-    fun save(draft: StoredLaunchDraft): Boolean {
+    fun save(draft: StoredLaunchDraft, claim: LaunchClaim? = null): Boolean {
       if (failing) throw IOException("disk full")
+      claim?.let { claims += Triple(it.env, it.messageId, it.uploadIds) }
       val held = stored
       if (held != null && draft.revision < held.revision) return false
       stored = draft
@@ -115,7 +126,43 @@ class LauncherTest {
     }
   }
 
-  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null, config: String = Golden.text("plain/HostConfig")) {
+  private class Pictures : LaunchImages {
+    var outcome: UploadOutcome = UploadOutcome.Uploaded(mapOf(IMAGE.id to AttachmentRef("image", "pending-1", IMAGE.name, IMAGE.mimeType, IMAGE.sizeBytes)))
+    val uploads = ArrayList<Pair<EnvironmentId, List<String>>>()
+    var claimed = 0
+    var reopened = 0
+    var discarded = 0
+
+    override val tray = MutableStateFlow(HeldImages.NONE)
+
+    override val kept = MutableStateFlow(HeldImages.NONE)
+
+    override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> = CompletableDeferred(Intake(0, sources.size, 0))
+
+    override fun detach(id: String, allowed: () -> Boolean) = Unit
+
+    override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome = outcome.also { uploads += env to ids }
+
+    override fun unkeep() = Unit
+
+    override fun sent(ids: List<String>) {
+      tray.value = tray.value.copy(images = tray.value.images.filterNot { it.id in ids })
+    }
+
+    override suspend fun claimed() {
+      claimed++
+    }
+
+    override fun reopened() {
+      reopened++
+    }
+
+    override fun discarded() {
+      discarded++
+    }
+  }
+
+  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null, config: String = Golden.text("plain/HostConfig"), val pictures: Pictures = Pictures()) {
     val ports = links.keys.associateWith { Host(it) }
     val sessions = ports.mapValues { MutableStateFlow<SessionPort?>(it.value) }
     val hosts = MutableStateFlow(links.map { (id, link) -> EnvironmentModel(id, id.value, "http://${id.value}", link) })
@@ -127,9 +174,9 @@ class LauncherTest {
     private var ids = 0
     val launcher =
       Launcher(
-        test.backgroundScope, stored, links.keys, { draft -> disk.save(draft) },
+        test.backgroundScope, stored, links.keys, { draft, claim -> disk.save(draft, claim) },
         { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
-        hosts, facts, views::get, { "id-${++ids}" }, 400, errors::add,
+        hosts, facts, views::get, { "id-${++ids}" }, 400, errors::add, pictures,
       )
 
     fun facts(change: (HostFacts) -> HostFacts) {
@@ -144,6 +191,10 @@ class LauncherTest {
       test.advanceTimeBy(ms)
       test.runCurrent()
     }
+  }
+
+  private companion object {
+    val IMAGE = LocalImage("local-1", "a.png", "image/png", 10, 4, 4, "own/a.png", "own/a.png.thumb")
   }
 
   private fun factsOf(id: EnvironmentId, config: String): HostFacts = HostConfig.read(JsonReader(config)).facts(id, null, live = true)
@@ -189,7 +240,92 @@ class LauncherTest {
   }
 
   @Test
-  fun aDraftMovedToAnotherHostKeepsTheProjectItShowsWhenNewActivityReordersProjects() = runTest {
+  fun aNewThreadCarriesItsImagesAsTheHostNamedThemAndTheFirstMessageKeepsThem() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0)
+    val handle = rig.launcher.open()
+    handle.edit("What is wrong here?")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    val sent = rig.ports.getValue(b).launches().single().initialMessage!!
+    assertEquals(listOf("pending-1"), CommandWire.attachmentList(sent.attachments).map { it.id })
+    assertEquals(listOf(Triple(b, sent.messageId!!.value, listOf("pending-1"))), rig.disk.claims)
+    assertEquals(1, rig.pictures.claimed)
+  }
+
+  @Test
+  fun anImageTheHostWillNotTakeStopsTheLaunchBeforeAnythingIsSent() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.pictures.outcome = UploadOutcome.Refused("UploadStatus413")
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0)
+    val handle = rig.launcher.open()
+    handle.edit("Too big")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.ImageRefused, "UploadStatus413"), handle.model.value.phase)
+    assertEquals(emptyList(), rig.ports.getValue(b).launches())
+    assertFalse(handle.model.value.locked)
+    rig.pictures.outcome = UploadOutcome.Later
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.ImagesNotUploaded, null), handle.model.value.phase)
+    assertEquals(emptyList(), rig.ports.getValue(b).launches())
+  }
+
+  @Test
+  fun aNewThreadCanBeOnlyImagesAndIsTitledAsUpstreamTitlesIt() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    assertEquals(setOf(StartBlocker.EmptyMessage), handle.model.value.blockers)
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0)
+    rig.pass()
+    assertEquals(emptySet(), handle.model.value.blockers)
+    handle.start(handle.model.value, "")
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    val launch = rig.ports.getValue(b).launches().single()
+    assertEquals("Attached image", launch.title)
+    assertEquals("", launch.initialMessage!!.text)
+    assertEquals(listOf("pending-1"), CommandWire.attachmentList(launch.initialMessage!!.attachments).map { it.id })
+  }
+
+  @Test
+  fun imagesOnAHostThatTakesNoUploadsBlockStartAndNothingIsUploaded() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.facts { it.copy(abilities = it.abilities.copy(attachments = false)) }
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0)
+    val handle = rig.launcher.open()
+    handle.edit("Look at this")
+    rig.pass()
+    assertEquals(setOf(StartBlocker.ImagesUnsupported), handle.model.value.blockers)
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Editing, handle.model.value.phase)
+    assertEquals(emptyList(), rig.pictures.uploads)
+    assertEquals(emptyList(), rig.ports.getValue(b).launches())
+  }
+
+  @Test
+  fun takingBackALockedLaunchNeverReusesItsUploads() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.ports.getValue(b).launched = { refusal() }
+    val handle = rig.launcher.open()
+    handle.edit("Maybe made")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertTrue(handle.model.value.locked)
+    handle.editAgain()
+    assertEquals(1, rig.pictures.reopened)
+    handle.discard()
+    assertEquals(1, rig.pictures.discarded)
+  }
+
+  @Test
+    fun aDraftMovedToAnotherHostKeepsTheProjectItShowsWhenNewActivityReordersProjects() = runTest {
     val site = ProjectId("p-site")
     val shell = repoShell.copy(projects = repoShell.projects.put(site.value, Project(site, "Site", "/work/site", null, Timestamp(0), Timestamp(0))))
     val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online), shell = shell)

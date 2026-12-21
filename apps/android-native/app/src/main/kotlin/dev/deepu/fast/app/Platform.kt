@@ -9,6 +9,8 @@ import dev.deepu.fast.app.data.AndroidProofKeys
 import dev.deepu.fast.app.data.KeystoreSecretVault
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.auth.SealedProofKeys
+import dev.deepu.fast.core.net.Blobs
+import dev.deepu.fast.core.net.FileBlobs
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
@@ -52,6 +54,7 @@ fun corePlatform(
   nowMs: () -> Long = System::currentTimeMillis,
   elapsedMs: () -> Long = SystemClock::elapsedRealtime,
   proofKeys: ProofKeys = SealedProofKeys(vault),
+  blobs: Blobs = Blobs.NONE,
 ): CorePlatform {
   dir.mkdirs()
   return CorePlatform(
@@ -69,8 +72,12 @@ fun corePlatform(
     elapsedMs = elapsedMs,
     newId = { UUID.randomUUID().toString() },
     onError = { failure -> Log.e(TAG, "Core reported a failure", failure) },
+    blobs = blobs,
   )
 }
+
+/** Where prepared images wait until core takes them, and stay while any image names them. */
+fun imageDir(app: Application): File = File(app.noBackupFilesDir, "images")
 
 fun realCore(app: Application): T3Core {
   val transport = LazyTransport()
@@ -84,6 +91,7 @@ fun realCore(app: Application): T3Core {
         sockets = benchSockets(transport),
         http = transport,
         scope = coreScope(),
+        blobs = FileBlobs(transport::okHttp, imageDir(app), File(app.cacheDir, "images")),
       )
     )
   return object : T3Core by core {
@@ -97,6 +105,9 @@ fun realCore(app: Application): T3Core {
 private class LazyTransport : HttpTransport, WireSocketFactory {
   private val client = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { OkHttpTransport.noDelay() }
   private val delegate by client
+
+  val okHttp: OkHttpTransport
+    get() = delegate
 
   fun evictIdleConnections() {
     if (client.isInitialized()) delegate.evictIdleConnections()

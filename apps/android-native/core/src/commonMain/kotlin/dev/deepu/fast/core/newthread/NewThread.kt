@@ -3,9 +3,13 @@ package dev.deepu.fast.core.newthread
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.facts.ProviderFacts
 import dev.deepu.fast.core.runtime.EnvironmentModel
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -27,6 +31,14 @@ import kotlinx.coroutines.flow.StateFlow
  */
 interface NewThreadHandle {
   val model: StateFlow<NewThreadModel>
+
+  /**
+   * Makes [images] ready and takes them into the draft as one batch that outlives this handle. While a launch is out or locked
+   * they are kept for the next draft, as shared text is. What does not fit is never made ready and counts as not added.
+   */
+  fun attach(images: List<ImageSource>): Deferred<Intake>
+
+  fun detach(id: String)
 
   fun pickHost(environment: EnvironmentId)
 
@@ -87,8 +99,16 @@ data class NewThreadModel(
   val workspace: WorkspaceMode,
   /** The stored draft text. A field takes it when it opens; it does not need to follow it after. */
   val text: String,
+  /** The draft's images in the order they go; while locked, the launch's. */
+  val images: List<LocalImage>,
+  /** How many more images of a pick or share are being made ready for the draft. Start waits for them. */
+  val preparing: Int,
+  /** Whether the picked host takes images. */
+  val takesImages: Boolean,
   /** Text that arrived while the launch is locked or starting. It becomes the next draft's text, or joins [text] on [NewThreadHandle.editAgain]. */
   val kept: String,
+  /** How many images arrived while the launch is locked or starting. They join the next draft as [kept] does. */
+  val keptImages: Int,
   val locked: Boolean,
   val phase: LaunchPhase,
   /** Why [start] would do nothing right now. Empty when it would launch. */
@@ -113,7 +133,24 @@ data class ModelPick(val instanceId: String, val model: String)
 
 enum class WorkspaceMode { Local, NewWorktree }
 
-enum class StartBlocker { NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported, EmptyMessage }
+enum class StartBlocker {
+  NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported,
+
+  /** The draft holds images and the host does not take uploads. */
+  ImagesUnsupported,
+
+  /** Images of a pick or share are still being made ready for the draft. */
+  ImagesPreparing,
+
+  /** The draft's images together are past what a host takes in one message. */
+  ImagesTooLarge,
+
+  /** The draft holds more images than one message takes, after images kept during a launch joined it. */
+  TooManyImages,
+
+  /** Neither text nor an image. */
+  EmptyMessage,
+}
 
 sealed interface LaunchPhase {
   data object Editing : LaunchPhase
@@ -148,4 +185,10 @@ enum class LaunchFailure {
 
   /** The host answered with something this build cannot read. It may have made the thread. */
   Unreadable,
+
+  /** An image could not go to the host as it is. Nothing was sent. */
+  ImageRefused,
+
+  /** The images could not be put on the host yet. Nothing was sent; trying again uploads them again. */
+  ImagesNotUploaded,
 }

@@ -30,6 +30,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.images.MessageImages
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
@@ -82,15 +83,19 @@ fun UserBubble(
           .background(colors.userBubble, theme.radius.bubbleShape)
           .padding(horizontal = space.userBubblePadH, vertical = space.userBubblePadV)
       ) {
-        Txt(
-          row.text,
-          type.body,
-          colors.userBubbleForeground,
-          maxLines = if (collapsible && !expanded) COLLAPSED_USER_LINES else Int.MAX_VALUE,
-        )
-        if (row.attachments.isNotEmpty()) {
+        if (row.text.isNotBlank()) {
           Txt(
-            row.attachments.joinToString("  ") { it.name },
+            row.text,
+            type.body,
+            colors.userBubbleForeground,
+            maxLines = if (collapsible && !expanded) COLLAPSED_USER_LINES else Int.MAX_VALUE,
+          )
+        }
+        val files = row.attachments.filterNot { it.isImage }
+        if (row.attachments.size != files.size) MessageImages(row.messageId.value, row.attachments, Modifier.padding(top = if (row.text.isBlank()) 0.dp else space.unit * 2))
+        if (files.isNotEmpty()) {
+          Txt(
+            files.joinToString("  ") { it.name },
             type.label,
             colors.userBubbleForegroundMuted,
             Modifier.padding(top = space.unit),
