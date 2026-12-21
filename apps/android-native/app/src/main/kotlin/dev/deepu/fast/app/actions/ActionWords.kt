@@ -7,10 +7,12 @@ import dev.deepu.fast.core.actions.StopOutcome
 import dev.deepu.fast.core.actions.ThreadCommand
 
 object ActionWords {
-  fun line(action: ActionState): String =
-    when (val phase = action.phase) {
-      ActionPhase.Sending -> sending(action.command) + quoted(action.title) + "…"
-      is ActionPhase.Failed -> "Couldn't " + verb(action.command) + quoted(action.title) + ". " + reason(phase)
+  fun line(action: ActionState): String = line(action.command, action.title, action.phase)
+
+  fun line(command: ThreadCommand, title: String?, phase: ActionPhase): String =
+    when (phase) {
+      ActionPhase.Sending -> sending(command) + named(command, title) + "…"
+      is ActionPhase.Failed -> "Couldn't " + verb(command) + named(command, title) + ". " + reason(command, phase)
       is ActionPhase.Stopped -> stopped(phase)
     }
 
@@ -21,6 +23,7 @@ object ActionWords {
       ThreadCommand.Delete -> "Deleted" + quoted(title)
       is ThreadCommand.Rename -> "Renamed to “${command.title}”"
       is ThreadCommand.ForceStop -> "Force stopped"
+      is ThreadCommand.RetrySetup -> "Setting up again"
     }
 
   private fun sending(command: ThreadCommand): String =
@@ -30,6 +33,7 @@ object ActionWords {
       ThreadCommand.Delete -> "Deleting"
       is ThreadCommand.Rename -> "Renaming"
       is ThreadCommand.ForceStop -> "Force stopping"
+      is ThreadCommand.RetrySetup -> "Retrying setup"
     }
 
   private fun verb(command: ThreadCommand): String =
@@ -39,12 +43,13 @@ object ActionWords {
       ThreadCommand.Delete -> "delete"
       is ThreadCommand.Rename -> "rename"
       is ThreadCommand.ForceStop -> "force stop"
+      is ThreadCommand.RetrySetup -> "retry setup"
     }
 
-  private fun reason(failed: ActionPhase.Failed): String =
+  private fun reason(command: ThreadCommand, failed: ActionPhase.Failed): String =
     when (failed.reason) {
       ActionFailure.Offline -> "The host can't be reached."
-      ActionFailure.Refused -> failed.message?.let { if (it.endsWith('.')) it else "$it." } ?: "The host said no."
+      ActionFailure.Refused -> failed.message?.let { if (it.endsWith('.')) it else "$it." } ?: if (command is ThreadCommand.RetrySetup) "The host has no setup to run again here." else "The host said no."
       ActionFailure.Unconfirmed -> "The host didn't answer. The list shows what it has."
       ActionFailure.NotPermitted -> "Pair this device again to do that."
       ActionFailure.Unsupported -> "This host doesn't offer it."
@@ -64,6 +69,8 @@ object ActionWords {
         }
       StopOutcome.Other -> "Turn stopped."
     }
+
+  private fun named(command: ThreadCommand, title: String?): String = if (command is ThreadCommand.RetrySetup && !title.isNullOrBlank()) " of" + quoted(title) else quoted(title)
 
   private fun quoted(title: String?): String = if (title.isNullOrBlank()) "" else " “$title”"
 }

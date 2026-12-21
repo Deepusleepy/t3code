@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.persist.Storage
@@ -202,7 +203,7 @@ private constructor(
   }
 
   private class Entry(val owner: ThreadOwner) {
-    var project: String? = null
+    var project: ProjectLabel? = null
     var idleSinceMs = 0L
     var bytes = 0L
     var attachedEpoch = NO_EPOCH
@@ -800,10 +801,10 @@ private constructor(
       EngineMessage.ShellPublished ->
         for (entry in residents.values) {
           if (!entry.owner.isLeased) continue
-          val title = projectOf(entry.owner.thread)
-          if (title == entry.project) continue
-          entry.project = title
-          entry.owner.project(title)
+          val label = projectOf(entry.owner.thread)
+          if (label == entry.project) continue
+          entry.project = label
+          entry.owner.project(label)
         }
       is EngineMessage.Forbidden -> {
         forbidden.store(forbidden.load() + message.thread)
@@ -823,10 +824,10 @@ private constructor(
   internal val writesFiles: Boolean
     get() = config.grant.writesFiles
 
-  private fun projectOf(thread: ThreadId): String? {
+  private fun projectOf(thread: ThreadId): ProjectLabel? {
     val state = shellOwner.view.value.state ?: return null
     val summary = state.threads[thread.value] ?: return null
-    return state.projects[summary.projectId.value]?.title
+    return state.projects[summary.projectId.value]?.let { ProjectLabel(it.title, it.workspaceRoot) }
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)

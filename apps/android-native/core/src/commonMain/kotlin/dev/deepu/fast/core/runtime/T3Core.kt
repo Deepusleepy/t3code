@@ -22,10 +22,13 @@ import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
+import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.setup.SetupProgress
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
@@ -52,6 +55,13 @@ interface T3Core {
 
   /** Forgets a failed action or a result the user has read. An action still sending stays. */
   fun dismissAction(id: ActionId)
+
+  /**
+   * What the host says about the try at [ref]'s worktree that [setups], the thread's own
+   * [dev.deepu.fast.core.present.ThreadModel.setup], is on, or null until it says something. Cold: it asks only while collected,
+   * and stops asking once that setup has worked and the host has nothing left to send.
+   */
+  fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?>
 
   /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
   fun archived(environment: EnvironmentId): ArchivedHandle
