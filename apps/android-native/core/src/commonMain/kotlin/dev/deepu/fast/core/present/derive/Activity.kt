@@ -514,7 +514,7 @@ internal object ActivityFactory {
 private fun evidenceOf(item: TurnItem): EvidenceRef? {
   val header = item.header
   val running = header.status.isActive || header.status == ItemStatus.Idle
-  val at = header.updatedAt.orElse(header.completedAt).orElse(header.startedAt).epochMs
+  val at = if (running) 0L else header.updatedAt.orElse(header.completedAt).orElse(header.startedAt).epochMs
   return when (item) {
     is TurnItem.CommandExecution -> EvidenceRef(EvidenceKind.Command, at, fetches = running || item.detail is Detail.Clipped, running = running)
     is TurnItem.FileChange -> EvidenceRef(EvidenceKind.FileChange, at, fetches = true, running = running)

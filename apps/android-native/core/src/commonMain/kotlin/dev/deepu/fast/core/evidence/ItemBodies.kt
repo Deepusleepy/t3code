@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -170,11 +171,10 @@ internal class ItemBodies(
         }
     }
 
-    private fun publish(gen: Int, model: EvidenceModel) {
-      if (generation.load() == gen) state.value = model
-    }
+    private fun publish(gen: Int, model: EvidenceModel) = state.update { if (generation.load() == gen) model else it }
 
-    private fun failed(gen: Int, state: EvidenceState, message: String? = null) = publish(gen, EvidenceModel(this.state.value.body, state, message))
+    private fun failed(gen: Int, state: EvidenceState, message: String? = null) =
+      this.state.update { if (generation.load() == gen) EvidenceModel(it.body, state, message) else it }
 
     private suspend fun fetch(gen: Int, ref: EvidenceRef, key: String) {
       when (val outcome = port.call(PlainRpcs.getTurnItem, TurnItemQuery(thread, item, ref.revision))) {

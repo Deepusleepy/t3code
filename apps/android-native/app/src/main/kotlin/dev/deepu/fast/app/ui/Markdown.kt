@@ -1,8 +1,5 @@
 package dev.deepu.fast.app.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -16,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -31,6 +29,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -48,6 +47,8 @@ import dev.deepu.fast.core.markdown.MdParagraph
 import dev.deepu.fast.core.markdown.MdQuote
 import dev.deepu.fast.core.markdown.MdRule
 import dev.deepu.fast.core.markdown.MdTable
+import dev.deepu.fast.core.present.PieceKind
+import dev.deepu.fast.core.present.ReplyPiece
 
 fun MdInline.toAnnotated(palette: MdPalette): AnnotatedString {
   if (spans.isEmpty()) return AnnotatedString(text)
@@ -154,58 +155,88 @@ fun highlighted(code: String, spans: List<CodeSpan>, syntax: SyntaxColors): Anno
   return builder.toAnnotatedString()
 }
 
-fun copyToClipboard(context: Context, text: String) {
-  val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-  clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
-}
-
 @Composable
 fun CodeBlock(block: MdCode, palette: MdPalette, modifier: Modifier = Modifier) {
   val theme = Fast.theme
-  val type = theme.type
   val shape = theme.radius.codeShape
-  val context = LocalContext.current
   Column(
     modifier
       .fillMaxWidth()
       .background(palette.codeBg, shape)
       .border(theme.size.hairline, palette.rule, shape)
   ) {
-    Row(
-      Modifier
-        .fillMaxWidth()
-        .heightIn(min = theme.size.codeHeaderHeight)
-        .drawBehind {
-          drawRect(palette.codeHeaderRule, Offset(0f, size.height - 1f), Size(size.width, 1f))
-        }
-        .padding(start = theme.space.codePad),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Txt(
-        languageLabel(block.language),
-        type.captionMedium,
-        palette.codeLabel,
-        Modifier.weight(1f),
-        maxLines = 1,
-      )
-      IconButton(
-        Glyphs.Copy,
-        "Copy code",
-        onClick = { copyToClipboard(context, block.code) },
-        tint = palette.codeLabel,
-        iconSize = theme.size.iconCode,
-        modifier = Modifier.height(theme.size.codeHeaderHeight),
-      )
-    }
-    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-      val codeModifier = Modifier.padding(theme.space.codePad)
-      if (block.highlights.isEmpty()) {
-        BasicText(block.code, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
-      } else {
-        val text = remember(block, theme.syntax) { highlighted(block.code, block.highlights, theme.syntax) }
-        BasicText(text, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
+    CodeHeader(block, palette)
+    CodeText(block, palette, Modifier.padding(theme.space.codePad))
+  }
+}
+
+@Composable
+private fun CodeHeader(block: MdCode, palette: MdPalette) {
+  val theme = Fast.theme
+  val type = theme.type
+  val context = LocalContext.current
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .heightIn(min = theme.size.codeHeaderHeight)
+      .drawBehind {
+        drawRect(palette.codeHeaderRule, Offset(0f, size.height - 1f), Size(size.width, 1f))
       }
+      .padding(start = theme.space.codePad),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Txt(
+      languageLabel(block.language),
+      type.captionMedium,
+      palette.codeLabel,
+      Modifier.weight(1f),
+      maxLines = 1,
+    )
+    IconButton(
+      Glyphs.Copy,
+      "Copy code",
+      onClick = { copyToClipboard(context, block.code) },
+      tint = palette.codeLabel,
+      iconSize = theme.size.iconCode,
+      modifier = Modifier.height(theme.size.codeHeaderHeight),
+    )
+  }
+}
+
+@Composable
+private fun CodeText(block: MdCode, palette: MdPalette, codeModifier: Modifier) {
+  val theme = Fast.theme
+  val type = theme.type
+  Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+    if (block.highlights.isEmpty()) {
+      BasicText(block.code, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
+    } else {
+      val text = remember(block, theme.syntax) { highlighted(block.code, block.highlights, theme.syntax) }
+      BasicText(text, codeModifier, style = type.code, color = { palette.codeText }, softWrap = false)
     }
+  }
+}
+
+/** One piece of a long reply. A code block's pieces read as one block whose header copies all of it. */
+@Composable
+fun MarkdownPiece(blocks: List<MdBlock>, piece: ReplyPiece, palette: MdPalette) {
+  val part = remember(blocks, piece) { piece.slice(blocks) }
+  when (part) {
+    is MdCode -> if (piece.kind == PieceKind.Code) CodePiece(blocks[piece.block] as MdCode, part, piece, palette) else CodeBlock(part, palette)
+    is MdTable -> Table(part, palette, header = piece.part == 0)
+    else -> MarkdownBlock(part, palette)
+  }
+}
+
+@Composable
+private fun CodePiece(whole: MdCode, part: MdCode, piece: ReplyPiece, palette: MdPalette) {
+  val theme = Fast.theme
+  val pad = theme.space.codePad
+  val top = if (piece.part == 0) theme.radius.code else 0.dp
+  val bottom = if (piece.ends) theme.radius.code else 0.dp
+  Column(Modifier.fillMaxWidth().background(palette.codeBg, RoundedCornerShape(top, top, bottom, bottom))) {
+    if (piece.part == 0) CodeHeader(whole, palette)
+    CodeText(part, palette, Modifier.padding(start = pad, end = pad, top = if (piece.part == 0) pad else 0.dp, bottom = if (piece.ends) pad else 0.dp))
   }
 }
 
@@ -249,7 +280,7 @@ private fun Quote(block: MdQuote, palette: MdPalette) {
 }
 
 @Composable
-private fun Table(block: MdTable, palette: MdPalette) {
+private fun Table(block: MdTable, palette: MdPalette, header: Boolean = true) {
   val theme = Fast.theme
   val type = theme.type
   val shape = theme.radius.codeShape
@@ -265,13 +296,15 @@ private fun Table(block: MdTable, palette: MdPalette) {
       modifier =
         Modifier
           .clip(shape)
-          .drawBehind { drawRect(palette.codeBg, Offset.Zero, Size(size.width, headerHeight[0].toFloat())) }
+          .drawBehind { if (header) drawRect(palette.codeBg, Offset.Zero, Size(size.width, headerHeight[0].toFloat())) }
           .border(theme.size.hairline, palette.rule, shape),
       content = {
-        for (c in 0 until columns) {
-          val cell = block.header.getOrNull(c)
-          Box(Modifier.padding(horizontal = cellPadH, vertical = cellPadV)) {
-            if (cell != null) InlineText(cell, palette.tableHeader, headerStyle)
+        if (header) {
+          for (c in 0 until columns) {
+            val cell = block.header.getOrNull(c)
+            Box(Modifier.padding(horizontal = cellPadH, vertical = cellPadV)) {
+              if (cell != null) InlineText(cell, palette.tableHeader, headerStyle)
+            }
           }
         }
         for (row in block.rows) {

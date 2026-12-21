@@ -18,6 +18,22 @@ class TextLines internal constructor(val text: String, private val starts: IntAr
   private val lastEnd: Int
     get() = if (text.endsWith('\n')) text.length - 1 else text.length
 
+  /** The line that holds the character at [offset]. */
+  fun lineAt(offset: Int): Int {
+    var low = 0
+    var high = starts.size - 1
+    while (low < high) {
+      val mid = (low + high + 1) ushr 1
+      if (starts[mid] <= offset) low = mid else high = mid - 1
+    }
+    return low
+  }
+
+  fun startOf(index: Int): Int = if (index < starts.size) starts[index] else text.length
+
+  val toned: Boolean
+    get() = tones != null
+
   fun tone(index: Int): LineTone = if (tones == null) LineTone.Plain else TONES[tones[index].toInt()]
 
   /** Lines [from] until [to] joined, as a reader would copy them. */

@@ -89,6 +89,9 @@ object Glyphs {
     Glyph(
       "M8 10a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2z M16 8v-2a2 2 0 0 0 -2 -2h-8a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h2"
     )
+  val Share =
+    Glyph("M3 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M15 6a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M8.7 10.7l6.6 -3.4 M8.7 13.3l6.6 3.4")
+  val SelectText = Glyph("M10 12h4 M9 4a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3 M15 4a3 3 0 0 0 -3 3v10a3 3 0 0 0 3 3")
   val Refresh = Glyph("M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4 M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4")
   val Compress = Glyph("M4 4l5 5 M9 5v4h-4 M20 20l-5 -5 M15 19v-4h4")
   val PullRequest =

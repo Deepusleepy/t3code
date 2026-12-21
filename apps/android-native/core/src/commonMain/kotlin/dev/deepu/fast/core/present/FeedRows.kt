@@ -82,7 +82,7 @@ class AssistantMessageRow private constructor(
   /** How the finished reply splits into list items; null when it draws as one. Worked out once per row. */
   val pieces: List<ReplyPiece>?
     get() =
-      (planned ?: Planned(if (streaming || text.length < ReplyPieces.SPLIT_CHARS) null else ReplyPieces.of(text.toString(), blocks)).also { planned = it }).pieces
+      (planned ?: Planned(if (streaming) null else ReplyPieces.of(text, blocks)).also { planned = it }).pieces
 
   internal fun withBlocks(blocks: List<MdBlock>?): AssistantMessageRow =
     if (this.blocks === blocks) this else AssistantMessageRow(keyOrFold, messageId, text, blocks, streaming)

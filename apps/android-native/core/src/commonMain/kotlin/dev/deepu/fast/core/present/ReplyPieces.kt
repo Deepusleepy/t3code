@@ -1,9 +1,18 @@
 package dev.deepu.fast.core.present
 
+import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.TextCuts
 import dev.deepu.fast.core.markdown.CodeSpan
+import dev.deepu.fast.core.markdown.InlineSpan
 import dev.deepu.fast.core.markdown.MdBlock
 import dev.deepu.fast.core.markdown.MdCode
+import dev.deepu.fast.core.markdown.MdHeading
+import dev.deepu.fast.core.markdown.MdImage
+import dev.deepu.fast.core.markdown.MdInline
 import dev.deepu.fast.core.markdown.MdList
+import dev.deepu.fast.core.markdown.MdParagraph
+import dev.deepu.fast.core.markdown.MdQuote
+import dev.deepu.fast.core.markdown.MdRule
 import dev.deepu.fast.core.markdown.MdTable
 
 enum class PieceKind {
@@ -13,7 +22,10 @@ enum class PieceKind {
   /** Block [ReplyPiece.block] whole. */
   Block,
 
-  /** Lines of a code block: `[from, to)` of its code. */
+  /** `[from, to)` of a paragraph's text. */
+  Paragraph,
+
+  /** `[from, to)` of a code block's code. */
   Code,
 
   /** Body rows `[from, to)` of a table. */
@@ -41,7 +53,8 @@ class ReplyPiece internal constructor(val kind: PieceKind, val block: Int, val p
   fun slice(blocks: List<MdBlock>): MdBlock {
     val whole = blocks[block]
     return when (kind) {
-      PieceKind.Code -> (whole as MdCode).lines(from, to)
+      PieceKind.Paragraph -> MdParagraph((whole as MdParagraph).text.cut(from, to))
+      PieceKind.Code -> (whole as MdCode).cut(from, to)
       PieceKind.Table -> (whole as MdTable).let { MdTable(it.header, it.rows.subList(from, to)) }
       PieceKind.List -> (whole as MdList).let { MdList(it.ordered, it.start + from, it.items.subList(from, to)) }
       PieceKind.Block, PieceKind.Text -> whole
@@ -49,19 +62,32 @@ class ReplyPiece internal constructor(val kind: PieceKind, val block: Int, val p
   }
 
   companion object {
-    const val BLOCK_PREFIX = "block:"
-    const val TEXT_PREFIX = "text:"
+    private const val BLOCK_PREFIX = "block:"
+    private const val TEXT_PREFIX = "text:"
+
+    /** Where the designator that starts [key] ends, at the colon before the row's own key; -1 when none does. */
+    fun designatorEnd(key: String): Int {
+      val prefix = if (key.startsWith(BLOCK_PREFIX)) BLOCK_PREFIX else if (key.startsWith(TEXT_PREFIX)) TEXT_PREFIX else return -1
+      var at = prefix.length
+      while (at < key.length && (key[at] in '0'..'9' || key[at] == '.')) at++
+      return if (at > prefix.length && at < key.length && key[at] == ':') at else -1
+    }
+
+    internal fun placeOf(designator: String): Pair<Int, Int>? {
+      val numbers = designator.substringAfter(':').split('.')
+      val first = numbers[0].toIntOrNull() ?: return null
+      return if (designator.startsWith(TEXT_PREFIX)) -1 to first else first to (numbers.getOrNull(1)?.toIntOrNull() ?: 0)
+    }
   }
 }
 
 /**
  * How a finished reply is laid out as list items, so no single item asks the list to measure more than a
- * screenful or two. Short replies stay one item.
+ * few screens. Short replies stay one item.
  */
 object ReplyPieces {
   const val SPLIT_CHARS = 4_000
-  const val TEXT_CHARS = 3_000
-  const val CODE_LINES = 60
+  const val CODE_CHARS = 6_000
   const val TABLE_ROWS = 30
   const val LIST_ITEMS = 30
 
@@ -72,17 +98,53 @@ object ReplyPieces {
   }
 
   /** Null when the reply draws as one item. */
-  fun of(text: String, blocks: List<MdBlock>?): List<ReplyPiece>? {
+  fun of(text: TextChunks, blocks: List<MdBlock>?): List<ReplyPiece>? {
     if (text.length < SPLIT_CHARS) return null
-    val pieces = if (blocks == null) ofText(text) else ofParsed(blocks)
+    val pieces = if (blocks == null) ofText(text.toString()) else ofParsed(blocks)
     return pieces.takeIf { it.size > 1 }
   }
+
+  /** The index in [pieces] of the one [designator] names, or -1. */
+  fun indexOf(pieces: List<ReplyPiece>, designator: String): Int {
+    val (block, part) = ReplyPiece.placeOf(designator) ?: return -1
+    return pieces.indexOfFirst { it.block == block && it.part == part }
+  }
+
+  /** The piece of [now] a reader was at when piece [at] of [before], the same reply laid out differently, was on screen. */
+  fun sameSpot(before: AssistantMessageRow, at: Int, now: AssistantMessageRow): Int {
+    val old = before.pieces ?: ofBlocks(before.blocks) ?: return 0
+    val new = now.pieces ?: ofBlocks(now.blocks) ?: return 0
+    val total = old.sumOf { sizeOf(it, before.blocks) }
+    val passed = (0 until at.coerceAtMost(old.size)).sumOf { sizeOf(old[it], before.blocks) }
+    val target = new.sumOf { sizeOf(it, now.blocks) } * passed / total.coerceAtLeast(1)
+    var reached = 0L
+    for (index in new.indices) {
+      reached += sizeOf(new[index], now.blocks)
+      if (reached > target) return index
+    }
+    return new.lastIndex
+  }
+
+  private fun sizeOf(piece: ReplyPiece, blocks: List<MdBlock>?): Long =
+    if (blocks == null || piece.kind == PieceKind.Paragraph || piece.kind == PieceKind.Code) (piece.to - piece.from).toLong() else sizeOf(piece.slice(blocks))
+
+  private fun sizeOf(block: MdBlock): Long =
+    when (block) {
+      is MdParagraph -> block.text.text.length.toLong()
+      is MdHeading -> block.text.text.length.toLong()
+      is MdCode -> block.code.length.toLong()
+      is MdList -> block.items.sumOf { item -> item.blocks.sumOf(::sizeOf) }
+      is MdQuote -> block.blocks.sumOf(::sizeOf)
+      is MdTable -> block.header.sumOf { it.text.length.toLong() } + block.rows.sumOf { row -> row.sumOf { it.text.length.toLong() } }
+      is MdRule, is MdImage -> 1L
+    }
 
   private fun ofParsed(blocks: List<MdBlock>): List<ReplyPiece> {
     val pieces = ArrayList<ReplyPiece>(blocks.size)
     blocks.forEachIndexed { b, block ->
       when {
-        block is MdCode -> codePieces(b, block.code, pieces)
+        block is MdCode -> cut(PieceKind.Code, b, TextCuts.ends(block.code, CODE_CHARS), pieces)
+        block is MdParagraph && block.text.text.length > TextCuts.MAX_CHARS -> cut(PieceKind.Paragraph, b, TextCuts.ends(block.text.text), pieces)
         block is MdTable && block.rows.size > TABLE_ROWS -> counted(PieceKind.Table, b, block.rows.size, TABLE_ROWS, pieces)
         block is MdList && block.items.size > LIST_ITEMS -> counted(PieceKind.List, b, block.items.size, LIST_ITEMS, pieces)
         else -> pieces += ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true)
@@ -91,23 +153,12 @@ object ReplyPieces {
     return pieces
   }
 
-  private fun codePieces(b: Int, code: String, out: MutableList<ReplyPiece>) {
-    var start = 0
-    var part = 0
-    var lines = 0
-    var index = 0
-    while (index < code.length) {
-      if (code[index] == '\n') {
-        lines++
-        if (lines == CODE_LINES && index + 1 < code.length) {
-          out += ReplyPiece(PieceKind.Code, b, part++, start, index, ends = false)
-          start = index + 1
-          lines = 0
-        }
-      }
-      index++
+  private fun cut(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>) {
+    if (ends.size < 2) {
+      out += ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true)
+      return
     }
-    out += if (part == 0) ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true) else ReplyPiece(PieceKind.Code, b, part, start, code.length, ends = true)
+    ends.forEachIndexed { part, end -> out += ReplyPiece(kind, b, part, if (part == 0) 0 else ends[part - 1], end, ends = part == ends.lastIndex) }
   }
 
   private fun counted(kind: PieceKind, b: Int, size: Int, per: Int, out: MutableList<ReplyPiece>) {
@@ -121,32 +172,27 @@ object ReplyPieces {
   }
 
   private fun ofText(text: String): List<ReplyPiece> {
-    val pieces = ArrayList<ReplyPiece>(text.length / TEXT_CHARS + 1)
-    var start = 0
-    while (start < text.length) {
-      val end = textCut(text, start)
-      pieces += ReplyPiece(PieceKind.Text, -1, pieces.size, start, end, ends = end == text.length)
-      start = end
-    }
-    return pieces
-  }
-
-  private fun textCut(text: String, start: Int): Int {
-    val target = start + TEXT_CHARS
-    if (target >= text.length) return text.length
-    val back = text.lastIndexOf('\n', target)
-    if (back > start + TEXT_CHARS / 2) return back + 1
-    val ahead = text.indexOf('\n', target)
-    if (ahead in 0 until target + TEXT_CHARS) return ahead + 1
-    val space = text.lastIndexOf(' ', target)
-    if (space > start + TEXT_CHARS / 2) return space + 1
-    return if (text[target - 1].isHighSurrogate()) target + 1 else target
+    val ends = TextCuts.ends(text)
+    return List(ends.size) { ReplyPiece(PieceKind.Text, -1, it, if (it == 0) 0 else ends[it - 1], ends[it], ends = it == ends.lastIndex) }
   }
 }
 
-/** Lines `[from, to)` of this block's code, with the highlights that fall in them. */
-internal fun MdCode.lines(from: Int, to: Int): MdCode {
-  if (from == 0 && to >= code.length) return this
+/** `[from, to)` of this paragraph without the line break it ends on, with the styles that fall in it. */
+private fun MdInline.cut(from: Int, to: Int): MdInline {
+  val end = if (to > from && text[to - 1] == '\n') to - 1 else to
+  return MdInline(
+    text.substring(from, end),
+    spans.mapNotNull { span ->
+      val start = maxOf(span.start, from)
+      val stop = minOf(span.end, end)
+      if (stop > start) InlineSpan(start - from, stop - from, span.style, span.url) else null
+    },
+  )
+}
+
+/** `[from, to)` of this block's code without the line break it ends on, with the highlights that fall in it. */
+private fun MdCode.cut(from: Int, to: Int): MdCode {
+  val end = if (to > from && code[to - 1] == '\n') to - 1 else to
   var low = 0
   var high = highlights.size
   while (low < high) {
@@ -154,13 +200,9 @@ internal fun MdCode.lines(from: Int, to: Int): MdCode {
     if (highlights[mid].end <= from) low = mid + 1 else high = mid
   }
   val spans = ArrayList<CodeSpan>()
-  var index = low
-  while (index < highlights.size) {
-    val span = highlights[index++]
-    if (span.start >= to) break
-    val start = maxOf(span.start, from) - from
-    val end = minOf(span.end, to) - from
-    if (end > start) spans += CodeSpan(start, end, span.token)
+  while (low < highlights.size && highlights[low].start < end) {
+    val span = highlights[low++]
+    spans += CodeSpan(maxOf(span.start, from) - from, minOf(span.end, end) - from, span.token)
   }
-  return MdCode(language, code.substring(from, to), spans)
+  return MdCode(language, code.substring(from, end), spans)
 }
