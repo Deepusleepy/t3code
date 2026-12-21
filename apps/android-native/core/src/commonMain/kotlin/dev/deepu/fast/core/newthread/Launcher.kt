@@ -426,18 +426,19 @@ internal class Launcher(
 
   private suspend fun write(draft: Draft): Boolean {
     val moving = claim
-    try {
-      save(draft.stored(), moving)
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      onError(failure)
-      return false
-    }
-    if (moving == null) return true
+    val stored =
+      try {
+        save(draft.stored(), moving)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        onError(failure)
+        return false
+      }
+    if (moving == null) return stored
     if (claim === moving) claim = null
     images.claimed()
-    return true
+    return stored
   }
 
   private fun initial(stored: StoredLaunchDraft?, registered: Set<EnvironmentId>?): State {
