@@ -311,7 +311,7 @@ class CardsPressTest {
   fun aSubagentItsProviderRunsOffersNoMessageField() {
     onHost { world.nest(THREAD, CHILD, byProvider = true) }
     awaitNode(hasText("This subagent takes no messages"))
-    compose.onNode(hasSetTextAction()).assertIsNotEnabled()
+    compose.onNode(hasSetTextAction()).assertDoesNotExist()
   }
 
   @Test
