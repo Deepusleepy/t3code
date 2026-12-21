@@ -24,6 +24,7 @@ import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadFamily
@@ -205,7 +206,7 @@ private constructor(
   }
 
   private class Entry(val owner: ThreadOwner) {
-    var project: String? = null
+    var project: ProjectLabel? = null
     var family: ThreadFamily = ThreadFamily.None
     var idleSinceMs = 0L
     var bytes = 0L
@@ -812,10 +813,10 @@ private constructor(
       EngineMessage.ShellPublished ->
         for (entry in residents.values) {
           if (!entry.owner.isLeased) continue
-          val title = projectOf(entry.owner.thread)
-          if (title != entry.project) {
-            entry.project = title
-            entry.owner.project(title)
+          val label = projectOf(entry.owner.thread)
+          if (label != entry.project) {
+            entry.project = label
+            entry.owner.project(label)
           }
           val family = familyOf(entry.owner.thread)
           if (family != entry.family) {
@@ -833,10 +834,10 @@ private constructor(
 
   private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.view.value.asks.family(config.owner.env, thread)
 
-  private fun projectOf(thread: ThreadId): String? {
+  private fun projectOf(thread: ThreadId): ProjectLabel? {
     val state = shellOwner.view.value.state ?: return null
     val summary = state.threads[thread.value] ?: return null
-    return state.projects[summary.projectId.value]?.title
+    return state.projects[summary.projectId.value]?.let { ProjectLabel(it.title, it.workspaceRoot) }
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)

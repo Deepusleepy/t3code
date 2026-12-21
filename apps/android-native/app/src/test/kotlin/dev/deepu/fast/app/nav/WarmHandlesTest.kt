@@ -22,6 +22,7 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.AppLifecycle
@@ -34,7 +35,9 @@ import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
+import dev.deepu.fast.core.setup.SetupProgress
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -213,6 +216,8 @@ class WarmHandlesTest {
     override fun dismissAnswer(answer: ChildAnswer) = error("not called")
 
     override fun archived(environment: EnvironmentId) = error("not called")
+
+    override fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?> = error("not called")
 
     override fun newThread() = error("not called")
 

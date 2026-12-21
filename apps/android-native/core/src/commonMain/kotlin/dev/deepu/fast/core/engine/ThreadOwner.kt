@@ -17,6 +17,7 @@ import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Operations
 import dev.deepu.fast.core.present.PresentStep
+import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.ThreadFamily
 import dev.deepu.fast.core.present.ThreadModel
@@ -108,7 +109,7 @@ internal sealed interface ThreadMessage {
 
   class Parsed(val key: String, val source: TextChunks, val doc: StreamingMarkdown?) : ThreadMessage
 
-  class Project(val title: String?) : ThreadMessage
+  class Project(val label: ProjectLabel?) : ThreadMessage
 
   class Family(val family: ThreadFamily) : ThreadMessage
 
@@ -144,7 +145,7 @@ private class VisitRefusal(val visit: Long, val model: OperationModel)
 internal class PreparedPaint(
   val state: ThreadState,
   val freshness: Freshness,
-  val project: String?,
+  val project: ProjectLabel?,
   val family: ThreadFamily,
   val receipts: List<Receipt>,
   val modelOwner: Any,
@@ -158,7 +159,7 @@ internal class ThreadOwner(
   val thread: ThreadId,
   parts: EngineParts,
   private val outbox: Outbox,
-  initialProject: String? = null,
+  initialProject: ProjectLabel? = null,
   initialFamily: ThreadFamily = ThreadFamily.None,
   private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
   initialPaint: PreparedPaint? = null,
@@ -182,7 +183,7 @@ internal class ThreadOwner(
   private var presentAsked = false
   private var paintArrived = false
   private var attachedOnce = false
-  private var project: String? = initialPaint?.project ?: initialProject
+  private var project: ProjectLabel? = initialPaint?.project ?: initialProject
   private var family: ThreadFamily = initialPaint?.family ?: initialFamily
   private var threadReceipts: List<Receipt> = initialPaint?.receipts ?: emptyList()
   private var visitRefusals: List<VisitRefusal> = emptyList()
@@ -346,8 +347,8 @@ internal class ThreadOwner(
     post(ThreadMessage.Folds(toggled))
   }
 
-  fun project(title: String?) {
-    post(ThreadMessage.Project(title))
+  fun project(label: ProjectLabel?) {
+    post(ThreadMessage.Project(label))
   }
 
   fun family(family: ThreadFamily) {
@@ -393,8 +394,8 @@ internal class ThreadOwner(
         }
       }
       is ThreadMessage.Project ->
-        if (message.title != project) {
-          project = message.title
+        if (message.label != project) {
+          project = message.label
           presenter?.invalidate()
         }
       is ThreadMessage.Family ->

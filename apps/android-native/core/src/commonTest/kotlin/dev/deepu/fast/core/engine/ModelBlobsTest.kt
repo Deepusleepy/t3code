@@ -122,6 +122,13 @@ class ModelBlobsTest {
   }
 
   @Test
+  fun aRunThatPreparesAWorktreeComesBackAsOne() {
+    val state = TypedFeed.inline("""{"runs": [{"id": "r0", "ordinal": 1, "status": "interrupted", "workspacePreparation": {"type": "worktree", "baseRef": "main"}}, {"id": "r1", "ordinal": 2, "status": "running", "startedAt": 5}], "items": []}""")
+    val back = ModelBlobs.thread.decode(ModelBlobs.thread.encode(state))
+    assertEquals(listOf(true, false), listOf("r0", "r1").map { back.runs[it]!!.preparesWorktree })
+  }
+
+  @Test
   fun aHeavyThreadComesBackTheSame() {
     val plain = HeavyThread.plain()
     assertRoundTrips(decodeSnapshot(plain.toString()), "heavy plain")

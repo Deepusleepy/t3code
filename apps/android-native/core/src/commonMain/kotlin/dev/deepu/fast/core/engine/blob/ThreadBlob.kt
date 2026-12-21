@@ -262,10 +262,11 @@ internal object ThreadBlob {
     out.time(run.completedAt)
     out.int(run.queuePosition)
     out.bool(run.queueHeld)
+    out.bool(run.preparesWorktree)
   }
 
   private fun run(input: In): Run =
-    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool())
+    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool(), input.bool())
 
   private fun attachment(out: Out, attachment: Attachment) {
     out.str(attachment.id)

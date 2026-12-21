@@ -23,10 +23,13 @@ import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.SendTarget
 import dev.deepu.fast.core.present.Steps
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.present.WorkAction
 import dev.deepu.fast.core.present.mayHaveLanded
 import dev.deepu.fast.core.runtime.ChildAnswer
 import kotlin.math.roundToLong
+import dev.deepu.fast.core.present.ThreadHeader
+import dev.deepu.fast.core.domain.RuntimeMode
 
 object Words {
   fun say(label: FeedLabel): String =
@@ -233,6 +236,39 @@ object Words {
 
   fun parentOf(parent: ParentLink): String =
     if (parent.kind == ChildKind.SideChat) "Side chat of ${parent.title.ifBlank { "a thread" }}" else "Subagent of ${parent.title.ifBlank { "a thread" }}"
+
+  fun access(mode: RuntimeMode): String =
+    when (mode) {
+      RuntimeMode.ApprovalRequired -> "Ask first"
+      RuntimeMode.AutoAcceptEdits -> "Accept edits"
+      RuntimeMode.Auto -> "Auto"
+      RuntimeMode.FullAccess, RuntimeMode.Unknown -> "Full access"
+    }
+
+  /** The end of [path] that tells folders with one name apart: its last two parts. */
+  fun shortPath(path: String): String {
+    val parts = path.trimEnd('/', '\\').split('/', '\\').filter { it.isNotEmpty() }
+    return if (parts.size <= 2) path else "…/" + parts.takeLast(2).joinToString("/")
+  }
+
+  /** Where a thread runs, for one line that may be cut at its end: workspace, access and Plan come before the names, which can be long. */
+  fun place(header: ThreadHeader, host: String?): String? =
+    listOfNotNull(runsAs(header), host, header.projectRoot?.let(::shortPath), header.branch).takeIf { header.projectRoot != null || header.runtime != null }?.joinToString(" · ")
+
+  /** All of [place] uncut, one thing a line, with whole paths. */
+  fun placeInFull(header: ThreadHeader, host: String?): String =
+    listOfNotNull(runsAs(header), host?.let { "Host: $it" }, header.projectRoot?.let { "Project: $it" }, header.worktreePath?.let { "Worktree: $it" }, header.branch?.let { "Branch: $it" }).joinToString("\n")
+
+  private fun runsAs(header: ThreadHeader): String? =
+    listOfNotNull(header.workspace?.let(::workspace), header.runtime?.let(::access), "Plan".takeIf { header.plan }).joinToString(" · ").ifEmpty { null }
+
+  private fun workspace(workspace: ThreadWorkspace): String =
+    when (workspace) {
+      ThreadWorkspace.Checkout -> "Checkout"
+      ThreadWorkspace.WorktreeComing -> "New worktree"
+      ThreadWorkspace.WorktreeMissing -> "Worktree not made"
+      ThreadWorkspace.Worktree -> "Worktree"
+    }
 
   fun status(status: ThreadStatus): String? =
     when (status) {
