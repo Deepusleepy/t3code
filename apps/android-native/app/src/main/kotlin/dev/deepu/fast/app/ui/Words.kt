@@ -9,6 +9,8 @@ import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FoldKind
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.QueueModel
+import dev.deepu.fast.core.present.mayHaveLanded
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RequestType
 import dev.deepu.fast.core.present.RunFoldRow
@@ -196,6 +198,8 @@ object Words {
     when (summary) {
       DecisionSummary.Stop -> "Stop"
       DecisionSummary.Dismiss -> "Dismissed"
+      DecisionSummary.ResumeQueue -> "Resume queue"
+      DecisionSummary.CancelQueued -> "Cancel queued message"
       is DecisionSummary.Respond -> (summary.label ?: choice(summary.choice)) + (summary.feedback?.let { ": $it" } ?: "")
       is DecisionSummary.Answer -> summary.answers.joinToString("; ") { it.choices.joinToString(", ").ifEmpty { "No answer" } }
     }
@@ -207,6 +211,8 @@ object Words {
       ActionKind.Respond -> "Decision"
       ActionKind.Answer -> "Answer"
       ActionKind.Dismiss -> "Dismissal"
+      ActionKind.ResumeQueue -> "Resume queue"
+      ActionKind.CancelQueued -> "Cancel queued message"
       ActionKind.Imported -> "Saved by the previous version"
     }
 
@@ -214,11 +220,13 @@ object Words {
     val waiting = operation.waitingOn
     return when (operation.phase) {
       OperationPhase.Sending -> "Sending"
+      OperationPhase.Sent -> "Sent"
       OperationPhase.Waiting -> if (waiting != null) waiting(waiting) else "Waiting to send"
+      OperationPhase.Resending -> "No reply yet; " + (if (waiting != null) waiting(waiting).replaceFirstChar { it.lowercaseChar() } else "sending again")
       OperationPhase.Checking -> "Checking whether it went through"
-      OperationPhase.NotApplied -> "Did not go through"
-      OperationPhase.Failed -> operation.hostMessage ?: "Not sent"
-      OperationPhase.Unconfirmed -> "Not confirmed by the host"
+      OperationPhase.NoReply -> "No reply; it may have gone through"
+      OperationPhase.NotSent -> "Not sent"
+      OperationPhase.Rejected -> operation.hostMessage ?: "The host refused it"
       OperationPhase.Held -> "Not sent yet"
       OperationPhase.Over -> "No longer needed"
       OperationPhase.Refused -> operation.refusal?.let(::refusal) ?: "Not sent"
@@ -232,6 +240,7 @@ object Words {
       WaitReason.GrantReplaced -> "This host was paired again"
       WaitReason.ThreadNotCurrent -> "Waiting for the thread to catch up"
       WaitReason.AccessDenied -> "The host refused access"
+      WaitReason.Storage -> "Could not save on this device"
     }
 
   fun refusal(refusal: Refusal): String =
@@ -246,10 +255,22 @@ object Words {
       Refusal.RequestChanged -> "This request changed; check it again"
       Refusal.PromptNotShown -> "Answer the question shown"
       Refusal.NotAnswerable -> "This can't be answered from this app"
+      Refusal.NothingHeld -> "The queue is not paused"
+      Refusal.NotQueued -> "This message is no longer queued"
       Refusal.Unpaired -> "Pair this host again"
       Refusal.StaleDraft -> "The message changed; check it and send again"
       Refusal.Storage -> "Could not save on this device"
     }
+
+  fun queue(queue: QueueModel): String {
+    val count = queue.messages.size
+    val what = if (count == 1) "1 queued message" else "$count queued messages"
+    return if (queue.held) "Queue paused · $what" else what
+  }
+
+  fun forget(operation: OperationModel): String = if (operation.mayHaveLanded) "Forget" else "Discard"
+
+  fun releases(count: Int): String = if (count == 1) "Sending also starts 1 paused message" else "Sending also starts $count paused messages"
 
   fun target(target: SendTarget, label: String?): String? =
     when (target) {

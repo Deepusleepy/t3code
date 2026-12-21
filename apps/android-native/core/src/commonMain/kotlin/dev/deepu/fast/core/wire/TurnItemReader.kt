@@ -202,10 +202,7 @@ internal object CheckpointFields : ItemFields("checkpoint") {
 
 internal object RunInterruptRequestFields : ItemFields("run_interrupt_request") {
   val message = required("message")
-
-  init {
-    skip("unresponsiveAt")
-  }
+  val unresponsiveAt = key("unresponsiveAt")
 }
 
 internal object RunInterruptResultFields : ItemFields("run_interrupt_result") {
@@ -499,7 +496,7 @@ internal class TurnItemReader(private val records: RecordReader) {
       WebSearchFields -> plain(webSearch())
       ApprovalRequestFields -> plain(approvalRequest())
       CheckpointFields -> checkpoint()
-      RunInterruptRequestFields -> plain(messageItem(RunInterruptRequestFields) { h, message -> TurnItem.RunInterruptRequest(h, message) })
+      RunInterruptRequestFields -> plain(interruptRequest())
       RunInterruptResultFields -> plain(messageItem(RunInterruptResultFields) { h, message -> TurnItem.RunInterruptResult(h, message) })
       SystemNoticeFields -> plain(systemNotice())
       ErrorFields -> plain(error())
@@ -846,6 +843,18 @@ internal class TurnItemReader(private val records: RecordReader) {
     var message = ""
     readVariant(fields) { message = reader.readString() }
     return build(header.build(), message)
+  }
+
+  private fun interruptRequest(): TurnItem {
+    var message = ""
+    var unresponsiveAt = Timestamp.None
+    readVariant(RunInterruptRequestFields) { key ->
+      when (key) {
+        RunInterruptRequestFields.message -> message = reader.readString()
+        RunInterruptRequestFields.unresponsiveAt -> unresponsiveAt = reader.readTimestamp()
+      }
+    }
+    return TurnItem.RunInterruptRequest(header.build(), message, unresponsiveAt)
   }
 
   private fun systemNotice(): TurnItem {

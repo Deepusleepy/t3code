@@ -41,7 +41,7 @@ sealed interface ReceiptStatus {
 
   data object Echoed : Progress
 
-  /** The outcome stayed unknown and automatic sending stopped. Retry sends the same command again. */
+  /** It may have reached the host, no reply said so, and automatic sending stopped. Retry sends the same command again. */
   data object Failed : Progress
 
   /** The host proved it refused the command and committed nothing, which is the only thing that lets a retry send a new command. [reason] is the host's error tag. */
@@ -65,8 +65,8 @@ sealed interface ReceiptStatus {
   /** Nothing went out: a stop or a decision the gate kept back for what [Receipt.waitingOn] names, or a message this device could not record. Retry sends it. */
   data object NotSent : Progress
 
-  /** Submitted under another grant or imported from the old app. A message goes only after the user confirms. */
-  data class Held(val reason: HoldReason) : ReceiptStatus
+  /** Submitted under another grant or imported from the old app. A message goes only after the user confirms. [progress] is how far it got before. */
+  data class Held(val reason: HoldReason, val progress: Progress) : ReceiptStatus
 }
 
 /**

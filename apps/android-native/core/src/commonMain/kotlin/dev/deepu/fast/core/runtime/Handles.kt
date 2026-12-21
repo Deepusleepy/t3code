@@ -49,6 +49,8 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
         is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, RequestCards.decisionOf(action.choice.kind), action.feedback, action.choice.holder)
         is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers, action.card.operation)
         is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown, action.card.operation)
+        is ThreadAction.ResumeQueue -> ThreadIntent.ResumeQueue(action.queue.resume)
+        is ThreadAction.CancelQueued -> ThreadIntent.CancelQueued(action.message.run, action.message.cancel)
       }
     lease.submit(operation, intent)
   }

@@ -247,10 +247,12 @@ internal object ThreadBlob {
     out.time(run.requestedAt)
     out.time(run.startedAt)
     out.time(run.completedAt)
+    out.int(run.queuePosition)
+    out.bool(run.queueHeld)
   }
 
   private fun run(input: In): Run =
-    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time())
+    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool())
 
   private fun attachment(out: Out, attachment: Attachment) {
     out.str(attachment.id)
@@ -569,6 +571,7 @@ internal object ThreadBlob {
       is TurnItem.RunInterruptRequest -> {
         begin(out, RUN_INTERRUPT_REQUEST, item)
         out.str(item.message)
+        out.time(item.unresponsiveAt)
       }
       is TurnItem.RunInterruptResult -> {
         begin(out, RUN_INTERRUPT_RESULT, item)
@@ -717,7 +720,7 @@ internal object ThreadBlob {
           approvalOptions(input),
         )
       CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
-      RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str())
+      RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str(), input.time())
       RUN_INTERRUPT_RESULT -> TurnItem.RunInterruptResult(header, input.str())
       SYSTEM_NOTICE -> TurnItem.SystemNotice(header, input.str(), if (input.bool()) input.code(StoredCodes.noticeLevel) else null)
       ERROR -> TurnItem.Error(header, input.str(), input.str(), input.opt())

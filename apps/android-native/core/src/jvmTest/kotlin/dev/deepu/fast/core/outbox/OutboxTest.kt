@@ -37,6 +37,7 @@ import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.engine.ControlOutcome
 import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.Operations
+import dev.deepu.fast.core.present.mayHaveLanded
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -412,7 +413,7 @@ class OutboxTest {
     before.storage.pair("e1")
     val after = rig(before.storage)
     link(host, after)
-    after.outbox.awaitStatus(id, ReceiptStatus.Held(HoldReason.OlderGrant))
+    after.outbox.awaitStatus(id, ReceiptStatus.Held(HoldReason.OlderGrant, ReceiptStatus.Saved))
     testScheduler.advanceTimeBy(10_000)
     runCurrent()
     assertEquals(emptyList(), dispatches(host))
@@ -480,7 +481,7 @@ class OutboxTest {
   }
 
   @Test
-  fun aStopIsSentLiveEvenWhenAMessageCannotBeSavedAndNeverReplaysLater() = runTest {
+  fun aStopIsSentLiveEvenWhenAMessageCannotBeSavedAndTheMessageWaitsForStorageThenSends() = runTest {
     val host = FakeHost(backgroundScope)
     val ledger = CommandLedger(host)
     val rig = rig()
@@ -489,16 +490,16 @@ class OutboxTest {
     rig.outbox.connect(port(session(host)), SESSION)
     val stop = rig.outbox.issue(ControlCommand.Stop(t2, RunId("r1")))
     rig.outbox.awaitStatus(stop, ReceiptStatus.Accepted)
+    assertEquals(ReceiptStatus.Saved to WaitReason.Storage, rig.outbox.receipts.value.getValue(message).let { it.status to it.waitingOn })
+    assertEquals(listOf("run.interrupt"), ledger.kinds())
+    assertTrue(rig.errors.isNotEmpty() && rig.errors.all { it.message.orEmpty().contains("disk says no") }, "each local write failure is reported: ${rig.errors}")
     withConnection(rig.temp.paths.user) { it.execSQL("DROP TRIGGER no_attempts") }
     host.killAll()
     testScheduler.advanceTimeBy(10_000)
     runCurrent()
     rig.outbox.connect(port(session(host)), SESSION)
-    settle()
-    assertEquals(ReceiptStatus.NotSent, rig.outbox.status(message))
-    assertEquals(listOf("run.interrupt"), ledger.kinds())
-    assertEquals(1, rig.errors.size, "the local write failure is reported")
-    assertTrue(rig.outbox.tap(message))
+    rig.outbox.awaitStatus(message, ReceiptStatus.Accepted)
+    assertEquals(listOf("run.interrupt", "unsaved"), ledger.kinds())
     rig.outbox.awaitStatus(message, ReceiptStatus.Accepted)
   }
 
@@ -542,7 +543,7 @@ class OutboxTest {
       val rig = rig(storage)
       val linked = link(host, rig)
       val id = OperationId("c-old")
-      rig.outbox.awaitStatus(id, ReceiptStatus.Held(HoldReason.Imported))
+      withTimeout(60_000) { rig.outbox.receipts.first { (it[id]?.status as? ReceiptStatus.Held)?.reason == HoldReason.Imported } }
       assertEquals(OperationKind.ImportedControl, rig.outbox.receipts.value[id]?.kind)
       assertEquals(Reopened.Unknown, rig.outbox.confirm(id, rig.outbox.receipts.value.getValue(id).thread).await(), "nothing records what the user saw when deciding")
       assertFalse(rig.outbox.tap(id))
@@ -552,7 +553,7 @@ class OutboxTest {
       linked.cancel()
       rig.outbox.close()
       val restarted = rig(storage)
-      assertEquals(ReceiptStatus.Held(HoldReason.Imported), restarted.outbox.status(id))
+      assertEquals(HoldReason.Imported, (restarted.outbox.status(id) as? ReceiptStatus.Held)?.reason)
       assertTrue(restarted.outbox.discard(restarted.outbox.seen(id)).await())
       assertEquals(emptyList(), storage.user.operations(env))
     }
@@ -690,6 +691,23 @@ class OutboxTest {
     settle()
     assertTrue(withTimeout(10_000) { rig.outbox.discard(rig.outbox.seen(id)).await() }, "the outbox still answers after an error")
     assertEquals(listOf("outbox bug"), rig.errors.map { it.message })
+  }
+
+  @Test
+  fun aMessageWhoseAttemptCouldNotBeSavedStaysQueuedSaysWhyAndSendsAfterARestart() = runTest {
+    val driver = CountingDriver()
+    val before = rig(driver = driver)
+    val id = before.outbox.message("queued", 1)
+    driver.failNextWrite = java.io.IOException("disk full")
+    before.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted }), SESSION)
+    settle()
+    val receipt = before.outbox.receipts.value.getValue(id)
+    assertEquals(ReceiptStatus.Saved to WaitReason.Storage, receipt.status to receipt.waitingOn)
+    assertEquals(OperationPhase.Waiting to false, Operations.describe(receipt, null)!!.let { it.phase to it.mayHaveLanded })
+    before.outbox.close()
+    val after = rig(before.storage)
+    after.outbox.connect(CountingPort(replying { DispatchOutcome.Accepted }), SESSION)
+    after.outbox.awaitStatus(id, ReceiptStatus.Accepted)
   }
 
   @Test
@@ -1376,9 +1394,9 @@ class OutboxTest {
     after.outbox.connect(replying { payload -> sent += json(payload).string("commandId"); DispatchOutcome.Accepted }, SESSION)
     settle()
     val receipt = after.outbox.receipts.value.getValue(allow)
-    assertEquals(ReceiptStatus.Held(HoldReason.OlderGrant), receipt.status)
+    assertEquals(ReceiptStatus.Held(HoldReason.OlderGrant, ReceiptStatus.Uncertain), receipt.status)
     val shown = assertNotNull(Operations.describe(receipt, ControlOutcome.RetryOffered))
-    assertEquals(Triple(OperationPhase.Held, true, false), Triple(shown.phase, shown.canRetry, shown.canDiscard))
+    assertEquals(Triple(OperationPhase.NoReply, true, false), Triple(shown.phase, shown.canRetry, shown.canDiscard))
     assertEquals(ControlResult.Duplicate(allow), after.outbox.control(ControlCommand.Respond(t1, q1, ApprovalDecision.Decline, null), shownQ1, SESSION, replaces = after.outbox.seen(allow)).await())
     assertFalse(after.outbox.discard(after.outbox.seen(allow)).await())
     testScheduler.advanceTimeBy(10_000)

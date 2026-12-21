@@ -37,6 +37,7 @@ import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.pair.PairScreen
+import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.app.ui.AppBar
@@ -62,7 +63,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchRequest>) {
+fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: StateFlow<LaunchRequest>) {
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
@@ -154,7 +155,7 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
       when (route) {
         is Route.Pair ->
           PairScreen(
-            core,
+            pairings,
             initialLink = route.link,
             pairImmediately = BuildConfig.LAUNCH_AUTOMATION && route.link != null,
             onPaired = { if (stack.top == route) replaceAll { id -> Route.Home(id) } },

@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.outbox.ControlCommand
 import dev.deepu.fast.core.outbox.ControlKey
 import dev.deepu.fast.core.outbox.ControlResult
 import dev.deepu.fast.core.outbox.OperationKind
@@ -57,7 +58,8 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     var nextKeyed: HashMap<ControlKey, Receipt>? = null
     for (receipt in receipts.values) {
       val kind = receipt.kind as? OperationKind.Control ?: continue
-      if (receipt.thread == thread) (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[ControlKey.of(kind.command)] = receipt
+      if (receipt.thread != thread || (kind.command is ControlCommand.ResumeQueue && receipt.status == ReceiptStatus.Accepted)) continue
+      (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[ControlKey.of(kind.command)] = receipt
     }
     keyed = nextKeyed ?: emptyMap()
     val each = open.entries.iterator()

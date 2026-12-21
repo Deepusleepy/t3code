@@ -30,9 +30,9 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import androidx.compose.runtime.key
 import dev.deepu.fast.core.present.ComposerModel
-import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.core.present.mayHaveLanded
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
 
@@ -41,7 +41,7 @@ fun sendSlot(composer: ComposerModel, stop: StopControl?, hasText: Boolean): Sen
   if (hasText && composer.offer == SendOffer.Queue) return SendSlot.Queue
   if (stop == null) return SendSlot.Disabled
   val operation = stop.operation ?: return SendSlot.Stop
-  return if (operation.canRetry || operation.phase == OperationPhase.Over || operation.phase == OperationPhase.Refused) SendSlot.Stop else SendSlot.Stopping
+  return if (operation.mayHaveLanded && !operation.canRetry) SendSlot.Stopping else SendSlot.Stop
 }
 
 fun StopControl.failed(): Boolean = operation?.canRetry == true
@@ -71,11 +71,18 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
-      if (stop?.failed() == true) {
+      val note =
+        when {
+          stop?.unresponsive == true -> "The agent isn't responding to Stop. Force stop it in T3 Code on the host."
+          stop?.failed() == true -> Words.phase(stop.operation!!) + ". Tap Stop to try again."
+          composer.releasesHeld > 0 -> Words.releases(composer.releasesHeld)
+          else -> null
+        }
+      if (note != null) {
         Txt(
-          "Stop didn't go through. Tap Stop to try again.",
+          note,
           type.labelMedium,
-          colors.dangerForeground,
+          if (stop?.unresponsive == true || stop?.failed() == true) colors.dangerForeground else colors.foregroundMuted,
           Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f),
           maxLines = 2,
         )

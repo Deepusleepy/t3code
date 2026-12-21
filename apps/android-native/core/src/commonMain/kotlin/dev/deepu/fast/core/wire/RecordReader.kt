@@ -177,12 +177,14 @@ internal object RunKeys : KeyTable("run") {
   val requestedAt = time("requestedAt")
   val startedAt = time("startedAt")
   val completedAt = time("completedAt")
+  val queuePosition = key("queuePosition")
+  val queueHeld = key("queueHeld")
 
   init {
     skip(
       "activeAttemptId", "checkpointId", "contextHandoffId", "delegatedCompletion", "delegatedTaskId", "explicitQueue",
-      "freshContext", "manualContinuationOfRunId", "modelSelection", "output", "outputSchema", "providerThreadId", "queueHeld",
-      "queuePosition", "restartCancelledBackgroundWork", "restartContinuationOfRunId", "rootNodeId", "sourcePlanRef",
+      "freshContext", "manualContinuationOfRunId", "modelSelection", "output", "outputSchema", "providerThreadId",
+      "restartCancelledBackgroundWork", "restartContinuationOfRunId", "rootNodeId", "sourcePlanRef",
       "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt", "workspacePreparation",
     )
   }
@@ -471,6 +473,8 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var requestedAt = Timestamp.None
     var startedAt = Timestamp.None
     var completedAt = Timestamp.None
+    var queuePosition = 0
+    var queueHeld = false
     r.readMembers(RunKeys) { key ->
       when (key) {
         RunKeys.id -> id = id()
@@ -482,9 +486,11 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.requestedAt -> requestedAt = r.readTimestamp()
         RunKeys.startedAt -> startedAt = r.readTimestamp()
         RunKeys.completedAt -> completedAt = r.readTimestamp()
+        RunKeys.queuePosition -> queuePosition = if (r.readNull()) 0 else r.readCount().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        RunKeys.queueHeld -> queueHeld = r.readBoolean()
       }
     }
-    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt)
+    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld)
   }
 
   fun attempt(): Attempt {

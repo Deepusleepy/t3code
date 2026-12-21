@@ -40,7 +40,7 @@ class Run private constructor(
   val providerInstanceId: String,
   private val extras: Extras?,
 ) {
-  private class Extras(val ordinal: Long, val startedAtMs: Long, val completedAtMs: Long)
+  private class Extras(val ordinal: Long, val startedAtMs: Long, val completedAtMs: Long, val queuePosition: Int, val queueHeld: Boolean)
 
   constructor(
     id: RunId,
@@ -51,6 +51,8 @@ class Run private constructor(
     requestedAt: Timestamp,
     startedAt: Timestamp,
     completedAt: Timestamp,
+    queuePosition: Int = 0,
+    queueHeld: Boolean = false,
   ) : this(
     flags = packFlags(status, ordinal, requestedAt, startedAt, completedAt),
     requestedAtMs = requestedAt.epochMs,
@@ -63,9 +65,11 @@ class Run private constructor(
       if (
         ordinal !in 0L..MAX_INLINE_ORDINAL ||
           timeMode(requestedAt, startedAt) == MODE_EXTRAS ||
-          timeMode(requestedAt, completedAt) == MODE_EXTRAS
+          timeMode(requestedAt, completedAt) == MODE_EXTRAS ||
+          queuePosition != 0 ||
+          queueHeld
       ) {
-        Extras(ordinal, startedAt.epochMs, completedAt.epochMs)
+        Extras(ordinal, startedAt.epochMs, completedAt.epochMs, queuePosition, queueHeld)
       } else {
         null
       },
@@ -95,7 +99,15 @@ class Run private constructor(
   val completedAt: Timestamp
     get() = unpackTime((flags ushr COMPLETED_SHIFT) and MODE_MASK, completedDelta, extras?.completedAtMs ?: 0L)
 
-  val isHeld: Boolean
+  /** Its place in the thread's queue, 1 first, or 0 when the host gave none. */
+  val queuePosition: Int
+    get() = extras?.queuePosition ?: 0
+
+  /** A queued run the host keeps from starting until the user resumes the queue or sends again. */
+  val queueHeld: Boolean
+    get() = status == RunStatus.Queued && extras?.queueHeld == true
+
+  val neverStarted: Boolean
     get() = status == RunStatus.Queued || (status == RunStatus.Cancelled && !startedAt.isPresent)
 
   private fun unpackTime(mode: Int, delta: Int, overflow: Long): Timestamp =
@@ -115,7 +127,9 @@ class Run private constructor(
     requestedAt: Timestamp = this.requestedAt,
     startedAt: Timestamp = this.startedAt,
     completedAt: Timestamp = this.completedAt,
-  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt)
+    queuePosition: Int = this.queuePosition,
+    queueHeld: Boolean = extras?.queueHeld == true,
+  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld)
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -127,7 +141,9 @@ class Run private constructor(
       providerInstanceId == other.providerInstanceId &&
       requestedAtMs == other.requestedAtMs &&
       startedAt == other.startedAt &&
-      completedAt == other.completedAt
+      completedAt == other.completedAt &&
+      queuePosition == other.queuePosition &&
+      (extras?.queueHeld == true) == (other.extras?.queueHeld == true)
   }
 
   override fun hashCode(): Int {
@@ -139,11 +155,12 @@ class Run private constructor(
     result = 31 * result + requestedAtMs.hashCode()
     result = 31 * result + startedAt.hashCode()
     result = 31 * result + completedAt.hashCode()
+    result = 31 * result + queuePosition
     return result
   }
 
   override fun toString(): String =
-    "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt)"
+    "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt, queuePosition=$queuePosition, queueHeld=${extras?.queueHeld == true})"
 
   private companion object {
     val STATUSES = RunStatus.entries

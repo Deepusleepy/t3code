@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
     val app = application as FastApp
     launches.value =
       if (savedInstanceState == null) LaunchRequest.from(intent, 1) else LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
-    setContent { FastThemeProvider { FastAppRoot(app.core, app.activities.fronts, launches) } }
+    setContent { FastThemeProvider { FastAppRoot(app.core, app.pairings, app.activities.fronts, launches) } }
   }
 
   override fun onSaveInstanceState(outState: Bundle) {
