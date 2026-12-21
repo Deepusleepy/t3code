@@ -37,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.nav.Route
@@ -237,7 +239,10 @@ private fun NewThreadPickers(
       }
     }
     Section("Access") { for (mode in runtimes) Choice(runtimeLabel(mode), mode == runtime, enabled) { handle.pickRuntime(mode) } }
-    if (canPlan) Section("Plan first") { Choice(if (plan) "On" else "Off", plan, enabled) { handle.pickPlan(!plan) } }
+    if (canPlan) Section("Plan first") {
+      Choice("Off", !plan, enabled) { handle.pickPlan(false) }
+      Choice("On", plan, enabled) { handle.pickPlan(true) }
+    }
     if (workspaces.size > 1) {
       Section("Workspace") {
         for (mode in workspaces) Choice(if (mode == WorkspaceMode.Local) "Project folder" else "New worktree", mode == workspace, enabled) { handle.pickWorkspace(mode) }
@@ -262,11 +267,12 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
   val colors = theme.colors
   val shape = theme.radius.buttonShape
   PressFade(
-    onClick = onClick,
-    enabled = enabled && !selected,
+    onClick = { if (!selected) onClick() },
+    enabled = enabled,
     label = label,
     modifier =
-      Modifier.heightIn(min = theme.size.buttonMinHeight)
+      Modifier.semantics { this.selected = selected }
+        .heightIn(min = theme.size.buttonMinHeight)
         .background(if (selected) colors.primary else colors.card, shape)
         .border(theme.size.hairline, if (selected) colors.primary else colors.border, shape)
         .padding(horizontal = theme.space.cardPad),
