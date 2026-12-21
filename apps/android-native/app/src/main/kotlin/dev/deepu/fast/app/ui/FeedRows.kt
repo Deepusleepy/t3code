@@ -125,6 +125,10 @@ fun UserBubble(
           Delivery.Sent -> {
             val time = remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
             Txt(time, type.labelMedium, colors.foregroundMuted, maxLines = 1)
+            if (row.text.isNotBlank()) {
+              val context = LocalContext.current
+              SmallIcon(Glyphs.Copy, "Copy message") { copyToClipboard(context, row.text) }
+            }
           }
           Delivery.Failed -> Txt("Failed", type.labelMedium, colors.dangerForeground, maxLines = 1)
           is Delivery.Pending -> PendingLine(delivery, row.text, onRetry, onDiscard)

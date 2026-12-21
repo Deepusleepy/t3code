@@ -164,7 +164,7 @@ internal object ItemBodyReader {
     val structured = result["structuredContent"]?.takeUnless { it is JsonTree.Literal || it.isBlankValue() }
     val content = result["content"]
     val images = (content as? JsonTree.Arr)?.items?.any { (it as? JsonTree.Obj)?.string("type") == "image" } == true
-    if (structured != null && images && content != null) return JsonTree.Obj(listOf("content" to content, "structuredContent" to structured))
+    if (structured != null && content != null && images) return JsonTree.Obj(listOf("content" to content, "structuredContent" to structured))
     return structured ?: content ?: JsonTree.Null
   }
 

@@ -2,6 +2,7 @@ package dev.deepu.fast.core.evidence
 
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.ServerInfo
 import dev.deepu.fast.core.engine.SessionLoss
@@ -116,11 +117,27 @@ class ItemBodiesTest {
 
   @Test
   fun aToolShowsItsArgumentsBeforeTheHostAnswers() = runTest {
-    val handle = bodies(null).open(thread, item, EvidenceRef(EvidenceKind.Tool, 1_000, fetches = true, running = false, local = dev.deepu.fast.core.domain.RawJson("""{"path":"a.kt"}""")))
+    val handle = bodies(null).open(thread, item, EvidenceRef(EvidenceKind.Tool, 1_000, fetches = true, running = false, local = RawJson("""{"path":"a.kt"}""")))
     assertEquals("path: a.kt", handle.text())
     advanceUntilIdle()
     assertEquals(EvidenceState.Offline, handle.model.value.state)
     assertEquals("path: a.kt", handle.text())
+  }
+
+  @Test
+  fun aToolCallStillBeingWrittenShowsItsArgumentsAsTheyGrow() = runTest {
+    val session = Session()
+    session.reply = { """{"item":{"id":"i1","type":"dynamic_tool","status":"running","toolName":"read","input":${if (session.asked.size == 1) "{}" else """{"path":"a.kt"}"""}}}""" }
+    fun written(args: String) = EvidenceRef(EvidenceKind.Tool, 0, fetches = true, running = true, local = RawJson(args))
+    val handle = bodies(session).open(thread, item, written("{}"))
+    advanceUntilIdle()
+    assertEquals(null, handle.text())
+    handle.follow(written("""{"path":"a.kt"}"""))
+    advanceUntilIdle()
+    assertEquals("path: a.kt", handle.text())
+    handle.follow(written("""{"path":"a.kt"}"""))
+    advanceUntilIdle()
+    assertEquals(2, session.asked.size)
   }
 
   @Test

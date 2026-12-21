@@ -58,7 +58,7 @@ data class EvidenceModel(val body: ItemBody?, val state: EvidenceState, val mess
 interface EvidenceHandle {
   val model: StateFlow<EvidenceModel>
 
-  /** The entry as the transcript shows it now. Asks again only when its revision changed. */
+  /** The entry as the transcript shows it now. Asks again only when its revision changed, or a running call's arguments did. */
   fun follow(ref: EvidenceRef)
 
   fun retry()
@@ -134,6 +134,7 @@ internal class ItemBodies(
       val prior = this.ref
       this.ref = ref
       if (prior.revision != ref.revision || prior.fetches != ref.fetches) load(ref, keep = state.value.body)
+      else if (ref.running && prior.local != ref.local) load(ref, keep = null)
     }
 
     override fun retry() {

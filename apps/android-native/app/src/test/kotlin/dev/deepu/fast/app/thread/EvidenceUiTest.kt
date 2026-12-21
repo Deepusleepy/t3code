@@ -1,11 +1,13 @@
 package dev.deepu.fast.app.thread
 
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -26,12 +28,14 @@ import dev.deepu.fast.core.evidence.SectionKind
 import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.markdown.MarkdownParser
 import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.EvidenceKind
 import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.OlderHistory
 import dev.deepu.fast.core.present.PlanRow
+import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.present.WorkKind
@@ -99,6 +103,20 @@ class EvidenceUiTest {
     expanded = emptySet()
     compose.waitForIdle()
     assertEquals(1, handle.closed)
+  }
+
+  @Test
+  fun sentMessagesAndRepliesCopyWhole() {
+    val sent = UserMessageRow("u", null, MessageId("u"), "Run the checks", emptyList(), 0, Delivery.Sent)
+    val reply = AssistantMessageRow("a", null, MessageId("a"), TextChunks.of("All **green**."), MarkdownParser.parse("All **green**."), false)
+    compose.setContent { FastThemeProvider { Transcript(listOf(sent, reply), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }), rememberTranscriptHandle(), Modifier) } }
+    val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+    val copied = (0..1).map {
+      compose.onAllNodes(hasContentDescription("Copy message"))[it].performClick()
+      compose.waitForIdle()
+      clipboard.primaryClip!!.getItemAt(0).text.toString()
+    }
+    assertEquals(listOf("Run the checks", "All **green**."), copied)
   }
 
   @Test
