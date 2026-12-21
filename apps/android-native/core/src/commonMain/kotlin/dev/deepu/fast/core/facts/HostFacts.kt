@@ -160,7 +160,7 @@ private fun projectDefaultsOf(overrides: Map<String, ProjectOverrides>): Map<Pro
 internal fun projectsOf(projects: RecordMap<Project>?): List<ProjectFacts> {
   if (projects == null || projects.isEmpty) return emptyList()
   val held = ArrayList<Project>(projects.size)
-  projects.forEach(held::add)
+  projects.forEach { project -> if (!project.archivedAt.isPresent) held.add(project) }
   held.sortByDescending { it.updatedAt.epochMs }
   return held.map { ProjectFacts(it.id, it.title, it.workspaceRoot) }
 }

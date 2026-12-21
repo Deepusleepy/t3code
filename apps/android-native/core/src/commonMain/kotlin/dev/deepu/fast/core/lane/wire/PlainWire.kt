@@ -272,6 +272,96 @@ internal data class ArchivedQuery(
     }
   }
 }
+internal data class OlderSettledCursor(
+  val settledAt: String,
+  val threadId: ThreadId? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("settledAt"); JsonWriter.quote(out, settledAt)
+    if (threadId != null) { out.key("threadId"); JsonWriter.quote(out, threadId.value) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): OlderSettledCursor {
+      var settledAt: String? = null
+      var threadId: ThreadId? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> settledAt = r.readString()
+          1 -> threadId = if (r.readNull()) null else ThreadId(r.readString())
+          else -> r.skipValue()
+        }
+      }
+      return OlderSettledCursor(
+        settledAt = settledAt ?: r.fail("missing OlderSettledCursor.settledAt"),
+        threadId = threadId,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("OlderSettledCursor") {
+    init {
+      key("settledAt")
+      key("threadId")
+    }
+  }
+}
+internal data class OlderSettledQuery(
+  val before: OlderSettledCursor,
+  val limit: Long,
+  val projectIds: List<ProjectId> = emptyList(),
+  val compactShell: Boolean? = null,
+  val compactIds: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("before"); before.write(out)
+    out.key("limit"); out.append(limit)
+    if (projectIds.isNotEmpty()) { out.key("projectIds"); out.writeList(projectIds) { JsonWriter.quote(out, it.value) } }
+    if (compactShell != null) { out.key("compactShell"); out.append(compactShell) }
+    if (compactIds != null) { out.key("compactIds"); out.append(compactIds) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): OlderSettledQuery {
+      var before: OlderSettledCursor? = null
+      var limit: Long? = null
+      var projectIds: List<ProjectId> = emptyList()
+      var compactShell: Boolean? = null
+      var compactIds: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> before = OlderSettledCursor.read(r)
+          1 -> limit = r.readLong()
+          2 -> projectIds = if (r.readNull()) emptyList() else r.readList { if (r.readNull()) Unit else add(ProjectId(r.readString())) }
+          3 -> compactShell = if (r.readNull()) null else r.readBoolean()
+          4 -> compactIds = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return OlderSettledQuery(
+        before = before ?: r.fail("missing OlderSettledQuery.before"),
+        limit = limit ?: r.fail("missing OlderSettledQuery.limit"),
+        projectIds = projectIds,
+        compactShell = compactShell,
+        compactIds = compactIds,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("OlderSettledQuery") {
+    init {
+      key("before")
+      key("limit")
+      key("projectIds")
+      key("compactShell")
+      key("compactIds")
+    }
+  }
+}
 internal data class ForceStopThread(
   val threadId: ThreadId,
   val runId: RunId? = null,

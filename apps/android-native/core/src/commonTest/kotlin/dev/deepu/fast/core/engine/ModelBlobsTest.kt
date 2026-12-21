@@ -110,7 +110,7 @@ class ModelBlobsTest {
   @Test
   fun aListWithEveryFieldSetRoundTripsExactly() {
     val at = { n: Long -> Timestamp(1_700_000_000_000 + n) }
-    val project = Project(ProjectId("p1"), "App", "/work/app", RawJson("{\"remote\":\"r\"}"), at(1), at(2))
+    val project = Project(ProjectId("p1"), "App", "/work/app", RawJson("{\"remote\":\"r\"}"), at(1), at(2), at(20))
     val thread =
       ThreadSummary(
         id = ThreadId("t1"),
@@ -141,6 +141,7 @@ class ModelBlobsTest {
         latestUserMessageAt = at(8),
         backgroundTaskCount = 3,
         backgroundTaskNeedsUser = true,
+        backgroundTaskNeedsUserAt = at(21),
         itemCount = 41,
         createdAt = at(9),
         updatedAt = at(10),
@@ -149,12 +150,14 @@ class ModelBlobsTest {
         settledOverride = SettledOverride.Settled,
         unsettledAt = at(13),
         snoozedUntil = at(14),
+        snoozedAt = at(22),
         pinnedAt = at(15),
         pinOrderKey = "a0",
         activeOrderKey = "b1",
         group = ThreadGroup("g1", "Group"),
         lastVisitedAt = at(16),
         deletedAt = at(17),
+        delegatedFrom = true,
       )
     val older = OlderSettled(at(18), Seq(77), mapOf("p1" to 4, "p2" to 1), SettledCursor(at(19), ThreadId("t9")), LoadState.Failed("offline"))
     val state =
@@ -168,8 +171,8 @@ class ModelBlobsTest {
     assertEquals(
       listOf(
         "ShellState" to 5,
-        "Project" to 6,
-        "ThreadSummary" to 42,
+        "Project" to 7,
+        "ThreadSummary" to 45,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },
@@ -212,5 +215,8 @@ class ModelBlobsTest {
       assertFailsWith<BlobFormatException>("cut at $length") { ModelBlobs.thread.decode(Blob.adopt(blob.toByteArray().copyOf(length))) }
     }
     assertFailsWith<BlobFormatException> { ModelBlobs.thread.decode(ModelBlobs.shell.encode((ShellReducer.reduce(null, shellValues("shell/snapshot").first()) as ShellReduction.Applied).state)) }
+    val shellBlob = ModelBlobs.shell.encode((ShellReducer.reduce(null, shellValues("shell/snapshot").first()) as ShellReduction.Applied).state).toByteArray()
+    shellBlob[1] = 3
+    assertFailsWith<BlobFormatException> { ModelBlobs.shell.decode(Blob.adopt(shellBlob)) }
   }
 }

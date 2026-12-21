@@ -11,8 +11,8 @@ enum class ThreadField {
   LatestRunId, ActiveRunId, Status, BlockedOnThreadWait, LatestRunRequestedAt, LatestRunStartedAt, LatestRunCompletedAt,
   LatestRunQuiet, ActivityRunStartedAt, LastError, LastErrorClass, PendingRuntimeRequest, PendingGuestMessageCount,
   LatestVisibleMessage, LatestUserMessageAt, PendingBackgroundTasks, ItemCount, CreatedAt, UpdatedAt, ArchivedAt,
-  SettledAt, SettledOverride, UnsettledAt, SnoozedUntil, PinnedAt, PinOrderKey, ActiveOrderKey, Group, LastVisitedAt,
-  DeletedAt;
+  SettledAt, SettledOverride, UnsettledAt, SnoozedUntil, SnoozedAt, PinnedAt, PinOrderKey, ActiveOrderKey, Group, LastVisitedAt,
+  DeletedAt, DelegatedFrom;
 
   val bit: Long
     get() = 1L shl ordinal
@@ -52,6 +52,7 @@ data class ThreadSummary(
   val latestUserMessageAt: Timestamp,
   val backgroundTaskCount: Int,
   val backgroundTaskNeedsUser: Boolean,
+  val backgroundTaskNeedsUserAt: Timestamp = Timestamp.None,
   val itemCount: Int,
   val createdAt: Timestamp,
   val updatedAt: Timestamp,
@@ -60,12 +61,14 @@ data class ThreadSummary(
   val settledOverride: SettledOverride?,
   val unsettledAt: Timestamp,
   val snoozedUntil: Timestamp,
+  val snoozedAt: Timestamp = Timestamp.None,
   val pinnedAt: Timestamp,
   val pinOrderKey: String?,
   val activeOrderKey: String?,
   val group: ThreadGroup?,
   val lastVisitedAt: Timestamp,
   val deletedAt: Timestamp,
+  val delegatedFrom: Boolean = false,
 ) {
   companion object {
     const val PREVIEW_LIMIT = 240
@@ -86,10 +89,45 @@ data class Project(
   val repositoryIdentity: RawJson?,
   val createdAt: Timestamp,
   val updatedAt: Timestamp,
+  val archivedAt: Timestamp = Timestamp.None,
 )
 
 /** Keyset position in the settled list: (settledAt, threadId). */
 data class SettledCursor(val settledAt: Timestamp, val threadId: ThreadId?)
+
+/** One page returned by `orchestration.getOlderSettledThreads`. */
+data class OlderSettledPage(
+  val snapshotSeq: Seq,
+  val threads: List<ThreadSummary>,
+  val countsByProject: Map<String, Int>,
+)
+
+fun isOlderSettledThread(thread: ThreadSummary, before: Timestamp): Boolean =
+  before.isPresent &&
+    thread.archivedAt.epochMs == Timestamp.ABSENT &&
+    thread.deletedAt.epochMs == Timestamp.ABSENT &&
+    thread.lineage.listed &&
+    !thread.delegatedFrom &&
+    thread.settledOverride == SettledOverride.Settled &&
+    thread.settledAt.isPresent &&
+    thread.settledAt.epochMs < before.epochMs
+
+fun atOrAboveSettledCursor(settledAt: Timestamp, threadId: ThreadId, cursor: SettledCursor): Boolean {
+  if (!settledAt.isPresent || !cursor.settledAt.isPresent) return true
+  if (settledAt.epochMs > cursor.settledAt.epochMs) return true
+  if (settledAt.epochMs < cursor.settledAt.epochMs) return false
+  val cutId = cursor.threadId ?: return true
+  return threadId.value <= cutId.value
+}
+
+fun settledCursorMax(a: SettledCursor, b: SettledCursor): SettledCursor {
+  if (a.settledAt.epochMs != b.settledAt.epochMs) return if (a.settledAt.epochMs > b.settledAt.epochMs) a else b
+  val aid = a.threadId?.value
+  val bid = b.threadId?.value
+  if (aid == null) return b
+  if (bid == null) return a
+  return if (aid <= bid) a else b
+}
 
 /** Settled threads the snapshot left out: where the cut is and how many each project has. */
 data class OlderSettled(

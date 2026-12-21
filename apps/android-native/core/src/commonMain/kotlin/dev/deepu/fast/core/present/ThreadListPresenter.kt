@@ -17,7 +17,7 @@ import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.present.derive.msOrNull
 
 internal class ThreadListPresenter(private val environment: EnvironmentId, private val environmentLabel: String?) {
-  private class Held(val summary: ThreadSummary?, val projectTitle: String, val unsent: Boolean, val woke: Boolean, val patches: List<RowPatch>?, val row: ThreadListRow)
+  private class Held(val summary: ThreadSummary?, val projectTitle: String, val unsent: Boolean, val woke: Boolean, val childSignal: Boolean, val patches: List<RowPatch>?, val row: ThreadListRow)
 
   private var held = HashMap<String, Held>()
   private var rows: List<ThreadListRow> = emptyList()
@@ -44,6 +44,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     val unsent =
       if (receipts.isEmpty()) emptySet()
       else HashSet<String>(receipts.size * 2).also { set -> for (receipt in receipts) if (isUnsent(receipt)) set.add(receipt.thread.value) }
+    val childSignals = childSignalsOf(state)
     val next = HashMap<String, Held>(maxOf(16, (state?.threads?.size ?: 0) * 2))
     var changed = false
     var flip: Long? = null
@@ -53,13 +54,15 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       val mine = patched?.get(id)
       if (mine != null && hasHide(mine)) return@forEach
       val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
+      val childSignal = childSignals != null && id in childSignals
       val snoozedUntil = summary.snoozedUntil.msOrNull()
-      if (snoozedUntil != null && snoozedUntil > nowMs && !isIndefiniteSnooze(snoozedUntil) && (flip == null || snoozedUntil < flip!!)) flip = snoozedUntil
-      val woke = snoozedUntil != null && snoozedUntil <= nowMs
+      val raised = raisedHand(summary, childSignal)
+      if (snoozedUntil != null && snoozedUntil > nowMs && !raised && !isIndefiniteSnooze(snoozedUntil) && (flip == null || snoozedUntil < flip!!)) flip = snoozedUntil
+      val woke = snoozedUntil != null && (raised || snoozedUntil <= nowMs)
       val isUnsent = id in unsent
       val prior = held[id]
-      val keep = prior != null && (prior.summary === summary || prior.summary == summary) && prior.projectTitle == projectTitle && prior.unsent == isUnsent && prior.woke == woke && prior.patches == mine
-      next[id] = if (keep) prior!! else Held(summary, projectTitle, isUnsent, woke, mine, row(summary, projectTitle, isUnsent, nowMs).patchedBy(mine)).also { changed = true }
+      val keep = prior != null && (prior.summary === summary || prior.summary == summary) && prior.projectTitle == projectTitle && prior.unsent == isUnsent && prior.woke == woke && prior.childSignal == childSignal && prior.patches == mine
+      next[id] = if (keep) prior!! else Held(summary, projectTitle, isUnsent, woke, childSignal, mine, row(summary, projectTitle, isUnsent, nowMs, childSignal).patchedBy(mine)).also { changed = true }
     }
     patched?.forEach { (id, mine) ->
       if (id in next || hasHide(mine)) return@forEach
@@ -67,12 +70,12 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       val projectTitle = state?.projects?.get(summary.projectId.value)?.title.orEmpty()
       val prior = held[id]
       val keep = prior != null && prior.summary === summary && prior.projectTitle == projectTitle && prior.patches == mine
-      next[id] = if (keep) prior!! else Held(summary, projectTitle, false, false, mine, row(summary, projectTitle, false, nowMs).patchedBy(mine)).also { changed = true }
+      next[id] = if (keep) prior!! else Held(summary, projectTitle, false, false, false, mine, row(summary, projectTitle, false, nowMs, false).patchedBy(mine)).also { changed = true }
     }
     for (id in unsent) {
       if (id in next) continue
       val prior = held[id]
-      next[id] = if (prior != null && prior.summary == null) prior else Held(null, "", true, false, null, unsentOnly(ThreadId(id))).also { changed = true }
+      next[id] = if (prior != null && prior.summary == null) prior else Held(null, "", true, false, false, null, unsentOnly(ThreadId(id))).also { changed = true }
     }
     nextFlipAtMs = flip
     presentedOnce = true
@@ -113,14 +116,16 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
           mine != null && hasHide(mine) -> null
           summary != null -> {
             val projectTitle = state.projects[summary.projectId.value]?.title.orEmpty()
+            val childSignal = prior?.childSignal == true
             val snoozedUntil = summary.snoozedUntil.msOrNull()
-            if (snoozedUntil != null && snoozedUntil > nowMs && !isIndefiniteSnooze(snoozedUntil) && (nextFlipAtMs == null || snoozedUntil < nextFlipAtMs!!)) nextFlipAtMs = snoozedUntil
-            val woke = snoozedUntil != null && snoozedUntil <= nowMs
-            if (prior != null && prior.summary === summary && prior.projectTitle == projectTitle && !prior.unsent && prior.woke == woke) {
+            val raised = raisedHand(summary, childSignal)
+            if (snoozedUntil != null && snoozedUntil > nowMs && !raised && !isIndefiniteSnooze(snoozedUntil) && (nextFlipAtMs == null || snoozedUntil < nextFlipAtMs!!)) nextFlipAtMs = snoozedUntil
+            val woke = snoozedUntil != null && (raised || snoozedUntil <= nowMs)
+            if (prior != null && prior.summary === summary && prior.projectTitle == projectTitle && !prior.unsent && prior.woke == woke && prior.childSignal == childSignal) {
               if (prior.patches == mine) prior
-              else Held(summary, projectTitle, false, woke, mine, prior.row.repatched(summary.title, mine))
+              else Held(summary, projectTitle, false, woke, childSignal, mine, prior.row.repatched(summary.title, mine))
             } else {
-              Held(summary, projectTitle, false, woke, mine, row(summary, projectTitle, false, nowMs).patchedBy(mine))
+              Held(summary, projectTitle, false, woke, childSignal, mine, row(summary, projectTitle, false, nowMs, childSignal).patchedBy(mine))
             }
           }
           mine != null -> {
@@ -129,7 +134,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
             else {
               val projectTitle = state?.projects?.get(show.projectId.value)?.title.orEmpty()
               if (prior != null && prior.summary === show && prior.projectTitle == projectTitle && prior.patches == mine) prior
-              else Held(show, projectTitle, false, false, mine, row(show, projectTitle, false, nowMs).patchedBy(mine))
+              else Held(show, projectTitle, false, false, false, mine, row(show, projectTitle, false, nowMs, false).patchedBy(mine))
             }
           }
           else -> null
@@ -176,7 +181,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     return false
   }
 
-  fun rowOf(summary: ThreadSummary, projectTitle: String, nowMs: Long): ThreadListRow = row(summary, projectTitle, false, nowMs)
+  fun rowOf(summary: ThreadSummary, projectTitle: String, nowMs: Long): ThreadListRow = row(summary, projectTitle, false, nowMs, false)
 
   private fun byThread(patches: List<RowPatch>, cursor: Seq): Map<String, List<RowPatch>>? {
     if (patches.isEmpty()) return null
@@ -229,18 +234,13 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       onHost = false,
     )
 
-  private fun row(thread: ThreadSummary, projectTitle: String, unsent: Boolean, nowMs: Long): ThreadListRow {
-    val status = status(thread, nowMs)
+  private fun row(thread: ThreadSummary, projectTitle: String, unsent: Boolean, nowMs: Long, childSignal: Boolean): ThreadListRow {
+    val status = status(thread, nowMs, childSignal)
     val pinned = thread.pinnedAt.epochMs != Timestamp.ABSENT
     val snoozedUntil = thread.snoozedUntil.msOrNull()
-    val snoozed = snoozedUntil != null && snoozedUntil > nowMs && !raisedHand(thread)
+    val snoozed = snoozedUntil != null && snoozedUntil > nowMs && !raisedHand(thread, childSignal)
     val settledAt = thread.settledAt.msOrNull()
-    val settled =
-      when (thread.settledOverride) {
-        SettledOverride.Settled -> true
-        SettledOverride.Active -> false
-        else -> settledAt != null
-      }
+    val settled = isSettled(thread)
     val working = status == RowStatus.Working || status == RowStatus.Preparing || status == RowStatus.Waiting
     val section =
       when {
@@ -298,7 +298,9 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
     fun isListed(thread: ThreadSummary): Boolean =
       thread.archivedAt.epochMs == Timestamp.ABSENT && thread.deletedAt.epochMs == Timestamp.ABSENT && thread.lineage.listed
 
-    fun status(thread: ThreadSummary, nowMs: Long): RowStatus {
+    fun status(thread: ThreadSummary, nowMs: Long): RowStatus = status(thread, nowMs, childSignal = false)
+
+    internal fun status(thread: ThreadSummary, nowMs: Long, childSignal: Boolean): RowStatus {
       val kind = thread.pendingRequest?.kind
       if (isApproval(kind)) return RowStatus.Approval
       if (kind == RequestKind.UserInput) return RowStatus.Input
@@ -311,23 +313,110 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       if (thread.backgroundTaskCount > 0) return RowStatus.Waiting
       if (run == RunStatus.Failed) {
         if (thread.lastErrorClass == "usage_limit") return RowStatus.Limited
-        return if (unseenFailure(thread)) RowStatus.Failed else RowStatus.Idle
+        if (unseenFailure(thread)) return RowStatus.Failed
       }
-      if (woke(thread, nowMs)) return RowStatus.Woke
+      if (woke(thread, nowMs, childSignal)) return RowStatus.Woke
       if (unseenCompletion(thread)) return RowStatus.Done
       return RowStatus.Idle
     }
 
-    private fun raisedHand(thread: ThreadSummary): Boolean {
-      val kind = thread.pendingRequest?.kind
-      return isApproval(kind) || kind == RequestKind.UserInput || (thread.status == RunStatus.Failed && unseenFailure(thread))
+    internal fun childSignalsOf(state: ShellState?): Set<String>? {
+      val threads = state?.threads ?: return null
+      if (threads.isEmpty) return null
+      var out: HashSet<String>? = null
+      threads.forEach { child ->
+        if (child.lineage.listed || child.archivedAt.epochMs != Timestamp.ABSENT || child.deletedAt.epochMs != Timestamp.ABSENT) return@forEach
+        val kind = child.pendingRequest?.kind
+        val hasApproval = kind != null && kind != RequestKind.UserInput && kind != RequestKind.AuthRefresh
+        val hasUserInput = kind == RequestKind.UserInput || child.backgroundTaskNeedsUser
+        if (!hasApproval && !hasUserInput) return@forEach
+        var parentId = child.lineage.parent ?: return@forEach
+        var steps = 0
+        while (steps < 16) {
+          steps++
+          val parent = threads[parentId.value] ?: break
+          if (!hasApproval && isLiveRun(parent)) break
+          val set = out ?: HashSet<String>(4).also { out = it }
+          set.add(parentId.value)
+          if (parent.lineage.listed) break
+          parentId = parent.lineage.parent ?: break
+        }
+      }
+      return out
     }
 
-    private fun woke(thread: ThreadSummary, nowMs: Long): Boolean {
-      val wakeAt = thread.snoozedUntil.msOrNull() ?: return false
-      if (wakeAt > nowMs) return false
-      val visited = thread.lastVisitedAt.msOrNull() ?: return true
-      return visited < wakeAt
+    private fun isLiveRun(thread: ThreadSummary): Boolean =
+      thread.status == RunStatus.Queued || thread.status == RunStatus.Starting || thread.status == RunStatus.Running || thread.status == RunStatus.Preparing
+
+    private fun isSettled(thread: ThreadSummary): Boolean =
+      when (thread.settledOverride) {
+        SettledOverride.Settled -> true
+        SettledOverride.Active -> false
+        else -> thread.settledAt.msOrNull() != null
+      }
+
+    private fun pendingQuestionAt(thread: ThreadSummary): Long? {
+      val reqAt = if (thread.pendingRequest?.kind == RequestKind.UserInput) thread.pendingRequest.createdAt.msOrNull() else null
+      val bgAt = if (thread.backgroundTaskNeedsUser) thread.backgroundTaskNeedsUserAt.msOrNull() else null
+      return when {
+        reqAt == null -> bgAt
+        bgAt == null -> reqAt
+        else -> maxOf(reqAt, bgAt)
+      }
+    }
+
+    private fun failureEdgeAt(thread: ThreadSummary): Long? {
+      if (thread.status != RunStatus.Failed) return null
+      if (thread.latestRunId != null) {
+        return if (thread.latestRunCompletedAtKnown) thread.latestRunCompletedAt.msOrNull() else thread.updatedAt.msOrNull()
+      }
+      return thread.updatedAt.msOrNull()
+    }
+
+    internal fun raisedHand(thread: ThreadSummary, childSignal: Boolean): Boolean {
+      val request = thread.pendingRequest
+      if (request != null && request.kind != RequestKind.UserInput) return true
+      val hasQuestion = request?.kind == RequestKind.UserInput || thread.backgroundTaskNeedsUser
+      val snoozedAt = thread.snoozedAt.msOrNull()
+      if (hasQuestion) {
+        val questionAt = pendingQuestionAt(thread)
+        if (snoozedAt == null || questionAt == null || questionAt > snoozedAt) return true
+      }
+      if (childSignal) return true
+      if (thread.pendingGuestMessageCount > 0) return true
+      if (thread.status == RunStatus.Failed) {
+        val failedAt = failureEdgeAt(thread)
+        if (snoozedAt == null || (failedAt != null && failedAt > snoozedAt)) return true
+      }
+      return false
+    }
+
+    private fun wokeAt(thread: ThreadSummary, nowMs: Long, childSignal: Boolean): Long? {
+      val wakeAt = thread.snoozedUntil.msOrNull() ?: return null
+      if (raisedHand(thread, childSignal)) {
+        val snoozedAt = thread.snoozedAt.msOrNull()
+        val failedAt = if (thread.status == RunStatus.Failed) failureEdgeAt(thread) else null
+        val questionAt = pendingQuestionAt(thread)
+        val freshFailure = failedAt != null && (snoozedAt == null || failedAt > snoozedAt)
+        val freshQuestion = questionAt != null && snoozedAt != null && questionAt > snoozedAt
+        if (freshFailure && (!freshQuestion || failedAt >= questionAt)) return failedAt
+        if (freshQuestion) return questionAt
+        return thread.updatedAt.msOrNull() ?: snoozedAt
+      }
+      return if (wakeAt <= nowMs) wakeAt else null
+    }
+
+    private fun woke(thread: ThreadSummary, nowMs: Long, childSignal: Boolean): Boolean {
+      if (isSettled(thread)) return false
+      val wakeAt = wokeAt(thread, nowMs, childSignal) ?: return false
+      val visited = thread.lastVisitedAt.msOrNull()
+      if (visited != null && visited >= wakeAt) return false
+      val completed =
+        if (thread.latestRunCompletedAtKnown) thread.latestRunCompletedAt.msOrNull()
+        else if (thread.status == RunStatus.Idle || thread.status.isTerminal) thread.updatedAt.msOrNull()
+        else null
+      if (completed != null && completed >= wakeAt) return false
+      return true
     }
 
     fun unseenCompletion(thread: ThreadSummary): Boolean {
