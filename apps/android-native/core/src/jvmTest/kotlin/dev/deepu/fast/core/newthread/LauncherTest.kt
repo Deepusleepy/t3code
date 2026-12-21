@@ -795,6 +795,31 @@ class LauncherTest {
   }
 
   @Test
+  fun aTapWaitingForImagesSaysWhyWhenTheWorkspaceIsNoLongerSettledOnceTheyAreRead() = runTest {
+    val pictures = Pictures().also { it.tray.value = HeldImages.LOADING }
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = configWith(settings = """{"defaultThreadEnvMode":"worktree"}"""), pictures = pictures)
+    val port = rig.ports.getValue(a)
+    val reply = CompletableDeferred<String>()
+    port.file = { reply.await() }
+    val handle = rig.launcher.open()
+    handle.edit("Fix the flaky test")
+    runCurrent()
+    handle.start()
+    rig.facts { factsOf(it.environment, fileConfig()) }
+    runCurrent()
+    assertEquals(WorkspaceDefault.Reading, handle.model.value.workspaceDefault)
+    pictures.tray.value = HeldImages.NONE
+    runCurrent()
+    reply.complete(Golden.text("plain/ProjectFile"))
+    runCurrent()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    assertEquals(emptyList(), port.launches())
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
   fun aWorkspaceTheUserPicksStartsAtOnceWhileTheT3JsonIsStillReading() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
     val port = rig.ports.getValue(a)

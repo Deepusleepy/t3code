@@ -321,7 +321,7 @@ internal class Launcher(
         }
       val next =
         when {
-          startable == null -> State(draft, now.phase)
+          startable == null -> State(draft, if (waited == null) now.phase else LaunchPhase.Failed(LaunchFailure.Changed, null))
           locked == null && !NewThreadPresenter.shows(seen, startable.second) -> State(draft, LaunchPhase.Failed(LaunchFailure.Changed, null))
           waits -> State(draft, LaunchPhase.Editing, tap = Tap(screen, seen, text))
           else -> State(draft, LaunchPhase.Starting, Attempt(startable.first, if (locked == null) shown.map { it.id } else emptyList()))
