@@ -9672,13 +9672,11 @@ Ldev/deepu/fast/app/AndroidDatabaseFiles;
 SPLdev/deepu/fast/app/AndroidDatabaseFiles;-><clinit>()V
 SPLdev/deepu/fast/app/AndroidDatabaseFiles;-><init>()V
 Ldev/deepu/fast/app/AppRootKt;
-SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$J1p5pjaJ3SdVHePPxy2MXqlyP9M(Ldev/deepu/fast/app/nav/BackStack;Landroidx/compose/runtime/saveable/SaveableStateHolder;Ldev/deepu/fast/app/pair/Pairings;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$ZPX8PGHjx1x8VzCO63mg65wmJxE(Ldev/deepu/fast/core/ThreadRef;Ldev/deepu/fast/app/LaunchRequest;)Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$_o_ZrGjEg_F9xQqhPWzvHJ6qfDo()Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$aIb7-Ej6EKz-6W2-KhKrc2BZ194(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/core/ThreadRef;)Ldev/deepu/fast/app/nav/BackStack;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$anylrHhDw-xM6loxyGEimw2b81I()Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$dN6iFWtpeYdTAArEUXc44StFqck(Landroidx/compose/runtime/State;)Z
-SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$wM93ii5CiXlWSUG52wB4_KCImss(Ldev/deepu/fast/app/nav/Route;Ldev/deepu/fast/app/pair/Pairings;Ldev/deepu/fast/app/nav/BackStack;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$y2H_3hBBgd8IgkeW7z3AkSscx_M(J)Landroidx/compose/runtime/MutableLongState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$yJ_JLmjYmhRreLxCJjn9GIl2j0g()Landroidx/compose/foundation/lazy/LazyListState;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$0(Landroidx/compose/runtime/State;)Ldev/deepu/fast/core/runtime/Startup;
@@ -9690,10 +9688,6 @@ SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$22$lambda$21(Ldev/deepu/fas
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$26$lambda$25()Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$27(Landroidx/compose/runtime/MutableState;)Ldev/deepu/fast/app/AwaitedThread;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$30$lambda$29()Landroidx/compose/runtime/MutableState;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$44$lambda$43()Landroidx/compose/foundation/lazy/LazyListState;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$84$lambda$83(Ldev/deepu/fast/app/nav/Route;Ldev/deepu/fast/app/pair/Pairings;Ldev/deepu/fast/app/nav/BackStack;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$84(Ldev/deepu/fast/app/nav/BackStack;Landroidx/compose/runtime/saveable/SaveableStateHolder;Ldev/deepu/fast/app/pair/Pairings;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/pair/Pairings;Landroidx/compose/runtime/IntState;Lkotlinx/coroutines/flow/StateFlow;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/AppRootKt;->access$FastAppRoot$lambda$15(Landroidx/compose/runtime/MutableLongState;)J
 Ldev/deepu/fast/app/AppRootKt$$ExternalSyntheticLambda10;
 SPLdev/deepu/fast/app/AppRootKt$$ExternalSyntheticLambda10;-><init>(Ldev/deepu/fast/app/nav/BackStack;Landroidx/compose/runtime/saveable/SaveableStateHolder;Ldev/deepu/fast/app/pair/Pairings;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;)V
@@ -9741,12 +9735,8 @@ SPLdev/deepu/fast/app/AppRootKt$$ExternalSyntheticLambda8;-><init>(Ldev/deepu/fa
 Ldev/deepu/fast/app/AppRootKt$$ExternalSyntheticLambda9;
 SPLdev/deepu/fast/app/AppRootKt$$ExternalSyntheticLambda9;-><init>(Ldev/deepu/fast/app/nav/BackStack;)V
 Ldev/deepu/fast/app/AppRootKt$FastAppRoot$7$1;
-SPLdev/deepu/fast/app/AppRootKt$FastAppRoot$7$1;-><init>(Lkotlinx/coroutines/flow/StateFlow;Ldev/deepu/fast/app/nav/BackStack;Lkotlin/jvm/functions/Function1;Landroid/content/Context;Ldev/deepu/fast/app/images/Pictures;Ldev/deepu/fast/app/newthread/SharedText;Ldev/deepu/fast/core/runtime/T3Core;Landroidx/compose/runtime/MutableLongState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/coroutines/Continuation;)V
 SPLdev/deepu/fast/app/AppRootKt$FastAppRoot$7$1;->create(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
 PLdev/deepu/fast/app/AppRootKt$FastAppRoot$7$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
-PLdev/deepu/fast/app/AppRootKt$FastAppRoot$7$1$1;-><init>(Ldev/deepu/fast/app/nav/BackStack;Lkotlin/jvm/functions/Function1;Landroid/content/Context;Ldev/deepu/fast/app/images/Pictures;Ldev/deepu/fast/app/newthread/SharedText;Ldev/deepu/fast/core/runtime/T3Core;Landroidx/compose/runtime/MutableLongState;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;)V
-PLdev/deepu/fast/app/AppRootKt$FastAppRoot$7$1$1;->emit(Ldev/deepu/fast/app/LaunchRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-PLdev/deepu/fast/app/AppRootKt$FastAppRoot$7$1$1;->emit(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 Ldev/deepu/fast/app/AwaitedThread;
 SPLdev/deepu/fast/app/AwaitedThread;->$r8$lambda$lBhqXsp7y7QeKv_yJy-ZQkpclUw(Landroidx/compose/runtime/saveable/SaverScope;Landroidx/compose/runtime/MutableState;)Ljava/util/List;
 SPLdev/deepu/fast/app/AwaitedThread;-><clinit>()V
@@ -10178,7 +10168,6 @@ SPLdev/deepu/fast/app/nav/Route;-><clinit>()V
 Ldev/deepu/fast/app/nav/Route$Companion;
 SPLdev/deepu/fast/app/nav/Route$Companion;-><clinit>()V
 SPLdev/deepu/fast/app/nav/Route$Companion;-><init>()V
-SPLdev/deepu/fast/app/nav/Route$Companion;->encode(Ldev/deepu/fast/app/nav/Route;)Ljava/lang/String;
 Ldev/deepu/fast/app/nav/Route$Home;
 SPLdev/deepu/fast/app/nav/Route$Home;-><clinit>()V
 SPLdev/deepu/fast/app/nav/Route$Home;-><init>(Ljava/lang/String;)V
@@ -12499,12 +12488,9 @@ SPLdev/deepu/fast/core/persist/UserStore;->access$getMigrations$cp()Ljava/util/L
 SPLdev/deepu/fast/core/persist/UserStore;->access$getSql$p(Ldev/deepu/fast/core/persist/UserStore;)Ldev/deepu/fast/core/persist/Sql;
 SPLdev/deepu/fast/core/persist/UserStore;->access$readStartup(Ldev/deepu/fast/core/persist/UserStore;)Ldev/deepu/fast/core/persist/UserStartup;
 SPLdev/deepu/fast/core/persist/UserStore;->getCacheStale$core()Ldev/deepu/fast/core/persist/CacheStaleFlag;
-SPLdev/deepu/fast/core/persist/UserStore;->images$lambda$62(Ldev/deepu/fast/core/attach/ImageSlot;Ldev/deepu/fast/core/persist/Sql;)Ljava/util/List;
 SPLdev/deepu/fast/core/persist/UserStore;->images(Ldev/deepu/fast/core/attach/ImageSlot;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/persist/UserStore;->onStore(Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/persist/UserStore;->pruneImages$core(JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/persist/UserStore;->pruneImages$lambda$87$lambda$86(JLdev/deepu/fast/core/persist/Sql;)Ljava/util/Set;
-SPLdev/deepu/fast/core/persist/UserStore;->pruneImages$lambda$87(JLdev/deepu/fast/core/persist/Sql;)Ljava/util/Set;
 SPLdev/deepu/fast/core/persist/UserStore;->readStartup$lambda$5(Landroidx/sqlite/SQLiteStatement;)Lkotlin/Pair;
 SPLdev/deepu/fast/core/persist/UserStore;->readStartup()Ldev/deepu/fast/core/persist/UserStartup;
 SPLdev/deepu/fast/core/persist/UserStore;->registration(Landroidx/sqlite/SQLiteStatement;)Ldev/deepu/fast/core/persist/Registration;
@@ -12850,7 +12836,6 @@ SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;->invoke(Ljava/lang/Object;)Lja
 SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;->invoke(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
 Ldev/deepu/fast/core/runtime/Registry$boot$4$2;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;-><init>(Ldev/deepu/fast/core/attach/ImageService;Lkotlin/coroutines/Continuation;)V
 SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;->create(Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
 SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;->invoke(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
