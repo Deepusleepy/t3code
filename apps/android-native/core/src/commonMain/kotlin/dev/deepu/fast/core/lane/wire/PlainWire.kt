@@ -221,6 +221,42 @@ internal data class RenameThread(
     }
   }
 }
+internal data class ArchivedQuery(
+  val compactShell: Boolean? = null,
+  val compactIds: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    if (compactShell != null) { out.key("compactShell"); out.append(compactShell) }
+    if (compactIds != null) { out.key("compactIds"); out.append(compactIds) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ArchivedQuery {
+      var compactShell: Boolean? = null
+      var compactIds: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> compactShell = if (r.readNull()) null else r.readBoolean()
+          1 -> compactIds = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return ArchivedQuery(
+        compactShell = compactShell,
+        compactIds = compactIds,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ArchivedQuery") {
+    init {
+      key("compactShell")
+      key("compactIds")
+    }
+  }
+}
 internal data class ForceStopThread(
   val threadId: ThreadId,
   val runId: RunId? = null,

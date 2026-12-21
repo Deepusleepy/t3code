@@ -9,6 +9,7 @@ import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.StoredShell
 import dev.deepu.fast.core.present.Revisions
+import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListPresenter
 import kotlin.coroutines.cancellation.CancellationException
@@ -34,6 +35,8 @@ internal sealed interface ShellMessage {
   class Receipts(val receipts: Collection<Receipt>) : ShellMessage
 
   class Flip(val atMs: Long) : ShellMessage
+
+  class Patches(val read: () -> List<RowPatch>) : ShellMessage
 }
 
 internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
@@ -45,6 +48,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
 
   val list: StateFlow<ThreadListModel> = lists.asStateFlow()
   private var receipts: Collection<Receipt> = emptyList()
+  private var patches: List<RowPatch> = emptyList()
   private var flip: Job? = null
   private var flipAtMs: Long? = null
 
@@ -83,6 +87,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     post(ShellMessage.Receipts(receipts))
   }
 
+  fun rowPatches(read: () -> List<RowPatch>) {
+    post(ShellMessage.Patches(read))
+  }
+
   fun close(stored: CompletableDeferred<Unit>, unwritten: Unwritten) {
     post(ShellMessage.Close(stored, unwritten))
   }
@@ -94,6 +102,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       ShellMessage.Flush -> flushAsked = true
       is ShellMessage.Receipts -> {
         receipts = message.receipts
+        presentList()
+      }
+      is ShellMessage.Patches -> {
+        patches = message.read()
         presentList()
       }
       is ShellMessage.Flip ->
@@ -202,7 +214,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   private fun presentList() {
-    val rows = lister.present(published.value.state, receipts, parts.nowMs())
+    val rows = lister.present(published.value.state, receipts, parts.nowMs(), patches)
     if (rows !== lists.value.rows) lists.value = ThreadListModel(Revisions.next(), rows)
     val at = lister.nextFlipAtMs
     if (at == flipAtMs) return
