@@ -11771,7 +11771,6 @@ Ldev/deepu/fast/core/engine/WireSession;
 SPLdev/deepu/fast/core/engine/WireSession;-><clinit>()V
 SPLdev/deepu/fast/core/engine/WireSession;-><init>(Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/net/Liveness;ILdev/deepu/fast/core/engine/ConfigMemory;)V
 SPLdev/deepu/fast/core/engine/WireSession;-><init>(Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/net/Liveness;ILdev/deepu/fast/core/engine/ConfigMemory;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-SPLdev/deepu/fast/core/engine/WireSession;->access$getAckWindow$p(Ldev/deepu/fast/core/engine/WireSession;)I
 SPLdev/deepu/fast/core/engine/WireSession;->access$getCalls$p(Ldev/deepu/fast/core/engine/WireSession;)Ljava/util/concurrent/atomic/AtomicReference;
 SPLdev/deepu/fast/core/engine/WireSession;->access$getLoss$p(Ldev/deepu/fast/core/engine/WireSession;)Lkotlinx/coroutines/CompletableDeferred;
 SPLdev/deepu/fast/core/engine/WireSession;->access$getOpened$p(Ldev/deepu/fast/core/engine/WireSession;)Lkotlinx/coroutines/CompletableDeferred;

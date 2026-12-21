@@ -16658,7 +16658,6 @@ SPLdev/deepu/fast/core/engine/WireSession;-><clinit>()V
 SPLdev/deepu/fast/core/engine/WireSession;-><init>(Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/net/Liveness;ILdev/deepu/fast/core/engine/ConfigMemory;)V
 SPLdev/deepu/fast/core/engine/WireSession;-><init>(Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/net/Liveness;ILdev/deepu/fast/core/engine/ConfigMemory;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 PLdev/deepu/fast/core/engine/WireSession;->access$completeCall(Ldev/deepu/fast/core/engine/WireSession;Ldev/deepu/fast/core/engine/WireSession$Call;Ldev/deepu/fast/core/wire/JsonReader;)V
-SPLdev/deepu/fast/core/engine/WireSession;->access$getAckWindow$p(Ldev/deepu/fast/core/engine/WireSession;)I
 SPLdev/deepu/fast/core/engine/WireSession;->access$getCalls$p(Ldev/deepu/fast/core/engine/WireSession;)Ljava/util/concurrent/atomic/AtomicReference;
 PLdev/deepu/fast/core/engine/WireSession;->access$getExitReader$p(Ldev/deepu/fast/core/engine/WireSession;)Ldev/deepu/fast/core/wire/JsonReader;
 SPLdev/deepu/fast/core/engine/WireSession;->access$getLoss$p(Ldev/deepu/fast/core/engine/WireSession;)Lkotlinx/coroutines/CompletableDeferred;
