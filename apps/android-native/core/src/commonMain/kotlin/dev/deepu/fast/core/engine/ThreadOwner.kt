@@ -371,7 +371,7 @@ internal class ThreadOwner(
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
       is ThreadMessage.Front -> {
         visits.cameToFront(message.epoch)
-        presenter?.cameToFront(published.value.state)
+        presenter?.cameToFront()
       }
       is ThreadMessage.Viewport -> if (isLeased) presenter?.viewport(message.first, message.last, published.value.state)
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)

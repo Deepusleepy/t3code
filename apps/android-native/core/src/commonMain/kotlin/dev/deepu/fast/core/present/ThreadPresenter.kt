@@ -448,19 +448,19 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     index = HashMap()
     itemSlots = HashMap()
     foldedItems = HashSet()
+    derivedTimeline = null
     lastMessageTarget = null
     lastMessageRow = UNSLOTTED_ROW
     lastItemTarget = null
     lastItemSlot = null
-    if (!retained) derivedTimeline = null
+    clearDirty()
     return republish(next)
   }
 
-  fun cameToFront(state: ThreadState?) {
+  fun cameToFront() {
     if (!windowTrimmed) return
     windowTrimmed = false
-    derivedTimeline = state?.timeline
-    windowMoved = true
+    needsDerive = true
   }
 
   private fun foldedMessagesAlsoShown(): HashSet<String> {

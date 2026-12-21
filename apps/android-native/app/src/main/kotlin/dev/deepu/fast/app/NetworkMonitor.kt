@@ -10,51 +10,75 @@ internal class NetworkMonitor(
   private val manager: ConnectivityManager,
   private val onEvent: (NetworkEvent) -> Unit,
 ) {
+  private val lock = Any()
   private var active: Network? = null
   private var registered = false
 
   private val callback =
     object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) {
-        if (active == network) return
-        active = network
-        onEvent(NetworkEvent.Available)
+        val emit =
+          synchronized(lock) {
+            if (active == network) false
+            else {
+              active = network
+              true
+            }
+          }
+        if (emit) onEvent(NetworkEvent.Available)
       }
 
       override fun onLost(network: Network) {
-        if (active != network) return
-        val current = manager.activeNetwork
-        if (current != null && current != network) {
-          active = current
-          onEvent(NetworkEvent.Available)
-        } else {
-          active = null
-          onEvent(NetworkEvent.Unavailable)
-        }
+        val event =
+          synchronized(lock) {
+            if (active != network) null
+            else {
+              val current = manager.activeNetwork
+              if (current != null && current != network) {
+                active = current
+                NetworkEvent.Available
+              } else {
+                active = null
+                NetworkEvent.Unavailable
+              }
+            }
+          }
+        if (event != null) onEvent(event)
       }
     }
 
   fun start() {
-    if (registered) return
-    val current = manager.activeNetwork
-    val usable = current != null && manager.getNetworkCapabilities(current)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-    active = if (usable) current else null
+    val current: Network?
+    val usable: Boolean
+    synchronized(lock) {
+      if (registered) return
+      current = manager.activeNetwork
+      usable = current != null && manager.getNetworkCapabilities(current)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != false
+      active = if (usable) current else null
+    }
     if (!usable) onEvent(NetworkEvent.Unavailable)
     try {
       manager.registerDefaultNetworkCallback(callback)
-      registered = true
+      synchronized(lock) { registered = true }
     } catch (_: SecurityException) {
-      active = current
+      synchronized(lock) { active = current }
       if (!usable) onEvent(NetworkEvent.Available)
     } catch (_: RuntimeException) {
-      active = current
+      synchronized(lock) { active = current }
       if (!usable) onEvent(NetworkEvent.Available)
     }
   }
 
   fun stop() {
-    if (!registered) return
-    registered = false
+    val wasRegistered =
+      synchronized(lock) {
+        if (!registered) false
+        else {
+          registered = false
+          true
+        }
+      }
+    if (!wasRegistered) return
     try {
       manager.unregisterNetworkCallback(callback)
     } catch (_: IllegalArgumentException) {

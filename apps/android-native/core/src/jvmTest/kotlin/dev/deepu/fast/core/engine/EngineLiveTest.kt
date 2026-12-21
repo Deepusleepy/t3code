@@ -4,6 +4,7 @@ import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.HostWire.flag
+import dev.deepu.fast.core.net.Liveness
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.outbox.SubmitResult
@@ -139,6 +140,7 @@ class EngineLiveTest {
   @Test
   fun aSubscribeThatNeverCompletesIsAskedAgainOnTheSameSocketWhilePongsKeepComing() = runTest {
     val rig = EngineRig(this)
+    rig.liveness = Liveness(idleBeforePingMs = 10_000)
     val thread = rig.thread(lifecycle, through = 60)
     thread.answers = false
     rig.start()
