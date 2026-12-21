@@ -377,6 +377,23 @@ class T3CoreTest {
   }
 
   @Test
+  fun aCacheMissingATableIsRebuiltAndTheHostsAndDraftsStay() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Keep this")
+    rig.kill()
+    withConnection(rig.temp.paths.cache) { it.execSQL("DROP TABLE thread_meta") }
+    val core = rig.start()
+    rig.pass()
+    assertEquals(Startup.Ready(null), core.startup.value)
+    assertEquals(listOf(env), core.environments.value.map { it.id })
+    val screen = rig.screen(ref)
+    rig.pass()
+    assertEquals("Keep this", screen.field)
+    screen.leave()
+  }
+
+  @Test
   fun resetFromFailedLeavesNoDatabaseNoVaultEntryAndNoLegacyFile() = runTest {
     val rig = paired()
     rig.kill()

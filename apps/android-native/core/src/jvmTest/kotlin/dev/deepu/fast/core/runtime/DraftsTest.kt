@@ -329,6 +329,49 @@ class DraftsTest {
     assertEquals("Stored plan\n\nShip it", second.field)
   }
 
+  @Test
+  fun textTypedAfterAFailedDraftReadIsOnDiskAfterBackgroundAndProcessDeath() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Stored plan")
+    rig.restart()
+    rig.driver.failStatement = { sql -> if (sql.contains("FROM drafts")) IllegalStateException("read failed") else null }
+    val screen = rig.screen(ref)
+    rig.pass()
+    assertEquals(listOf("read failed"), rig.errors.map { it.message })
+    for (word in listOf("A", "A long", "A long thought", "A long thought typed for a minute")) {
+      screen.type(word)
+      rig.pass(15_000)
+    }
+    rig.core.lifecycle(AppLifecycle.Background)
+    rig.settle()
+    rig.kill()
+    assertEquals("Stored plan\n\nA long thought typed for a minute", rig.stored(ref).first?.text)
+  }
+
+  @Test
+  fun aDraftReadThatKeepsFailingRetriesOncePerSaveAndNeverLoops() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Stored plan")
+    rig.restart()
+    var reads = 0
+    val refuseReads: (String) -> Throwable? = { sql -> if (sql.contains("FROM drafts")) IllegalStateException("read failed").also { reads++ } else null }
+    rig.driver.failStatement = refuseReads
+    val screen = rig.screen(ref)
+    rig.pass()
+    screen.type("Still typing")
+    repeat(20) {
+      if (rig.driver.failStatement == null) rig.driver.failStatement = refuseReads
+      rig.pass(rig.bounds.draftSaveMs)
+    }
+    assertEquals(2, reads, "the first read and one retry when the typed text fell due")
+    rig.driver.failStatement = null
+    rig.core.lifecycle(AppLifecycle.Background)
+    rig.settle()
+    assertEquals("Stored plan\n\nStill typing", rig.stored(ref).first?.text)
+  }
+
   private fun aSecondBindOnALiveEditor(editFirst: Boolean) = runTest {
     val rig = paired()
     val ref = rig.ref(2)
