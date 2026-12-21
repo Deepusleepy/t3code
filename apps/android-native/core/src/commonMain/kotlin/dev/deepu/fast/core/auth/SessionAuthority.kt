@@ -72,7 +72,7 @@ internal class SessionAuthority(
     if (refusal.isCompleted) throw ConnectFailure(ConnectFailureKind.Unauthorized)
     val active = current ?: load()
     if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
-    val response = EnvironmentHttp(platform.http).exchange(origin, active.credential.accessToken, active.proofs, pairing = false)
+    val response = platform.http.execute(exchangeRequest(origin, active.credential.accessToken, active.proofs, pairing = false))
     if (response.code == 401 || response.code == 403) signedOut(response.refusal())
     if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
     val next = try {

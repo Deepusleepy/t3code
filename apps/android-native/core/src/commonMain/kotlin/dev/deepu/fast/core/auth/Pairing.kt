@@ -10,6 +10,7 @@ import dev.deepu.fast.core.wire.JsonWriter
 import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.WireFault
 import dev.deepu.fast.core.wire.readMembers
+import kotlin.coroutines.cancellation.CancellationException
 
 const val ORCHESTRATION_PROTOCOL = 2
 
@@ -187,10 +188,15 @@ class EnvironmentHttp(private val http: HttpTransport) {
   }
 
   internal suspend fun pair(target: PairingTarget, env: EnvironmentId, alias: String, proofs: Proofs, nowMs: () -> Long): Credential {
+    val request = exchangeRequest(target.origin, target.code, proofs, pairing = true)
     val response = try {
-      exchange(target.origin, target.code, proofs, pairing = true)
+      http.execute(request)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
     } catch (_: TransportUnreachable) {
       throw PairingFailed(PairFailure.Unreachable, "Lost the host while pairing")
+    } catch (_: Exception) {
+      throw PairingFailed(PairFailure.Unreachable, "Token exchange refused or interrupted. Check the host and try again.")
     }
     if (response.code == HOST_STARTING) throw PairingFailed(PairFailure.Unreachable, STARTING_MESSAGE)
     if (response.code in 400..499) throw PairingFailed(PairFailure.CodeRejected, "The pairing code was rejected (HTTP ${response.code})")
@@ -201,17 +207,15 @@ class EnvironmentHttp(private val http: HttpTransport) {
       throw PairingFailed(PairFailure.Unknown, "Host did not issue a device-bound token")
     }
   }
+}
 
-  internal suspend fun exchange(origin: Origin, subject: String, proofs: Proofs, pairing: Boolean): HttpResponse {
-    val url = origin.value + "/oauth/token"
-    return http.execute(
-      HttpRequest(
-        "POST", url, listOf("DPoP" to proofs.sign("POST", url)),
-        body = tokenForm(subject, pairing),
-        contentType = "application/x-www-form-urlencoded",
-      )
-    )
-  }
+internal suspend fun exchangeRequest(origin: Origin, subject: String, proofs: Proofs, pairing: Boolean): HttpRequest {
+  val url = origin.value + "/oauth/token"
+  return HttpRequest(
+    "POST", url, listOf("DPoP" to proofs.sign("POST", url)),
+    body = tokenForm(subject, pairing),
+    contentType = "application/x-www-form-urlencoded",
+  )
 }
 
 internal fun tokenForm(subject: String, pairing: Boolean): String = buildString {
