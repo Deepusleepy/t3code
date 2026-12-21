@@ -69,6 +69,9 @@ class FakeWorld(
   /** Images clients put on this host, and the routes that take and serve them. */
   val attachments = FakeAttachments(this, System::currentTimeMillis)
 
+  /** What stands in the projects' folders on this host. */
+  val files = FakeFiles(this, attachments)
+
   init {
     for ((index, title) in TITLES.withIndex()) {
       val world = World("thread-${index + 1}", if (index % 2 == 0) "project-app" else "project-site", title)
@@ -86,6 +89,7 @@ class FakeWorld(
     ledger.stamp = { synchronized(this) { sequence } }
     host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
     attachments.register(host)
+    files.register(host)
   }
 
   /** Threads launched so far, by the command id that made each. A repeat of a command id made none. */

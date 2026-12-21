@@ -14,6 +14,8 @@ import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.files.Workspace
+import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.newthread.NewThreadHandle
@@ -98,6 +100,12 @@ interface T3Core {
    * shows it right away and it outlives pairing again. Null or blank goes back to the host's own label.
    */
   fun rename(environment: EnvironmentId, nickname: String?)
+
+  /** The files of [workspace]. Close the handle with the screen that shows them. */
+  fun files(workspace: Workspace): WorkspaceFiles
+
+  /** Adds [text] to the end of [ref]'s unsent message, whether or not that thread is on screen. False when there is no such host. */
+  fun addToDraft(ref: ThreadRef, text: String): Boolean
 
   fun prefetch(ref: ThreadRef)
 

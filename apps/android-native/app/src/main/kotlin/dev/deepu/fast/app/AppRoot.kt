@@ -33,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.actions.ArchivedScreen
+import dev.deepu.fast.app.files.FileScreen
+import dev.deepu.fast.app.files.FilesScreen
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.nav.BackStack
@@ -229,6 +231,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
             onOpenUnsupported = openUnsupported,
+            onPush = stack::push,
           )
         is Route.NewThread ->
           NewThreadScreen(
@@ -264,6 +267,8 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             onForgotten = { if (stack.top == route) pop() },
           )
         is Route.Licenses -> LicensesScreen(onBack = pop)
+        is Route.Files -> FilesScreen(core, route, onOpen = { path -> stack.push { id -> Route.File(id, route.workspace, path, route.project) } }, onBack = pop)
+        is Route.File -> FileScreen(core, route, onBack = pop)
       }
     }
   }

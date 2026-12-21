@@ -31,11 +31,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Constraints
+import dev.deepu.fast.app.files.LocalFileLinks
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.theme.MdPalette
 import dev.deepu.fast.app.theme.SyntaxColors
+import dev.deepu.fast.core.files.FileLink
+import dev.deepu.fast.core.files.FileLinks
 import dev.deepu.fast.core.markdown.CodeSpan
 import dev.deepu.fast.core.markdown.InlineStyle
 import dev.deepu.fast.core.markdown.MdBlock
@@ -49,7 +52,7 @@ import dev.deepu.fast.core.markdown.MdQuote
 import dev.deepu.fast.core.markdown.MdRule
 import dev.deepu.fast.core.markdown.MdTable
 
-fun MdInline.toAnnotated(palette: MdPalette): AnnotatedString {
+fun MdInline.toAnnotated(palette: MdPalette, openFile: ((FileLink) -> Unit)? = null): AnnotatedString {
   if (spans.isEmpty()) return AnnotatedString(text)
   val builder = AnnotatedString.Builder(text.length)
   builder.append(text)
@@ -62,11 +65,15 @@ fun MdInline.toAnnotated(palette: MdPalette): AnnotatedString {
       InlineStyle.Bold -> builder.addStyle(palette.boldSpan, start, end)
       InlineStyle.Italic -> builder.addStyle(palette.italicSpan, start, end)
       InlineStyle.Strike -> builder.addStyle(palette.strikeSpan, start, end)
-      InlineStyle.Code -> builder.addStyle(palette.codeSpan, start, end)
+      InlineStyle.Code -> {
+        builder.addStyle(palette.codeSpan, start, end)
+        if (openFile != null) FileLinks.ofCode(text.substring(start, end))?.let { file -> if (!isLinked(start, end)) builder.addLink(fileLink(file, palette, openFile), start, end) }
+      }
       InlineStyle.Link -> {
         val url = span.url
         if (url != null) {
-          builder.addLink(LinkAnnotation.Url(url, palette.linkStyles), start, end)
+          val file = if (openFile != null) FileLinks.ofUrl(url) else null
+          builder.addLink(if (file != null && openFile != null) fileLink(file, palette, openFile) else LinkAnnotation.Url(url, palette.linkStyles), start, end)
         } else {
           builder.addStyle(palette.linkSpan, start, end)
         }
@@ -75,6 +82,10 @@ fun MdInline.toAnnotated(palette: MdPalette): AnnotatedString {
   }
   return builder.toAnnotatedString()
 }
+
+private fun MdInline.isLinked(start: Int, end: Int): Boolean = spans.any { it.style == InlineStyle.Link && it.start <= start && it.end >= end }
+
+private fun fileLink(file: FileLink, palette: MdPalette, open: (FileLink) -> Unit) = LinkAnnotation.Clickable(file.path, palette.linkStyles) { open(file) }
 
 @Composable
 fun MarkdownBlocks(blocks: List<MdBlock>, palette: MdPalette, modifier: Modifier = Modifier) {
@@ -103,7 +114,8 @@ private fun InlineText(inline: MdInline, palette: MdPalette, style: TextStyle, m
     BasicText(inline.text, modifier, style = style, color = { palette.body })
     return
   }
-  val annotated = remember(inline, palette) { inline.toAnnotated(palette) }
+  val openFile = LocalFileLinks.current
+  val annotated = remember(inline, palette, openFile) { inline.toAnnotated(palette, openFile) }
   BasicText(annotated, modifier, style = style, color = { palette.body })
 }
 
@@ -115,7 +127,8 @@ private fun Heading(block: MdHeading, palette: MdPalette) {
     BasicText(block.text.text, style = style, color = { palette.strong })
     return
   }
-  val annotated = remember(block.text, palette) { block.text.toAnnotated(palette) }
+  val openFile = LocalFileLinks.current
+  val annotated = remember(block.text, palette, openFile) { block.text.toAnnotated(palette, openFile) }
   BasicText(annotated, style = style, color = { palette.strong })
 }
 

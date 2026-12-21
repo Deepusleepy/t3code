@@ -40,6 +40,12 @@ internal object PlainRpcs {
   private object CreateUploadSlotRpc { val rpc = Rpc("attachments.createUploadUrl", UploadSlotQuery::write, UploadSlot::read) }
   val attachmentUrl get() = AttachmentUrlRpc.rpc
   private object AttachmentUrlRpc { val rpc = Rpc("assets.createUrl", AttachmentUrlQuery::write, AssetUrl::read) }
+  val hostFileUrl get() = HostFileUrlRpc.rpc
+  private object HostFileUrlRpc { val rpc = Rpc("assets.createUrl", HostFileUrlQuery::write, AssetUrl::read) }
+  val listEntries get() = ListEntriesRpc.rpc
+  private object ListEntriesRpc { val rpc = Rpc("projects.listEntries", ListEntriesQuery::write, EntryList::read) }
+  val searchEntries get() = SearchEntriesRpc.rpc
+  private object SearchEntriesRpc { val rpc = Rpc("projects.searchEntries", SearchEntriesQuery::write, FoundEntries::read) }
   val readProjectFile get() = ReadProjectFileRpc.rpc
   private object ReadProjectFileRpc { val rpc = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read) }
 }
@@ -909,34 +915,44 @@ internal data class ReadProjectFile(
 }
 internal data class ProjectFile(
   val contents: String,
+  val byteLength: Long,
   val truncated: Boolean,
   val exists: Boolean? = null,
+  val readOnly: Boolean? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
     out.key("contents"); JsonWriter.quote(out, contents)
+    out.key("byteLength"); out.append(byteLength)
     out.key("truncated"); out.append(truncated)
     if (exists != null) { out.key("exists"); out.append(exists) }
+    if (readOnly != null) { out.key("readOnly"); out.append(readOnly) }
     out.append('}')
   }
 
   companion object {
     fun read(r: JsonReader): ProjectFile {
       var contents: String? = null
+      var byteLength: Long? = null
       var truncated: Boolean? = null
       var exists: Boolean? = null
+      var readOnly: Boolean? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> contents = r.readString()
-          1 -> truncated = r.readBoolean()
-          2 -> exists = if (r.readNull()) null else r.readBoolean()
+          1 -> byteLength = r.readLong()
+          2 -> truncated = r.readBoolean()
+          3 -> exists = if (r.readNull()) null else r.readBoolean()
+          4 -> readOnly = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
         }
       }
       return ProjectFile(
         contents = contents ?: r.fail("missing ProjectFile.contents"),
+        byteLength = byteLength ?: r.fail("missing ProjectFile.byteLength"),
         truncated = truncated ?: r.fail("missing ProjectFile.truncated"),
         exists = exists,
+        readOnly = readOnly,
       )
     }
   }
@@ -944,8 +960,202 @@ internal data class ProjectFile(
   private object Keys : KeyTable("ProjectFile") {
     init {
       key("contents")
+      key("byteLength")
       key("truncated")
       key("exists")
+      key("readOnly")
+    }
+  }
+}
+internal data class ListEntriesQuery(
+  val cwd: String,
+  val directoryPath: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    if (directoryPath != null) { out.key("directoryPath"); JsonWriter.quote(out, directoryPath) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ListEntriesQuery {
+      var cwd: String? = null
+      var directoryPath: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> cwd = r.readString()
+          1 -> directoryPath = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ListEntriesQuery(
+        cwd = cwd ?: r.fail("missing ListEntriesQuery.cwd"),
+        directoryPath = directoryPath,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ListEntriesQuery") {
+    init {
+      key("cwd")
+      key("directoryPath")
+    }
+  }
+}
+internal data class ProjectEntry(
+  val path: String,
+  val kind: String,
+  val ignored: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("path"); JsonWriter.quote(out, path)
+    out.key("kind"); JsonWriter.quote(out, kind)
+    if (ignored != null) { out.key("ignored"); out.append(ignored) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ProjectEntry {
+      var path: String? = null
+      var kind: String? = null
+      var ignored: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> path = r.readString()
+          1 -> kind = r.readString()
+          2 -> ignored = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return ProjectEntry(
+        path = path ?: r.fail("missing ProjectEntry.path"),
+        kind = kind ?: r.fail("missing ProjectEntry.kind"),
+        ignored = ignored,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ProjectEntry") {
+    init {
+      key("path")
+      key("kind")
+      key("ignored")
+    }
+  }
+}
+internal data class EntryList(
+  val entries: List<ProjectEntry>,
+  val truncated: Boolean,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("entries"); out.writeList(entries) { it.write(out) }
+    out.key("truncated"); out.append(truncated)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): EntryList {
+      var entries: List<ProjectEntry>? = null
+      var truncated: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> entries = r.readList { if (r.isObject()) add(ProjectEntry.read(r)) else r.skipValue() }
+          1 -> truncated = r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return EntryList(
+        entries = entries ?: r.fail("missing EntryList.entries"),
+        truncated = truncated ?: r.fail("missing EntryList.truncated"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("EntryList") {
+    init {
+      key("entries")
+      key("truncated")
+    }
+  }
+}
+internal data class SearchEntriesQuery(
+  val cwd: String,
+  val query: String,
+  val limit: Long,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    out.key("query"); JsonWriter.quote(out, query)
+    out.key("limit"); out.append(limit)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): SearchEntriesQuery {
+      var cwd: String? = null
+      var query: String? = null
+      var limit: Long? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> cwd = r.readString()
+          1 -> query = r.readString()
+          2 -> limit = r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      return SearchEntriesQuery(
+        cwd = cwd ?: r.fail("missing SearchEntriesQuery.cwd"),
+        query = query ?: r.fail("missing SearchEntriesQuery.query"),
+        limit = limit ?: r.fail("missing SearchEntriesQuery.limit"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("SearchEntriesQuery") {
+    init {
+      key("cwd")
+      key("query")
+      key("limit")
+    }
+  }
+}
+internal data class FoundEntries(
+  val entries: List<ProjectEntry>,
+  val truncated: Boolean,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("entries"); out.writeList(entries) { it.write(out) }
+    out.key("truncated"); out.append(truncated)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): FoundEntries {
+      var entries: List<ProjectEntry>? = null
+      var truncated: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> entries = r.readList { if (r.isObject()) add(ProjectEntry.read(r)) else r.skipValue() }
+          1 -> truncated = r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return FoundEntries(
+        entries = entries ?: r.fail("missing FoundEntries.entries"),
+        truncated = truncated ?: r.fail("missing FoundEntries.truncated"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("FoundEntries") {
+    init {
+      key("entries")
+      key("truncated")
     }
   }
 }
@@ -1658,26 +1868,109 @@ internal data class AttachmentUrlQuery(
     }
   }
 }
+internal data class HostFileResource(
+  val tag: String,
+  val threadId: ThreadId? = null,
+  val path: String? = null,
+  val disposition: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("_tag"); JsonWriter.quote(out, tag)
+    if (threadId != null) { out.key("threadId"); JsonWriter.quote(out, threadId.value) }
+    if (path != null) { out.key("path"); JsonWriter.quote(out, path) }
+    if (disposition != null) { out.key("disposition"); JsonWriter.quote(out, disposition) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): HostFileResource {
+      var tag: String? = null
+      var threadId: ThreadId? = null
+      var path: String? = null
+      var disposition: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> tag = r.readString()
+          1 -> threadId = if (r.readNull()) null else ThreadId(r.readString())
+          2 -> path = if (r.readNull()) null else r.readString()
+          3 -> disposition = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return HostFileResource(
+        tag = tag ?: r.fail("missing HostFileResource._tag"),
+        threadId = threadId,
+        path = path,
+        disposition = disposition,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("HostFileResource") {
+    init {
+      key("_tag")
+      key("threadId")
+      key("path")
+      key("disposition")
+    }
+  }
+}
+internal data class HostFileUrlQuery(
+  val resource: HostFileResource,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("resource"); resource.write(out)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): HostFileUrlQuery {
+      var resource: HostFileResource? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> resource = HostFileResource.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return HostFileUrlQuery(
+        resource = resource ?: r.fail("missing HostFileUrlQuery.resource"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("HostFileUrlQuery") {
+    init {
+      key("resource")
+    }
+  }
+}
 internal data class AssetUrl(
   val relativeUrl: String,
+  val fileRevision: String? = null,
 ) {
   fun write(out: StringBuilder) {
     out.append('{')
     out.key("relativeUrl"); JsonWriter.quote(out, relativeUrl)
+    if (fileRevision != null) { out.key("fileRevision"); JsonWriter.quote(out, fileRevision) }
     out.append('}')
   }
 
   companion object {
     fun read(r: JsonReader): AssetUrl {
       var relativeUrl: String? = null
+      var fileRevision: String? = null
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> relativeUrl = r.readString()
+          1 -> fileRevision = if (r.readNull()) null else r.readString()
           else -> r.skipValue()
         }
       }
       return AssetUrl(
         relativeUrl = relativeUrl ?: r.fail("missing AssetUrl.relativeUrl"),
+        fileRevision = fileRevision,
       )
     }
   }
@@ -1685,6 +1978,7 @@ internal data class AssetUrl(
   private object Keys : KeyTable("AssetUrl") {
     init {
       key("relativeUrl")
+      key("fileRevision")
     }
   }
 }

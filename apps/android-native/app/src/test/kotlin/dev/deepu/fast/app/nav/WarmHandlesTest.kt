@@ -19,6 +19,7 @@ import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.SetupModel
@@ -211,6 +212,10 @@ class WarmHandlesTest {
     override fun newThread() = error("not called")
 
     override fun host(environment: EnvironmentId) = error("not called")
+
+    override fun files(workspace: Workspace) = error("not called")
+
+    override fun addToDraft(ref: ThreadRef, text: String) = error("not called")
 
     override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef) = error("not called")
 

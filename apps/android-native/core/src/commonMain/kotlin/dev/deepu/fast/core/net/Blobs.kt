@@ -13,6 +13,9 @@ interface Blobs {
 
   suspend fun exists(path: String): Boolean
 
+  /** The bytes of the file at [path], or null when it cannot be read. */
+  suspend fun read(path: String): ByteArray? = null
+
   suspend fun delete(path: String)
 
   /** Deletes every download whose name starts with [prefix]. */

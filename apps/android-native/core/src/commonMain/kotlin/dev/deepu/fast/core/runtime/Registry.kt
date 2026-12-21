@@ -37,6 +37,10 @@ import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.engine.WireConnector
 import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.files.ClosedFiles
+import dev.deepu.fast.core.files.FileService
+import dev.deepu.fast.core.files.Workspace
+import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.newthread.EndedNewThread
 import dev.deepu.fast.core.newthread.Launcher
@@ -114,12 +118,20 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val feed: CacheFeed,
     val job: CompletableJob,
     val images: ImageService,
+    makeFiles: () -> FileService,
     makeLauncher: () -> Launcher,
   ) {
     private val heldLauncher = lazy(LazyThreadSafetyMode.SYNCHRONIZED, makeLauncher)
 
     val launcher: Launcher
       get() = heldLauncher.value
+
+    private val heldFiles = lazy(LazyThreadSafetyMode.SYNCHRONIZED, makeFiles)
+
+    val files: FileService
+      get() = heldFiles.value
+
+    fun filesOrNull(): FileService? = if (heldFiles.isInitialized()) heldFiles.value else null
 
     fun launcherOrNull(): Launcher? = if (heldLauncher.isInitialized()) heldLauncher.value else null
   }
@@ -191,6 +203,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
+    stores.load()?.filesOrNull()?.trim(folders = pressure == MemoryPressure.Low)
     for (host in hosts.value.byEnv.values) host.engine?.trimMemory(pressure)
   }
 
@@ -247,6 +260,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
     val images = stores.load()?.images ?: return null
     return guarded { images.file(environment, ref) }
+  }
+
+  override fun files(workspace: Workspace): WorkspaceFiles = stores.load()?.takeIf { hosts.value.byEnv[workspace.environment] != null }?.files?.open(workspace) ?: ClosedFiles(workspace)
+
+  override fun addToDraft(ref: ThreadRef, text: String): Boolean {
+    val bind = stores.load()?.drafts?.bind(ref) ?: return false
+    bind.slot.edit(bind.id, text)
+    bind.slot.unbind()
+    return true
   }
 
   private fun originOf(env: EnvironmentId): String? {
@@ -341,7 +363,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val feed = CacheFeed(storage.cacheEvents, storesScope)
     val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
     stores.store(
-      Stores(storage, drafts, feed, storesJob, images) {
+      Stores(storage, drafts, feed, storesJob, images, { FileService(::port, ::originOf, platform.blobs, storesScope, platform.dispatchers.registry, platform.elapsedMs) }) {
         Launcher(
           storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim -> storage.user.saveLaunchDraft(draft, claim) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
           platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
@@ -536,6 +558,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     swap(hosts.value.byEnv - env)
     held.storage.forgetHost(env, launch)
+    held.filesOrNull()?.forget(env)
     guarded { held.images.forget(env) }
   }
 
