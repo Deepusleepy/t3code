@@ -347,6 +347,8 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.RuntimeUnsupported -> "This model no longer offers the access you picked. Pick the access to start with."
     StartBlocker.PlanUnsupported -> "This model no longer offers Plan first. Turn it off to start."
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
+    StartBlocker.WorkspaceDefaultReading -> "Checking where this project starts threads. Pick a workspace to start now."
+    StartBlocker.WorkspaceDefaultUnreadable -> "Couldn't read this project's t3.json to learn where threads start. Pick a workspace to start."
     StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
     StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
     StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."

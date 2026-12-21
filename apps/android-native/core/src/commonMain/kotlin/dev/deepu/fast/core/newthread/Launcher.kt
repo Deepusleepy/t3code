@@ -53,7 +53,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal class FileRead(val root: String, val screen: Int, val sessionEnd: Job, val worktree: Boolean)
+internal enum class FileAnswer {
+  Reading, Local, Worktree, Failed;
+
+  val settled: Boolean
+    get() = this == Local || this == Worktree
+}
+
+internal class FileRead(val root: String, val screen: Int, val sessionEnd: Job, val answer: FileAnswer)
 
 /**
  * Holds the app's one launch draft, saves it, and launches it. The draft's ids are minted once and
@@ -147,7 +154,7 @@ internal class Launcher(
       val previous = held[project]?.takeIf { it.root == root }
       if (previous?.screen == screen && previous.sessionEnd === session.ended) return
       if (session.ended.isCompleted || lane.sessions.value !== session || screen != screens) return
-      val next = FileRead(root, screen, session.ended, previous?.worktree == true)
+      val next = FileRead(root, screen, session.ended, previous?.answer?.takeIf { it.settled } ?: FileAnswer.Reading)
       if (files.compareAndSet(all, all + (environment to (held + (project to next))))) {
         request = next
         break
@@ -155,13 +162,17 @@ internal class Launcher(
     }
     launch {
       val read = lane.callOn(session, PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
-      if (read is Outcome.Offline || read is Outcome.Unconfirmed) return@launch
-      val worktree = (read as? Outcome.Ok)?.value?.let(::worktreeOf) == true
-      if (worktree == request.worktree) return@launch
+      val answer =
+        when {
+          read is Outcome.Ok -> if (worktreeOf(read.value) == true) FileAnswer.Worktree else FileAnswer.Local
+          request.answer.settled -> return@launch
+          else -> FileAnswer.Failed
+        }
+      if (answer == request.answer) return@launch
       files.update { all ->
         val held = all[environment] ?: return@update all
         if (held[project] !== request || screen != screens || lane.sessions.value !== session || session.ended.isCompleted) return@update all
-        all + (environment to (held + (project to FileRead(root, screen, session.ended, worktree))))
+        all + (environment to (held + (project to FileRead(root, screen, session.ended, answer))))
       }
     }
   }
@@ -622,7 +633,7 @@ internal class EndedNewThread : NewThreadHandle {
     MutableStateFlow(
       NewThreadModel(
         hosts = emptyList(), host = null, projects = emptyList(), project = null, providers = emptyList(), model = null, runtimes = emptyList(), runtime = RuntimeMode.FullAccess,
-        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, text = "", images = emptyList(), preparing = 0, takesImages = false, kept = "",
+        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, workspaceDefault = WorkspaceDefault.Settled, text = "", images = emptyList(), preparing = 0, takesImages = false, kept = "",
         keptImages = 0, locked = false,
         phase = LaunchPhase.Editing,
         blockers = setOf(StartBlocker.NoHost), factsLive = false,

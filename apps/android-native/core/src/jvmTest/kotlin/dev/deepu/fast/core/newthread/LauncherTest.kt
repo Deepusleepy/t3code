@@ -731,6 +731,64 @@ class LauncherTest {
   }
 
   @Test
+  fun startWaitsForTheProjectsT3JsonAndThenSendsTheWorkspaceItAsksFor() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    val reply = CompletableDeferred<String>()
+    port.file = { reply.await() }
+    val handle = rig.launcher.open()
+    handle.edit("Fix the flaky test")
+    runCurrent()
+    assertEquals(WorkspaceDefault.Reading, handle.model.value.workspaceDefault)
+    assertTrue(StartBlocker.WorkspaceDefaultReading in handle.model.value.blockers)
+    handle.start()
+    runCurrent()
+    assertEquals(emptyList(), port.launches())
+    reply.complete(Golden.text("plain/ProjectFile"))
+    runCurrent()
+    assertEquals(WorkspaceDefault.Settled, handle.model.value.workspaceDefault)
+    assertEquals(WorkspaceMode.NewWorktree, handle.model.value.workspace)
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aWorkspaceTheUserPicksStartsAtOnceWhileTheT3JsonIsStillReading() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    port.file = { CompletableDeferred<String>().await() }
+    val handle = rig.launcher.open()
+    handle.pickWorkspace(WorkspaceMode.Local)
+    handle.edit("Stay in the checkout")
+    runCurrent()
+    assertEquals(emptySet(), handle.model.value.blockers)
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Root), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
+  fun aT3JsonThatCannotBeReadAsksForAWorkspaceInsteadOfLookingLocal() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = repoShell, config = fileConfig())
+    val port = rig.ports.getValue(a)
+    port.file = { throw RpcFailed("projects.readFile", ExitResult.Failure(listOf(FailureCause.Fail("ProjectReadFileError", null, """{"_tag":"ProjectReadFileError","message":"EACCES"}""")))) }
+    val handle = rig.launcher.open()
+    handle.edit("Fix it")
+    runCurrent()
+    assertEquals(WorkspaceDefault.Unreadable, handle.model.value.workspaceDefault)
+    assertTrue(StartBlocker.WorkspaceDefaultUnreadable in handle.model.value.blockers)
+    handle.start()
+    runCurrent()
+    assertEquals(emptyList(), port.launches())
+    handle.pickWorkspace(WorkspaceMode.NewWorktree)
+    runCurrent()
+    handle.start()
+    runCurrent()
+    assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  @Test
   fun switchingHostsNeverSendsThePreviousCheckoutPathToTheNewHost() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online), shell = repoAt("/private/a"), config = fileConfig())
     val delayed = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Current))
