@@ -41,8 +41,12 @@ import dev.deepu.fast.core.present.WorkEntry
 import kotlinx.coroutines.launch
 
 private class OpenEvidence(val handle: EvidenceHandle?) : RememberObserver {
-  private var onScreen = true
+  private var onScreen = false
   private var covered = false
+
+  init {
+    tell()
+  }
 
   fun placed(at: LayoutCoordinates) {
     onScreen = at.size.height == 0 || !at.boundsInWindow().isEmpty
