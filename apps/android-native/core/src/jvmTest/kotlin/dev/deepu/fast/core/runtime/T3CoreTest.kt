@@ -353,13 +353,13 @@ class T3CoreTest {
     rig.pass(20)
     checkNotNull(rig.core.perform(rig.ref(2), ThreadCommand.Rename("private title")))
     rig.pass(40)
-    assertEquals(listOf("server.getConfig"), wrong.requests.map { it.tag })
+    assertEquals(listOf("subscribeServerConfig"), wrong.requests.map { it.tag })
     assertNull(routes.model.value.activeOrigin)
     rig.pass(500)
     assertEquals(RouteState.WrongHost, routes.model.value.routes.first().state)
     assertEquals(alternate, routes.model.value.activeOrigin)
     assertEquals(listOf("private message"), rig.world.ledger.texts())
-    assertEquals(listOf("server.getConfig"), wrong.requests.map { it.tag })
+    assertEquals(listOf("subscribeServerConfig"), wrong.requests.map { it.tag })
     assertFalse(wrong.connections.single().open)
     rig.restart()
     rig.pass()
@@ -371,8 +371,8 @@ class T3CoreTest {
   @Test
   fun missingEnvironmentIdCannotWin() = runTest {
     val rig = paired()
-    rig.host.onCall("server.getConfig") {
-      Reply.Success(Json.parseToJsonElement("""{"environment":{"serverVersion":"0.9.0"}}"""))
+    rig.host.onStream("subscribeServerConfig") { stream ->
+      stream.emit(Json.parseToJsonElement("""{"version":1,"type":"snapshot","config":{"environment":{"serverVersion":"0.9.0"}}}"""))
     }
     rig.restart()
     rig.pass()

@@ -58,7 +58,7 @@ internal class ThreadListPresenter(private val environment: EnvironmentId, priva
       val woke = snoozedUntil != null && snoozedUntil <= nowMs
       val isUnsent = id in unsent
       val prior = held[id]
-      val keep = prior != null && prior.summary === summary && prior.projectTitle == projectTitle && prior.unsent == isUnsent && prior.woke == woke && prior.patches == mine
+      val keep = prior != null && (prior.summary === summary || prior.summary == summary) && prior.projectTitle == projectTitle && prior.unsent == isUnsent && prior.woke == woke && prior.patches == mine
       next[id] = if (keep) prior!! else Held(summary, projectTitle, isUnsent, woke, mine, row(summary, projectTitle, isUnsent, nowMs).patchedBy(mine)).also { changed = true }
     }
     patched?.forEach { (id, mine) ->

@@ -73,6 +73,7 @@ data class ServerInfo(val build: String, val migration: Int?, val threadMarker: 
   /** The same reply read for host facts, or why it could not be. Set once, before the info is published. */
   internal var config: Result<HostConfig>? = null
   internal var environmentId: String? = null
+  internal var unchanged: Boolean = false
 }
 
 /**

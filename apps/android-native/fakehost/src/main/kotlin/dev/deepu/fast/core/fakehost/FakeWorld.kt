@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.fakehost
 
+import dev.deepu.fast.core.engine.ConfigDigest
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import java.time.Instant
@@ -73,6 +74,7 @@ class FakeWorld(
     }
     host.onHttp(::http)
     host.onCall(CONFIG) { Reply.Success(config()) }
+    host.onStream(CONFIG_STREAM) { stream -> subscribeConfig(stream) }
     host.onStream(SHELL) { stream -> subscribeShell(stream) }
     host.onStream(THREAD) { stream -> subscribeThread(stream) }
     host.onCall(ARCHIVED) { Reply.Success(archivedSnapshot()) }
@@ -187,6 +189,19 @@ class FakeWorld(
       "threadResumeCompletionMarker" to JsonPrimitive(true),
       "shellResumeCompletionMarker" to JsonPrimitive(true),
     )
+
+  private fun subscribeConfig(stream: HostStream) {
+    val cfg = config()
+    val known = stream.request.payload.string("knownConfigDigest")
+    val digest = ConfigDigest.ofConfigJson(cfg.toString())
+    val event =
+      if (known != null && known == digest) {
+        obj("version" to JsonPrimitive(1), "type" to str("snapshotUnchanged"))
+      } else {
+        obj("version" to JsonPrimitive(1), "type" to str("snapshot"), "config" to cfg)
+      }
+    stream.emit(event)
+  }
 
   private fun subscribeShell(stream: HostStream) =
     synchronized(this) {
@@ -536,6 +551,7 @@ class FakeWorld(
     val TITLES = listOf("Long thread: sync audit", "Fix scroll jump", "Retry failed sends", "Keep drafts", "Approval card layout", "Cold start profile")
 
     private const val CONFIG = "server.getConfig"
+    private const val CONFIG_STREAM = "subscribeServerConfig"
     const val LAUNCH = "orchestration.launchThread"
     private const val SHELL = "orchestration.subscribeShell"
     private const val THREAD = "orchestration.subscribeThread"

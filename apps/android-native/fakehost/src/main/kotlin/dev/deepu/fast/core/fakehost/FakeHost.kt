@@ -163,6 +163,10 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
     streams[tag] = handler
   }
 
+  fun clearStream(tag: String) {
+    streams.remove(tag)
+  }
+
   fun onHttp(handler: (HttpRequest) -> HttpResponse) {
     http = handler
   }

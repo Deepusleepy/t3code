@@ -657,12 +657,10 @@ class SyncBenchmarkTest {
 
   private fun settledAcks(server: SeededT3Server): ServerStats {
     val deadline = System.nanoTime() + ACK_SETTLE_NS
-    var host = server.stats()
-    while (host.ackFrames < host.expectedAcks && System.nanoTime() < deadline) {
+    while (!server.acksSettled() && System.nanoTime() < deadline) {
       Thread.sleep(5)
-      host = server.stats()
     }
-    return host
+    return server.stats()
   }
 
   private fun verify(scenario: Scenario, host: ServerStats, metrics: Metrics) {

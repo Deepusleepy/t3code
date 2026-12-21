@@ -2,6 +2,7 @@ package dev.deepu.fast.core.facts
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.engine.ConfigDigest
 import dev.deepu.fast.core.engine.WireSession
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.net.WireJson
@@ -78,6 +79,7 @@ class FactsBenchTest {
     assertTrue(stored.length * 4 < busy.length)
     report("facts-1 second read of the config reply", samples(300, 300) { HostConfig.read(JsonReader(busy)).providers.size.toLong() })
     report("facts-1b socket readConfig (single pass)", samples(300, 300) { WireSession.readConfig(JsonReader(busy)).config!!.getOrThrow().providers.size.toLong() })
+    report("facts-1c ConfigDigest on 106KB busyConfig", samples(300, 300) { ConfigDigest.ofConfigJson(busy)!!.length.toLong() })
     report("facts-2 stored facts to HostFacts, per host", samples(2_000, 1_000) { HostConfig.read(JsonReader(stored)).facts(env, null, live = false).providers.size.toLong() })
     for (hosts in listOf(1, 8)) {
       val bare = userDb(hosts, null)

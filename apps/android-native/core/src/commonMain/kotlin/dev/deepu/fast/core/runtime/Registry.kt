@@ -24,6 +24,7 @@ import dev.deepu.fast.core.auth.PairingParse
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.engine.CacheFeed
+import dev.deepu.fast.core.engine.ConfigMemory
 import dev.deepu.fast.core.engine.EngineConfig
 import dev.deepu.fast.core.engine.EnvironmentEngine
 import dev.deepu.fast.core.engine.HostRoutes
@@ -78,6 +79,8 @@ internal class Host(
   val engine: EnvironmentEngine?,
   val auth: SessionAuthority? = null,
   val routes: HostRoutes? = null,
+  val configMemory: ConfigMemory = ConfigMemory(env.value),
+  val storedConfigCache: String? = null,
   val nickname: MutableStateFlow<String?> = MutableStateFlow(null),
 ) {
   var feeding: Job? = null
@@ -296,6 +299,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       }
     val readAtOpen = storage.takeOperationsReadAtOpen()
     val factsAtOpen = storage.takeFactsReadAtOpen()
+    val configCachesAtOpen = storage.takeConfigCachesReadAtOpen()
     val read =
       try {
         storage.user.registrations()
@@ -319,8 +323,16 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val installed =
       when (registrations.size) {
         0 -> emptyList()
-        1 -> listOf(install(registrations[0], storage, feed, readAtOpen[registrations[0].owner.env]))
-        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen[registration.owner.env]) } }.awaitAll()
+        1 -> {
+          val reg = registrations[0]
+          val env = reg.owner.env
+          listOf(install(reg, storage, feed, readAtOpen[env], configCachesAtOpen[env], env in factsAtOpen))
+        }
+        else ->
+          registrations.map { registration ->
+            val env = registration.owner.env
+            scope.async { install(registration, storage, feed, readAtOpen[env], configCachesAtOpen[env], env in factsAtOpen) }
+          }.awaitAll()
       }
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
@@ -339,6 +351,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     storage: Storage,
     feed: CacheFeed,
     readAtOpen: List<StoredOperation>? = null,
+    storedConfigCache: String? = null,
+    hasStoredFacts: Boolean = false,
   ): Host {
     val env = registration.owner.env
     return try {
@@ -347,7 +361,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val auth = SessionAuthority(platform, registration, origin, grant) {
         warmed.load()?.join()
       }
-      val routes = HostRoutes(registration, auth, storage.user, platform, scope) {
+      val configMemory = ConfigMemory(env.value, initialJson = storedConfigCache, hasStoredFacts = hasStoredFacts)
+      val routes = HostRoutes(registration, auth, storage.user, platform, scope, configMemory) {
         val active = hosts.value.byEnv[env]?.engine
         if (active?.owner == registration.owner && networkAvailable.load()) active.networkChanged()
       }
@@ -368,14 +383,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             faults = { stream, fault -> if (fault.isDefect) platform.onError(StreamFaultError(env, stream, fault)) },
             onError = platform.onError,
             bounds = platform.bounds,
-            ackWindow = lazy { ackWindowOf(registration.descriptor) },
+            ackWindow = lazy { configMemory.cached?.ackWindow ?: ackWindowOf(registration.descriptor) },
             label = registration.label,
             operationsReadAtOpen = readAtOpen,
             grant = grant,
             network = networkAvailable::load,
           )
         )
-      Host(env, registration.label, registration.origin, engine, auth, routes, MutableStateFlow(registration.nickname))
+      Host(env, registration.label, registration.origin, engine, auth, routes, configMemory, storedConfigCache, MutableStateFlow(registration.nickname))
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Throwable) {
@@ -460,7 +475,19 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val engine = host.engine ?: return
     engine.networkKnown()
     engine.lifecycleChanged()
-    fun feed(text: String?) = FactsFeed(host.env, engine.sessions, engine.shell, factsByEnv, text, { storage.user.saveFacts(engine.owner, it) }, platform.onError)
+    fun feed(text: String?) =
+      FactsFeed(
+        environment = host.env,
+        sessions = engine.sessions,
+        shell = engine.shell,
+        published = factsByEnv,
+        storedText = text,
+        storedCacheText = host.storedConfigCache,
+        configMemory = host.configMemory,
+        saveFactsAndCache = { facts, cache -> storage.user.saveFactsAndConfigCache(engine.owner, facts, cache) },
+        saveCacheOnly = { cache -> storage.user.saveConfigCache(engine.owner, cache) },
+        onError = platform.onError,
+      )
     val restored = factsAtOpen?.let { feed(it[host.env]) }
     host.feeding = scope.launch {
       firstFrame?.await()

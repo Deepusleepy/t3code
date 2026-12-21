@@ -20,6 +20,7 @@ internal class WireConnector(
   private val scope: CoroutineScope,
   private val nowMs: () -> Long,
   private val liveness: Liveness = Liveness(),
+  private val configMemory: ConfigMemory? = null,
 ) : SessionConnector {
   override val unauthorized get() = authority?.unauthorized
 
@@ -27,7 +28,7 @@ internal class WireConnector(
     val window = ackWindow.coerceIn(1, WireSession.MAX_ACK_WINDOW)
     val url = if (window > 1) webSocketUrl(origin) + "&ackWindow=$window" else webSocketUrl(origin)
     try {
-      suspend fun open(target: String, headers: List<Pair<String, String>>) = WireSession.open(factory, target, headers, scope, nowMs, liveness, window)
+      suspend fun open(target: String, headers: List<Pair<String, String>>) = WireSession.open(factory, target, headers, scope, nowMs, liveness, window, configMemory)
       return authority?.upgrade(url, ::open) ?: open(url, emptyList())
     } catch (cancelled: CancellationException) {
       throw cancelled

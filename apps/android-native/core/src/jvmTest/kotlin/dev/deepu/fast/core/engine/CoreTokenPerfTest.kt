@@ -90,6 +90,8 @@ class CoreTokenPerfTest {
     private fun request(id: String, tag: String, payload: JsonObject, listener: WireListener) {
       when (tag) {
         SubscribeWire.CONFIG -> listener.onMessage(HostWire.exitSuccess(id, CONFIG))
+        SubscribeWire.CONFIG_STREAM ->
+          listener.onMessage(HostWire.chunk(id, listOf(JsonObject(mapOf("version" to JsonPrimitive(1), "type" to JsonPrimitive("snapshot"), "config" to CONFIG)))))
         SubscribeWire.SHELL -> listener.onMessage(HostWire.chunk(id, listOf(Golden.values("shell/snapshot").first(), HostWire.shellSynchronized())))
         SubscribeWire.THREAD -> {
           listener.onMessage(HostWire.chunk(id, HostWire.shapeThreadValues(payload, listOf<JsonElement>(snapshot, HostWire.threadSynchronized))))

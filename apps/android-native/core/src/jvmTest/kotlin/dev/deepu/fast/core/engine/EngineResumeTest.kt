@@ -192,7 +192,7 @@ class EngineResumeTest {
   private suspend fun EngineRig.rowBasis(): CacheBasis? = storage.cache.shell(owner)?.basis?.let(ModelBlobs.basis::decode)
 
   private fun EngineRig.configAnswer(delayMs: Long, connection: Int) =
-    host.faults.delay(delayMs) { it.connection == connection && it.tag == "Exit" && it.text.contains("serverVersion") }
+    host.faults.delay(delayMs) { it.connection == connection && (it.tag == "Chunk" || it.tag == "Exit") && (it.text.contains("serverVersion") || it.text.contains("snapshotUnchanged")) }
 
   private fun EngineRig.shellSubscribes(): List<Int> = host.requests.filter { it.tag == SubscribeWire.SHELL }.map { it.connection }
 

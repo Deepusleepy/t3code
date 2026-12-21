@@ -43,6 +43,7 @@ internal class HostRoutes(
   private val store: UserStore,
   private val platform: CorePlatform,
   private val scope: CoroutineScope,
+  private val configMemory: ConfigMemory,
   private val wake: () -> Unit,
 ) : HostHandle, SessionConnector, FillPort {
   private val owner = registration.owner
@@ -217,7 +218,7 @@ internal class HostRoutes(
             val winner = attempt.winner.load()
             current.load() === attempt && (winner == null || winner.origin == origin) && state.value.routes.any { it.origin == route.origin }
           }
-          val session = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs).connect(ackWindow)
+          val session = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, configMemory = configMemory).connect(ackWindow)
           pending = session
           Won(origin, verified, session)
         }

@@ -61,7 +61,7 @@ class HostFactsTest {
     assertEquals(listOf(RouteHint(RouteKind.Lan, FakeWorld.ORIGIN)), facts.routes)
     assertTrue(facts.abilities.forceStop && facts.abilities.snooze && facts.abilities.attachments)
     assertFalse(facts.abilities.settle)
-    assertEquals(1, rig.host.requestsFor("server.getConfig").size)
+    assertEquals(1, rig.host.requestsFor("subscribeServerConfig").size)
     rig.assertQuiet()
   }
 
@@ -108,7 +108,8 @@ class HostFactsTest {
     val before = writes()
     rig.host.killAll()
     rig.pass(30_000)
-    assertEquals(2, rig.host.requestsFor("server.getConfig").size)
+    assertEquals(2, rig.host.requestsFor("subscribeServerConfig").size)
+    assertNotNull(rig.host.requestsFor("subscribeServerConfig")[1].payload["knownConfigDigest"])
     assertEquals(before, writes())
     assertEquals(stored, rig.storedFacts())
     rig.world.label = "Studio"
@@ -137,13 +138,20 @@ class HostFactsTest {
   @Test
   fun aConfigTheFactsCannotReadNeverCostsTheSession() = runTest {
     val rig = CoreRig(this)
-    rig.host.onCall("server.getConfig") {
-      Reply.Success(
+    rig.host.onStream("subscribeServerConfig") { stream ->
+      stream.emit(
         JsonObject(
           mapOf(
-            "environment" to JsonObject(mapOf("environmentId" to JsonPrimitive(FakeWorld.ENVIRONMENT), "serverVersion" to JsonPrimitive("0.8.0"), "databaseMigration" to JsonPrimitive(31))),
-            "threadResumeCompletionMarker" to JsonPrimitive(true),
-            "shellResumeCompletionMarker" to JsonPrimitive(true),
+            "version" to JsonPrimitive(1),
+            "type" to JsonPrimitive("snapshot"),
+            "config" to
+              JsonObject(
+                mapOf(
+                  "environment" to JsonObject(mapOf("environmentId" to JsonPrimitive(FakeWorld.ENVIRONMENT), "serverVersion" to JsonPrimitive("0.8.0"), "databaseMigration" to JsonPrimitive(31))),
+                  "threadResumeCompletionMarker" to JsonPrimitive(true),
+                  "shellResumeCompletionMarker" to JsonPrimitive(true),
+                )
+              ),
           )
         )
       )

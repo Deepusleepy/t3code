@@ -256,7 +256,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
   }
 
   private fun canDrainInPlace(values: List<V>, chars: Int): Boolean {
-    if (!live || chars > DecodeLane.INLINE_CHARS || values.isEmpty() || values.size > INLINE_DRAIN_VALUES) return false
+    if (chars > DecodeLane.INLINE_CHARS || values.isEmpty() || values.size > INLINE_DRAIN_VALUES) return false
+    if (!live) return values.size == 1 && spec.classify(values[0]) == ValueKind.Marker
     for (index in values.indices) if (!spec.isFastDelta(values[index])) return false
     return true
   }
