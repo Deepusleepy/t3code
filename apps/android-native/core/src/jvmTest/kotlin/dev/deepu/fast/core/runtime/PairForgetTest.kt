@@ -1,7 +1,7 @@
 package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
-import dev.deepu.fast.core.attach.ImageService
+import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.auth.PairFailure
@@ -19,6 +19,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -63,7 +64,24 @@ class PairForgetTest {
 
     fun link(env: EnvironmentId) = core.core.environments.value.single { it.id == env }.link
 
-    fun download(env: EnvironmentId, name: String) = File(cache, ImageService.cacheName(env, name)).apply { writeBytes(ByteArray(8)) }
+    private var sent: String? = null
+
+    /** The first host's one sent picture, as another device sees it: fetched from the host unless it already was. */
+    suspend fun download(): File {
+      val id = sent ?: send().also { sent = it }
+      return File(assertNotNull(core.core.imageFile(EnvironmentId(FakeWorld.ENVIRONMENT), ImageRef("elsewhere", 0, id))).path)
+    }
+
+    private suspend fun send(): String {
+      val screen = core.screen(core.ref(1))
+      core.pass()
+      screen.handle.attach(listOf(photo()))
+      core.pass()
+      assertNotNull(screen.handle.send("", screen.model.composer, screen.handle.images.value.images))
+      core.pass(2_000)
+      screen.leave()
+      return core.world.attachments.stored.keys.single()
+    }
 
     fun photo(ready: CompletableDeferred<Unit>? = null) = ImageSource {
       ready?.await()
@@ -89,7 +107,7 @@ class PairForgetTest {
   fun finishingAForgetNeverRemovesAPairingMadeSinceNorWhatItFetched() = runTest {
     val rig = paired()
     val core = rig.core.core
-    val old = rig.download(home, "old")
+    val old = rig.download()
     rig.purges = false
     assertEquals(ForgetResult.Unfinished, core.forget(home))
     assertTrue(old.exists())
@@ -106,9 +124,12 @@ class PairForgetTest {
     finishing.await()
     assertEquals(LinkStatus.Online, rig.link(home))
 
-    val fresh = rig.download(home, "fresh")
+    val fresh = rig.download()
+    assertFalse(core.finishForgetting())
+    assertTrue(old.exists())
     rig.purges = true
     assertTrue(core.finishForgetting())
+    assertFalse(old.exists())
     assertTrue(fresh.exists())
     rig.core.restart()
     rig.core.pass(1_000)
@@ -119,7 +140,7 @@ class PairForgetTest {
   @Test
   fun finishingAForgetDeletesWhatTheFirstTryCouldNot() = runTest {
     val rig = paired()
-    val old = rig.download(home, "old")
+    val old = rig.download()
     rig.purges = false
     rig.core.driver.failEvery = { sql -> if (sql.startsWith("DELETE FROM thread_")) IOException("disk says no") else null }
     assertEquals(ForgetResult.Unfinished, rig.core.core.forget(home))
@@ -243,6 +264,62 @@ class PairForgetTest {
   }
 
   @Test
+  fun aHostForgottenWhileItPairsAgainStaysForgotten() = runTest {
+    for (slow in listOf("/.well-known/t3/environment", "/oauth/token")) {
+      val rig = paired()
+      val answer = CompletableDeferred<Unit>()
+      rig.before = { url -> if (url.endsWith(slow)) answer.await() }
+      val again = async { rig.core.core.pair(FakeWorld.PAIRING_LINK) }
+      val other = async { rig.core.core.pair(rig.awayWorld.pairingLink) }
+      rig.core.pass()
+      assertEquals(ForgetResult.Forgotten, rig.core.core.forget(home), slow)
+      answer.complete(Unit)
+      rig.core.pass(1_000)
+      assertIs<PairResult.Failed>(again.await(), slow)
+      if (slow != "/oauth/token") assertEquals(listOf("$AWAY/oauth/token"), rig.exchanges)
+      assertEquals(PairResult.Paired(away), other.await(), slow)
+      assertEquals(1, rig.core.vault.secrets.keys.count { !it.key.startsWith("dpop.") }, slow)
+      rig.core.restart()
+      rig.core.pass(1_000)
+      assertEquals(listOf(away), rig.core.core.environments.value.map { it.id }, slow)
+      rig.before = {}
+      rig.core.pair()
+      rig.core.pass()
+      assertEquals(LinkStatus.Online, rig.link(home), slow)
+    }
+  }
+
+  @Test
+  fun aGrantThatArrivedIsSavedWhateverHappensMeanwhile() = runTest {
+    val lost = ArrayList<String>()
+    for (moment in listOf("cancelled before it is read", "cancelled while it is saved", "saved slower than the limit")) {
+      val rig = paired()
+      val saved = CompletableDeferred<Unit>()
+      val answer = CompletableDeferred<Unit>()
+      rig.before = { url ->
+        if (url == "$AWAY/oauth/token") {
+          answer.await()
+          rig.core.vault.holdAfterWrite = saved
+        }
+      }
+      var result: PairResult? = null
+      val pairing = launch { result = rig.core.core.pair(rig.awayWorld.pairingLink) }
+      rig.core.pass()
+      if (moment == "cancelled before it is read") rig.core.registry.holding = true
+      answer.complete(Unit)
+      rig.core.settle()
+      if (moment.startsWith("cancelled")) pairing.cancel() else rig.core.pass(30_000)
+      rig.core.settle()
+      rig.core.registry.release()
+      rig.core.pass()
+      saved.complete(Unit)
+      rig.core.pass(1_000)
+      if (result != PairResult.Paired(away) || rig.link(away) != LinkStatus.Online) lost += "$moment: $result"
+    }
+    assertEquals(emptyList(), lost)
+  }
+
+  @Test
   fun aPairingCanBeCancelledUntilTheHostHasGrantedIt() = runTest {
     val rig = paired()
     val secrets = rig.core.vault.secrets.toMap()
@@ -273,13 +350,12 @@ class PairForgetTest {
 
   @Test
   fun anUnsentDraftOnAForgottenHostNeverMovesToAnother() = runTest {
-    val ready = CompletableDeferred<Unit>()
     val kinds =
-      mapOf<String, Rig.(NewThreadHandle) -> Unit>(
-        "a photo" to { it.attach(listOf(photo())) },
-        "a photo still preparing" to { it.attach(listOf(photo(ready))) },
-        "shared text" to { it.receive("Shared") },
-        "typed text" to { it.edit("Typed") },
+      mapOf<String, Rig.(NewThreadHandle, CompletableDeferred<Unit>) -> Unit>(
+        "a photo" to { draft, _ -> draft.attach(listOf(photo())) },
+        "a photo still preparing" to { draft, ready -> draft.attach(listOf(photo(ready))) },
+        "shared text" to { draft, _ -> draft.receive("Shared") },
+        "typed text" to { draft, _ -> draft.edit("Typed") },
       )
     val moved = ArrayList<String>()
     for ((kind, write) in kinds) {
@@ -288,8 +364,10 @@ class PairForgetTest {
       rig.core.pass()
       assertEquals(listOf(LinkStatus.Online, LinkStatus.Online), rig.core.core.environments.value.map { it.link })
       assertEquals(home, draft.model.value.host, kind)
-      rig.write(draft)
+      val ready = CompletableDeferred<Unit>()
+      rig.write(draft, ready)
       rig.core.pass()
+      assertEquals(if (kind == "a photo still preparing") 1 else 0, draft.model.value.preparing, kind)
       assertEquals(ForgetResult.Forgotten, rig.core.core.forget(home), kind)
       rig.core.pass(1_000)
       ready.complete(Unit)

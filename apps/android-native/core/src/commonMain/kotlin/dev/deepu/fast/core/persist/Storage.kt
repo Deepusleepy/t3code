@@ -257,43 +257,45 @@ private constructor(
    * crash abandoned are all cleaned up after the switch commits. It keeps the host's other addresses that
    * a sign-in at [origin] may use.
    */
-  suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, secret: String, nowMs: Long): Registration =
-    register(env, label, origin, descriptor, nowMs, stage { secret })
-
-  /**
-   * Stores the secret [prepare] makes under a key no registration names yet, for [register]. It takes no lifecycle lock,
-   * so a host that is slow to give one holds up nothing. Whatever ends it leaves nothing behind.
-   */
-  internal suspend fun stage(prepare: suspend (CredentialRef) -> String): CredentialRef {
-    val ref = CredentialRef(newCredentialKey())
-    changeStaging { it + ref }
+  suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, secret: String, nowMs: Long): Registration {
+    val ref = reserve()
     try {
-      user.stageCredential(ref)
-      vault.write(ref, prepare(ref))
-      return ref
-    } catch (failure: Throwable) {
-      try {
-        unstage(ref)
-      } catch (cleanup: Exception) {
-        failure.addSuppressed(cleanup)
-      }
-      throw failure
+      store(ref, secret)
+      return register(env, label, origin, descriptor, nowMs, ref)
+    } finally {
+      unstage(ref)
     }
   }
 
-  /** Deletes a secret [stage] stored that no registration took. */
+  /** A key for a secret no registration names yet. It is on disk first, so whatever is stored under it is found and deleted if the process ends. Ends in [register] or [unstage]. */
+  internal suspend fun reserve(): CredentialRef {
+    val ref = CredentialRef(newCredentialKey())
+    changeStaging { it + ref }
+    try {
+      withContext(NonCancellable) { user.stageCredential(ref) }
+    } catch (failure: Exception) {
+      changeStaging { it - ref }
+      throw failure
+    }
+    return ref
+  }
+
+  /** Stores [secret] under a key from [reserve]. It takes no lifecycle lock, so a slow vault holds up nothing. */
+  internal suspend fun store(ref: CredentialRef, secret: String) = vault.write(ref, secret)
+
+  /** Deletes what is stored under a key from [reserve], unless a registration took it. */
   internal suspend fun unstage(ref: CredentialRef) {
     if (ref !in staging.load()) return
     changeStaging { it - ref }
     withContext(NonCancellable) { release(ref) }
   }
 
-  /** [staged] becomes the secret of [env]. [fetched] is how its downloads' names start; what a forget still had to delete of them is this pairing's now. */
-  internal suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, nowMs: Long, staged: CredentialRef, fetched: String? = null): Registration =
+  /** [staged] becomes the secret of [env]. */
+  internal suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, nowMs: Long, staged: CredentialRef): Registration =
     lifecycle.withLock {
       try {
         revoke(env)
-        val registration = user.commitRegistration(env, label, origin, descriptor, staged, nowMs, fetched)
+        val registration = user.commitRegistration(env, label, origin, descriptor, staged, nowMs)
         cache.retire(env, registration.owner.gen)
         registration
       } finally {
@@ -314,7 +316,7 @@ private constructor(
    * the host. Its cache rows read as gone from then on. Throws only when nothing was forgotten. What it left on disk goes
    * with [clearForgotten].
    */
-  suspend fun forgetHost(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: String? = null) =
+  suspend fun forgetHost(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: ((Registration) -> String)? = null) =
     lifecycle.withLock {
       revoke(env)
       val belowGen = user.forget(env, launch, fetched)

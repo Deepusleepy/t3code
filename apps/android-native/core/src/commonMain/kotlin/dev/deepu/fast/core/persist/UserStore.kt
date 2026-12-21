@@ -390,7 +390,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun stageCredential(ref: CredentialRef) = onStore { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", ref.key) }
 
-  internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long, fetched: String? = null): Registration =
+  internal suspend fun commitRegistration(env: EnvironmentId, label: String, origin: String, descriptor: String, credential: CredentialRef, nowMs: Long): Registration =
     changingRegistrations {
       transaction {
         val previous = registrationOf(env)
@@ -400,7 +400,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at, routes, preferred) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(env) DO UPDATE SET gen = excluded.gen, label = excluded.label, origin = excluded.origin, descriptor = excluded.descriptor, credential = excluded.credential, routes = excluded.routes, preferred = excluded.preferred, config_cache = NULL",
           env.value, gen, label, origin, descriptor, credential.key, nowMs, routes.joinToString("\n"), origin,
         )
-        if (fetched != null) exec("DELETE FROM forgotten_files WHERE name = ? AND fetched = 1", fetched)
         exec("DELETE FROM orphan_credentials WHERE credential = ?", credential.key)
         if (previous != null && previous.credential != credential) exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", previous.credential.key)
         Registration(Owner(env, gen), label, origin, descriptor, credential, previous?.addedAtMs ?: nowMs, routes, origin, previous?.nickname)
@@ -413,9 +412,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   /**
    * Forgets [env]'s registration, drafts, outbox and images at once, storing [launch] in place of a launch draft that was on
-   * it. The same commit lists the files that now belong to nothing, [fetched] being how its downloads' names start.
+   * it. The same commit lists the files that now belong to nothing, [fetched] telling how its downloads' names start.
    */
-  internal suspend fun forget(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: String? = null): Long =
+  internal suspend fun forget(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: ((Registration) -> String)? = null): Long =
     changingRegistrations {
       transaction {
         val registration = registrationOf(env)
@@ -424,7 +423,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
         exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) SELECT path, 0 FROM images WHERE env = ? UNION SELECT thumb, 0 FROM images WHERE env = ?", env.value, env.value)
-        if (fetched != null) exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) VALUES (?, 1)", fetched)
+        if (registration != null && fetched != null) exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) VALUES (?, 1)", fetched(registration))
         exec("DELETE FROM images WHERE env = ?", env.value)
         exec("UPDATE images SET upload_env = NULL, upload_id = NULL, uploaded_at = NULL WHERE upload_env = ?", env.value)
         registration?.credential?.also { exec("INSERT OR IGNORE INTO orphan_credentials(credential) VALUES (?)", it.key) }

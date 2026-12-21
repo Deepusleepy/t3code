@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -84,7 +85,7 @@ class SealedSecretVault(
     }
 
   private suspend fun persist(next: Map<String, String>) {
-    withContext(Dispatchers.IO) {
+    withContext(NonCancellable + Dispatchers.IO) {
       val sealed = sealer.seal(JsonWriter.encodeStringMap(next).encodeToByteArray())
       val temp = temp()
       FileOutputStream(temp).use {

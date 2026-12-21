@@ -257,7 +257,7 @@ class ImageServiceTest {
     rig.disk.fetched.complete(Unit)
     val files = asks.map { it.await() }
     assertEquals(1, rig.disk.gets.size)
-    assertEquals(setOf(ImageFile("cache/${ImageService.cacheName(env, "e1-other")}", null)), files.toSet())
+    assertEquals(setOf(ImageFile("cache/${ImageService.cacheName(env, 1_000, "e1-other")}", null)), files.toSet())
     assertNotNull(rig.images.file(env, ImageRef("theirs", 0, "e1-other")))
     assertEquals(1, rig.disk.gets.size)
 

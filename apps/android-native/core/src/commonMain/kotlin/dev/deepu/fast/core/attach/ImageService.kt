@@ -307,7 +307,7 @@ internal class ImageService(
     val own = if (ImageRules.isLocal(ref.attachmentId)) user.image(ref.attachmentId) else user.sentImage(env, ref.messageId, ref.index)
     if (own != null && blobs.exists(own.path)) return ImageFile(own.path, own.thumbPath.takeIf { blobs.exists(it) })
     if (ImageRules.isLocal(ref.attachmentId)) return null
-    val name = cacheName(env, ref.attachmentId)
+    val name = cacheName(env, user.registration(env)?.addedAtMs ?: return null, ref.attachmentId)
     blobs.cached(name)?.let { return ImageFile(it, null) }
     val mine = CompletableDeferred<ImageFile?>()
     while (true) {
@@ -412,10 +412,10 @@ internal class ImageService(
     private val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     private val RETRIED_STATUSES = setOf(404, 408, 409, 425, 429, 500, 502, 503, 504)
 
-    fun cacheName(env: EnvironmentId, attachmentId: String): String = fetchedPrefix(env) + safe(attachmentId)
+    fun cacheName(env: EnvironmentId, addedAtMs: Long, attachmentId: String): String = fetchedPrefix(env, addedAtMs) + safe(attachmentId)
 
-    /** How the name of every download from [env] starts. */
-    fun fetchedPrefix(env: EnvironmentId): String = safe(env.value) + "_"
+    /** How the name of every download from [env] starts, until it is forgotten: added again, it starts anew and never shares a file with what was left. */
+    fun fetchedPrefix(env: EnvironmentId, addedAtMs: Long): String = safe(env.value) + "_" + addedAtMs + "_"
 
     private val ImageSlot.env: EnvironmentId?
       get() =

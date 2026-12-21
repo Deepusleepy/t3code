@@ -298,8 +298,8 @@ class ImagesTest {
     assertEquals(1, before.handle.images.value.images.size)
     before.leave()
     rig.cache.mkdirs()
-    val fetched = File(rig.cache, ImageService.cacheName(env, "fetched")).apply { writeBytes(ByteArray(8)) }
-    val elsewhere = File(rig.cache, ImageService.cacheName(EnvironmentId("elsewhere"), "fetched")).apply { writeBytes(ByteArray(8)) }
+    val fetched = File(rig.cache, ImageService.cacheName(env, core.addedAtMs(env), "fetched")).apply { writeBytes(ByteArray(8)) }
+    val elsewhere = File(rig.cache, ImageService.cacheName(EnvironmentId("elsewhere"), 1, "fetched")).apply { writeBytes(ByteArray(8)) }
 
     core.core.forget(env)
     core.pass()
