@@ -2,12 +2,18 @@
 /**
  * Scripted stand-in for the `fx` CLI used by the Android benchmark's seeded server. A prompt
  * without a marker gets `assistantText` of the prompt's hash, so every app sees the same thread.
- * `[[eval:work]]` adds tool calls before the reply; `[[eval:md:<bytes>:<chunkMs>:<chunkChars>]]`
- * streams `longMarkdown(bytes)` in `chunkChars` pieces every `chunkMs`.
+ * What each `[[eval:...]]` marker does is in README.md.
  */
 import * as NodeReadline from "node:readline";
 
-import { assistantText, longMarkdown } from "./fixtures.ts";
+import {
+  assistantText,
+  longMarkdown,
+  RICH_REPLIES,
+  toolOutput,
+  userText,
+  type RichReply,
+} from "./fixtures.ts";
 
 const MODEL = "eval/scripted";
 
@@ -105,6 +111,42 @@ function toolCalls(sessionId: string, turn: number) {
   });
 }
 
+const STEP_KINDS = [
+  { kind: "execute", title: (n: number) => `Run vp test run src/module${n % 97}` },
+  { kind: "read", title: (n: number) => `Read src/module${n % 97}/index.ts` },
+  { kind: "execute", title: (n: number) => `Run rg -n "cache" src/module${n % 97}` },
+  { kind: "edit", title: (n: number) => `Edit src/module${n % 97}/index.ts` },
+] as const;
+
+function workStep(sessionId: string, id: string, seed: number, step: number, bytes: number) {
+  reply(sessionId, id, `Step ${step}. ${userText(seed)}`);
+  const { kind, title } = STEP_KINDS[step % STEP_KINDS.length]!;
+  const path = `src/module${seed % 97}/index.ts`;
+  const call = { toolCallId: `${id}-tool`, title: title(seed), kind };
+  update(sessionId, {
+    sessionUpdate: "tool_call",
+    ...call,
+    status: "in_progress",
+    rawInput: kind === "execute" ? { command: title(seed).slice(4) } : { path },
+  });
+  update(sessionId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: call.toolCallId,
+    status: "completed",
+    content:
+      kind === "edit"
+        ? [
+            {
+              type: "diff",
+              path,
+              oldText: toolOutput(seed, bytes / 4),
+              newText: toolOutput(seed + 1, bytes / 4),
+            },
+          ]
+        : [{ type: "content", content: { type: "text", text: toolOutput(seed, bytes) } }],
+  });
+}
+
 async function runPrompt(sessionId: string, prompt: string, turn: number): Promise<object> {
   const messageId = `${sessionId}-m${turn}`;
   const sentinel = /\[\[eval:sentinel:([^\]]+)\]\]/.exec(prompt);
@@ -122,6 +164,23 @@ async function runPrompt(sessionId: string, prompt: string, turn: number): Promi
       reply(sessionId, messageId, text.slice(index, index + size));
       if (chunkMs > 0) await sleep(chunkMs);
     }
+    return { stopReason: "end_turn" };
+  }
+  const rich = /\[\[eval:rich:([\w-]+)\]\]/.exec(prompt);
+  if (rich) {
+    reply(sessionId, messageId, RICH_REPLIES[rich[1] as RichReply]());
+    return { stopReason: "end_turn" };
+  }
+  const steps = /\[\[eval:steps:(\d+):(\d+):(\d+)\]\]/.exec(prompt);
+  if (steps) {
+    const [count, bytes, gapMs] = steps.slice(1).map(Number) as [number, number, number];
+    const seed = promptSeed(prompt);
+    for (let step = 1; step <= count; step++) {
+      if (cancelled.has(sessionId)) return { stopReason: "cancelled" };
+      workStep(sessionId, `${messageId}-${step}`, seed + step, step, bytes);
+      if (gapMs > 0) await sleep(gapMs);
+    }
+    reply(sessionId, `${messageId}-end`, assistantText(seed));
     return { stopReason: "end_turn" };
   }
   if (prompt.includes("[[eval:work]]")) {
@@ -156,7 +215,7 @@ async function handle(message: Message) {
     case "session/new": {
       sessionCount += 1;
       return respond({
-        sessionId: `perf-session-${process.pid}-${sessionCount}`,
+        sessionId: `perf-session-${process.pid}-${String(sessionCount).padStart(4, "0")}`,
         configOptions,
         modes,
       });

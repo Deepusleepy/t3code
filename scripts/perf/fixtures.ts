@@ -128,3 +128,56 @@ export function longMarkdown(targetBytes = 20_000): string {
   }
   return sections.join("\n\n");
 }
+
+export const RICH_REPLIES = {
+  "text-5k": () => longMarkdown(5_000),
+  "text-20k": () => longMarkdown(20_000),
+  "text-80k": () => longMarkdown(80_000),
+  "long-code": () => longCode(420),
+  "wide-table": () => wideTable(40, 9),
+} as const;
+
+export type RichReply = keyof typeof RICH_REPLIES;
+
+function longCode(lines: number): string {
+  const body = Array.from({ length: lines }, (_, line) =>
+    line % 9 === 8
+      ? ""
+      : `${"  ".repeat(1 + (line % 4))}const step${line} = await pipeline.run("${words(3 + (line % 6), line)}", { retries: ${line % 5}, timeoutMs: ${line * 25} });`,
+  );
+  return `${words(24, lines)}.\n\n\`\`\`ts\nexport async function longFunction(pipeline: Pipeline) {\n${body.join("\n")}\n}\n\`\`\`\n\n${words(18, lines + 1)}.`;
+}
+
+function wideTable(rows: number, columns: number): string {
+  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
+  const indexes = Array.from({ length: columns }, (_, column) => column);
+  return [
+    `${words(20, rows)}.`,
+    [
+      line(indexes.map((column) => words(2, column))),
+      line(indexes.map(() => "---")),
+      ...Array.from({ length: rows }, (_, row) =>
+        line(
+          indexes.map((column) =>
+            column % 3 === 0
+              ? `\`src/part${row}.ts\``
+              : words(3 + ((row + column) % 5), row * 9 + column),
+          ),
+        ),
+      ),
+    ].join("\n"),
+    `${words(16, rows + 1)}.`,
+  ].join("\n\n");
+}
+
+/** What a command prints: numbered lines, no two alike, until it is `bytes` long. */
+export function toolOutput(seed: number, bytes: number): string {
+  const lines: string[] = [];
+  let size = 0;
+  for (let line = 1; size < bytes; line++) {
+    const text = `${String(line).padStart(5)} src/module${(seed + line) % 97}/file${line}.ts:${(seed * 31 + line * 17) % 900}: ${words(6 + ((seed + line) % 9), seed + line)}`;
+    lines.push(text);
+    size += text.length + 1;
+  }
+  return lines.join("\n").slice(0, bytes);
+}

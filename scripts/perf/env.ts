@@ -33,8 +33,10 @@ import { Socket } from "effect/socket";
 import { userText } from "./fixtures.ts";
 import { findFreePort, startWsTapProxy, type WsTapProxy } from "./ws-tap.ts";
 
-const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../..");
-const EVAL_INSTANCE = ProviderInstanceId.make("evalbot");
+export const REPO_ROOT = NodePath.resolve(
+  process.env.PERF_SERVER_REPO ?? NodePath.join(import.meta.dirname, "../.."),
+);
+export const EVAL_INSTANCE = ProviderInstanceId.make("evalbot");
 const EVAL_MODEL = "eval/scripted";
 const FIXTURE_VERSION = "2026-12-16.1";
 
@@ -84,7 +86,7 @@ export function perfSeedThreads(): SeedThread[] {
   ];
 }
 
-function arg(name: string, fallback?: string): string {
+export function arg(name: string, fallback?: string): string {
   const index = process.argv.indexOf(`--${name}`);
   const value = index >= 0 ? process.argv[index + 1] : undefined;
   if (value !== undefined) return value;
@@ -92,10 +94,11 @@ function arg(name: string, fallback?: string): string {
   throw new Error(`--${name} is required`);
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-const log = (message: string) => console.log(`[perf-env ${new Date().toISOString()}] ${message}`);
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+export const log = (message: string) =>
+  console.log(`[perf-env ${new Date().toISOString()}] ${message}`);
 
-async function waitForPort(port: number, timeoutMs = 120_000) {
+export async function waitForPort(port: number, timeoutMs = 120_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const open = await new Promise<boolean>((resolve) => {
@@ -109,7 +112,7 @@ async function waitForPort(port: number, timeoutMs = 120_000) {
   throw new Error(`server never listened on ${port}`);
 }
 
-async function assertPortFree(port: number) {
+export async function assertPortFree(port: number) {
   const inUse = await new Promise<boolean>((resolve) => {
     const socket = NodeNet.connect(port, "127.0.0.1");
     socket.once("connect", () => (socket.destroy(), resolve(true)));
@@ -118,7 +121,7 @@ async function assertPortFree(port: number) {
   if (inUse) throw new Error(`port ${port} is already in use; pick another with --port`);
 }
 
-function runCli(baseDir: string, args: ReadonlyArray<string>): string {
+export function runCli(baseDir: string, args: ReadonlyArray<string>): string {
   const result = NodeChildProcess.spawnSync(
     "node",
     ["apps/server/src/bin.ts", ...args, "--base-dir", baseDir],
@@ -128,7 +131,7 @@ function runCli(baseDir: string, args: ReadonlyArray<string>): string {
   return `${result.stdout}\n${result.stderr}`;
 }
 
-function writeScratch(baseDir: string) {
+export function writeScratch(baseDir: string) {
   NodeFS.rmSync(baseDir, { recursive: true, force: true });
   const workspace = NodePath.join(baseDir, "workspace/perf-app");
   for (const dir of [NodePath.join(baseDir, "userdata"), workspace, NodePath.join(baseDir, "home")])
@@ -147,7 +150,7 @@ function writeScratch(baseDir: string) {
   writeSettings(baseDir);
 }
 
-function writeSettings(baseDir: string) {
+export function writeSettings(baseDir: string) {
   NodeFS.writeFileSync(
     NodePath.join(baseDir, "userdata/settings.json"),
     JSON.stringify({
@@ -173,7 +176,7 @@ const stopAllAndExit = async () => {
 process.on("SIGTERM", stopAllAndExit);
 process.on("SIGINT", stopAllAndExit);
 
-function startServer(baseDir: string, port: number) {
+export function startServer(baseDir: string, port: number) {
   const out = NodeFS.openSync(NodePath.join(baseDir, "server.log"), "a");
   const child = NodeChildProcess.spawn(
     "node",
@@ -202,7 +205,7 @@ function startServer(baseDir: string, port: number) {
   return child;
 }
 
-async function stopServer(child: NodeChildProcess.ChildProcess) {
+export async function stopServer(child: NodeChildProcess.ChildProcess) {
   if (child.exitCode !== null) return;
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   child.kill("SIGTERM");
@@ -236,7 +239,7 @@ function storedCounts(baseDir: string, threadId: string) {
 const isSettled = (runs: ReadonlyArray<{ readonly status: string }>) =>
   runs.every((run) => ["completed", "failed", "interrupted", "cancelled"].includes(run.status));
 
-async function connect(baseDir: string, port: number) {
+export async function connect(baseDir: string, port: number) {
   const origin = `http://127.0.0.1:${port}`;
   const servingDeadline = Date.now() + 120_000;
   while (

@@ -1,8 +1,8 @@
-// oxlint-disable effecttsgo/global-date -- passive loopback TCP/WS observer for the Android benchmark harness.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- passive loopback TCP/WS observer for the Android benchmark harness.
 /**
- * Transparent loopback TCP proxy that forwards all bytes untouched while passively observing
- * client-to-server WebSocket RPC frames (`orchestration.subscribeThread`, `orchestration.subscribeShell`).
- * Server-to-client traffic is never parsed or decompressed.
+ * Loopback TCP proxy that forwards every byte and reads only the client's subscribe frames. It can
+ * also be a slow, dead or absent network. The local kernel completes every connect at once, so the
+ * round trips of a real handshake are added to what the client sends before its first answer.
  */
 import * as NodeNet from "node:net";
 import * as NodeZlib from "node:zlib";
@@ -22,6 +22,10 @@ export interface WsTapProxy {
   readonly events: (sinceSeq?: number) => ReadonlyArray<WsObservedEvent>;
   readonly seq: () => number;
   readonly reset: () => number;
+  readonly shape: (roundTripMs: number, handshakeRoundTrips: number) => void;
+  /** Open connections stay open and never carry another byte. */
+  readonly silenceOpenConnections: () => void;
+  readonly refuse: (refusing: boolean) => void;
   readonly close: () => Promise<void>;
 }
 
@@ -288,46 +292,79 @@ export async function startWsTapProxy(
     if (log.length > 5_000) log = log.slice(-2_500);
   };
 
+  let roundTripMs = 0;
+  let handshakeRoundTrips = 1;
+  let refusing = false;
+  const connections = new Set<{ silent: boolean }>();
+
   const server = NodeNet.createServer((client) => {
+    if (refusing) return void client.destroy();
     client.setNoDelay(true);
     const upstream = NodeNet.connect(upstreamPort, "127.0.0.1");
     upstream.setNoDelay(true);
     sockets.add(client);
     sockets.add(upstream);
+    const connection = { silent: false };
+    connections.add(connection);
+    let answered = false;
 
     const tap = createWsClientTap(record);
     const cleanup = () => {
       tap.close();
+      connections.delete(connection);
       sockets.delete(client);
       sockets.delete(upstream);
     };
+    /** One direction of the wire: nothing overtakes what was sent before it. */
+    const wire = (delayMs: () => number) => {
+      let lastDue = 0;
+      return (deliver: () => void) => {
+        const unlessSilent = () => {
+          if (!connection.silent) deliver();
+        };
+        const now = performance.now();
+        const due = Math.max(lastDue, now + delayMs());
+        lastDue = due;
+        if (due <= now) unlessSilent();
+        else setTimeout(unlessSilent, due - now);
+      };
+    };
+    const outbound = wire(
+      () => roundTripMs / 2 + (answered ? 0 : roundTripMs * handshakeRoundTrips),
+    );
+    const inbound = wire(() => roundTripMs / 2);
 
     client.on("data", (chunk: Buffer) => {
-      if (!upstream.destroyed && !upstream.write(chunk)) client.pause();
-      try {
-        tap.onClientData(chunk);
-      } catch {}
+      outbound(() => {
+        if (!upstream.destroyed && !upstream.write(chunk)) client.pause();
+        try {
+          tap.onClientData(chunk);
+        } catch {}
+      });
     });
     upstream.on("drain", () => {
       if (!client.destroyed) client.resume();
     });
 
     upstream.on("data", (chunk: Buffer) => {
-      if (!client.destroyed && !client.write(chunk)) upstream.pause();
-      try {
-        tap.onServerData(chunk);
-      } catch {}
+      inbound(() => {
+        answered = true;
+        if (!client.destroyed && !client.write(chunk)) upstream.pause();
+        try {
+          tap.onServerData(chunk);
+        } catch {}
+      });
     });
     client.on("drain", () => {
       if (!upstream.destroyed) upstream.resume();
     });
 
-    client.on("end", () => upstream.end());
-    upstream.on("end", () => client.end());
+    client.on("end", () => outbound(() => upstream.end()));
+    upstream.on("end", () => inbound(() => client.end()));
     client.on("error", () => upstream.destroy());
-    upstream.on("error", () => client.destroy());
+    upstream.on("error", () => inbound(() => client.destroy()));
+    client.on("close", () => upstream.destroy());
     client.on("close", cleanup);
-    upstream.on("close", cleanup);
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -342,6 +379,16 @@ export async function startWsTapProxy(
     reset: () => {
       log = [];
       return seq;
+    },
+    shape: (roundTrip, handshakes) => {
+      roundTripMs = roundTrip;
+      handshakeRoundTrips = handshakes;
+    },
+    silenceOpenConnections: () => {
+      for (const connection of connections) connection.silent = true;
+    },
+    refuse: (next) => {
+      refusing = next;
     },
     close: () =>
       new Promise<void>((resolve) => {
