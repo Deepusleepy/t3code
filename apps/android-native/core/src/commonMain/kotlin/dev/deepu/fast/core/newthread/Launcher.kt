@@ -352,12 +352,17 @@ internal class Launcher(
     claim = made
     made?.let { images.sent(it, attempt.images) }
     val stored = write(next)
+    if (states.value.attempt !== attempt) return
+    when (val projection = reply.projection) {
+      is Projection.Read -> seedLaunch(target, reply.threadId, projection.state)
+      is Projection.Unreadable -> onError(projection.failure)
+      null -> Unit
+    }
     val started =
       end(attempt) { now ->
         State(if (now.incoming == before.incoming) next else next.copy(text = joinWritten(now.draft.text, now.incoming)), LaunchPhase.Started(ThreadRef(target, reply.threadId)))
       } ?: return
     if (!stored || started.draft !== next) dirty.trySend(Unit)
-    reply.projection?.let { seedLaunch(target, reply.threadId, it) }
   }
 
   private fun claimOf(target: EnvironmentId, launch: LaunchThread): LaunchClaim? {
@@ -504,7 +509,13 @@ internal class Launcher(
       sent = sent?.let { StringBuilder(512).also(it::write).toString() },
     )
 
-  private class LaunchedReply(val threadId: ThreadId, val projection: ThreadState?)
+  private sealed interface Projection {
+    class Read(val state: ThreadState) : Projection
+
+    class Unreadable(val failure: RuntimeException) : Projection
+  }
+
+  private class LaunchedReply(val threadId: ThreadId, val projection: Projection?)
 
   private object LaunchedKeys : KeyTable("LaunchedReply") {
     val threadId = key("threadId")
@@ -542,7 +553,11 @@ internal class Launcher(
         resumed ?: r.fail("missing Launched.resumed")
         val projection =
           if (projStart >= 0 && projEnd > projStart) {
-            runCatching { ThreadStreamCodec(id).decodeProjection(r.text, projStart, projEnd, sequence?.let(::Seq) ?: Seq.None) }.getOrNull()
+            try {
+              Projection.Read(ThreadStreamCodec(id).decodeProjection(r.text, projStart, projEnd, sequence?.let(::Seq) ?: Seq.None))
+            } catch (failure: RuntimeException) {
+              Projection.Unreadable(failure)
+            }
           } else {
             null
           }
@@ -550,7 +565,7 @@ internal class Launcher(
       }
 
     /** The launch reply as this build reads it: the thread id, and the thread's first state when the host sent one. */
-    fun readLaunched(r: JsonReader): Pair<ThreadId, ThreadState?> = LAUNCH_WITH_PROJECTION.read(r).let { it.threadId to it.projection }
+    fun readLaunched(r: JsonReader): Pair<ThreadId, ThreadState?> = LAUNCH_WITH_PROJECTION.read(r).let { it.threadId to (it.projection as? Projection.Read)?.state }
   }
 }
 

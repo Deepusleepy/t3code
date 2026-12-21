@@ -62,7 +62,6 @@ import dev.deepu.fast.core.newthread.WorkspaceMode
 import dev.deepu.fast.core.newthread.joinWritten
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The new-thread draft and its field. When the screen leaves, the field's last text goes to the
@@ -108,13 +107,10 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
     open.launched = true
     field.setTextAndPlaceCursorAtEnd(done.text)
     warm.press(started.ref)
-    warm.held(started.ref)?.let { thread -> withTimeoutOrNull(FIRST_MESSAGE_WAIT_MS) { thread.model.first { it.rows.isNotEmpty() } } }
     currentStarted(started.ref)
   }
   NewThreadContent(model, field, handle, onBack)
 }
-
-private const val FIRST_MESSAGE_WAIT_MS = 1_500L
 
 @Composable
 private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, onBack: () -> Unit) {

@@ -172,13 +172,14 @@ class LauncherTest {
     val views = links.keys.associateWith { shells }.toMutableMap()
     val disk = Disk().also { it.stored = stored }
     val errors = ArrayList<Throwable>()
+    val paintedWhile = ArrayList<LaunchPhase>()
     private var ids = 0
-    val launcher =
+    val launcher: Launcher =
       Launcher(
         test.backgroundScope, stored, links.keys, { draft, claim -> disk.save(draft, claim) },
         { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
         hosts, facts, views::get, { "id-${++ids}" }, 400, errors::add, pictures,
-      )
+      ) { _, _, _ -> paintedWhile += launcher.state.value.phase }
 
     fun facts(change: (HostFacts) -> HostFacts) {
       facts.value = facts.value.mapValues { change(it.value) }
@@ -222,6 +223,21 @@ class LauncherTest {
 
   private fun refusal(): Nothing =
     throw RpcFailed("orchestration.launchThread", ExitResult.Failure(listOf(FailureCause.Fail("OrchestrationV2ThreadLaunchError", null, """{"_tag":"OrchestrationV2ThreadLaunchError","message":"No."}"""))))
+
+  @Test
+  fun theLaunchedThreadIsPaintedBeforeTheDraftSaysStartedSoTheScreenCanOpenItAtOnce() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    rig.ports.getValue(a).launched = { payload ->
+      val id = LaunchThread.read(JsonReader(payload)).threadId!!.value
+      Golden.text("plain/Launched").replace("\"t-new\"", "\"$id\"").replace("\"id\":\"t1\"", "\"id\":\"$id\"")
+    }
+    val handle = rig.launcher.open()
+    handle.edit("Open it at once")
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(listOf<LaunchPhase>(LaunchPhase.Starting), rig.paintedWhile)
+  }
 
   @Test
   fun aDraftStaysOnTheHostItWasWrittenForWhenAnotherHostComesOnline() = runTest {
