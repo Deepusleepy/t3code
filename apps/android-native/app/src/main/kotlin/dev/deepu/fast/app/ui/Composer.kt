@@ -34,6 +34,8 @@ import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.app.actions.ForceStopOffer
+import dev.deepu.fast.app.images.ImageTray
+import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.present.mayHaveLanded
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
@@ -58,6 +60,9 @@ fun Composer(
   onSend: () -> Unit,
   onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
+  images: List<LocalImage> = emptyList(),
+  onAttach: (() -> Unit)? = null,
+  onRemoveImage: (String) -> Unit = {},
 ) {
   countComposition("Composer")
   val theme = Fast.theme
@@ -100,6 +105,7 @@ fun Composer(
         }
       }
       if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
+      ImageTray(images, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       Row(
         Modifier
           .fillMaxWidth()
@@ -111,8 +117,8 @@ fun Composer(
         IconButton(
           Glyphs.Plus,
           "Attach",
-          onClick = {},
-          enabled = false,
+          onClick = { onAttach?.invoke() },
+          enabled = onAttach != null,
           tint = colors.icon,
           iconSize = theme.size.iconComposer,
           modifier = Modifier.size(size.composerRow),
@@ -132,7 +138,7 @@ fun Composer(
           },
         )
         val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
-        val slot = sendSlot(composer, stop, hasText)
+        val slot = sendSlot(composer, stop, hasText || images.isNotEmpty())
         val seenClaims = claims.intValue
         key(stop?.run, slot, seenClaims) { SendButton(slot, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
       }

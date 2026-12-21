@@ -1,7 +1,10 @@
 package dev.deepu.fast.app
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
+import dev.deepu.fast.app.images.ImagePrep
+import dev.deepu.fast.app.images.Pictures
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
@@ -25,6 +28,11 @@ class FastApp : Application() {
 
   @Volatile private var network: NetworkMonitor? = null
 
+  val pictures: Pictures by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    val memoryClass = getSystemService(ActivityManager::class.java)?.memoryClass ?: DEFAULT_MEMORY_CLASS_MB
+    Pictures(core, ImagePrep(contentResolver, imageDir(this)), (memoryClass * MB / PICTURE_SHARE).coerceAtMost(MAX_PICTURE_BYTES))
+  }
+
   override fun onCreate() {
     super.onCreate()
     val core = CoreFactory.create(this)
@@ -41,15 +49,23 @@ class FastApp : Application() {
     if (!::core.isInitialized) return
     val pressure = memoryPressureFor(level) ?: return
     core.trimMemory(pressure)
+    pictures.trim()
   }
 
   @Deprecated("Deprecated in Java")
   override fun onLowMemory() {
     super.onLowMemory()
-    if (::core.isInitialized) core.trimMemory(MemoryPressure.Low)
+    if (!::core.isInitialized) return
+    core.trimMemory(MemoryPressure.Low)
+    pictures.trim()
   }
 
   internal companion object {
+    private const val MB = 1024 * 1024
+    private const val DEFAULT_MEMORY_CLASS_MB = 128
+    private const val PICTURE_SHARE = 8
+    private const val MAX_PICTURE_BYTES = 48 * MB
+
     @Suppress("DEPRECATION")
     fun memoryPressureFor(level: Int): MemoryPressure? =
       when {

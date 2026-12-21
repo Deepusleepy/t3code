@@ -124,6 +124,7 @@ private constructor(
     private const val NO_SESSION = -1L
     private val WAIT_FOR_SESSION = GateAnswer.Wait(WaitReason.NoSession)
     private val WAIT_FOR_TAP = GateAnswer.Wait(WaitReason.SessionChanged)
+    private val UPLOAD_FIRST = GateAnswer.Wait(WaitReason.Uploading)
     private const val UPLOAD_BACKOFF_MS = 1_000L
     private const val MAX_UPLOAD_BACKOFF_MS = 30_000L
   }
@@ -503,7 +504,7 @@ private constructor(
         op.uploadTries = 0
         op.uploadAfter = 0
         op.phase = if (op.mayHaveLeft) ReceiptStatus.Uncertain else ReceiptStatus.Saved
-        reopened(op, admit(op))
+        reopened(op, if (op.locals.isEmpty()) admit(op) else UPLOAD_FIRST)
       }
       else -> Reopened.Unknown
     }

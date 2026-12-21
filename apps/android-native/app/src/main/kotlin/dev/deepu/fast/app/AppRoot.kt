@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.actions.ArchivedScreen
 import dev.deepu.fast.app.home.HomeScreen
+import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.images.unusableWords
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
@@ -85,7 +87,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   val initial = remember { launches.value }
   val startThread = remember { if (initial.pairingUrl == null) AwaitedThread.of(initial)?.destination(core.environments.value) else null }
   val initialHandled = remember {
-    if (startThread != null || (initial.pairingUrl == null && initial.shared == null && AwaitedThread.of(initial) == null)) initial.seq else NO_LAUNCH_HANDLED
+    if (startThread != null || (initial.pairingUrl == null && initial.shared == null && initial.sharedImages.isEmpty() && AwaitedThread.of(initial) == null)) initial.seq else NO_LAUNCH_HANDLED
   }
   var handled by rememberSaveable { mutableLongStateOf(initialHandled) }
   val stack =
@@ -99,6 +101,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   var newThreadAfterPair by rememberSaveable { mutableStateOf(false) }
   val shares = remember { SharedText() }
   val intakeContext = LocalContext.current
+  val pictures = LocalPictures.current
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make -> stack.replaceAll(make).forEach(holder::removeState) }
   val openThread: (ThreadRef) -> Unit = { ref ->
@@ -134,15 +137,33 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       if (pairingUrl != null) {
         if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
         else stack.push { id -> Route.Pair(id, pairingUrl) }
-      } else if (shared != null) {
+      } else if (shared != null || request.sharedImages.isNotEmpty()) {
         if (request.sharedCut) Toast.makeText(intakeContext, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
-        if (stack.top is Route.NewThread) {
-          shares.offer(shared)
-        } else {
-          core.newThread().apply {
-            receive(shared)
-            close()
+        if (request.sharedImages.isNotEmpty()) {
+          val images = request.sharedImages
+          scope.launch {
+            var unusable = 0
+            for (uri in images) {
+              val prepared = pictures?.prepare(uri)
+              if (prepared == null) unusable++ else core.newThread().apply {
+                attach(prepared)
+                close()
+              }
+            }
+            if (unusable > 0) Toast.makeText(intakeContext, unusableWords(unusable), Toast.LENGTH_LONG).show()
           }
+        }
+        if (shared != null) {
+          if (stack.top is Route.NewThread) {
+            shares.offer(shared)
+          } else {
+            core.newThread().apply {
+              receive(shared)
+              close()
+            }
+          }
+        }
+        if (stack.top !is Route.NewThread) {
           if (core.environments.value.isNotEmpty()) {
             stack.push { id -> Route.NewThread(id) }
           } else {

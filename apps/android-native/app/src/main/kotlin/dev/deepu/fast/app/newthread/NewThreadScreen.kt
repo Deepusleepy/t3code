@@ -38,6 +38,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.images.ImageTray
+import dev.deepu.fast.app.images.rememberImagePicker
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
@@ -47,6 +49,8 @@ import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.ImageRules
+import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
@@ -106,19 +110,24 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
     warm.held(started.ref)?.let { thread -> withTimeoutOrNull(FIRST_MESSAGE_WAIT_MS) { thread.model.first { it.rows.isNotEmpty() } } }
     currentStarted(started.ref)
   }
-  NewThreadContent(model, field, handle, onBack)
+  val images by handle.images.collectAsStateWithLifecycle()
+  val facts by core.facts.collectAsStateWithLifecycle()
+  val attachments = model.host?.let { facts[it]?.abilities?.attachments } == true
+  NewThreadContent(model, field, handle, images, attachments, onBack)
 }
 
 private const val FIRST_MESSAGE_WAIT_MS = 1_500L
 
 @Composable
-private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, onBack: () -> Unit) {
+private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, images: List<LocalImage>, attachments: Boolean, onBack: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val host = model.hosts.firstOrNull { it.id == model.host }
   val enabled = !model.locked && model.phase != LaunchPhase.Starting
-  val note = noteOf(model)
+  val imagesBlocked = images.isNotEmpty() && !attachments && model.host != null && !model.locked
+  val note = if (imagesBlocked && model.phase !is LaunchPhase.Failed) "This host does not take images. Remove them or pick another host." else noteOf(model)
+  val pick = rememberImagePicker(handle::attach)
   Column(Modifier.fillMaxSize().background(colors.header)) {
     AppBar(title = "New thread", subtitle = host?.label, onBack = onBack)
     Box(
@@ -147,6 +156,7 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
         )
         Column(Modifier.fillMaxWidth().background(colors.composerPanel).padding(theme.space.gutter), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
           val shape = theme.radius.fieldShape
+          ImageTray(images, onRemove = { id -> if (enabled) handle.detach(id) })
           if (model.locked) {
             Txt(model.text, theme.composerTextStyle, colors.foregroundMuted, Modifier.fillMaxWidth().background(colors.card, shape).padding(theme.space.cardPad), maxLines = 6)
             if (model.kept.isNotBlank()) Txt("Shared text is kept for your next thread. Edit adds it to this one.", type.footnote, colors.foregroundMuted, maxLines = 2)
@@ -175,13 +185,14 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
           Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
             if (model.locked && model.phase != LaunchPhase.Starting) {
               FastButton("Edit", ButtonTone.Secondary, onClick = handle::editAgain)
-            } else if (!model.locked && field.text.isNotEmpty() && model.phase != LaunchPhase.Starting) {
+            } else if (!model.locked && (field.text.isNotEmpty() || images.isNotEmpty()) && model.phase != LaunchPhase.Starting) {
               FastButton("Clear", ButtonTone.Secondary, onClick = {
                 field.clearText()
                 handle.discard()
               })
             }
-            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank())
+            if (enabled && attachments && images.size < ImageRules.MAX_PER_MESSAGE) FastButton("Image", ButtonTone.Secondary, onClick = pick)
+            val startable = model.blockers.all { it == StartBlocker.EmptyMessage } && model.phase != LaunchPhase.Starting && (model.locked || field.text.isNotBlank()) && !imagesBlocked
             FastButton(
               when {
                 model.phase == LaunchPhase.Starting || model.phase is LaunchPhase.Started -> "Starting…"
@@ -305,6 +316,7 @@ private fun noteOf(model: NewThreadModel): String? {
         LaunchFailure.Refused -> (phase.message ?: "The host refused to start the thread.") + " Try again sends the same request."
         LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
         LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
+        LaunchFailure.ImageRefused -> "The host did not take an image (${phase.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
       }
     LaunchPhase.Starting, is LaunchPhase.Started -> return null
     LaunchPhase.Editing -> Unit

@@ -8,7 +8,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.Response
@@ -17,7 +16,7 @@ import okhttp3.Response
  * Image files on disk. [own] holds the images the app prepared, which core keeps while any image names them. [cache] holds
  * what was fetched from hosts, trimmed oldest-used first past [cacheBytes].
  */
-class FileBlobs(private val client: () -> OkHttpClient, private val own: File, private val cache: File, private val cacheBytes: Long = 96L * 1024 * 1024) : Blobs {
+class FileBlobs(private val transport: () -> OkHttpTransport, private val own: File, private val cache: File, private val cacheBytes: Long = 96L * 1024 * 1024) : Blobs {
   override suspend fun upload(url: String, contentType: String, path: String, sizeBytes: Long): Int {
     val file = File(path)
     if (file.length() != sizeBytes) throw IOException("image changed on disk")
@@ -90,7 +89,7 @@ class FileBlobs(private val client: () -> OkHttpClient, private val own: File, p
   }
 
   private suspend fun <T> call(request: Request, read: (Response) -> T): T {
-    val call = client().newCall(request)
+    val call = transport().client.newCall(request)
     return suspendCancellableCoroutine { continuation ->
       continuation.invokeOnCancellation { call.cancel() }
       call.enqueue(

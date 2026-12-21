@@ -2,6 +2,9 @@ package dev.deepu.fast.core.newthread
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ProjectId
+import dev.deepu.fast.core.attach.LaunchImages
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RecordMap
@@ -30,7 +33,10 @@ import dev.deepu.fast.core.net.ExitResult
 import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RpcFailed
+import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.CommandPort
+import dev.deepu.fast.core.outbox.CommandWire
+import dev.deepu.fast.core.outbox.UploadOutcome
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -48,6 +54,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -104,7 +111,35 @@ class LauncherTest {
     }
   }
 
-  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null) {
+  private class Pictures : LaunchImages {
+    var outcome: UploadOutcome = UploadOutcome.Uploaded(mapOf("local-1" to AttachmentRef("image", "pending-1", "a.png", "image/png", 10)))
+    val uploads = ArrayList<EnvironmentId>()
+    val started = ArrayList<Triple<EnvironmentId, String, List<String>>>()
+    var reopened = 0
+    var discarded = 0
+
+    override val tray: StateFlow<List<LocalImage>> = MutableStateFlow(emptyList())
+
+    override fun attach(image: PreparedImage, allowed: () -> Boolean) = Unit
+
+    override fun detach(id: String, allowed: () -> Boolean) = Unit
+
+    override suspend fun upload(env: EnvironmentId): UploadOutcome = outcome.also { uploads += env }
+
+    override suspend fun started(env: EnvironmentId, messageId: String, uploadIds: List<String>) {
+      started += Triple(env, messageId, uploadIds)
+    }
+
+    override fun reopened() {
+      reopened++
+    }
+
+    override fun discarded() {
+      discarded++
+    }
+  }
+
+  private inner class Rig(val test: TestScope, links: Map<EnvironmentId, LinkStatus>, stored: StoredLaunchDraft? = null, shell: ShellState? = null, val pictures: Pictures = Pictures()) {
     val ports = links.keys.associateWith { Host(it) }
     val sessions = ports.mapValues { MutableStateFlow<SessionPort?>(it.value) }
     val hosts = MutableStateFlow(links.map { (id, link) -> EnvironmentModel(id, id.value, "http://${id.value}", link) })
@@ -117,7 +152,7 @@ class LauncherTest {
       Launcher(
         test.backgroundScope, stored, links.keys, { draft -> disk.save(draft) },
         { id -> sessions[id]?.let { HostPort(it, MutableStateFlow(LinkState.Online), {}) } },
-        hosts, facts, { shells }, { "id-${++ids}" }, 400, errors::add,
+        hosts, facts, { shells }, { "id-${++ids}" }, 400, errors::add, pictures,
       )
 
     fun facts(change: (HostFacts) -> HostFacts) {
@@ -163,6 +198,55 @@ class LauncherTest {
     assertIs<LaunchPhase.Started>(handle.model.value.phase)
     assertEquals(emptyList(), rig.ports.getValue(a).calls.map { it.tag })
     assertEquals(listOf("Ship the release"), rig.ports.getValue(b).launches().map { it.initialMessage?.text })
+  }
+
+  @Test
+  fun aNewThreadCarriesItsImagesAsTheHostNamedThemAndTheFirstMessageKeepsThem() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    handle.edit("What is wrong here?")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    val sent = rig.ports.getValue(b).launches().single().initialMessage!!
+    assertEquals(listOf("pending-1"), CommandWire.attachmentList(sent.attachments).map { it.id })
+    assertEquals(listOf(Triple(b, sent.messageId!!.value, listOf("pending-1"))), rig.pictures.started)
+  }
+
+  @Test
+  fun anImageTheHostWillNotTakeStopsTheLaunchBeforeAnythingIsSent() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.pictures.outcome = UploadOutcome.Refused("UploadStatus413")
+    val handle = rig.launcher.open()
+    handle.edit("Too big")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.ImageRefused, "UploadStatus413"), handle.model.value.phase)
+    assertEquals(emptyList(), rig.ports.getValue(b).launches())
+    assertFalse(handle.model.value.locked)
+    rig.pictures.outcome = UploadOutcome.Later
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Offline, null), handle.model.value.phase)
+    assertEquals(emptyList(), rig.ports.getValue(b).launches())
+  }
+
+  @Test
+  fun takingBackALockedLaunchNeverReusesItsUploads() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.ports.getValue(b).launched = { refusal() }
+    val handle = rig.launcher.open()
+    handle.edit("Maybe made")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertTrue(handle.model.value.locked)
+    handle.editAgain()
+    assertEquals(1, rig.pictures.reopened)
+    handle.discard()
+    assertEquals(1, rig.pictures.discarded)
   }
 
   @Test

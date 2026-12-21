@@ -459,9 +459,13 @@ internal class LiveNewThread(private val launcher: Launcher) : NewThreadHandle {
 
   override val images: StateFlow<List<LocalImage>> = launcher.images.tray
 
-  override fun attach(image: PreparedImage) = launcher.images.attach(image) { open.load() && launcher.imagesOpen }
+  override fun attach(image: PreparedImage) {
+    if (open.load()) launcher.images.attach(image) { launcher.imagesOpen }
+  }
 
-  override fun detach(id: String) = launcher.images.detach(id) { open.load() && launcher.imagesOpen }
+  override fun detach(id: String) {
+    if (open.load()) launcher.images.detach(id) { launcher.imagesOpen }
+  }
 
   override fun pickHost(environment: EnvironmentId) = change { if (it.environment == environment) it else it.copy(environment = environment, project = null, model = null, workspace = null) }
 

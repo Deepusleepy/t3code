@@ -241,7 +241,7 @@ object Words {
       OperationPhase.Resending -> "No reply yet; " + (if (waiting != null) waiting(waiting).replaceFirstChar { it.lowercaseChar() } else "sending again")
       OperationPhase.Checking -> "Checking whether it went through"
       OperationPhase.NoReply -> "No reply; it may have gone through"
-      OperationPhase.NotSent -> "Not sent"
+      OperationPhase.NotSent -> if (waiting == WaitReason.UploadFailed) "Not sent; an image could not be uploaded" else "Not sent"
       OperationPhase.Rejected -> operation.hostMessage ?: "The host refused it"
       OperationPhase.Held -> "Not sent yet"
       OperationPhase.Over -> "No longer needed"
@@ -258,6 +258,8 @@ object Words {
       WaitReason.AccessDenied -> "The host refused access"
       WaitReason.Storage -> "Could not save on this device"
       WaitReason.WouldStartPaused -> "Sending also starts paused messages; tap Retry to send"
+      WaitReason.Uploading -> "Uploading images"
+      WaitReason.UploadFailed -> "An image could not be uploaded"
     }
 
   fun refusal(refusal: Refusal): String =
