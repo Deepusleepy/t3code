@@ -41,7 +41,25 @@ internal data class Draft(
 internal class ShellIndex(val projects: List<Project>, private val latestByProject: Map<ProjectId, ThreadSummary>, val latest: ThreadSummary?) {
   fun latestIn(project: ProjectId): ThreadSummary? = latestByProject[project]
 
+  private var held: Pair<String?, List<ProjectChoice>>? = null
+
+  /** The project choices, the same list for as long as the shell and [scratchRoot] stay the same. */
+  fun choices(scratchRoot: String?): List<ProjectChoice> = held?.takeIf { it.first == scratchRoot }?.second ?: choicesOf(scratchRoot).also { held = scratchRoot to it }
+
+  private fun choicesOf(scratchRoot: String?): List<ProjectChoice> {
+    val out = ArrayList<ProjectChoice>(projects.size + 1)
+    var hasScratch = false
+    for (project in projects) {
+      hasScratch = hasScratch || (scratchRoot != null && project.workspaceRoot.startsWith(scratchRoot))
+      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot)
+    }
+    if (!hasScratch && scratchRoot != null) out += ProjectChoice(ProjectPick.Scratch, "Scratch", null)
+    return out
+  }
+
   companion object {
+    val Empty = ShellIndex(emptyList(), emptyMap(), null)
+
     fun of(shell: ShellState): ShellIndex {
       val latestByProject = HashMap<ProjectId, ThreadSummary>()
       var latest: ThreadSummary? = null
@@ -166,19 +184,7 @@ internal object NewThreadPresenter {
 
   private val WHITESPACE = Regex("\\s+")
 
-  private fun choices(index: ShellIndex?, facts: HostFacts?): List<ProjectChoice> {
-    val scratchRoot = facts?.scratchRoot
-    val projects = index?.projects.orEmpty()
-    val out = ArrayList<ProjectChoice>(projects.size + 1)
-    var hasScratch = false
-    for (project in projects) {
-      val isScratch = scratchRoot != null && project.workspaceRoot.startsWith(scratchRoot)
-      hasScratch = hasScratch || isScratch
-      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot)
-    }
-    if (!hasScratch && scratchRoot != null) out += ProjectChoice(ProjectPick.Scratch, "Scratch", null)
-    return out
-  }
+  private fun choices(index: ShellIndex?, facts: HostFacts?): List<ProjectChoice> = (index ?: ShellIndex.Empty).choices(facts?.scratchRoot)
 
   private fun projectOf(picked: ProjectPick?, choices: List<ProjectChoice>): ProjectPick? =
     picked?.takeIf { pick -> choices.any { it.pick == pick } } ?: choices.firstOrNull()?.pick
