@@ -169,8 +169,9 @@ fun HomeScreen(
               LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = theme.space.listTop, bottom = theme.size.fabHeight + theme.space.gutter * 2),
+                contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
               ) {
+                item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
                 items(
                   items.size,
                   key = { items[it].key },
@@ -304,3 +305,5 @@ private const val TYPE_CARD = 2
 private const val TYPE_SLIM = 3
 private const val TYPE_SHELF = 4
 private const val TYPE_MORE = 5
+private const val TYPE_TOP_SCROLL_ANCHOR = 6
+private const val TOP_SCROLL_ANCHOR_KEY = "top-scroll-anchor"
