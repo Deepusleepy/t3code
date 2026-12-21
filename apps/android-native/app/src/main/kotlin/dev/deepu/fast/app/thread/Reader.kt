@@ -34,7 +34,7 @@ import dev.deepu.fast.core.evidence.TextLines
 
 /** Text opened full screen to read whole, select from and copy. */
 @Immutable
-class Reading(val title: String, val note: String?, val lines: TextLines, val mono: Boolean, val fromEnd: Boolean = false)
+class Reading(val title: String, val note: String?, val lines: TextLines, val mono: Boolean, val fromEnd: Boolean = false, val sensitive: Boolean = false)
 
 @Composable
 fun Reader(reading: Reading, onClose: () -> Unit) {
@@ -48,7 +48,7 @@ fun Reader(reading: Reading, onClose: () -> Unit) {
   BackHandler(onBack = onClose)
   Column(Modifier.fillMaxSize().background(colors.screen).tap {}) {
     AppBar(reading.title, reading.note, onBack = onClose) {
-      IconButton(Glyphs.Copy, "Copy all", onClick = { copyToClipboard(context, reading.lines.text) })
+      IconButton(Glyphs.Copy, "Copy all", onClick = { copyToClipboard(context, reading.lines.text, reading.sensitive) })
     }
     SelectionContainer(Modifier.weight(1f)) {
       LazyColumn(

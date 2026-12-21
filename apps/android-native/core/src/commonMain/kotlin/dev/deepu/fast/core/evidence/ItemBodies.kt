@@ -15,32 +15,41 @@ import dev.deepu.fast.core.present.EvidenceKind
 import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.WireFault
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class EvidenceState {
   /** The host is being asked. A body, if any, is what the phone already held. */
   Loading,
+
+  /** The body is the whole answer for the row's revision. */
   Ready,
 
   /** Output is arriving as the command runs. */
   Live,
 
-  /** No session came; nothing was asked. */
+  /** What the host had when it was asked, which is not the finished item this row shows. */
+  Snapshot,
+
+  /** No session has come for a while. It asks by itself once one does. */
   Offline,
   Failed,
 
@@ -58,35 +67,56 @@ data class EvidenceModel(val body: ItemBody?, val state: EvidenceState, val mess
 interface EvidenceHandle {
   val model: StateFlow<EvidenceModel>
 
-  /** The entry as the transcript shows it now. Asks again only when its revision changed, or a running call's arguments did. */
+  /** The entry as the transcript shows it now. Asks again only when its revision changed. */
   fun follow(ref: EvidenceRef)
 
+  /** Whether the entry is on screen. Nothing is asked or streamed while it is not. */
+  fun watch(visible: Boolean)
+
   fun retry()
+
+  /** The body with every line the phone holds, where [model] may carry only a section's last ones. */
+  suspend fun whole(): ItemBody?
 
   /** Idempotent. Stops any fetch or stream. */
   fun close()
 }
 
 /**
- * One host's item bodies, asked for only when a row opens. Settled bodies are kept by revision within
- * [maxChars], newest use first, so reopening a row shows its body at once. A running command's output
- * streams while it runs when the host offers it.
+ * One host's item bodies, asked for only when a row opens and is on screen. Settled bodies are kept by
+ * revision within [maxChars], newest use first, so reopening a row shows its body at once.
+ *
+ * A command's output has one source: the host's output stream, for a running and a finished command
+ * alike, and only its last frame counts as finished. Hosts without that stream answer one request.
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal class ItemBodies(
   private val port: HostPort,
   parent: CoroutineScope,
-  work: CoroutineDispatcher,
+  private val work: CoroutineDispatcher,
   private val streams: () -> Boolean,
   private val maxChars: Int = 2_000_000,
   private val maxEntries: Int = 64,
 ) {
   private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + work)
   private val cache = AtomicReference(LinkedHashMap<String, ItemBody>())
+  private val inFront = MutableStateFlow(true)
 
-  fun open(thread: ThreadId, item: ItemId, ref: EvidenceRef): EvidenceHandle = Opened(thread, item, ref)
+  fun open(thread: ThreadId, item: ItemId, ref: EvidenceRef): EvidenceHandle = Opened(ref.source ?: thread, item, ref)
 
-  private fun keyOf(thread: ThreadId, item: ItemId, ref: EvidenceRef) = "${thread.value}\u0000${item.value}\u0000${ref.revision}"
+  /** Whether the app is in front. Behind another app every open entry stops, and resumes on return. */
+  fun front(inFront: Boolean) {
+    this.inFront.value = inFront
+  }
+
+  fun forgetHeld() = cache.store(LinkedHashMap())
+
+  fun close() {
+    scope.cancel()
+    forgetHeld()
+  }
+
+  private fun keyOf(thread: ThreadId, item: ItemId, revision: String) = "${thread.value}\u0000${item.value}\u0000$revision"
 
   private fun cached(key: String): ItemBody? {
     while (true) {
@@ -119,144 +149,213 @@ internal class ItemBodies(
     }
   }
 
-  private inner class Opened(private val thread: ThreadId, private val item: ItemId, private var ref: EvidenceRef) : EvidenceHandle {
-    private val generation = AtomicInt(0)
-    private var job: Job? = null
-    private val state = MutableStateFlow(EvidenceModel(null, EvidenceState.Loading))
+  private inner class Opened(private val thread: ThreadId, private val item: ItemId, ref: EvidenceRef) : EvidenceHandle {
+    @Volatile private var ref = ref
+    @Volatile private var host: ItemBody? = if (ref.running) null else cached(keyOf(thread, item, ref.revision))
+    @Volatile private var input: BodySection? = null
+    @Volatile private var streaming = false
+
+    @Volatile private var settledAs: EvidenceRef? = null
+    @Volatile private var finished: ItemBody? = null
+
+    private val visible = MutableStateFlow(true)
+    private val round = MutableStateFlow(0)
+    private var answered = if (host != null) 0 else -1
+    private val written = MutableStateFlow(ref.local)
+    private val state = MutableStateFlow(EvidenceModel(host, if (host != null) EvidenceState.Ready else EvidenceState.Loading))
     override val model: StateFlow<EvidenceModel> = state.asStateFlow()
 
-    init {
-      load(ref, keep = null)
-    }
+    private val screenLock = Mutex()
+    private var screen: LiveOutput? = null
+
+    private val job =
+      scope.launch {
+        launch { written.collect { args -> if (args != null) wrote(ItemBodyReader.localInput(args)) } }
+        combine(round, visible, inFront) { round, visible, inFront -> if (visible && inFront) round else PAUSED }
+          .distinctUntilChanged()
+          .collectLatest { if (it != PAUSED && it != answered) ask(it) }
+      }
 
     override fun follow(ref: EvidenceRef) {
-      if (generation.load() < 0) return
       val prior = this.ref
+      if (prior == ref) return
       this.ref = ref
-      if (prior.revision != ref.revision || prior.fetches != ref.fetches) load(ref, keep = state.value.body)
-      else if (ref.running && prior.local != ref.local) load(ref, keep = null)
+      written.value = ref.local
+      when {
+        prior.running && !ref.running && streaming -> {
+          settledAs = ref
+          keepFinished()
+        }
+        prior.revision != ref.revision || (prior.fetches != ref.fetches && !streamed(ref)) -> round.update { it + 1 }
+      }
+    }
+
+    override fun watch(visible: Boolean) {
+      this.visible.value = visible
     }
 
     override fun retry() {
-      if (generation.load() < 0) return
       val now = state.value.state
-      if (now == EvidenceState.Loading || now == EvidenceState.Live) return
-      load(ref, keep = state.value.body)
+      if (now != EvidenceState.Loading && now != EvidenceState.Live) round.update { it + 1 }
     }
 
-    override fun close() {
-      generation.store(Int.MIN_VALUE)
-      job?.cancel()
-      job = null
-    }
+    override suspend fun whole(): ItemBody? = withContext(work) { screenLock.withLock { screen?.whole() } ?: state.value.body }
 
-    private fun load(ref: EvidenceRef, keep: ItemBody?) {
-      job?.cancel()
-      val gen = generation.incrementAndFetch()
-      val local = keep ?: if (ref.local != null) ItemBodyReader.localInput(ref.local) else null
-      if (!ref.fetches) {
-        state.value = EvidenceModel(local ?: ItemBody.Empty, EvidenceState.Ready)
-        return
-      }
-      val key = keyOf(thread, item, ref)
-      if (!ref.running) {
-        cached(key)?.let {
-          state.value = EvidenceModel(it, EvidenceState.Ready)
-          return
+    override fun close() = job.cancel()
+
+    private fun streamed(ref: EvidenceRef) = ref.kind == EvidenceKind.Command && streams()
+
+    private suspend fun ask(round: Int) {
+      val ref = ref
+      finished = null
+      settledAs = ref.takeUnless { it.running }
+      streaming = streamed(ref)
+      if (!streaming && !ref.fetches) {
+        host = ItemBody.Empty
+        show(EvidenceState.Ready)
+      } else {
+        val held = if (ref.running) null else cached(keyOf(thread, item, ref.revision))
+        if (held != null) {
+          host = held
+          show(EvidenceState.Ready)
+        } else {
+          if (!streaming || !streamedToTheEnd()) fetch(ref)
         }
       }
-      state.value = EvidenceModel(local, EvidenceState.Loading)
-      job =
-        scope.launch {
-          if (ref.running && ref.kind == EvidenceKind.Command && streams()) live(gen, ref, key) else fetch(gen, ref, key)
-        }
+      answered = round
     }
 
-    private fun publish(gen: Int, model: EvidenceModel) = state.update { if (generation.load() == gen) model else it }
+    private fun show(to: EvidenceState, message: String? = null) = state.update { EvidenceModel(withNewestInput(), to, message) }
 
-    private fun failed(gen: Int, state: EvidenceState, message: String? = null) =
-      this.state.update { if (generation.load() == gen) EvidenceModel(it.body, state, message) else it }
+    private fun wrote(args: BodySection?) {
+      input = args
+      state.update { it.copy(body = withNewestInput()) }
+    }
 
-    private suspend fun fetch(gen: Int, ref: EvidenceRef, key: String) {
-      when (val outcome = port.call(PlainRpcs.getTurnItem, TurnItemQuery(thread, item, ref.revision))) {
-        is Outcome.Ok -> {
-          val raw = outcome.value.item ?: return failed(gen, EvidenceState.Gone)
-          val body = ItemBodyReader.read(raw) ?: return failed(gen, EvidenceState.Failed)
-          if (!ref.running) remember(key, body)
-          publish(gen, EvidenceModel(body, EvidenceState.Ready))
-        }
-        Outcome.Offline -> failed(gen, EvidenceState.Offline)
-        Outcome.NotPermitted -> failed(gen, EvidenceState.NotPermitted)
-        is Outcome.Refused -> failed(gen, EvidenceState.Failed, outcome.message)
-        Outcome.Unconfirmed, is Outcome.Unreadable -> failed(gen, EvidenceState.Failed)
+    private fun withNewestInput(): ItemBody? {
+      val host = host
+      val input = input
+      return when {
+        input == null -> host
+        host == null -> ItemBody(listOf(input))
+        ref.running -> ItemBody(listOf(input) + host.sections.filter { it.kind != SectionKind.Input }, host.viewedImage)
+        else -> host
       }
     }
 
-    private suspend fun live(gen: Int, ref: EvidenceRef, key: String) {
-      val terminal = TerminalText(MAX_LIVE_CHARS)
-      var truncated = false
+    private suspend fun session(after: SessionPort?): SessionPort {
+      show(EvidenceState.Loading)
+      val session = port.nextSession(after) { refused -> show(if (refused) EvidenceState.NotPermitted else EvidenceState.Offline) }
+      show(EvidenceState.Loading)
+      return session
+    }
+
+    private suspend fun fetch(ref: EvidenceRef) {
+      streaming = false
       var session: SessionPort? = null
-      repeat(MAX_STREAM_TRIES) {
-        val next = nextSession(session) ?: return failed(gen, EvidenceState.Offline)
-        session = next
-        val events = Channel<Event>(Channel.UNLIMITED)
-        val sink =
-          object : StreamSink {
-            override fun chunk(text: String, start: Int, end: Int) {
-              events.trySend(Event.Chunk(text.substring(start, end)))
-            }
-
-            override fun ended(end: StreamEnd) {
-              events.trySend(Event.Ended(end))
-            }
-          }
-        val payload = StringBuilder(96).also { CommandOutputQuery(thread, item).write(it) }.toString()
-        val handle = next.subscribe(TAG, payload, sink)
-        try {
-          for (event in events) {
-            when (event) {
-              is Event.Chunk -> {
-                var running = true
-                val frames = framesOf(event.values) ?: return failed(gen, EvidenceState.Failed)
-                for (frame in frames) {
-                  if (frame.kind == "replace") terminal.clear()
-                  terminal.append(frame.text)
-                  truncated = if (frame.kind == "replace") frame.truncated else truncated || frame.truncated
-                  running = frame.running
-                }
-                if (frames.isNotEmpty()) publish(gen, EvidenceModel(liveBody(terminal, truncated), if (running) EvidenceState.Live else EvidenceState.Ready))
-                handle.ack()
-                if (!running) return
-              }
-              is Event.Ended ->
-                when (event.end) {
-                  StreamEnd.Lost -> break
-                  else -> return fetch(gen, ref, key)
-                }
-            }
-          }
-        } finally {
-          handle.cancel()
-          events.close()
+      while (true) {
+        session = session(session)
+        when (val outcome = port.callOn(session, PlainRpcs.getTurnItem, TurnItemQuery(thread, item, ref.revision))) {
+          is Outcome.Ok -> return answer(ref, outcome.value.item)
+          Outcome.Offline -> Unit
+          Outcome.Unconfirmed -> if (port.sessions.value === session && !session.ended.isCompleted) return show(EvidenceState.Failed)
+          Outcome.NotPermitted -> return show(EvidenceState.NotPermitted)
+          is Outcome.Refused -> return show(EvidenceState.Failed, outcome.message)
+          is Outcome.Unreadable -> return show(EvidenceState.Failed)
         }
       }
-      failed(gen, EvidenceState.Offline)
     }
 
-    private suspend fun nextSession(after: SessionPort?): SessionPort? =
-      withTimeoutOrNull(SESSION_WAIT_MS) { port.sessions.first { it != null && it !== after && !it.ended.isCompleted } }
+    private fun answer(ref: EvidenceRef, raw: String?) {
+      if (raw == null) return show(EvidenceState.Gone)
+      val reply = ItemBodyReader.read(raw)
+      if (reply == null || reply.id != item.value) return show(EvidenceState.Failed)
+      host = reply.body
+      if (!reply.running) remember(keyOf(thread, item, reply.revision), reply.body)
+      show(if (!reply.running && (ref.running || reply.revision == ref.revision)) EvidenceState.Ready else EvidenceState.Snapshot)
+    }
+
+    private suspend fun streamedToTheEnd(): Boolean {
+      var session: SessionPort? = null
+      while (true) {
+        session = session(session)
+        when (listen(session)) {
+          Heard.Finished -> return true
+          Heard.Refused -> return false
+          Heard.Lost -> Unit
+        }
+      }
+    }
+
+    private suspend fun listen(session: SessionPort): Heard {
+      val events = Channel<Event>(Channel.UNLIMITED)
+      val sink =
+        object : StreamSink {
+          override fun chunk(text: String, start: Int, end: Int) {
+            events.trySend(Event.Chunk(text.substring(start, end)))
+          }
+
+          override fun ended(end: StreamEnd) {
+            events.trySend(Event.Ended(end))
+          }
+        }
+      val payload = StringBuilder(96).also { CommandOutputQuery(thread, item).write(it) }.toString()
+      val handle = session.subscribe(TAG, payload, sink)
+      try {
+        while (true) {
+          var event = events.receive()
+          var heard = false
+          var last: Heard? = null
+          var done: ItemBody? = null
+          screenLock.withLock {
+            val live = screen ?: LiveOutput().also { screen = it }
+            while (last == null) {
+              when (val now = event) {
+                is Event.Chunk -> {
+                  val frames = framesOf(now.values)
+                  frames?.forEach(live::apply)
+                  handle.ack()
+                  heard = heard || !frames.isNullOrEmpty()
+                  last = if (frames == null) Heard.Refused else if (frames.any { !it.running }) Heard.Finished else null
+                }
+                is Event.Ended -> last = if (now.end == StreamEnd.Lost) Heard.Lost else Heard.Refused
+              }
+              event = events.tryReceive().getOrNull() ?: break
+            }
+            if (last == Heard.Finished) {
+              done = live.whole()
+              screen = null
+            } else if (heard && live.changed()) {
+              host = live.shown()
+            }
+          }
+          done?.let {
+            host = it
+            finished = it
+            keepFinished()
+            show(EvidenceState.Ready)
+          }
+          if (done == null && heard) show(EvidenceState.Live)
+          last?.let { return it }
+        }
+      } finally {
+        handle.cancel()
+        events.close()
+      }
+    }
+
+    private fun keepFinished() {
+      val ref = settledAs ?: return
+      remember(keyOf(thread, item, ref.revision), finished ?: return)
+    }
   }
+
+  private enum class Heard { Finished, Refused, Lost }
 
   private sealed interface Event {
     class Chunk(val values: String) : Event
 
     class Ended(val end: StreamEnd) : Event
-  }
-
-  private fun liveBody(terminal: TerminalText, truncated: Boolean): ItemBody {
-    val text = terminal.text()
-    if (text.isEmpty()) return ItemBody.Empty
-    return ItemBody(listOf(BodySection(SectionKind.Output, TextLines.of(text), if (truncated || terminal.dropped) Cut.Earlier else Cut.None)))
   }
 
   private fun framesOf(values: String): List<CommandOutputFrame>? =
@@ -272,8 +371,6 @@ internal class ItemBodies(
 
   private companion object {
     const val TAG = "orchestration.subscribeCommandOutput"
-    const val MAX_LIVE_CHARS = 256 * 1024
-    const val MAX_STREAM_TRIES = 3
-    const val SESSION_WAIT_MS = 10_000L
+    const val PAUSED = -1
   }
 }

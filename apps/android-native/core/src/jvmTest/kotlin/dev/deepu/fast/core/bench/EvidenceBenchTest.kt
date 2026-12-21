@@ -1,11 +1,25 @@
 package dev.deepu.fast.core.bench
 
+import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.engine.LinkState
+import dev.deepu.fast.core.engine.ServerInfo
+import dev.deepu.fast.core.engine.SessionLoss
+import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.engine.StreamHandle
+import dev.deepu.fast.core.engine.StreamSink
+import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.evidence.ItemBodyReader
+import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.markdown.MarkdownParser
+import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.present.AssistantMessageRow
+import dev.deepu.fast.core.present.EvidenceKind
+import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.present.ReplyPieces
+import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.JsonWriter
 import java.io.File
 import java.lang.management.ManagementFactory
@@ -13,6 +27,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class EvidenceBenchTest {
   @Volatile private var sink: Any? = null
@@ -40,8 +61,8 @@ class EvidenceBenchTest {
     val patch = buildString { while (length < HOST_LIMIT) append("@@ -1,3 +1,3 @@\n context line here\n-old value ").append(length).append("\n+new value\n") }
     val command = """{"id":"c","type":"command_execution","status":"completed","input":"make","output":${JsonWriter.quote(output)}}"""
     val change = """{"id":"f","type":"file_change","status":"completed","fileName":"a.kt","diffStr":${JsonWriter.quote(patch)}}"""
-    assertEquals(output.trimEnd('\n'), assertNotNull(ItemBodyReader.read(command)).copyText())
-    assertTrue(assertNotNull(ItemBodyReader.read(change)).chars >= HOST_LIMIT)
+    assertEquals(output.trimEnd('\n'), assertNotNull(ItemBodyReader.read(command)).body.copyText())
+    assertTrue(assertNotNull(ItemBodyReader.read(change)).body.chars >= HOST_LIMIT)
     measure("256 KB command output, wire to lines") { ItemBodyReader.read(command) }
     measure("256 KB patch, wire to toned lines") { ItemBodyReader.read(change) }
 
@@ -60,6 +81,54 @@ class EvidenceBenchTest {
     File("build/bench/evidence.txt").writeText(lines.joinToString("\n", postfix = "\n"))
   }
 
+  @Test
+  fun updatingLiveOutput() {
+    for (held in listOf(HOST_TAIL, HOST_LIMIT)) for (open in listOf(1, 5)) {
+      val session = Streams()
+      val scope = CoroutineScope(Job())
+      val bodies = ItemBodies(HostPort(MutableStateFlow(session), MutableStateFlow(LinkState.Online), {}, 0), scope, Dispatchers.Unconfined, { true })
+      val handles = List(open) { bodies.open(ThreadId("t"), ItemId("c$it"), EvidenceRef(EvidenceKind.Command, 0, fetches = true, running = true)) }
+      val full = buildString { while (length < held) append("compiling module ").append(length).append(" of the project\n") }
+      session.sinks.forEach { it.frame("replace", full) }
+      var line = 0
+      measure("live update, ${held / 1024} KB held, $open open") {
+        line++
+        session.sinks.forEach { it.frame("append", "compiled file $line\n") }
+      }
+      handles.forEach { assertTrue("compiled file $line" in assertNotNull(it.model.value.body).copyText()) }
+      scope.cancel()
+    }
+    File("build/bench").mkdirs()
+    File("build/bench/evidence-live.txt").writeText(lines.joinToString("\n", postfix = "\n"))
+  }
+
+  private fun StreamSink.frame(kind: String, text: String) {
+    val values = """[{"kind":"$kind","text":${JsonWriter.quote(text)},"truncated":false,"running":true}]"""
+    chunk(values, 0, values.length)
+  }
+
+  private class Streams : SessionPort {
+    val sinks = ArrayList<StreamSink>()
+    override val info: Deferred<ServerInfo> = CompletableDeferred()
+    override val ended = CompletableDeferred<SessionLoss>()
+    override val commands = CommandPort { error("unused") }
+
+    override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
+      sinks += sink
+      return object : StreamHandle {
+        override fun ack() = Unit
+
+        override fun cancel() = Unit
+      }
+    }
+
+    override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T = error("unused")
+
+    override suspend fun probe(timeoutMs: Long) = true
+
+    override fun close() = Unit
+  }
+
   private fun largest(label: String, row: AssistantMessageRow) {
     val pieces = assertNotNull(row.pieces)
     val most = pieces.maxOf { it.to - it.from }
@@ -69,6 +138,7 @@ class EvidenceBenchTest {
 
   private companion object {
     const val HOST_LIMIT = 256 * 1024
+    const val HOST_TAIL = 64 * 1024
     const val WARMUP = 60
     const val SAMPLES = 61
   }

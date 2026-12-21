@@ -1,20 +1,31 @@
 package dev.deepu.fast.core.evidence
 
 import dev.deepu.fast.core.domain.RawJson
+import dev.deepu.fast.core.present.EvidenceRef
 import dev.deepu.fast.core.wire.JsonWriter
 
-/** Reads the body of one turn item as `orchestration.getTurnItem` returns it. */
+/** One turn item as the host has it now: which it is, whether it is still going, when it last changed, and its body. */
+internal class ItemReply(val id: String?, val running: Boolean, val revision: String, val body: ItemBody)
+
+/** Reads one turn item as `orchestration.getTurnItem` returns it. */
 internal object ItemBodyReader {
   /** The marker the host appends where it cut a body to fit one reply. */
   const val HOST_CUT_MARKER = "\n… output truncated for transport"
 
+  private const val MAX_BODY_CHARS = 512 * 1024
   private const val MCP_APP_OUTPUT_KEY = "t3McpApp"
   private const val CLAUDE_RAW_BASH_CUTOFF = "2026-10-08T00:00:00"
 
+  private val RUNNING = setOf("idle", "pending", "running", "waiting")
+
   /** Null when [item] is not one JSON object. */
-  fun read(item: String): ItemBody? {
+  fun read(item: String): ItemReply? {
     val tree = JsonTree.parse(item) as? JsonTree.Obj ?: return null
-    return when (tree.string("type")) {
+    return ItemReply(tree.string("id"), tree.string("status") in RUNNING, tree.string("updatedAt") ?: tree.string("completedAt") ?: tree.string("startedAt") ?: EvidenceRef.SETTLED, body(tree))
+  }
+
+  private fun body(tree: JsonTree.Obj): ItemBody =
+    when (tree.string("type")) {
       "command_execution" -> command(tree)
       "file_change" -> fileChange(tree)
       "file_search" -> fileSearch(tree)
@@ -22,20 +33,20 @@ internal object ItemBodyReader {
       "dynamic_tool" -> tool(tree)
       else -> ItemBody.Empty
     }
-  }
 
-  /** What the phone already holds for a tool call: its arguments. */
-  fun localInput(args: RawJson?): ItemBody {
-    val tree = args?.let { JsonTree.parse(it.text) } ?: return ItemBody.Empty
-    return ItemBody(listOfNotNull(input(tree)))
-  }
+  /** What the phone already holds of a tool call: its arguments. */
+  fun localInput(args: RawJson): BodySection? = JsonTree.parse(args.text)?.let(::input)
 
   private fun command(item: JsonTree.Obj): ItemBody {
     val raw = item.string("output")?.let { unwrapClaudeBash(item, it) } ?: return ItemBody.Empty
     val (text, cut) = cutOf(raw)
     if (text.isBlank()) return ItemBody.Empty
-    return ItemBody(listOf(BodySection(SectionKind.Output, TextLines.of(TerminalText.readable(text)), cut)))
+    if (TerminalText.isPlain(text)) return output(text, cut)
+    val terminal = TerminalText(MAX_BODY_CHARS).also { it.append(text) }
+    return output(terminal.text(), if (cut == Cut.None && terminal.dropped) Cut.Earlier else cut)
   }
+
+  private fun output(text: String, cut: Cut) = if (text.isBlank()) ItemBody.Empty else ItemBody(listOf(BodySection(SectionKind.Output, TextLines.of(text), cut)))
 
   private fun unwrapClaudeBash(item: JsonTree.Obj, output: String): String {
     if (!output.trimStart().startsWith("{\"stdout\"")) return output
@@ -151,7 +162,7 @@ internal object ItemBodyReader {
     val viewed = item.string("viewedImagePath")?.takeIf { it.isNotBlank() }
     val output = item["output"]?.let(::appResult)?.let { formatToolValue(it, false) } ?: item["output"]?.let { formatToolValue(it, viewed != null) }
     if (output != null) {
-      val (text, cut) = cutOf(output)
+      val (text, cut) = cutInside(output)
       if (text.isNotBlank()) sections += BodySection(SectionKind.Output, TextLines.of(text), cut)
     }
     return ItemBody(sections, viewed)
@@ -188,14 +199,30 @@ internal object ItemBodyReader {
       }
       return BodySection(SectionKind.Input, lines.build())
     }
-    val text = formatToolValue(args, false) ?: return null
-    return BodySection(SectionKind.Input, TextLines.of(text))
+    val (text, cut) = cutInside(formatToolValue(args, false) ?: return null)
+    return BodySection(SectionKind.Input, TextLines.of(text), cut)
   }
 
   private fun JsonTree.Obj.isSummarized(): Boolean = (get("truncated") as? JsonTree.Literal)?.text == "true" && get("summary") is JsonTree.Str
 
   private fun cutOf(text: String): Pair<String, Cut> =
     if (text.endsWith(HOST_CUT_MARKER)) text.substring(0, text.length - HOST_CUT_MARKER.length) to Cut.Host else text to Cut.None
+
+  /** A tool's blocks are joined after the host cut one of them, so the marker may stand at the end of any line. */
+  private fun cutInside(text: String): Pair<String, Cut> {
+    var at = text.indexOf(HOST_CUT_MARKER)
+    if (at < 0) return text to Cut.None
+    val out = StringBuilder(text.length)
+    var from = 0
+    while (at >= 0) {
+      val end = at + HOST_CUT_MARKER.length
+      out.append(text, from, if (end == text.length || text[end] == '\n') at else end)
+      from = end
+      at = text.indexOf(HOST_CUT_MARKER, end)
+    }
+    out.append(text, from, text.length)
+    return if (out.length == text.length) text to Cut.None else out.toString() to Cut.Host
+  }
 
   private const val MAX_BLOCK_DEPTH = 4
 
@@ -213,7 +240,7 @@ internal object ItemBodyReader {
 
   private fun formatJson(value: JsonTree): String? {
     if (value.isBlankValue()) return null
-    return value.pretty()
+    return laidOutUnlessFarLonger(value)
   }
 
   private fun textFromBlocks(value: JsonTree, depth: Int, imagesPreviewed: Boolean): String? {
@@ -260,10 +287,18 @@ internal object ItemBodyReader {
   internal fun prettyJsonText(text: String): String {
     val trimmed = text.trim()
     if (trimmed.isEmpty() || (trimmed[0] != '{' && trimmed[0] != '[')) return text
-    JsonTree.parse(trimmed)?.let { return it.pretty() }
-    val documents = trimmed.split('\n').filter { it.isNotBlank() }.map { JsonTree.parse(it.trim()) ?: return text }
-    return documents.joinToString("\n\n") { it.pretty() }
+    JsonTree.parse(trimmed)?.let { return it.pretty(MAX_BODY_CHARS) ?: text }
+    val out = StringBuilder()
+    for (line in trimmed.splitToSequence('\n')) {
+      if (line.isBlank()) continue
+      val document = JsonTree.parse(line.trim()) ?: return text
+      if (out.isNotEmpty()) out.append("\n\n")
+      out.append(document.pretty(MAX_BODY_CHARS - out.length) ?: return text)
+    }
+    return out.toString()
   }
+
+  private fun laidOutUnlessFarLonger(value: JsonTree): String = value.pretty(MAX_BODY_CHARS) ?: value.compact()
 
   private fun JsonTree.compact(): String = StringBuilder().also { writeCompact(it) }.toString()
 

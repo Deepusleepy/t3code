@@ -37,9 +37,22 @@ enum class PieceKind {
 
 /**
  * One list item's worth of a long reply. [part] counts pieces within one block, or text pieces of an
- * unparsed reply. [ends] is true on the last piece of its block.
+ * unparsed reply. [ends] is true on the last piece of its block. [widest] is what the block's pieces
+ * share so they line up: a code block's longest line, or a table's longest cell in each column.
  */
-class ReplyPiece internal constructor(val kind: PieceKind, val block: Int, val part: Int, val from: Int, val to: Int, val ends: Boolean) {
+class ReplyPiece internal constructor(
+  val kind: PieceKind,
+  val block: Int,
+  val part: Int,
+  val from: Int,
+  val to: Int,
+  val ends: Boolean,
+  val widest: List<String> = emptyList(),
+) {
+  /** Characters at the end of a code line too long to lay out, which this piece does not draw. */
+  val hidden: Int
+    get() = if (kind == PieceKind.Code) maxOf(0, to - from - ReplyPieces.CODE_CHARS) else 0
+
   /** Names the piece within its reply, the same whenever the reply's layout is the same. */
   val designator: String
     get() =
@@ -53,8 +66,8 @@ class ReplyPiece internal constructor(val kind: PieceKind, val block: Int, val p
   fun slice(blocks: List<MdBlock>): MdBlock {
     val whole = blocks[block]
     return when (kind) {
-      PieceKind.Paragraph -> MdParagraph((whole as MdParagraph).text.cut(from, to))
-      PieceKind.Code -> (whole as MdCode).cut(from, to)
+      PieceKind.Paragraph -> MdParagraph((whole as MdParagraph).text.withoutLastBreak(from, to))
+      PieceKind.Code -> (whole as MdCode).withoutLastBreak(from, to - hidden)
       PieceKind.Table -> (whole as MdTable).let { MdTable(it.header, it.rows.subList(from, to)) }
       PieceKind.List -> (whole as MdList).let { MdList(it.ordered, it.start + from, it.items.subList(from, to)) }
       PieceKind.Block, PieceKind.Text -> whole
@@ -87,7 +100,7 @@ class ReplyPiece internal constructor(val kind: PieceKind, val block: Int, val p
  */
 object ReplyPieces {
   const val SPLIT_CHARS = 4_000
-  const val CODE_CHARS = 6_000
+  const val CODE_CHARS = 4_000
   const val TABLE_ROWS = 30
   const val LIST_ITEMS = 30
 
@@ -101,7 +114,7 @@ object ReplyPieces {
   fun of(text: TextChunks, blocks: List<MdBlock>?): List<ReplyPiece>? {
     if (text.length < SPLIT_CHARS) return null
     val pieces = if (blocks == null) ofText(text.toString()) else ofParsed(blocks)
-    return pieces.takeIf { it.size > 1 }
+    return pieces.takeIf { it.size > 1 || it.any { piece -> piece.hidden > 0 } }
   }
 
   /** The index in [pieces] of the one [designator] names, or -1. */
@@ -143,9 +156,10 @@ object ReplyPieces {
     val pieces = ArrayList<ReplyPiece>(blocks.size)
     blocks.forEachIndexed { b, block ->
       when {
-        block is MdCode -> cut(PieceKind.Code, b, TextCuts.ends(block.code, CODE_CHARS), pieces)
+        block is MdCode && (block.code.length > CODE_CHARS || block.code.count { it == '\n' } > TextCuts.MAX_LINES) ->
+          cut(PieceKind.Code, b, TextCuts.lineEnds(block.code, CODE_CHARS), pieces, listOf(block.code.lineSequence().maxBy { it.length }.take(CODE_CHARS)))
         block is MdParagraph && block.text.text.length > TextCuts.MAX_CHARS -> cut(PieceKind.Paragraph, b, TextCuts.ends(block.text.text), pieces)
-        block is MdTable && block.rows.size > TABLE_ROWS -> counted(PieceKind.Table, b, block.rows.size, TABLE_ROWS, pieces)
+        block is MdTable && block.rows.size > TABLE_ROWS -> counted(PieceKind.Table, b, block.rows.size, TABLE_ROWS, pieces, block.widest())
         block is MdList && block.items.size > LIST_ITEMS -> counted(PieceKind.List, b, block.items.size, LIST_ITEMS, pieces)
         else -> pieces += ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true)
       }
@@ -153,20 +167,25 @@ object ReplyPieces {
     return pieces
   }
 
-  private fun cut(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>) {
-    if (ends.size < 2) {
-      out += ReplyPiece(PieceKind.Block, b, 0, 0, 0, ends = true)
-      return
+  private fun MdTable.widest(): List<String> {
+    val longest = header.mapTo(ArrayList()) { it.text }
+    for (row in rows) {
+      row.forEachIndexed { column, cell ->
+        if (column == longest.size) longest += cell.text else if (cell.text.length > longest[column].length) longest[column] = cell.text
+      }
     }
-    ends.forEachIndexed { part, end -> out += ReplyPiece(kind, b, part, if (part == 0) 0 else ends[part - 1], end, ends = part == ends.lastIndex) }
+    return longest
   }
 
-  private fun counted(kind: PieceKind, b: Int, size: Int, per: Int, out: MutableList<ReplyPiece>) {
+  private fun cut(kind: PieceKind, b: Int, ends: IntArray, out: MutableList<ReplyPiece>, widest: List<String> = emptyList()) =
+    ends.forEachIndexed { part, end -> out += ReplyPiece(kind, b, part, if (part == 0) 0 else ends[part - 1], end, ends = part == ends.lastIndex, widest) }
+
+  private fun counted(kind: PieceKind, b: Int, size: Int, per: Int, out: MutableList<ReplyPiece>, widest: List<String> = emptyList()) {
     var from = 0
     var part = 0
     while (from < size) {
       val to = minOf(size, from + per)
-      out += ReplyPiece(kind, b, part++, from, to, ends = to == size)
+      out += ReplyPiece(kind, b, part++, from, to, ends = to == size, widest)
       from = to
     }
   }
@@ -177,8 +196,7 @@ object ReplyPieces {
   }
 }
 
-/** `[from, to)` of this paragraph without the line break it ends on, with the styles that fall in it. */
-private fun MdInline.cut(from: Int, to: Int): MdInline {
+private fun MdInline.withoutLastBreak(from: Int, to: Int): MdInline {
   val end = if (to > from && text[to - 1] == '\n') to - 1 else to
   return MdInline(
     text.substring(from, end),
@@ -190,8 +208,7 @@ private fun MdInline.cut(from: Int, to: Int): MdInline {
   )
 }
 
-/** `[from, to)` of this block's code without the line break it ends on, with the highlights that fall in it. */
-private fun MdCode.cut(from: Int, to: Int): MdCode {
+private fun MdCode.withoutLastBreak(from: Int, to: Int): MdCode {
   val end = if (to > from && code[to - 1] == '\n') to - 1 else to
   var low = 0
   var high = highlights.size

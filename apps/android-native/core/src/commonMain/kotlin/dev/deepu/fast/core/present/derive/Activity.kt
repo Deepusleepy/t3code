@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.FileAction
@@ -40,6 +41,7 @@ internal class Activity(
   val command: String?,
   val questionAnswer: QuestionAnswerView?,
   private val input: ToolInput?,
+  private val source: ThreadId?,
 ) {
   private var cachedDetail: String? = null
   private var detailComputed = false
@@ -115,6 +117,7 @@ internal class Activity(
           command,
           questionAnswer,
           input,
+          source,
         )
         .also { settledCopy = it }
   }
@@ -124,7 +127,7 @@ internal class Activity(
   val evidence: EvidenceRef?
     get() {
       if (!evidenceComputed) {
-        cachedEvidence = evidenceOf(item)
+        cachedEvidence = evidenceOf(item, source)
         evidenceComputed = true
       }
       return cachedEvidence
@@ -261,7 +264,7 @@ internal object ActivityFactory {
   private val GREP_WORD = Regex("\\bgrep\\b", RegexOption.IGNORE_CASE)
   private val CODE_SEARCH_TOOLS = setOf("find", "grep", "glob", "rg", "ls")
 
-  fun create(key: String, itemId: ItemId, item: TurnItem): Activity {
+  fun create(key: String, itemId: ItemId, item: TurnItem, source: ThreadId? = null): Activity {
     val header = item.header
     val toolLike = isToolLike(item)
     val prominent = isProminent(item) || (item is TurnItem.Error && header.status == ItemStatus.Failed)
@@ -298,6 +301,7 @@ internal object ActivityFactory {
       command = command,
       questionAnswer = questionAnswer,
       input = input,
+      source = source,
     )
   }
 
@@ -511,16 +515,16 @@ internal object ActivityFactory {
   }
 }
 
-private fun evidenceOf(item: TurnItem): EvidenceRef? {
+private fun evidenceOf(item: TurnItem, source: ThreadId?): EvidenceRef? {
   val header = item.header
   val running = header.status.isActive || header.status == ItemStatus.Idle
   val at = if (running) 0L else header.updatedAt.orElse(header.completedAt).orElse(header.startedAt).epochMs
   return when (item) {
-    is TurnItem.CommandExecution -> EvidenceRef(EvidenceKind.Command, at, fetches = running || item.detail is Detail.Clipped, running = running)
-    is TurnItem.FileChange -> EvidenceRef(EvidenceKind.FileChange, at, fetches = true, running = running)
-    is TurnItem.FileSearch -> EvidenceRef(EvidenceKind.FileSearch, at, fetches = true, running = running)
-    is TurnItem.WebSearch -> EvidenceRef(EvidenceKind.WebSearch, at, fetches = true, running = running)
-    is TurnItem.DynamicTool -> EvidenceRef(EvidenceKind.Tool, at, fetches = true, running = running, local = item.input)
+    is TurnItem.CommandExecution -> EvidenceRef(EvidenceKind.Command, at, fetches = running || item.detail is Detail.Clipped, running = running, source = source)
+    is TurnItem.FileChange -> EvidenceRef(EvidenceKind.FileChange, at, fetches = true, running = running, source = source)
+    is TurnItem.FileSearch -> EvidenceRef(EvidenceKind.FileSearch, at, fetches = true, running = running, source = source)
+    is TurnItem.WebSearch -> EvidenceRef(EvidenceKind.WebSearch, at, fetches = true, running = running, source = source)
+    is TurnItem.DynamicTool -> EvidenceRef(EvidenceKind.Tool, at, fetches = true, running = running, local = item.input, source = source)
     else -> null
   }
 }

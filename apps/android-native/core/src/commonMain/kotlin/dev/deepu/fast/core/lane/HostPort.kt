@@ -23,8 +23,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal sealed interface Outcome<out R> {
   data class Ok<R>(val value: R) : Outcome<R>
 
-  /** The host answered no. For a command it proved it committed nothing. [message] is the host's own words. */
-  data class Refused(val tag: String, val message: String?) : Outcome<Nothing>
+  /** The host answered no. For a command it proved it committed nothing. [message] is the host's own words, [step] what it says failed. */
+  data class Refused(val tag: String, val message: String?, val step: String? = null) : Outcome<Nothing>
 
   /** No session came within the wait and nothing left this device. */
   data object Offline : Outcome<Nothing>
@@ -59,6 +59,30 @@ internal class HostPort(
   suspend fun <P, R> callOn(session: SessionPort, rpc: Rpc<P, R>, payload: P): Outcome<R> =
     send(rpc, rpc.encode(payload), resends = 0, sentBefore = false, bound = session)
 
+  /**
+   * The next live session that is not [after], however long it takes. [delayed] is told once when it
+   * takes longer than a request would wait; `true` means the host turned this grant away.
+   */
+  suspend fun nextSession(after: SessionPort?, delayed: (refused: Boolean) -> Unit): SessionPort {
+    session(after)?.let { return it }
+    delayed(refused)
+    return sessions.first { it != null && it !== after && !it.ended.isCompleted }!!
+  }
+
+  /** A live session, or null when none comes within the wait of one request. */
+  suspend fun session(after: SessionPort? = null): SessionPort? {
+    fun usable(session: SessionPort?) = session?.takeUnless { it === after || it.ended.isCompleted }
+    usable(sessions.value)?.let { return it }
+    hurry()
+    return withTimeoutOrNull(waitMs) {
+      sessions.combine(link) { session, state -> usable(session) to state }.first { (session, state) -> session != null || state.givesUp() }.first
+    }
+  }
+
+  /** The host turned this grant away. */
+  val refused: Boolean
+    get() = link.value == LinkState.Unauthorized
+
   suspend fun <P, R> command(rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 1, sentBefore)
 
   private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean, bound: SessionPort? = null): Outcome<R> {
@@ -71,7 +95,7 @@ internal class HostPort(
         bound ?: session()
           ?: return when {
             mayHaveLeft -> Outcome.Unconfirmed
-            link.value == LinkState.Unauthorized -> Outcome.NotPermitted
+            refused -> Outcome.NotPermitted
             else -> Outcome.Offline
           }
       try {
@@ -94,37 +118,31 @@ internal class HostPort(
     }
   }
 
-  private suspend fun session(): SessionPort? {
-    sessions.value?.let { if (!it.ended.isCompleted) return it }
-    hurry()
-    return withTimeoutOrNull(waitMs) {
-      sessions.combine(link) { session, state -> session?.takeUnless { it.ended.isCompleted } to state }.first { (session, state) -> session != null || state.givesUp() }.first
-    }
-  }
-
   private fun LinkState.givesUp(): Boolean = this == LinkState.Unauthorized || (this is LinkState.Offline && retryInMs == null)
 
   private fun refused(failed: RpcFailed, command: Boolean): Outcome<Nothing> {
     if (failed.errorTag == AUTHORIZATION) return Outcome.NotPermitted
     val proven = if (command) isProvenRefusal(failed) else failed.failure.causes.any { it is FailureCause.Fail }
-    return if (proven) Outcome.Refused(refusalTag(failed), messageOf(failed)) else Outcome.Unconfirmed
+    return if (proven) said(failed) else Outcome.Unconfirmed
   }
 
-  private fun messageOf(failed: RpcFailed): String? {
-    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw } ?: return null
-    var message: String? = null
+  private fun said(failed: RpcFailed): Outcome.Refused {
+    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw }
+    val said = arrayOfNulls<String>(3)
     try {
-      val r = JsonReader(raw)
-      if (r.isObject()) r.readMembers(ErrorKeys) { if (r.isString()) message = r.readString() else r.skipValue() }
+      val r = raw?.let { JsonReader(it) }
+      if (r != null && r.isObject()) r.readMembers(ErrorKeys) { key -> if (key in said.indices && r.isString()) said[key] = r.readString() else r.skipValue() }
     } catch (fault: WireFault) {
-      return null
+      return Outcome.Refused(refusalTag(failed), null)
     }
-    return message
+    return Outcome.Refused(refusalTag(failed), said[0], said[1] ?: said[2])
   }
 
   private object ErrorKeys : KeyTable("error") {
     init {
       key("message")
+      key("operation")
+      key("failure")
     }
   }
 

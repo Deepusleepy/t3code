@@ -63,6 +63,33 @@ class ReplyPiecesTest {
   }
 
   @Test
+  fun aLongParagraphIsCutBetweenSentences() {
+    val text = (1..200).joinToString(" ") { "Sentence $it says a little about version 1.$it of the thing." }
+    val parts = parsed(text).drawn().map { (it as MdParagraph).text.text }
+    assertTrue(parts.size > 2)
+    assertTrue(parts.all { it.startsWith("Sentence ") && it.trimEnd().endsWith("thing.") })
+  }
+
+  @Test
+  fun aCodeLineIsNeverSplitAndOneTooLongToDrawSaysHowMuchIsHidden() {
+    val long = "x y ".repeat(5_000)
+    val row = parsed("```\nshort\n$long\nlast\n```")
+    val pieces = row.pieces!!
+    assertEquals(listOf("short", long.take(ReplyPieces.CODE_CHARS), "last"), row.drawn().map { (it as MdCode).code })
+    assertEquals(listOf(0, long.length + 1 - ReplyPieces.CODE_CHARS, 0), pieces.map { it.hidden })
+    assertEquals(1, pieces.map { it.widest }.distinct().size)
+    assertEquals(5_000, parsed("```\n${"z".repeat(9_000)}\n```").pieces!!.single().hidden)
+  }
+
+  @Test
+  fun aCutTableKnowsTheWidestCellOfEachColumnAcrossItsPieces() {
+    val rows = List(80) { "| ${if (it == 70) "the widest name of all" else "n$it"} | $it |" }
+    val pieces = parsed("| name | count |\n| - | - |\n" + rows.joinToString("\n") + "\n\n" + "word ".repeat(700)).pieces!!.filter { it.kind == PieceKind.Table }
+    assertTrue(pieces.size > 1)
+    assertTrue(pieces.all { it.widest == listOf("the widest name of all", "count") })
+  }
+
+  @Test
   fun shortRepliesAndStreamingOnesStayOneItem() {
     assertNull(parsed("Done.\n\n- a\n- b").pieces)
     assertNull(reply("x".repeat(50_000), null, streaming = true).pieces)

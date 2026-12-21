@@ -22,10 +22,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,37 +37,39 @@ import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.present.PlanRow
 import dev.deepu.fast.core.runtime.FileSave
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.launch
+import dev.deepu.fast.core.runtime.FileWrite
+import dev.deepu.fast.core.runtime.FileWriteState
+import dev.deepu.fast.core.runtime.SavePlace
 
 /** What a saved or copied plan holds, as the official apps write it. */
 fun PlanRow.fileText(): String = text.toString().trimEnd() + "\n"
 
-private sealed interface SaveStep {
-  data object Asking : SaveStep
-
-  data object Saving : SaveStep
-
-  class Ended(val outcome: FileSave) : SaveStep
-}
-
+/** The folder shown is where the plan goes. It is read once as the sheet opens, and again only when the host says the thread has moved. */
 @Composable
-fun SavePlan(plan: PlanRow, save: (relativePath: String, contents: String) -> Deferred<FileSave>, onClose: () -> Unit) {
+fun SavePlan(plan: PlanRow, place: () -> SavePlace, save: (SavePlace.Folder, relativePath: String, contents: String) -> FileWrite, onClose: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  val scope = rememberCoroutineScope()
   val field = rememberTextFieldState("plan.md")
-  var step by remember { mutableStateOf<SaveStep>(SaveStep.Asking) }
+  var write by remember { mutableStateOf<FileWrite?>(null) }
+  val step = write?.state?.collectAsState()?.value
+  val outcome = (step as? FileWriteState.Ended)?.outcome
+  var pinned by remember { mutableStateOf(place()) }
+  val target = if (outcome is FileSave.Moved) outcome.now else pinned
+  val busy = step == FileWriteState.Waiting || step == FileWriteState.Sent
   val submit = {
+    val folder = target as? SavePlace.Folder
     val path = field.text.toString().trim()
-    if (path.isNotEmpty() && step !is SaveStep.Saving) {
-      step = SaveStep.Saving
-      val reply = save(path, plan.fileText())
-      scope.launch { step = SaveStep.Ended(reply.await()) }
+    if (folder != null && path.isNotEmpty() && !busy) {
+      pinned = folder
+      write = save(folder, path, plan.fileText())
     }
   }
-  BackHandler(onBack = onClose)
-  Box(Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).tap(onClick = onClose), contentAlignment = Alignment.BottomCenter) {
+  val leave = { if (!busy || write?.cancel() == true) onClose() }
+  BackHandler(onBack = leave)
+  Box(
+    Modifier.fillMaxSize().background(colors.floatingFill.copy(alpha = SCRIM_ALPHA)).tap(onClick = { if (outcome == null) leave() }),
+    contentAlignment = Alignment.BottomCenter,
+  ) {
     Column(
       Modifier
         .widthIn(max = theme.size.readableMaxWidth)
@@ -79,18 +81,23 @@ fun SavePlan(plan: PlanRow, save: (relativePath: String, contents: String) -> De
         .padding(theme.space.cardPad),
       verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
     ) {
-      val ended = (step as? SaveStep.Ended)?.outcome
-      if (ended is FileSave.Saved) {
+      if (outcome is FileSave.Saved) {
         Txt("Plan saved to workspace", theme.type.bodyMedium, colors.foreground)
-        Txt(ended.relativePath, theme.type.footnote, colors.foregroundMuted)
+        Txt(outcome.relativePath, theme.type.footnote, colors.foregroundMuted)
         FastButton("Done", ButtonTone.Primary, onClick = onClose)
         return@Column
       }
       Txt("Save plan to workspace", theme.type.bodyMedium, colors.foreground)
-      Txt("Enter a path relative to the thread's workspace. A file already at that path is replaced.", theme.type.footnote, colors.foregroundMuted)
+      if (target !is SavePlace.Folder) {
+        Txt(unavailableWords(target), theme.type.footnote, colors.foregroundMuted)
+        FastButton("Close", ButtonTone.Secondary, onClick = onClose)
+        return@Column
+      }
+      Txt("In ${target.path}", theme.type.footnoteMedium, colors.foreground)
+      Txt("Enter a path relative to this folder. A file already at that path is replaced.", theme.type.footnote, colors.foregroundMuted)
       BasicTextField(
         state = field,
-        enabled = step !is SaveStep.Saving,
+        enabled = !busy,
         modifier =
           Modifier
             .fillMaxWidth()
@@ -104,19 +111,30 @@ fun SavePlan(plan: PlanRow, save: (relativePath: String, contents: String) -> De
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
         onKeyboardAction = { submit() },
       )
-      if (ended != null) Txt(failureWords(ended), theme.type.footnote, colors.dangerForeground)
+      if (step == FileWriteState.Waiting) Txt("Waiting for the host. Nothing has been sent.", theme.type.footnote, colors.foregroundMuted)
+      if (step == FileWriteState.Sent) Txt("Sent. Waiting for the host to confirm.", theme.type.footnote, colors.foregroundMuted)
+      if (outcome != null) Txt(failureWords(outcome), theme.type.footnote, colors.dangerForeground)
       Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
-        FastButton(if (step is SaveStep.Saving) "Saving…" else "Save", ButtonTone.Primary, onClick = submit, enabled = field.text.isNotBlank() && step !is SaveStep.Saving)
-        FastButton("Cancel", ButtonTone.Secondary, onClick = onClose)
+        FastButton(if (busy) "Saving…" else if (outcome == null) "Save" else "Save again", ButtonTone.Primary, onClick = submit, enabled = field.text.isNotBlank() && !busy)
+        if (step != FileWriteState.Sent) FastButton(if (outcome == null) "Cancel" else "Close", ButtonTone.Secondary, onClick = leave)
       }
     }
   }
 }
 
+private fun unavailableWords(place: SavePlace): String =
+  when (place) {
+    is SavePlace.Folder -> ""
+    SavePlace.NotPermitted -> "This device may not write files on the host. Pair it again with file access to save plans."
+    SavePlace.Unknown -> "The host has not said which folder this thread works in, so there is nowhere to save it."
+  }
+
 private fun failureWords(outcome: FileSave): String =
   when (outcome) {
-    is FileSave.Saved -> ""
-    is FileSave.Refused -> listOfNotNull("Could not save plan.", outcome.message).joinToString(" ")
+    is FileSave.Saved, FileSave.Cancelled -> ""
+    is FileSave.Refused -> listOfNotNull("Could not save plan. Nothing was written.", outcome.message).joinToString(" ")
+    is FileSave.Broken -> listOfNotNull("The host failed while saving. Check the file, it may be damaged.", outcome.message).joinToString(" ")
+    is FileSave.Moved -> "This thread now works in the folder above. Nothing was written. Save again to use it."
     FileSave.Offline -> "Could not save plan. The host is offline and nothing was sent."
     FileSave.Unconfirmed -> "The host did not confirm the save. The file may have been written."
     FileSave.NotPermitted -> "Could not save plan. This device may not write files on the host."

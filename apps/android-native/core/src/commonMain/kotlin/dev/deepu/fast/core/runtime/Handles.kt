@@ -18,6 +18,7 @@ import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.Outcome
 import dev.deepu.fast.core.lane.wire.PlainRpcs
 import dev.deepu.fast.core.lane.wire.WriteProjectFile
+import dev.deepu.fast.core.lane.wire.WrittenFile
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
@@ -34,7 +35,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -150,15 +151,10 @@ internal class LiveHandle(
     return files?.bodies?.open(this.ref.threadId, entry.itemId, ref)
   }
 
-  override val savesFiles: Boolean
-    get() = engineLive && files?.workspace(ref.threadId) != null && files.writes()
+  override fun savePlace(): SavePlace = files?.takeIf { engineLive }?.place(ref.threadId) ?: SavePlace.Unknown
 
-  override fun saveFile(relativePath: String, contents: String): Deferred<FileSave> {
-    val files = files
-    val cwd = files?.workspace(ref.threadId)
-    if (!engineLive || files == null || cwd == null || !files.writes()) return CompletableDeferred(FileSave.NotPermitted)
-    return files.save(cwd, relativePath, contents)
-  }
+  override fun saveFile(folder: SavePlace.Folder, relativePath: String, contents: String): FileWrite =
+    files?.takeIf { engineLive }?.save(ref.threadId, folder, relativePath, contents) ?: FileWrite.Never
 
   override fun close() {
     if (!open.exchange(false)) return
@@ -205,19 +201,43 @@ internal class ThreadFiles(
   val bodies: ItemBodies,
   private val port: HostPort,
   private val scope: CoroutineScope,
-  val workspace: (ThreadId) -> String?,
-  val writes: () -> Boolean,
+  private val workspace: (ThreadId) -> String?,
+  private val writes: () -> Boolean,
 ) {
-  fun save(cwd: String, relativePath: String, contents: String): Deferred<FileSave> =
-    scope.async {
-      when (val outcome = port.call(PlainRpcs.writeProjectFile, WriteProjectFile(cwd, relativePath.trim(), contents))) {
-        is Outcome.Ok -> FileSave.Saved(outcome.value.relativePath)
-        is Outcome.Refused -> FileSave.Refused(outcome.message)
-        Outcome.Offline -> FileSave.Offline
-        Outcome.NotPermitted -> FileSave.NotPermitted
-        Outcome.Unconfirmed, is Outcome.Unreadable -> FileSave.Unconfirmed
+  fun place(thread: ThreadId): SavePlace = if (!writes()) SavePlace.NotPermitted else workspace(thread)?.let(SavePlace::Folder) ?: SavePlace.Unknown
+
+  fun save(thread: ThreadId, folder: SavePlace.Folder, relativePath: String, contents: String): FileWrite {
+    val state = MutableStateFlow<FileWriteState>(FileWriteState.Waiting)
+    scope.launch {
+      val session = port.session()
+      val now = place(thread)
+      when {
+        session == null -> state.compareAndSet(FileWriteState.Waiting, FileWriteState.Ended(if (port.refused) FileSave.NotPermitted else FileSave.Offline))
+        now != folder -> state.compareAndSet(FileWriteState.Waiting, FileWriteState.Ended(if (now == SavePlace.NotPermitted) FileSave.NotPermitted else FileSave.Moved(now)))
+        state.compareAndSet(FileWriteState.Waiting, FileWriteState.Sent) ->
+          state.value = FileWriteState.Ended(saved(port.callOn(session, PlainRpcs.writeProjectFile, WriteProjectFile(folder.path, relativePath.trim(), contents))))
       }
     }
+    return object : FileWrite {
+      override val state: StateFlow<FileWriteState> = state.asStateFlow()
+
+      override fun cancel() = state.compareAndSet(FileWriteState.Waiting, FileWriteState.Ended(FileSave.Cancelled))
+    }
+  }
+
+  private fun saved(outcome: Outcome<WrittenFile>): FileSave =
+    when (outcome) {
+      is Outcome.Ok -> FileSave.Saved(outcome.value.relativePath)
+      is Outcome.Refused -> if (outcome.step in BEFORE_WRITING) FileSave.Refused(outcome.message) else FileSave.Broken(outcome.message)
+      Outcome.Offline -> FileSave.Offline
+      Outcome.NotPermitted -> FileSave.NotPermitted
+      Outcome.Unconfirmed, is Outcome.Unreadable -> FileSave.Unconfirmed
+    }
+
+  private companion object {
+    val BEFORE_WRITING =
+      setOf("workspace_path_outside_root", "resolved_path_outside_root", "path_not_file", "binary_file", "realpath-workspace-root", "realpath-target", "stat", "make-directory")
+  }
 }
 
 private val NO_IMAGES: StateFlow<HeldImages> = MutableStateFlow(HeldImages.NONE).asStateFlow()

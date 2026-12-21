@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -221,7 +222,8 @@ class TranscriptActions(
   val onViewport: (firstRow: String, lastRow: String) -> Unit,
   val evidence: (WorkEntry) -> EvidenceHandle? = { null },
   val onRead: (Reading) -> Unit = {},
-  val savesFiles: () -> Boolean = { false },
+  /** Whether something is drawn over the transcript, so nothing in it can be seen. */
+  val covered: () -> Boolean = { false },
   val onSavePlan: (PlanRow) -> Unit = {},
 )
 
@@ -235,6 +237,7 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
+  private val sideways = HashMap<String, ScrollState>()
   internal var lastHeight = -1
   internal var lastIndex = -1
 
@@ -244,6 +247,9 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     following = true
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
+
+  /** The pieces of one cut code block or table scroll sideways together. */
+  internal fun sidewaysOf(row: String, block: Int): ScrollState = sideways.getOrPut("$block:$row") { ScrollState(0) }
 
   fun followNextAppend() {
     following = true
@@ -378,7 +384,7 @@ fun Transcript(
       val pieces = items.piecesOf(item)
       if (pieces != null && row is AssistantMessageRow) {
         val at = items.pieceIndexOf(item)
-        AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), actions)
+        AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), handle.sidewaysOf(row.key, pieces[at].block), actions)
       } else {
         FeedRowView(row, next, expanded, actions)
       }

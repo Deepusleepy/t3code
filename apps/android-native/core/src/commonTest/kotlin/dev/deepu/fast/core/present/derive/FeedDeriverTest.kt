@@ -1,8 +1,10 @@
 package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.ItemId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ItemRef
 import dev.deepu.fast.core.domain.ItemStatus
+import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.Timestamp
@@ -405,6 +407,19 @@ class FeedDeriverTest {
     assertTrue(running.evidence!!.fetches && running.evidence!!.running)
     val revisions = listOf(running, entry(ItemStatus.Completed, 9_000), entry(ItemStatus.Completed, 12_000)).map { it.evidence!!.revision }
     assertEquals(listOf("live", "1970-01-01T00:00:09.000Z", "1970-01-01T00:00:12.000Z"), revisions)
+  }
+
+  @Test
+  fun aForksInheritedEntryKeepsTheThreadItsItemWasMadeIn() {
+    val state = TypedFeed.load("live-turn.json")
+    val command = state.items.toMap().values.filterIsInstance<TurnItem.CommandExecution>().single().header.id
+    val inherited =
+      state.copy(
+        deps = state.deps.copy(inherited = state.items),
+        timeline = state.timeline.copy(pages = state.timeline.pages.map { page -> Page(page.cursor, page.refs.map { if (it.item == command) it.copy(source = ThreadId("parent"), visibility = Visibility.Inherited) else it }) }),
+      )
+    val entry = FeedDeriver().derive(inherited).filterIsInstance<WorkGroupRow>().flatMap { it.entries }.single { it.itemId == command }
+    assertEquals(ThreadId("parent"), entry.evidence!!.source)
   }
 
   private fun List<FeedRow>.describeFully(): String =

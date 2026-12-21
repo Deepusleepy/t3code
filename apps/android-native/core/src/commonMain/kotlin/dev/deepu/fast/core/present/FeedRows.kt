@@ -3,6 +3,7 @@ package dev.deepu.fast.core.present
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.TextChunks
 import dev.deepu.fast.core.domain.isoInstant
@@ -283,12 +284,20 @@ data class WorkEntry(
 /**
  * The body behind a work entry. [revision] changes whenever the body may have changed. [fetches]: the
  * phone lacks the body and asks the host on open. [running]: the item is still producing output.
+ * [source]: the thread the item was made in, which a fork's inherited rows do not share with their thread.
  */
-data class EvidenceRef(val kind: EvidenceKind, internal val updatedAtMs: Long, val fetches: Boolean, val running: Boolean, internal val local: RawJson? = null) {
+data class EvidenceRef(
+  val kind: EvidenceKind,
+  internal val updatedAtMs: Long,
+  val fetches: Boolean,
+  val running: Boolean,
+  internal val local: RawJson? = null,
+  internal val source: ThreadId? = null,
+) {
   val revision: String
     get() = if (running) LIVE else if (updatedAtMs < 0) SETTLED else isoInstant(updatedAtMs)
 
-  private companion object {
+  internal companion object {
     const val LIVE = "live"
     const val SETTLED = "settled"
   }

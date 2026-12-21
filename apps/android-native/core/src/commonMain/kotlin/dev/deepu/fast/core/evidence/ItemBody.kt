@@ -93,7 +93,12 @@ enum class Cut {
   Earlier,
 }
 
-class BodySection(val kind: SectionKind, val lines: TextLines, val cut: Cut = Cut.None)
+/** How many lines, and characters of each, an entry shows before it is opened in full. */
+const val GLANCE_LINES = 16
+const val GLANCE_LINE_CHARS = 240
+
+/** [count] is how many lines there are. A [partial] section's [lines] are only its last ones, drawn as they are; [EvidenceHandle.whole] has the rest. */
+class BodySection(val kind: SectionKind, val lines: TextLines, val cut: Cut = Cut.None, val count: Int = lines.count, val partial: Boolean = false)
 
 /** Everything an item's row can show beyond its label. [viewedImage] is the path of an image the tool looked at. */
 class ItemBody(val sections: List<BodySection>, val viewedImage: String? = null) {

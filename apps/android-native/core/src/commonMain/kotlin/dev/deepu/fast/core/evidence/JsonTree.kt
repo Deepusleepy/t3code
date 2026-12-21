@@ -57,11 +57,30 @@ internal sealed interface JsonTree {
         }
         isString() -> Str(readString())
         readNull() -> Null
-        else -> readRaw().let { if (it == "true" || it == "false" || NUMBER.matches(it)) Literal(it) else fail("not a value") }
+        else -> readRaw().let { if (it == "true" || it == "false" || isNumber(it)) Literal(it) else fail("not a value") }
       }
     }
 
-    private val NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+    private fun isNumber(text: String): Boolean {
+      var at = if (text.startsWith('-')) 1 else 0
+      fun digits(): Boolean {
+        val from = at
+        while (at < text.length && text[at] in '0'..'9') at++
+        return at > from
+      }
+      val whole = at
+      if (!digits() || (text[whole] == '0' && at > whole + 1)) return false
+      if (at < text.length && text[at] == '.') {
+        at++
+        if (!digits()) return false
+      }
+      if (at < text.length && (text[at] == 'e' || text[at] == 'E')) {
+        at++
+        if (at < text.length && (text[at] == '+' || text[at] == '-')) at++
+        if (!digits()) return false
+      }
+      return at == text.length
+    }
   }
 }
 
@@ -73,44 +92,48 @@ internal fun JsonTree.isBlankValue(): Boolean =
     is JsonTree.Obj -> members.isEmpty()
   }
 
-/** The value written the way `JSON.stringify(value, null, 2)` writes it. */
-internal fun JsonTree.pretty(): String = StringBuilder().also { write(it, 0) }.toString()
+/** The value written the way `JSON.stringify(value, null, 2)` writes it, or null when that takes more than [limit] characters. */
+internal fun JsonTree.pretty(limit: Int): String? {
+  val out = StringBuilder()
+  return if (write(out, 0, limit)) out.toString() else null
+}
 
-private fun JsonTree.write(out: StringBuilder, indent: Int) {
+private fun JsonTree.write(out: StringBuilder, indent: Int, limit: Int): Boolean {
   when (this) {
     is JsonTree.Str -> JsonWriter.quote(out, value)
     is JsonTree.Literal -> out.append(text)
     is JsonTree.Arr -> {
       if (items.isEmpty()) {
         out.append("[]")
-        return
+      } else {
+        out.append("[\n")
+        items.forEachIndexed { index, item ->
+          out.pad(indent + 2)
+          if (!item.write(out, indent + 2, limit)) return false
+          if (index < items.size - 1) out.append(',')
+          out.append('\n')
+        }
+        out.pad(indent).append(']')
       }
-      out.append("[\n")
-      items.forEachIndexed { index, item ->
-        out.pad(indent + 2)
-        item.write(out, indent + 2)
-        if (index < items.size - 1) out.append(',')
-        out.append('\n')
-      }
-      out.pad(indent).append(']')
     }
     is JsonTree.Obj -> {
       if (members.isEmpty()) {
         out.append("{}")
-        return
+      } else {
+        out.append("{\n")
+        members.forEachIndexed { index, (key, value) ->
+          out.pad(indent + 2)
+          JsonWriter.quote(out, key)
+          out.append(": ")
+          if (!value.write(out, indent + 2, limit)) return false
+          if (index < members.size - 1) out.append(',')
+          out.append('\n')
+        }
+        out.pad(indent).append('}')
       }
-      out.append("{\n")
-      members.forEachIndexed { index, (key, value) ->
-        out.pad(indent + 2)
-        JsonWriter.quote(out, key)
-        out.append(": ")
-        value.write(out, indent + 2)
-        if (index < members.size - 1) out.append(',')
-        out.append('\n')
-      }
-      out.pad(indent).append('}')
     }
   }
+  return out.length <= limit
 }
 
 private fun StringBuilder.pad(spaces: Int): StringBuilder {

@@ -32,7 +32,7 @@ internal class Slot(val ref: ItemRef, val item: TurnItem) {
     get() = cachedKey != null
   private var cachedActivity: Activity? = null
   val activity: Activity
-    get() = cachedActivity ?: ActivityFactory.create(key, itemId, item).also { cachedActivity = it }
+    get() = cachedActivity ?: ActivityFactory.create(key, itemId, item, ref.source).also { cachedActivity = it }
 
   private companion object {
     fun wire(visibility: Visibility): String =

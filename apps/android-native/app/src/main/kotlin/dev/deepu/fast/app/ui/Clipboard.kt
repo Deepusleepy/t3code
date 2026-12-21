@@ -4,23 +4,53 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.PersistableBundle
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Android drops the app when one hand-off to another process nears a megabyte, two bytes a character. */
-private const val HANDOFF_CHARS = 400_000
+private const val COPY_CHARS = 400_000
 
-fun copyToClipboard(context: Context, text: String) {
+/** A share carries its text twice, once as the message and once as a clip, and leaves room for whatever else is being handed over. */
+private const val SHARE_CHARS = 100_000
+
+/** Before Android 13 the same flag has no constant and only some keyboards read it. */
+private const val IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
+
+/** [sensitive] text is kept out of the preview Android shows after a copy. */
+fun copyToClipboard(context: Context, text: String, sensitive: Boolean = false) {
   val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-  clipboard.setPrimaryClip(ClipData.newPlainText("text", handoff(context, text, "copied")))
+  val clip = ClipData.newPlainText("text", copied(context, text))
+  if (sensitive) clip.description.extras = PersistableBundle().apply { putBoolean(IS_SENSITIVE, true) }
+  clipboard.setPrimaryClip(clip)
 }
 
-fun shareText(context: Context, text: String) {
-  val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, handoff(context, text, "shared"))
+private fun copied(context: Context, text: String): String {
+  if (text.length <= COPY_CHARS) return text
+  Toast.makeText(context, "Too long for Android. Only the first ${"%,d".format(COPY_CHARS)} characters were copied.", Toast.LENGTH_LONG).show()
+  return text.substring(0, if (text[COPY_CHARS - 1].isHighSurrogate()) COPY_CHARS - 1 else COPY_CHARS)
+}
+
+/** Shares [text] as a message, or as a file when it is too long for one. */
+suspend fun shareText(context: Context, text: String) {
+  val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+  if (text.length <= SHARE_CHARS) {
+    send.putExtra(Intent.EXTRA_TEXT, text)
+  } else {
+    val file =
+      try {
+        withContext(Dispatchers.IO) { File(context.cacheDir, "shared").apply { mkdirs() }.resolve("reply.md").apply { writeText(text) } }
+      } catch (_: IOException) {
+        Toast.makeText(context, "Too long to share as a message, and there was no room to make a file.", Toast.LENGTH_LONG).show()
+        return
+      }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
+    send.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).clipData = ClipData.newRawUri(null, uri)
+    Toast.makeText(context, "Too long for a message, so it is shared as a file.", Toast.LENGTH_LONG).show()
+  }
   context.startActivity(Intent.createChooser(send, null))
-}
-
-private fun handoff(context: Context, text: String, done: String): String {
-  if (text.length <= HANDOFF_CHARS) return text
-  Toast.makeText(context, "Too long for Android. Only the first ${"%,d".format(HANDOFF_CHARS)} characters were $done.", Toast.LENGTH_LONG).show()
-  return text.substring(0, if (text[HANDOFF_CHARS - 1].isHighSurrogate()) HANDOFF_CHARS - 1 else HANDOFF_CHARS)
 }

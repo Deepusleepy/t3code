@@ -119,8 +119,6 @@ fun ThreadScreen(
   }
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
   var savingPlan by remember(handle) { mutableStateOf<PlanRow?>(null) }
-  var savesFiles by remember(handle) { mutableStateOf(handle.savesFiles) }
-  SideEffect { savesFiles = handle.savesFiles }
   val actions =
     remember(handle) {
       TranscriptActions(
@@ -132,7 +130,7 @@ fun ThreadScreen(
         onViewport = handle::viewport,
         evidence = handle::evidence,
         onRead = { reading = it },
-        savesFiles = { savesFiles },
+        covered = { reading != null },
         onSavePlan = { savingPlan = it },
       )
     }
@@ -166,7 +164,7 @@ fun ThreadScreen(
             attachments = attachments,
           )
         }
-        savingPlan?.let { SavePlan(it, handle::saveFile, onClose = { savingPlan = null }) }
+        savingPlan?.let { SavePlan(it, handle::savePlace, handle::saveFile, onClose = { savingPlan = null }) }
         reading?.let { Reader(it, onClose = { reading = null }) }
         PresentedMark(handle, model, fronts)
       }

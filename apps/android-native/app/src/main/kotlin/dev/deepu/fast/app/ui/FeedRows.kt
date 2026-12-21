@@ -1,6 +1,7 @@
 package dev.deepu.fast.app.ui
 
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -59,6 +61,8 @@ import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.present.WorkKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 val LocalIs24Hour = compositionLocalOf { false }
 
@@ -177,7 +181,7 @@ fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: Transcri
 }
 
 @Composable
-fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, last: Boolean, final: Boolean, actions: TranscriptActions) {
+fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, last: Boolean, final: Boolean, sideways: ScrollState, actions: TranscriptActions) {
   val theme = Fast.theme
   val finished = last && final && !row.streaming
   Column(
@@ -185,15 +189,15 @@ fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, 
       .fillMaxWidth()
       .padding(horizontal = theme.space.assistantPadH)
       .padding(
-        top = if (first || piece.part > 0) 0.dp else theme.space.blockGap,
+        top = if (first) 0.dp else if (piece.part == 0) theme.space.blockGap else if (piece.kind == PieceKind.List) theme.space.unit else 0.dp,
         bottom = if (!last) 0.dp else if (finished) theme.space.assistantGapFinal else theme.space.assistantGap,
       )
   ) {
     val blocks = row.blocks
     if (blocks == null || piece.kind == PieceKind.Text) {
-      Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body, theme.colors.foreground)
+      Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body.between(piece.part == 0, piece.ends), theme.colors.foreground)
     } else {
-      MarkdownPiece(blocks, piece, theme.assistantMd)
+      MarkdownPiece(blocks, piece, theme.assistantMd, sideways)
     }
     if (finished) ReplyActions(row, actions)
   }
@@ -204,9 +208,10 @@ private fun ReplyActions(row: AssistantMessageRow, actions: TranscriptActions) {
   if (row.text.isEmpty) return
   val theme = Fast.theme
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   Row(Modifier.padding(top = theme.space.unit), horizontalArrangement = Arrangement.spacedBy(theme.space.unit)) {
     SmallIcon(Glyphs.Copy, "Copy message") { copyToClipboard(context, row.text.toString()) }
-    SmallIcon(Glyphs.Share, "Share response") { shareText(context, row.text.toString()) }
+    SmallIcon(Glyphs.Share, "Share response") { scope.launch(Dispatchers.Main.immediate) { shareText(context, row.text.toString()) } }
     SmallIcon(Glyphs.SelectText, "Select text") { actions.onRead(Reading("Select text", null, TextLines.of(row.text.toString()), mono = false)) }
   }
 }
@@ -443,7 +448,7 @@ fun PlanCard(row: PlanRow, actions: TranscriptActions) {
     val blocks = row.blocks
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd)
     else Txt(remember(row) { row.text.toString() }, theme.type.body, colors.foreground)
-    if (!row.streaming) FastButton("Save to workspace", ButtonTone.Secondary, onClick = { actions.onSavePlan(row) }, enabled = actions.savesFiles())
+    if (!row.streaming) FastButton("Save to workspace", ButtonTone.Secondary, onClick = { actions.onSavePlan(row) })
   }
 }
 

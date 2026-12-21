@@ -17,9 +17,10 @@ import dev.deepu.fast.core.present.QueuedMessage
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.WorkEntry
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * One open thread, bound to one engine for life. Nothing throws and nothing suspends; outcomes are
@@ -81,24 +82,73 @@ interface ThreadHandle {
   /** The body behind [entry], asked of the host only now. Null when the entry has none or the handle is closed. Close it when the entry closes. */
   fun evidence(entry: WorkEntry): EvidenceHandle? = null
 
-  /** Whether [saveFile] can work: the grant may write files and the host has named the thread's workspace. */
-  val savesFiles: Boolean
-    get() = false
+  /** Where [saveFile] would write now, or why it cannot. */
+  fun savePlace(): SavePlace = SavePlace.Unknown
 
-  /** Writes [contents] to [relativePath] in the thread's workspace on the host, replacing a file already there. */
-  fun saveFile(relativePath: String, contents: String): Deferred<FileSave> = CompletableDeferred(FileSave.NotPermitted)
+  /**
+   * Writes [contents] to [relativePath] in [folder] on the host, replacing a file already there. Writes
+   * nothing when the thread's workspace is no longer [folder] by the time it can be sent.
+   */
+  fun saveFile(folder: SavePlace.Folder, relativePath: String, contents: String): FileWrite = FileWrite.Never
 
   /** Idempotent. After it every method is a no-op, and [send] and [claim] return null. */
   fun close()
+}
+
+sealed interface SavePlace {
+  /** The thread's workspace on the host. */
+  data class Folder(val path: String) : SavePlace
+
+  /** The grant may not write files. Only pairing again helps. */
+  data object NotPermitted : SavePlace
+
+  /** The host has not said where this thread works. */
+  data object Unknown : SavePlace
+}
+
+/** One file on its way to the host. */
+interface FileWrite {
+  val state: StateFlow<FileWriteState>
+
+  /** Stops it while it is still [FileWriteState.Waiting], so nothing is written. False once it may have been sent. */
+  fun cancel(): Boolean
+
+  companion object {
+    internal val Never =
+      object : FileWrite {
+        override val state: StateFlow<FileWriteState> = MutableStateFlow(FileWriteState.Ended(FileSave.Offline)).asStateFlow()
+
+        override fun cancel() = false
+      }
+  }
+}
+
+sealed interface FileWriteState {
+  /** Nothing has left this device. */
+  data object Waiting : FileWriteState
+
+  /** It may have reached the host, so it can no longer be taken back. */
+  data object Sent : FileWriteState
+
+  data class Ended(val outcome: FileSave) : FileWriteState
 }
 
 sealed interface FileSave {
   /** [relativePath] is where the host wrote it. */
   data class Saved(val relativePath: String) : FileSave
 
-  /** [message] is the host's own words. */
+  /** The host turned it down before writing. [message] is the host's own words. */
   data class Refused(val message: String?) : FileSave
 
+  /** The host failed once writing may have begun, so a file already there may be damaged. */
+  data class Broken(val message: String?) : FileSave
+
+  /** The thread now works in another folder, [now] when known. Nothing was sent. */
+  data class Moved(val now: SavePlace) : FileSave
+
+  data object Cancelled : FileSave
+
+  /** No session came. Nothing was sent. */
   data object Offline : FileSave
 
   /** It left and no answer came. The file may have been written. */
