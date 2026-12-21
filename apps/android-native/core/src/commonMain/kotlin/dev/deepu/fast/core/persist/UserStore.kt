@@ -44,6 +44,7 @@ internal class UserStartup(
   val registrations: List<Registration>,
   val staged: List<CredentialRef>,
   val operations: Map<EnvironmentId, List<StoredOperation>>,
+  val facts: Map<EnvironmentId, String>,
 )
 
 class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long>, private val unallocated: Long) {
@@ -147,8 +148,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "ALTER TABLE outbox ADD COLUMN shown BLOB",
           ),
         ),
+        Migration(4, listOf("ALTER TABLE registrations ADD COLUMN facts TEXT")),
         Migration(
-          4,
+          5,
           listOf(
             "ALTER TABLE registrations ADD COLUMN routes TEXT",
             "ALTER TABLE registrations ADD COLUMN preferred TEXT",
@@ -243,8 +245,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       registrations = registrations,
       staged = staged,
       operations = operations,
+      facts = if (registrations.isEmpty()) emptyMap() else sql.query("SELECT env, facts FROM registrations WHERE facts IS NOT NULL") { EnvironmentId(it.getText(0)) to it.getText(1) }.toMap(),
     )
   }
+
+  /** The host facts last stored for [env], as their wire text. They outlive pairing again and go with the registration. */
+  suspend fun facts(env: EnvironmentId): String? = onStore { queryOne("SELECT facts FROM registrations WHERE env = ?", env.value) { it.text(0) } }
+
+  /** Stores [facts] for [owner] only while it is still the environment's registration. */
+  suspend fun saveFacts(owner: Owner, facts: String): Boolean = onStore { update("UPDATE registrations SET facts = ? WHERE env = ? AND gen = ?", facts, owner.env.value, owner.gen) > 0 }
 
   suspend fun registration(env: EnvironmentId): Registration? =
     registered.load()?.firstOrNull { it.owner.env == env } ?: onStore { registeredHosts().firstOrNull { it.owner.env == env } }

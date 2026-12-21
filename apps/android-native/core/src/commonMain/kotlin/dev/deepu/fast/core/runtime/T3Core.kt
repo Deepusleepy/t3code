@@ -7,6 +7,7 @@ import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
+import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
@@ -16,13 +17,19 @@ import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.ThreadListModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** The app's one entry into T3 Code: every paired host, their merged thread list, and a handle per open thread. */
 interface T3Core {
   val startup: StateFlow<Startup>
   val environments: StateFlow<List<EnvironmentModel>>
   val threads: StateFlow<ThreadListModel>
+
+  /** What each paired host offers, from this device's last record of it until its session says otherwise. Present before any socket opens. */
+  val facts: StateFlow<Map<EnvironmentId, HostFacts>>
+    get() = NO_FACTS
 
   /** Idempotent. Returns at once; the work runs on the core's own scope. */
   fun start()
@@ -125,3 +132,5 @@ class CorePlatform(
 )
 
 fun T3Core(platform: CorePlatform): T3Core = Registry(platform)
+
+private val NO_FACTS: StateFlow<Map<EnvironmentId, HostFacts>> = MutableStateFlow(emptyMap<EnvironmentId, HostFacts>()).asStateFlow()

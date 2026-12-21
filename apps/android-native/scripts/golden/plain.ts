@@ -1,0 +1,459 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import * as Schema from "effect/Schema";
+import { WsRpcGroup } from "./src/rpc.ts";
+
+const here = process.env.HERE!;
+const fixtures = process.env.PLAIN_FIXTURES!;
+const mainOut = process.env.PLAIN_MAIN!;
+const testOut = process.env.PLAIN_TEST!;
+const { types, rpcs, ids, enums } = await import(pathToFileURL(join(here, "picks.ts")).href);
+const seeds = await import(pathToFileURL(join(here, "plain-seeds.ts")).href);
+
+type Shape =
+  | { k: "string" }
+  | { k: "long" }
+  | { k: "boolean" }
+  | { k: "raw" }
+  | { k: "enum"; values: string[] }
+  | { k: "object"; nodes: any[] }
+  | { k: "array"; item: Shape; nullableItems: boolean };
+
+type Field = {
+  key: string;
+  name: string;
+  shape: Shape;
+  required: boolean;
+  nullable: boolean;
+  type: string;
+  item?: string;
+};
+
+type Def = { name: string; fields: Field[]; constants: [string, string][]; signature: string };
+
+const defs = new Map<string, Def>();
+const enumDefs = new Map<string, Set<string>>();
+
+const fail = (message: string): never => {
+  throw Error(message);
+};
+
+function schemaOf(rpc: string, side: "payload" | "success"): Schema.Top {
+  const found: any = WsRpcGroup.requests.get(rpc) ?? fail("unknown rpc " + rpc);
+  return side === "payload" ? found.payloadSchema : found.successSchema;
+}
+
+function variants(doc: any, node: any): any[] {
+  if (node === undefined || node === null) return [];
+  if (node.$ref) return variants(doc, doc.definitions[node.$ref.split("/").pop()]);
+  const nested = node.anyOf ?? node.oneOf;
+  return nested ? nested.flatMap((inner: any) => variants(doc, inner)) : [node];
+}
+
+const isNull = (node: any) => node.type === "null";
+const isUnknown = (node: any) => Object.keys(node).filter((key) => key !== "description").length === 0 || (node.not && Object.keys(node).length === 1);
+const isObject = (node: any) => node.properties !== undefined;
+
+function classify(doc: any, node: any, path: string, override?: string): { shape: Shape; nullable: boolean } {
+  const all = variants(doc, node);
+  const nullable = all.some(isNull);
+  if (override === "string") return { shape: { k: "string" }, nullable };
+  if (override === "raw") return { shape: { k: "raw" }, nullable };
+  const known = all.filter((node) => !isNull(node) && !isUnknown(node));
+  if (known.length === 0) fail(path + ": the schema leaves it untyped; give it an `as`");
+  if (known.every(isObject)) return { shape: { k: "object", nodes: known }, nullable };
+  if (known.every((node) => node.type === "array")) {
+    const items = known.flatMap((node) => variants(doc, node.items));
+    const usable = items.filter((item) => !isUnknown(item));
+    const inner = classify(doc, { anyOf: usable }, path + "[]");
+    return { shape: { k: "array", item: inner.shape, nullableItems: inner.nullable }, nullable };
+  }
+  if (known.every((node) => node.type === "string")) {
+    if (known.every((node) => Array.isArray(node.enum))) return { shape: { k: "enum", values: [...new Set<string>(known.flatMap((node) => node.enum))] }, nullable };
+    return { shape: { k: "string" }, nullable };
+  }
+  if (known.every((node) => node.type === "integer")) return { shape: { k: "long" }, nullable };
+  if (known.every((node) => node.type === "boolean")) return { shape: { k: "boolean" }, nullable };
+  return fail(path + ": mixed or unsupported schema " + JSON.stringify(known).slice(0, 200));
+}
+
+type Tree = Map<string, Tree | true>;
+
+function treeOf(paths: string[]): Tree {
+  const root: Tree = new Map();
+  for (const path of paths) {
+    let at = root;
+    const steps = path.split(".");
+    steps.forEach((step, index) => {
+      const key = step.replace(/\[\]$/, "");
+      if (index === steps.length - 1) {
+        if (at.has(key)) fail("picked twice: " + path);
+        at.set(key, true);
+      } else {
+        const next = at.get(key);
+        if (next === true) fail(path + ": " + key + " is picked whole and in parts");
+        at.set(key, next ?? new Map());
+        at = at.get(key) as Tree;
+      }
+    });
+  }
+  return root;
+}
+
+const pascal = (text: string) =>
+  text
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join("") || "Empty";
+
+function enumName(key: string, path: string, pick: any): string {
+  return pick.names?.[path] ?? enums[key] ?? fail(path + ": name its enum in picks.ts `enums` or `names`");
+}
+
+function build(name: string, doc: any, nodes: any[], tree: Tree | "all", path: string, pick: any, constants: [string, string][] = []): string {
+  const constantKeys = new Set(constants.map(([key]) => key));
+  const keys = tree === "all" ? [...new Set(nodes.flatMap((node) => Object.keys(node.properties)))].filter((key) => !constantKeys.has(key)) : [...tree.keys()];
+  const fields: Field[] = [];
+  for (const key of keys) {
+    const at = path === "" ? key : path + "." + key;
+    const holders = nodes.filter((node) => key in node.properties);
+    if (holders.length === 0) fail(at + ": no such field upstream");
+    const required = holders.length === nodes.length && holders.every((node) => (node.required ?? []).includes(key));
+    const { shape, nullable } = classify(doc, { anyOf: holders.map((node) => node.properties[key]) }, at, pick.as?.[at]);
+    const sub = tree === "all" ? true : tree.get(key)!;
+    let type: string;
+    let item: string | undefined;
+    if (shape.k === "object") {
+      if (sub === true) fail(at + ": pick the fields of this object");
+      const child = pick.names?.[at] ?? fail(at + ": name this object in `names`");
+      build(child, doc, shape.nodes, sub, at, pick);
+      type = child;
+    } else if (shape.k === "array") {
+      if (shape.item.k === "object") {
+        if (sub === true) fail(at + "[]: pick the fields of these objects");
+        const child = pick.names?.[at + "[]"] ?? fail(at + "[]: name this object in `names`");
+        build(child, doc, shape.item.nodes, sub, at + "[]", pick);
+        item = child;
+      } else {
+        if (sub !== true) fail(at + ": not an object array");
+        item = scalarType(shape.item, key, at + "[]", pick, ids[key]);
+      }
+      type = "List<" + item + ">";
+    } else {
+      if (sub !== true) fail(at + ": not an object");
+      type = scalarType(shape, key, at, pick, ids[key]);
+    }
+    fields.push({ key, name: kotlinName(key), shape, required, nullable, type, item });
+  }
+  fields.sort((a, b) => Number(b.required && !b.nullable) - Number(a.required && !a.nullable));
+  const signature = JSON.stringify([constants, fields.map((field) => [field.key, field.type, field.required, field.nullable])]);
+  const existing = defs.get(name);
+  if (existing && existing.signature !== signature) fail(name + " is named twice with different fields");
+  defs.set(name, { name, fields, constants, signature });
+  return name;
+}
+
+function scalarType(shape: Shape, key: string, path: string, pick: any, id: string | undefined): string {
+  switch (shape.k) {
+    case "string":
+      return id ?? "String";
+    case "long":
+      return "Long";
+    case "boolean":
+      return "Boolean";
+    case "raw":
+      return "String";
+    case "enum": {
+      const name = enumName(key, path, pick);
+      const values = enumDefs.get(name) ?? new Set<string>();
+      shape.values.forEach((value) => values.add(value));
+      enumDefs.set(name, values);
+      return name;
+    }
+    default:
+      return fail(path + ": unsupported scalar " + shape.k);
+  }
+}
+
+const RESERVED = new Set(["type", "object", "class", "val", "var", "fun", "when", "is", "in", "as", "interface", "package"]);
+const kotlinName = (key: string) => {
+  const name = key.replace(/^_+/, "").replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+  return RESERVED.has(name) ? "`" + name + "`" : name;
+};
+
+const optionalList = (field: Field) => field.shape.k === "array" && (!field.required || field.nullable);
+const kotlinType = (field: Field) => (optionalList(field) ? field.type : field.type + (field.required && !field.nullable ? "" : "?"));
+const defaultOf = (field: Field) => (optionalList(field) ? " = emptyList()" : field.required && !field.nullable ? "" : " = null");
+
+function readExpr(shape: Shape, type: string, item?: string): string {
+  switch (shape.k) {
+    case "string":
+      return type === "String" ? "r.readString()" : type + "(r.readString())";
+    case "long":
+      return "r.readLong()";
+    case "boolean":
+      return "r.readBoolean()";
+    case "raw":
+      return "r.readRaw()";
+    case "enum":
+      return type + ".read(r)";
+    case "object":
+      return type + ".read(r)";
+    case "array": {
+      const inner = shape.item;
+      if (inner.k === "object") return "r.readList { if (r.isObject()) add(" + item + ".read(r)) else r.skipValue() }";
+      if (inner.k === "enum") return "r.readList { if (r.readNull()) Unit else " + item + ".read(r).let { if (it != " + item + ".Unknown) add(it) } }";
+      return "r.readList { if (r.readNull()) Unit else add(" + readExpr(inner, item!) + ") }";
+    }
+  }
+}
+
+function writeExpr(shape: Shape, value: string, type: string, item?: string): string {
+  switch (shape.k) {
+    case "string":
+      return "JsonWriter.quote(out, " + (type === "String" ? value : value + ".value") + ")";
+    case "long":
+    case "boolean":
+      return "out.append(" + value + ")";
+    case "raw":
+      return "out.append(" + value + ")";
+    case "enum":
+      return "JsonWriter.quote(out, " + value + ".wire)";
+    case "object":
+      return value + ".write(out)";
+    case "array":
+      return "out.writeList(" + value + ") { " + writeExpr(shape.item, "it", item!) + " }";
+  }
+}
+
+function emitDef(def: Def): string {
+  const lines: string[] = [];
+  const ctor = def.fields.map((field) => "  val " + field.name + ": " + kotlinType(field) + defaultOf(field) + ",").join("\n");
+  lines.push("internal data class " + def.name + "(" + (def.fields.length ? "\n" + ctor + "\n" : "") + ") {");
+  lines.push("  fun write(out: StringBuilder) {");
+  lines.push("    out.append('{')");
+  for (const [key, value] of def.constants) lines.push('    out.key("' + key + '"); JsonWriter.quote(out, "' + value + '")');
+  for (const field of def.fields) {
+    const write = writeExpr(field.shape, field.name, field.type, field.item);
+    if (optionalList(field)) lines.push("    if (" + field.name + '.isNotEmpty()) { out.key("' + field.key + '"); ' + write + " }");
+    else if (field.required && !field.nullable) lines.push('    out.key("' + field.key + '"); ' + write);
+    else if (field.required) lines.push('    out.key("' + field.key + '"); if (' + field.name + ' == null) out.append("null") else ' + writeExpr(field.shape, field.name, field.type, field.item));
+    else lines.push("    if (" + field.name + ' != null) { out.key("' + field.key + '"); ' + write + " }");
+  }
+  lines.push("    out.append('}')");
+  lines.push("  }");
+  lines.push("");
+  lines.push("  companion object {");
+  lines.push("    fun read(r: JsonReader): " + def.name + " {");
+  for (const field of def.fields) lines.push("      var " + field.name + ": " + (optionalList(field) ? field.type : field.type + "?") + " = " + (optionalList(field) ? "emptyList()" : "null"));
+  lines.push("      r.readMembers(Keys) { key ->");
+  lines.push("        when (key) {");
+  def.fields.forEach((field, index) => {
+    const read = readExpr(field.shape, field.type, field.item);
+    const guarded = optionalList(field) ? "if (r.readNull()) emptyList() else " + read : field.required && !field.nullable ? read : "if (r.readNull()) null else " + read;
+    lines.push("          " + index + " -> " + field.name + " = " + guarded);
+  });
+  lines.push("          else -> r.skipValue()");
+  lines.push("        }");
+  lines.push("      }");
+  const args = def.fields.map((field) => "        " + field.name + " = " + field.name + (field.required && !field.nullable && !optionalList(field) ? ' ?: r.fail("missing ' + def.name + "." + field.key + '")' : "") + ",");
+  lines.push("      return " + def.name + "(" + (args.length ? "\n" + args.join("\n") + "\n      " : "") + ")");
+  lines.push("    }");
+  lines.push("  }");
+  lines.push("");
+  lines.push('  private object Keys : KeyTable("' + def.name + '") {');
+  if (def.fields.length) {
+    lines.push("    init {");
+    for (const field of def.fields) lines.push('      key("' + field.key + '")');
+    lines.push("    }");
+  }
+  lines.push("  }");
+  lines.push("}");
+  return lines.join("\n");
+}
+
+function emitEnum(name: string, values: Set<string>): string {
+  const sorted = [...values];
+  const members = sorted.map((value) => "  " + pascal(value) + '("' + value + '"),').join("\n");
+  return [
+    "internal enum class " + name + "(val wire: String) {",
+    members,
+    '  Unknown("");',
+    "",
+    "  companion object {",
+    "    fun read(r: JsonReader): " + name + " {",
+    "      val index = r.readToken(Tokens)",
+    "      return if (index < 0) Unknown else entries[index]",
+    "    }",
+    "  }",
+    "",
+    '  private object Tokens : KeyTable("' + name + '") {',
+    "    init {",
+    ...sorted.map((value) => '      key("' + value + '")'),
+    "    }",
+    "  }",
+    "}",
+  ].join("\n");
+}
+
+function project(value: any, def: Def): any {
+  const out: any = {};
+  for (const [key, constant] of def.constants) out[key] = constant;
+  for (const field of def.fields) {
+    const present = value[field.key];
+    if (present === undefined || (present === null && !field.required)) continue;
+    if (optionalList(field) && Array.isArray(present) && present.length === 0) continue;
+    out[field.key] = projectValue(present, field.shape, field.type, field.item);
+  }
+  return out;
+}
+
+function projectValue(value: any, shape: Shape, type: string, item?: string): any {
+  if (value === null) return null;
+  if (shape.k === "object") return project(value, defs.get(type)!);
+  if (shape.k === "array") return value.map((entry: any) => projectValue(entry, shape.item, item!)).filter((entry: any) => entry !== null);
+  return value;
+}
+
+const kstr = (text: string) => JSON.stringify(text).replace(/\$/g, "\\$");
+
+function kotlinValue(value: any, shape: Shape, type: string, item?: string): string {
+  if (value === null || value === undefined) return "null";
+  switch (shape.k) {
+    case "string":
+      return type === "String" ? kstr(value) : type + "(" + kstr(value) + ")";
+    case "long":
+      return value + "L";
+    case "boolean":
+      return String(value);
+    case "raw":
+      return kstr(JSON.stringify(value));
+    case "enum":
+      return type + "." + pascal(value);
+    case "object": {
+      const def = defs.get(type)!;
+      const args = def.fields
+        .filter((field) => value[field.key] !== undefined)
+        .map((field) => field.name + " = " + kotlinValue(value[field.key], field.shape, field.type, field.item));
+      return type + "(" + args.join(", ") + ")";
+    }
+    case "array":
+      return "listOf(" + value.map((entry: any) => kotlinValue(entry, shape.item, item!)).join(", ") + ")";
+  }
+}
+
+function encode(schema: Schema.Top, seed: unknown): any {
+  const codec = Schema.toCodecJson(schema);
+  const decode = Schema.decodeUnknownSync(codec as any);
+  const wire = Schema.encodeSync(codec as any)(decode(seed));
+  decode(JSON.parse(JSON.stringify(wire)));
+  return wire;
+}
+
+const roots = new Map<string, { def: Def; schema: Schema.Top; side: string; full: any }>();
+for (const [name, pick] of Object.entries<any>(types)) {
+  const schema = schemaOf(pick.schema[0], pick.schema[1]);
+  const doc: any = Schema.toJsonSchemaDocument(Schema.toCodecJson(schema));
+  let nodes = variants(doc, doc.schema).filter(isObject);
+  const constants: [string, string][] = [];
+  if (pick.variant) {
+    nodes = nodes.filter((node) => node.properties.type?.enum?.includes(pick.variant));
+    if (nodes.length !== 1) fail(name + ": variant " + pick.variant + " matched " + nodes.length);
+    constants.push(["type", pick.variant]);
+  }
+  if (nodes.length === 0) fail(name + ": not an object schema");
+  build(name, doc, nodes, pick.fields === "all" ? "all" : treeOf(pick.fields), "", pick, constants);
+  const def = defs.get(name)!;
+  if (pick.schema[1] === "payload") {
+    for (const node of nodes) for (const key of node.required ?? []) if (key !== "type" || !pick.variant) if (!def.fields.some((field) => field.key === key)) fail(name + ": a payload must send required " + key);
+  }
+  const seed = typeof pick.seed === "string" ? seeds[pick.seed] ?? fail(name + ": no seed " + pick.seed) : pick.seed;
+  roots.set(name, { def, schema, side: pick.schema[1], full: encode(schema, seed) });
+}
+
+rmSync(fixtures, { recursive: true, force: true });
+mkdirSync(fixtures, { recursive: true });
+const cases: string[] = [];
+for (const [name, { def, schema, side, full }] of roots) {
+  const pruned = project(full, def);
+  if (side === "payload") encode(schema, pruned);
+  writeFileSync(join(fixtures, name + ".json"), JSON.stringify(full) + "\n");
+  writeFileSync(join(fixtures, name + ".pruned.json"), JSON.stringify(pruned) + "\n");
+  cases.push('  PlainCase("' + name + '", ' + name + "::read, " + name + "::write, " + kotlinValue(pruned, { k: "object", nodes: [] }, name) + "),");
+}
+
+const rpcLines = Object.entries<any>(rpcs).map(([name, rpc]) => {
+  if (!WsRpcGroup.requests.get(rpc.tag)) fail("unknown rpc " + rpc.tag);
+  const payload = rpc.payload ? defs.get(rpc.payload) ?? fail(name + ": no type " + rpc.payload) : null;
+  const success = defs.get(rpc.success) ?? fail(name + ": no type " + rpc.success);
+  if (payload && roots.get(payload.name)?.side !== "payload") fail(name + ": " + payload.name + " is not a payload");
+  const isCommand = payload?.fields.some((field) => field.key === "commandId") ?? false;
+  const write = payload ? payload.name + "::write" : "NO_PAYLOAD";
+  return "  val " + name + " = " + (isCommand ? "CommandRpc" : "Rpc") + '("' + rpc.tag + '", ' + write + ", " + success.name + "::read)";
+});
+
+const idImports = (text: string) =>
+  [...new Set<string>(Object.values(ids))].sort().filter((id) => new RegExp("\\b" + id + "\\b").test(text)).map((id) => "import dev.deepu.fast.core." + id);
+const defsText = [...defs.values()].map(emitDef).join("\n");
+const header = "// Generated by scripts/golden/plain.ts from upstream packages/contracts. Edit scripts/golden/picks.ts, then run scripts/golden/generate.sh.\n";
+const main = [
+  header + "package dev.deepu.fast.core.lane.wire",
+  "",
+  ...idImports(defsText),
+  "import dev.deepu.fast.core.lane.CommandRpc",
+  "import dev.deepu.fast.core.lane.NO_PAYLOAD",
+  "import dev.deepu.fast.core.lane.Rpc",
+  "import dev.deepu.fast.core.wire.JsonReader",
+  "import dev.deepu.fast.core.wire.JsonWriter",
+  "import dev.deepu.fast.core.wire.KeyTable",
+  "import dev.deepu.fast.core.wire.readMembers",
+  "",
+  "internal object PlainRpcs {",
+  ...rpcLines,
+  "}",
+  "",
+  defsText,
+  "",
+  ...[...enumDefs.entries()].flatMap(([name, values]) => [emitEnum(name, values), ""]),
+  "private fun StringBuilder.key(name: String) {",
+  "  if (this[length - 1] != '{') append(',')",
+  "  append('\"').append(name).append(\"\\\":\")",
+  "}",
+  "",
+  "private inline fun <T> StringBuilder.writeList(list: List<T>, write: StringBuilder.(T) -> Unit) {",
+  "  append('[')",
+  "  for ((index, value) in list.withIndex()) {",
+  "    if (index > 0) append(',')",
+  "    write(value)",
+  "  }",
+  "  append(']')",
+  "}",
+  "",
+  "private inline fun <T> JsonReader.readList(read: MutableList<T>.() -> Unit): List<T> {",
+  "  val list = ArrayList<T>()",
+  "  beginArray()",
+  "  while (nextElement()) list.read()",
+  "  return list",
+  "}",
+  "",
+].join("\n");
+
+const test = [
+  header + "package dev.deepu.fast.core.lane.wire",
+  "",
+  ...idImports(cases.join("\n")),
+  "",
+  "internal val PLAIN_CASES: List<PlainCase<*>> =",
+  "  listOf(",
+  ...cases.map((line) => "  " + line),
+  "  )",
+  "",
+].join("\n");
+
+for (const [path, text] of [[mainOut, main], [testOut, test]] as const) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+console.log(roots.size + " plain types, " + rpcLines.length + " rpcs");

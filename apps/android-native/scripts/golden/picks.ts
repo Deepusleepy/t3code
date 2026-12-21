@@ -1,0 +1,125 @@
+// The plain lane's wire types. Each type names the upstream schema it narrows and the fields this
+// client reads or sends; plain.ts emits the Kotlin type, reader, writer and golden fixture from it.
+// A path step ending in [] walks into an array. `as` overrides a field the schema leaves untyped.
+
+export type TypePick = {
+  schema: [rpc: string, side: "payload" | "success"];
+  variant?: string;
+  fields: string[] | "all";
+  names?: Record<string, string>;
+  as?: Record<string, "string" | "raw">;
+  seed: unknown;
+};
+
+export const ids: Record<string, string> = {
+  threadId: "ThreadId",
+  projectId: "ProjectId",
+  runId: "RunId",
+  messageId: "MessageId",
+  environmentId: "EnvironmentId",
+  sharedWithThreadIds: "ThreadId",
+};
+
+export const enums: Record<string, string> = {
+  runtimeMode: "RuntimeMode",
+  defaultRuntimeMode: "RuntimeMode",
+  supportedRuntimeModes: "RuntimeMode",
+  interactionMode: "InteractionMode",
+  creationSource: "CreationSource",
+  outcome: "ForceStopOutcome",
+  kind: "EndpointKind",
+  status: "ProviderStatus",
+  availability: "ProviderAvailability",
+  defaultThreadEnvMode: "ThreadEnvMode",
+  type: "WorkspaceKind",
+};
+
+const command = (variant: string, fields: string[], seed: object): TypePick => ({
+  schema: ["orchestration.dispatchCommand", "payload"],
+  variant,
+  fields,
+  seed: { type: variant, ...seed },
+});
+
+export const types: Record<string, TypePick> = {
+  Dispatched: { schema: ["orchestration.dispatchCommand", "success"], fields: ["sequence"], seed: { sequence: 48 } },
+  ArchiveThread: command("thread.archive", ["commandId", "threadId"], { commandId: "c-archive", threadId: "t1" }),
+  UnarchiveThread: command("thread.unarchive", ["commandId", "threadId"], { commandId: "c-unarchive", threadId: "t1" }),
+  DeleteThread: command("thread.delete", ["commandId", "threadId", "onlyIfUnused"], { commandId: "c-delete", threadId: "t1", onlyIfUnused: true }),
+  RenameThread: command("thread.metadata.update", ["commandId", "threadId", "title", "regenerateTitle"], { commandId: "c-rename", threadId: "t1", title: "Fix the \"scroll\" jank 😀" }),
+  ForceStopThread: { schema: ["orchestration.forceStopThread", "payload"], fields: ["threadId", "runId"], seed: { threadId: "t1", runId: "r1" } },
+  ForceStopped: { schema: ["orchestration.forceStopThread", "success"], fields: ["outcome", "sharedWithThreadIds"], seed: { outcome: "shared", sharedWithThreadIds: ["t2", "t3"] } },
+  LaunchThread: {
+    schema: ["orchestration.launchThread", "payload"],
+    fields: [
+      "commandId", "creationSource", "threadId", "projectId", "title", "generateTitle",
+      "modelSelection.instanceId", "modelSelection.model", "modelSelection.options",
+      "runtimeMode", "interactionMode",
+      "workspaceStrategy.type", "workspaceStrategy.branch", "workspaceStrategy.worktreePath", "workspaceStrategy.baseRef", "workspaceStrategy.startFromOrigin",
+      "initialMessage.messageId", "initialMessage.text", "initialMessage.attachments",
+    ],
+    names: { modelSelection: "ModelPick", workspaceStrategy: "LaunchWorkspace", initialMessage: "LaunchMessage" },
+    as: { "modelSelection.instanceId": "string", "modelSelection.model": "string", "modelSelection.options": "raw", "initialMessage.attachments": "raw" },
+    seed: {
+      commandId: "c-launch",
+      creationSource: "mobile",
+      threadId: "t-new",
+      projectId: "p1",
+      title: "Fix scroll",
+      generateTitle: true,
+      modelSelection: { instanceId: "codex", model: "gpt-5.4", options: [{ id: "reasoningEffort", value: "high" }] },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      workspaceStrategy: { type: "worktree", baseRef: "main", branch: "t3/fix-scroll", startFromOrigin: true },
+      initialMessage: { messageId: "m-new", text: "Fix the scroll jank\nin the feed", attachments: [] },
+    },
+  },
+  Launched: {
+    schema: ["orchestration.launchThread", "success"],
+    fields: ["threadId", "resumed", "sequence"],
+    seed: "launched",
+  },
+  ScratchProject: { schema: ["projects.ensureScratch", "success"], fields: ["projectId"], seed: { projectId: "p-scratch" } },
+  HostConfig: {
+    schema: ["server.getConfig", "success"],
+    fields: [
+      "environment.environmentId", "environment.label", "environment.serverVersion",
+      "environment.capabilities.accessTokenRenewal", "environment.capabilities.attachmentUploads",
+      "environment.capabilities.worktreeLaunchWithoutBaseRef", "environment.capabilities.threadSettlement",
+      "environment.capabilities.threadSnooze", "environment.capabilities.threadForceStop",
+      "homeDirectory", "scratchWorkspaceRoot",
+      "providers[].instanceId", "providers[].driver", "providers[].displayName", "providers[].enabled",
+      "providers[].installed", "providers[].status", "providers[].availability", "providers[].unavailableReason",
+      "providers[].showInteractionModeToggle", "providers[].supportedRuntimeModes",
+      "providers[].models[].slug", "providers[].models[].name", "providers[].models[].shortName", "providers[].models[].subProvider",
+      "providers[].models[].isCustom", "providers[].models[].isDefault", "providers[].models[].isLegacy",
+      "settings.defaultModelSelection.instanceId", "settings.defaultModelSelection.model", "settings.defaultModelSelection.options",
+      "settings.defaultRuntimeMode", "settings.defaultThreadEnvMode",
+      "directEndpoints[].kind", "directEndpoints[].httpBaseUrl",
+    ],
+    names: {
+      environment: "HostEnvironment",
+      "environment.capabilities": "HostCapabilities",
+      "providers[]": "HostProvider",
+      "providers[].models[]": "HostModel",
+      settings: "HostSettings",
+      "settings.defaultModelSelection": "ModelPick",
+      "directEndpoints[]": "DirectEndpoint",
+    },
+    as: { "settings.defaultModelSelection.instanceId": "string", "settings.defaultModelSelection.model": "string", "settings.defaultModelSelection.options": "raw", "settings.defaultThreadEnvMode": "string", "providers[].driver": "string" },
+    seed: "config",
+  },
+};
+
+export type RpcPick = { tag: string; payload: string | null; success: string };
+
+export const rpcs: Record<string, RpcPick> = {
+  archiveThread: { tag: "orchestration.dispatchCommand", payload: "ArchiveThread", success: "Dispatched" },
+  unarchiveThread: { tag: "orchestration.dispatchCommand", payload: "UnarchiveThread", success: "Dispatched" },
+  deleteThread: { tag: "orchestration.dispatchCommand", payload: "DeleteThread", success: "Dispatched" },
+  renameThread: { tag: "orchestration.dispatchCommand", payload: "RenameThread", success: "Dispatched" },
+  forceStopThread: { tag: "orchestration.forceStopThread", payload: "ForceStopThread", success: "ForceStopped" },
+  launchThread: { tag: "orchestration.launchThread", payload: "LaunchThread", success: "Launched" },
+  ensureScratch: { tag: "projects.ensureScratch", payload: null, success: "ScratchProject" },
+  getConfig: { tag: "server.getConfig", payload: null, success: "HostConfig" },
+};
