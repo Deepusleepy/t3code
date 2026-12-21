@@ -8,6 +8,8 @@ import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.Page
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RequestStatus
+import dev.deepu.fast.core.domain.Run
+import dev.deepu.fast.core.domain.RuntimeRequest
 import dev.deepu.fast.core.domain.Subagent
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.Timeline
@@ -75,27 +77,56 @@ internal object Residency {
 
   fun paintTail(state: ThreadState, rows: Int = PAINT_ROWS): ThreadState {
     val all = state.timeline.refs()
-    if (all.size <= rows && !state.timeline.isPartial) return state
+    if (
+      all.size <= rows && !state.timeline.isPartial && state.deps.attempts.isEmpty && state.deps.checkpoints.isEmpty && state.deps.plans.isEmpty &&
+        state.runs.size <= rows && state.requests.isEmpty
+    ) {
+      return state
+    }
     val tail = if (all.size <= rows) all else all.subList(all.size - rows, all.size).toList()
     val items = LinkedHashMap<String, TurnItem>(tail.size * 2)
     val inherited = LinkedHashMap<String, TurnItem>()
     val messages = LinkedHashMap<String, Message>()
     val subagents = LinkedHashMap<String, Subagent>()
+    val runs = LinkedHashMap<String, Run>()
+    val requests = LinkedHashMap<String, RuntimeRequest>()
     for (ref in tail) {
       val id = ref.item.value
       val item = state.item(ref) ?: continue
       if (ref.isLocal && ref.source == state.meta.id) items[id] = item else inherited[id] = item
+      item.header.runId?.value?.let { runId -> state.runs[runId]?.let { runs[runId] = it } }
       when (item) {
         is TurnItem.UserMessage -> state.messages[item.messageId.value]?.let { messages[item.messageId.value] = it }
         is TurnItem.AssistantMessage -> state.messages[item.messageId.value]?.let { messages[item.messageId.value] = it }
         is TurnItem.Subagent -> state.deps.subagents[item.subagentId]?.let { subagents[item.subagentId] = it }
+        is TurnItem.ApprovalRequest -> state.requests[item.requestId.value]?.let { requests[item.requestId.value] = it }
+        is TurnItem.UserInputRequest -> state.requests[item.requestId.value]?.let { requests[item.requestId.value] = it }
         else -> Unit
       }
     }
+    var latestRun: Run? = null
+    var latestTerminal: Run? = null
+    state.runs.forEach { run ->
+      if (latestRun == null || run.ordinal > latestRun!!.ordinal) latestRun = run
+      if (run.status.isActive) runs[run.id.value] = run
+      if (run.status.isTerminal && (latestTerminal == null || run.ordinal > latestTerminal!!.ordinal)) latestTerminal = run
+    }
+    latestRun?.let { runs[it.id.value] = it }
+    latestTerminal?.let { runs[it.id.value] = it }
+    state.requests.forEach { request -> if (request.status == RequestStatus.Pending) requests[request.id.value] = request }
     return state.copy(
+      runs = RecordMap.owning(runs),
       items = RecordMap.owning(items),
       messages = RecordMap.owning(messages),
-      deps = state.deps.copy(inherited = RecordMap.owning(inherited), subagents = RecordMap.owning(subagents)),
+      requests = RecordMap.owning(requests),
+      deps =
+        state.deps.copy(
+          attempts = RecordMap.empty(),
+          subagents = RecordMap.owning(subagents),
+          plans = RecordMap.empty(),
+          checkpoints = RecordMap.empty(),
+          inherited = RecordMap.owning(inherited),
+        ),
       timeline = Timeline(null, LoadState.Idle, listOf(Page(null, tail)), null),
     )
   }

@@ -11,6 +11,16 @@
   public static void checkFieldIsNotNull(java.lang.Object, java.lang.String);
 }
 
+-assumenosideeffects class android.util.Log {
+  public static int v(...);
+  public static int d(...);
+  public static boolean isLoggable(java.lang.String, int);
+}
+
+-assumevalues class androidx.emoji2.text.EmojiCompat {
+  public static boolean isConfigured() return false;
+}
+
 -assumevalues class kotlinx.coroutines.DebugKt {
   static boolean getDEBUG() return false;
   static boolean getASSERTIONS_ENABLED() return false;

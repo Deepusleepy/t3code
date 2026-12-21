@@ -28,6 +28,7 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.derive.TypedFeed
 import dev.deepu.fast.core.present.derive.describe
+import dev.deepu.fast.core.present.derive.FeedFixtures
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -96,7 +97,7 @@ class ThreadPresenterTest {
   }
 
   private fun sent(operation: String, messageId: String, createdAtMs: Long, status: ReceiptStatus = ReceiptStatus.Saved) =
-    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", 1, MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendTarget.Queue, createdAtMs)), status)
+    Receipt(OperationId(operation), ThreadId("t1"), OperationKind.Message(messageId, "hi $operation", MessageShown(MessageId(messageId), "hi $operation", emptyList(), SendTarget.Queue, createdAtMs)), status)
 
   @Test
   fun twoOperationsWithOneMessageIdShowOneRowAndTheLaterIsDiscardOnly() {
@@ -127,6 +128,78 @@ class ThreadPresenterTest {
     assertTrue(model.requests.isEmpty())
     assertNull(model.stop)
     assertEquals(SendOffer.Unavailable, model.composer.offer)
+  }
+
+  @Test
+  fun aDeletedOrForbiddenThreadStillOffersItsUnsentMessageToCopyOrDiscardAndShowsNothingOfTheHosts() {
+    for (freshness in listOf(Freshness.Deleted, Freshness.Forbidden)) {
+      val model = ThreadPresenter().present(view(turns(2, liveLast = true), freshness), listOf(sent("lost", "m-new", 20, ReceiptStatus.NotSent)), "Proj", emptyList())
+      val row = assertIs<UserMessageRow>(model.rows.single(), "$freshness")
+      assertEquals("hi lost", row.text)
+      val operation = assertIs<Delivery.Pending>(row.delivery).operation
+      assertEquals(false to true, operation.canRetry to operation.canDiscard, "$freshness")
+      assertEquals("", model.header.title)
+      assertNull(model.stop)
+      assertTrue(model.requests.isEmpty())
+      assertEquals(SendOffer.Unavailable, model.composer.offer)
+    }
+  }
+
+  private fun queued(): ThreadState {
+    val state =
+      TypedFeed.inline(
+        """{"runs": [
+          {"id": "r0", "ordinal": 1, "status": "running", "startedAt": 0},
+          {"id": "r1", "ordinal": 2, "status": "queued", "queuePosition": 1, "queueHeld": true},
+          {"id": "r2", "ordinal": 3, "status": "queued", "queuePosition": 0, "queueHeld": true}
+        ], "items": [{"id": "u0", "runId": "r0", "type": "user_message", "messageId": "um-r0", "text": "A", "at": 0}]}""",
+      )
+    var messages = state.messages
+    for ((run, text) in listOf("r1" to "B", "r2" to "C")) {
+      messages = messages.put("um-$run", Message(MessageId("um-$run"), RunId(run), MessageRole.User, TextChunks.of(text), true, emptyList(), Timestamp(10), Timestamp(10)))
+    }
+    return state.copy(messages = messages)
+  }
+
+  @Test
+  fun aQueuedMessageShowsOnceInTheQueueInTheHostsOrderWithWhatTheNextSendStarts() {
+    val model = ThreadPresenter().present(view(queued()), listOf(sent("b", "um-r1", 10, ReceiptStatus.Accepted)), null, emptyList())
+    assertEquals(listOf("C" to true, "B" to true), model.queue.messages.map { it.text to it.held })
+    assertTrue(model.queue.held)
+    assertTrue(model.rows.none { it is UserMessageRow && it.messageId.value != "um-r0" }, model.rows.describe())
+    assertEquals(2, model.composer.releasesHeld)
+  }
+
+  @Test
+  fun aLocalMessageStaysUntilTheHostShowsWhereItWent() {
+    val state = queued()
+    val orphan = Message(MessageId("um-r9"), RunId("r9"), MessageRole.User, TextChunks.of("D"), true, emptyList(), Timestamp(20), Timestamp(20))
+    val model = ThreadPresenter().present(view(state.copy(messages = state.messages.put("um-r9", orphan))), listOf(sent("d", "um-r9", 20, ReceiptStatus.Accepted)), null, emptyList())
+    assertEquals(listOf("um-r9"), model.rows.filter { it is UserMessageRow && (it as UserMessageRow).delivery is Delivery.Pending }.map { (it as UserMessageRow).messageId.value })
+  }
+
+  @Test
+  fun resumeAndCancelShowOnTheQueueTheyActOn() {
+    val thread = ThreadId("t1")
+    val resume = Receipt(OperationId("resume"), thread, OperationKind.Control(ControlCommand.ResumeQueue(thread), null), ReceiptStatus.Sending)
+    val cancel = Receipt(OperationId("cancel"), thread, OperationKind.Control(ControlCommand.CancelQueued(thread, RunId("r1")), null), ReceiptStatus.Sending)
+    val model = ThreadPresenter().present(view(queued()), listOf(resume, cancel), null, emptyList())
+    assertEquals(OperationId("resume"), model.queue.resume?.id)
+    assertEquals(mapOf("C" to null, "B" to OperationId("cancel")), model.queue.messages.associate { it.text to it.cancel?.id })
+    assertTrue(model.operations.isEmpty())
+  }
+
+  @Test
+  fun aStopTheProviderDidNotConfirmSaysOnlyTheHostCanEndIt() {
+    fun stop(unresponsiveAt: String?) =
+      TypedFeed.inline(
+        """{"runs": [{"id": "r0", "ordinal": 1, "status": "running", "startedAt": 0}], "items": [
+          {"id": "u0", "runId": "r0", "type": "user_message", "messageId": "um-r0", "text": "A", "at": 0},
+          {"id": "s0", "runId": "r0", "type": "run_interrupt_request", "status": "running", "message": "Stop", "unresponsiveAt": ${unresponsiveAt?.let { "\"$it\"" } ?: "null"}, "at": 1}
+        ]}""",
+      )
+    assertEquals(false, ThreadPresenter().present(view(stop(null)), emptyList(), null, emptyList()).stop?.unresponsive)
+    assertEquals(true, ThreadPresenter().present(view(stop(FeedFixtures.iso(FeedFixtures.BASE_MS + 5_000))), emptyList(), null, emptyList()).stop?.unresponsive)
   }
 
   @Test

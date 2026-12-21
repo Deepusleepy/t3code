@@ -25,9 +25,13 @@ import dev.deepu.fast.core.persist.BlobCodec
 import dev.deepu.fast.core.outbox.RequestShown
 import dev.deepu.fast.core.persist.BlobReader
 
-/** The cache's blob codecs. Any change to a layout here bumps [FORMAT], and every older blob then reads as a miss. */
+/**
+ * The cache's blob codecs. Any change to a cache layout bumps [FORMAT], and every older blob then reads as a miss.
+ * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
+ */
 object ModelBlobs {
-  const val FORMAT = 2
+  const val FORMAT = 3
+  const val SHOWN_FORMAT = 3
 
   val thread: BlobCodec<ThreadState> =
     object : BlobCodec<ThreadState> {
@@ -47,13 +51,13 @@ object ModelBlobs {
   val shown: BlobCodec<RequestShown> =
     object : BlobCodec<RequestShown> {
       override fun encode(value: RequestShown): Blob {
-        val out = Out(SHOWN_BYTES)
+        val out = Out(SHOWN_BYTES, SHOWN_FORMAT)
         ThreadBlob.shown(out, value)
         return out.w.toBlob()
       }
 
       override fun decode(blob: Blob): RequestShown {
-        val input = In(BlobReader(blob, FORMAT))
+        val input = In(BlobReader(blob, SHOWN_FORMAT))
         return ThreadBlob.shown(input).also { input.r.end() }
       }
     }

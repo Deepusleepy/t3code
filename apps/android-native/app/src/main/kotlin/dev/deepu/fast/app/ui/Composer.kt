@@ -18,6 +18,8 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.IntState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,9 +30,9 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import androidx.compose.runtime.key
 import dev.deepu.fast.core.present.ComposerModel
-import dev.deepu.fast.core.present.OperationPhase
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.core.present.mayHaveLanded
 
 enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
 
@@ -39,7 +41,7 @@ fun sendSlot(composer: ComposerModel, stop: StopControl?, hasText: Boolean): Sen
   if (hasText && composer.offer == SendOffer.Queue) return SendSlot.Queue
   if (stop == null) return SendSlot.Disabled
   val operation = stop.operation ?: return SendSlot.Stop
-  return if (operation.canRetry || operation.phase == OperationPhase.Over || operation.phase == OperationPhase.Refused) SendSlot.Stop else SendSlot.Stopping
+  return if (operation.mayHaveLanded && !operation.canRetry) SendSlot.Stopping else SendSlot.Stop
 }
 
 fun StopControl.failed(): Boolean = operation?.canRetry == true
@@ -50,7 +52,7 @@ fun Composer(
   claims: IntState,
   composer: ComposerModel,
   stop: StopControl?,
-  onSend: (shown: CharSequence) -> Unit,
+  onSend: () -> Unit,
   onStop: (StopControl) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -69,15 +71,15 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
-      if (stop?.failed() == true) {
-        Txt(
-          "Stop didn't go through. Tap Stop to try again.",
-          type.labelMedium,
-          colors.dangerForeground,
-          Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f),
-          maxLines = 2,
-        )
-      }
+      val stopNote =
+        when {
+          stop?.unresponsive == true -> "The agent isn't responding to Stop. Force stop it in T3 Code on the host."
+          stop?.failed() == true -> Words.phase(stop.operation!!) + ". Tap Stop to try again."
+          else -> null
+        }
+      val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
+      if (stopNote != null) Txt(stopNote, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 2)
+      if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
       Row(
         Modifier
           .fillMaxWidth()
@@ -109,9 +111,10 @@ fun Composer(
             }
           },
         )
-        val shown = text.text
-        val slot = sendSlot(composer, stop, shown.isNotBlank())
-        key(stop?.run, slot, claims.intValue) { SendButton(slot, { onSend(shown) }) { if (stop != null) onStop(stop) } }
+        val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
+        val slot = sendSlot(composer, stop, hasText)
+        val seenClaims = claims.intValue
+        key(stop?.run, slot, seenClaims) { SendButton(slot, { if (claims.intValue == seenClaims) onSend() }) { if (stop != null) onStop(stop) } }
       }
     }
   }
@@ -119,6 +122,7 @@ fun Composer(
 
 @Composable
 private fun SendButton(slot: SendSlot, onSend: () -> Unit, onStop: () -> Unit) {
+  countComposition("SendButton")
   val theme = Fast.theme
   val colors = theme.colors
   val (fill, tint) =

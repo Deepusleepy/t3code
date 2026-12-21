@@ -132,6 +132,8 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
 
   protected open fun received(values: List<V>, chars: Int) = Unit
 
+  protected open fun onAttached() = Unit
+
   protected fun endAfterTurn(message: M) {
     ending = message
     mailbox.stop()
@@ -203,6 +205,7 @@ internal abstract class StreamActor<S : Any, V, M : Any>(protected val spec: Str
     this.session = session
     sessionEpoch = epoch
     durable?.let(subscription::durable)
+    onAttached()
     subscription.attach(epoch, info)
   }
 

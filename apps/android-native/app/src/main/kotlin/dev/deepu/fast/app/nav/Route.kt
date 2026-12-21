@@ -19,7 +19,6 @@ sealed interface Route {
 
   companion object {
     private const val SEP = '\u001F'
-    private const val SAVED_WEB_VIEW_ROUTE = "web"
 
     fun encode(route: Route): String =
       when (route) {
@@ -38,8 +37,7 @@ sealed interface Route {
         "thread" -> Thread(parts[1], ThreadRef(EnvironmentId(parts[2]), ThreadId(parts[3])))
         "unsupported" -> Unsupported(parts[1], parts[2])
         "host-not-paired" -> HostNotPaired(parts[1])
-        SAVED_WEB_VIEW_ROUTE -> Unsupported(parts[1], parts[4])
-        else -> error("Unknown route $raw")
+        else -> Home(parts.getOrElse(1) { "0" })
       }
     }
   }

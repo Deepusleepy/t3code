@@ -161,7 +161,7 @@ internal class SegmentDeriver(
     for (index in slots.indices) {
       val item = slots[index].item
       if (item is TurnItem.UserInputRequest && item.answer != null) {
-        val requestId = (JsonTree.parse(item.answer) as? JsonTree.Obj)?.string("requestId") ?: item.requestId.value
+        val requestId = AnswerInput.read(item.answer)?.requestId ?: item.requestId.value
         val map = answeredQuestionMessageIds ?: HashMap<String, RunId?>().also { answeredQuestionMessageIds = it }
         map["async-answer:$requestId"] = item.header.runId
       }
@@ -788,7 +788,7 @@ internal class SegmentDeriver(
           } else {
             latest.liveSummary(true)
           }
-        single != null && single.toolLike && single.action != WorkAction.Edit -> single.singleCallLabel()
+        single != null && single.toolLike && (single.action != WorkAction.Edit || single.fileLabel != null) -> single.singleCallLabel()
         single != null && !single.toolLike -> single.summary
         else -> ToolGroupSummary.summarize(activities)
       }

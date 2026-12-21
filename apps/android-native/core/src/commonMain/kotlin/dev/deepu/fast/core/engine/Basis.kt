@@ -13,8 +13,6 @@ import kotlin.jvm.JvmInline
 value class OptInSet(val bits: Int) {
   operator fun contains(flag: OptIn): Boolean = bits and flag.bit != 0
 
-  operator fun minus(flag: OptIn): OptInSet = OptInSet(bits and flag.bit.inv())
-
   operator fun plus(flag: OptIn): OptInSet = OptInSet(bits or flag.bit)
 
   inline fun forEach(action: (OptIn) -> Unit) {
@@ -46,8 +44,6 @@ class FormLedger(private val faultsBeforeDisable: Int = 2) {
   private val forms = AtomicReference(Forms(null, IntArray(OptIn.entries.size), 0))
 
   fun requested(stream: OptInStream): OptInSet = OptInSet(OptInSet.shipped(stream).bits and forms.load().disabled.inv())
-
-  fun isDisabled(form: OptIn): Boolean = forms.load().disabled and form.bit != 0
 
   /** The build the current session reported. A different one than before forgets every count and switch. */
   fun host(build: String) {
@@ -86,24 +82,16 @@ data class CacheBasis(
   val schema: Int,
   val receivedAtMs: Long,
 ) {
-  /** Null when a state on this basis may take replay asked for with [requested] at [nowMs]. Server identity is checked apart, once it is known. */
-  fun mismatch(owner: Owner, requested: OptInSet, schema: Int, nowMs: Long): BaseMismatch? {
-    val age = nowMs - receivedAtMs
-    return when {
+  /** Null when a state on this basis may take replay asked for with [requested]. Server identity is checked apart, once it is known; the host's log decides whether replay is still possible. */
+  fun mismatch(owner: Owner, requested: OptInSet, schema: Int, nowMs: Long): BaseMismatch? =
+    when {
       this.owner != owner -> BaseMismatch.Owner
       this.schema != schema -> BaseMismatch.Schema
       representation != requested -> BaseMismatch.Representation
-      age < 0 || age >= RESUME_MAX_AGE_MS -> BaseMismatch.Age
       else -> null
     }
-  }
 
   fun mismatch(info: ServerInfo): BaseMismatch? = if (serverBuild != info.build || migration != info.migration) BaseMismatch.ServerIdentity else null
-
-  companion object {
-    /** The reference client's resume cap (state/shell.ts). */
-    const val RESUME_MAX_AGE_MS = 12L * 60 * 60 * 1000
-  }
 }
 
 /** Why replay could not be applied to a base. Each one aborts the attempt and asks fresh. */

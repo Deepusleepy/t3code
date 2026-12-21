@@ -9,6 +9,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.AssistantPhase
 import dev.deepu.fast.core.domain.Attachment
+import dev.deepu.fast.core.domain.FileAction
 import dev.deepu.fast.core.domain.Attempt
 import dev.deepu.fast.core.domain.AttemptStatus
 import dev.deepu.fast.core.domain.Checkpoint
@@ -56,6 +57,7 @@ import dev.deepu.fast.core.domain.Visibility
 import dev.deepu.fast.core.persist.BlobFormatException
 
 internal object StoredCodes {
+  val fileAction = codes(FileAction.Create, FileAction.Edit)
   val runStatus =
     codes(
       RunStatus.Idle, RunStatus.Preparing, RunStatus.Queued, RunStatus.Starting, RunStatus.Running, RunStatus.Waiting, RunStatus.Completed,
@@ -225,11 +227,11 @@ internal object ThreadBlob {
 
   fun lineage(out: Out, lineage: Lineage) {
     out.optId(lineage.parent?.value)
-    out.opt(lineage.relationship)
     out.id(lineage.root.value)
+    out.bool(lineage.listed)
   }
 
-  fun lineage(input: In): Lineage = Lineage(input.optId()?.let(::ThreadId), input.opt(), ThreadId(input.id()))
+  fun lineage(input: In): Lineage = Lineage(input.optId()?.let(::ThreadId), ThreadId(input.id()), input.bool())
 
   fun settledOverride(out: Out, value: SettledOverride?) {
     out.bool(value != null)
@@ -247,10 +249,12 @@ internal object ThreadBlob {
     out.time(run.requestedAt)
     out.time(run.startedAt)
     out.time(run.completedAt)
+    out.int(run.queuePosition)
+    out.bool(run.queueHeld)
   }
 
   private fun run(input: In): Run =
-    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time())
+    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool())
 
   private fun attachment(out: Out, attachment: Attachment) {
     out.str(attachment.id)
@@ -324,11 +328,12 @@ internal object ThreadBlob {
         out.str(it.decision)
         out.opt(it.label)
         out.opt(it.warning)
+        out.bool(it.projectScope)
       }
     }
   }
 
-  private fun approvalOptions(input: In): List<ApprovalOption>? = if (input.bool()) input.list { ApprovalOption(input.str(), input.opt(), input.opt()) } else null
+  private fun approvalOptions(input: In): List<ApprovalOption>? = if (input.bool()) input.list { ApprovalOption(input.str(), input.opt(), input.opt(), input.bool()) } else null
 
   private fun request(out: Out, request: RuntimeRequest) {
     out.id(request.id.value)
@@ -533,11 +538,14 @@ internal object ThreadBlob {
         out.optInt(item.additions)
         out.optInt(item.deletions)
         out.list(item.paths) { out.str(it) }
+        out.bool(item.action != null)
+        item.action?.let { out.code(StoredCodes.fileAction, it) }
         out.detail(item.detail)
       }
       is TurnItem.CommandExecution -> {
         begin(out, COMMAND_EXECUTION, item)
         out.str(item.input)
+        out.opt(item.description)
         out.optInt(item.exitCode)
         out.bool(item.outputIndicatesFailure)
         out.detail(item.detail)
@@ -569,6 +577,7 @@ internal object ThreadBlob {
       is TurnItem.RunInterruptRequest -> {
         begin(out, RUN_INTERRUPT_REQUEST, item)
         out.str(item.message)
+        out.time(item.unresponsiveAt)
       }
       is TurnItem.RunInterruptResult -> {
         begin(out, RUN_INTERRUPT_RESULT, item)
@@ -702,8 +711,8 @@ internal object ThreadBlob {
       PROPOSED_PLAN -> TurnItem.ProposedPlan(header, input.id(), input.text(), input.bool())
       TODO_LIST -> TurnItem.TodoList(header, input.id(), input.list { TodoStep(input.str(), input.code(StoredCodes.todoStepStatus)) })
       USER_INPUT_REQUEST -> TurnItem.UserInputRequest(header, RuntimeRequestId(input.id()), input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson))
-      FILE_CHANGE -> TurnItem.FileChange(header, input.str(), input.optInt(), input.optInt(), input.list { input.str() }, input.detail())
-      COMMAND_EXECUTION -> TurnItem.CommandExecution(header, input.str(), input.optInt(), input.bool(), input.detail())
+      FILE_CHANGE -> TurnItem.FileChange(header, input.str(), input.optInt(), input.optInt(), input.list { input.str() }, if (input.bool()) input.code(StoredCodes.fileAction) else null, input.detail())
+      COMMAND_EXECUTION -> TurnItem.CommandExecution(header, input.str(), input.opt(), input.optInt(), input.bool(), input.detail())
       FILE_SEARCH -> TurnItem.FileSearch(header, input.opt())
       WEB_SEARCH -> TurnItem.WebSearch(header, input.list { input.str() })
       APPROVAL_REQUEST ->
@@ -717,7 +726,7 @@ internal object ThreadBlob {
           approvalOptions(input),
         )
       CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
-      RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str())
+      RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str(), input.time())
       RUN_INTERRUPT_RESULT -> TurnItem.RunInterruptResult(header, input.str())
       SYSTEM_NOTICE -> TurnItem.SystemNotice(header, input.str(), if (input.bool()) input.code(StoredCodes.noticeLevel) else null)
       ERROR -> TurnItem.Error(header, input.str(), input.str(), input.opt())

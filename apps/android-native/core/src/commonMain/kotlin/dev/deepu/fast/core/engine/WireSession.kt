@@ -8,24 +8,19 @@ import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RequestNotSent
 import dev.deepu.fast.core.net.RpcFailed
 import dev.deepu.fast.core.net.RpcFrames
-import dev.deepu.fast.core.net.ServerFrame
 import dev.deepu.fast.core.net.SessionEnd
 import dev.deepu.fast.core.net.TransportUnreachable
-import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
-import dev.deepu.fast.core.net.bool
-import dev.deepu.fast.core.net.jsonObjectOf
-import dev.deepu.fast.core.net.long
-import dev.deepu.fast.core.net.obj
-import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.dispatchOutcome
 import dev.deepu.fast.core.wire.FrameSink
 import dev.deepu.fast.core.wire.FrameSlicer
+import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicInt
@@ -40,12 +35,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * One authorized socket behind [SessionPort]. Frames are routed on the socket's own thread as they
@@ -66,21 +58,24 @@ private constructor(
     val received = AtomicInt(0)
   }
 
-  private class Call(val tag: String, val reply: CompletableDeferred<JsonElement>)
+  private class Call<T>(val tag: String, val reply: CompletableDeferred<T>, val parseSuccess: (JsonReader) -> T)
 
-  private class Sent(val id: String, val call: Call)
+  private class Sent<T>(val id: String, val call: Call<T>)
 
   private val streams = AtomicReference<Map<String, Stream>>(emptyMap())
-  private val calls = AtomicReference<Map<String, Call>>(emptyMap())
+  private val calls = AtomicReference<Map<String, Call<*>>>(emptyMap())
   private val probe = AtomicReference<CompletableDeferred<Boolean>?>(null)
   private val requestIds = AtomicLong(0)
   private val opened = CompletableDeferred<Unit>()
   private val loss = CompletableDeferred<SessionLoss>()
+  private val wakeLiveness = Channel<Unit>(Channel.CONFLATED)
   private val slicer = FrameSlicer()
+  private val exitReader = JsonReader()
   private lateinit var socket: WireSocket
   private var watch: Job? = null
 
   @Volatile private var refusedWith: Int? = null
+  @Volatile private var background = false
   @Volatile private var lastInboundMs = 0L
   @Volatile private var firstPingMs = NO_PING
   @Volatile private var lastPingMs = NO_PING
@@ -94,14 +89,15 @@ private constructor(
     get() = config
 
   override val commands: CommandPort = CommandPort { payload ->
-    val sent = write(CommandWire.DISPATCH, payload) ?: return@CommandPort NOT_SENT
+    val sent = write(CommandWire.DISPATCH, payload) { it.skipValue() } ?: return@CommandPort NOT_SENT
+    if (nowMs() - lastInboundMs >= liveness.actionProbeAfterMs) scope.launch { if (!probe(liveness.actionProbeMs)) stoppedAnswering() }
     scope.async(start = CoroutineStart.UNDISPATCHED) { dispatchOutcome { reply(sent) } }
   }
 
   companion object {
     private const val NO_PING = -1L
     private val NOT_SENT = CompletableDeferred<DispatchOutcome>(DispatchOutcome.NotSent)
-    const val MAX_ACK_WINDOW = 4
+    const val MAX_ACK_WINDOW = 32
 
     /**
      * Opens the socket and asks the host about itself in the same breath. [ackWindow] above 1 must
@@ -139,22 +135,71 @@ private constructor(
       return session
     }
 
-    internal fun serverInfo(config: JsonElement): ServerInfo {
-      val root = config as? JsonObject ?: throw WireFault("server config is not an object")
-      val environment = root.obj("environment") ?: throw WireFault("server config without environment")
+    internal fun serverInfo(configJson: String): ServerInfo = readServerInfo(JsonReader(configJson))
+
+    internal fun readServerInfo(r: JsonReader): ServerInfo {
+      if (!r.isObject()) throw WireFault("server config is not an object")
+      var hasEnvironment = false
+      var build: String? = null
+      var migration: Int? = null
+      var threadMarker = false
+      var shellMarker = false
+      var ackWindow: Int? = null
+      r.beginObject()
+      while (true) {
+        val key = r.nextKey(ServerConfigKeys)
+        if (key == JsonReader.END) break
+        when (key) {
+          ServerConfigKeys.environment -> {
+            if (!r.isObject()) throw WireFault("server config without environment")
+            hasEnvironment = true
+            r.beginObject()
+            while (true) {
+              val ek = r.nextKey(ServerEnvKeys)
+              if (ek == JsonReader.END) break
+              when (ek) {
+                ServerEnvKeys.serverVersion -> build = if (r.isString()) r.readString() else null.also { r.skipValue() }
+                ServerEnvKeys.databaseMigration -> migration = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
+                ServerEnvKeys.capabilities -> {
+                  if (r.isObject()) {
+                    r.beginObject()
+                    while (true) {
+                      val ck = r.nextKey(ServerCapKeys)
+                      if (ck == JsonReader.END) break
+                      when (ck) {
+                        ServerCapKeys.wsAckWindow -> ackWindow = if (r.isNumber()) r.readLong().toInt() else null.also { r.skipValue() }
+                        else -> r.skipValue()
+                      }
+                    }
+                  } else {
+                    r.skipValue()
+                  }
+                }
+                else -> r.skipValue()
+              }
+            }
+          }
+          ServerConfigKeys.threadResumeCompletionMarker -> threadMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
+          ServerConfigKeys.shellResumeCompletionMarker -> shellMarker = if (r.isBoolean()) r.readBoolean() else false.also { r.skipValue() }
+          else -> r.skipValue()
+        }
+      }
+      if (!hasEnvironment) throw WireFault("server config without environment")
       return ServerInfo(
-        build = environment.string("serverVersion") ?: throw WireFault("server config without a version"),
-        migration = environment.long("databaseMigration")?.toInt(),
-        threadMarker = root.bool("threadResumeCompletionMarker") == true,
-        shellMarker = root.bool("shellResumeCompletionMarker") == true,
-        ackWindow = environment.obj("capabilities")?.long("wsAckWindow")?.toInt(),
+        build = build ?: throw WireFault("server config without a version"),
+        migration = migration,
+        threadMarker = threadMarker,
+        shellMarker = shellMarker,
+        ackWindow = ackWindow,
       )
     }
   }
 
   private suspend fun askConfig() {
     try {
-      config.complete(serverInfo(call(SubscribeWire.CONFIG, "{}")))
+      val sent = write(SubscribeWire.CONFIG, "{}", ::readServerInfo)
+        ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null))
+      config.complete(reply(sent))
     } catch (cancelled: CancellationException) {
       config.cancel(cancelled)
       throw cancelled
@@ -196,25 +241,37 @@ private constructor(
     }
   }
 
+  override fun setBackground(background: Boolean) {
+    if (this.background == background) return
+    this.background = background
+    if (background) {
+      firstPingMs = NO_PING
+      lastPingMs = NO_PING
+    } else {
+      lastInboundMs = nowMs()
+    }
+    wakeLiveness.trySend(Unit)
+  }
+
   override fun close() {
     socket.close()
     end(SessionLoss("closed by the client"))
   }
 
-  /** One unary call. [payload] is the request's JSON object as text. */
-  suspend fun call(tag: String, payload: String): JsonElement =
-    reply(write(tag, payload) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+  /** One unary call. [payload] is the request's JSON object as text; returns the raw JSON reply value. */
+  suspend fun call(tag: String, payload: String): String =
+    reply(write(tag, payload) { it.readRaw() } ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
 
-  private fun write(tag: String, payload: String): Sent? {
+  private fun <T> write(tag: String, payload: String, parseSuccess: (JsonReader) -> T): Sent<T>? {
     val id = nextId()
-    val call = Call(tag, CompletableDeferred())
+    val call = Call(tag, CompletableDeferred(), parseSuccess)
     put(calls, id, call)
     if (!loss.isCompleted && socket.send(request(id, tag, payload))) return Sent(id, call)
     take(calls, id)
     return null
   }
 
-  private suspend fun reply(sent: Sent): JsonElement =
+  private suspend fun <T> reply(sent: Sent<T>): T =
     try {
       withTimeoutOrNull(liveness.replyTimeoutMs) { sent.call.reply.await() } ?: throw ReplyTimeout(sent.call.tag)
     } finally {
@@ -227,8 +284,11 @@ private constructor(
 
   override fun onMessage(text: String) {
     lastInboundMs = nowMs()
-    firstPingMs = NO_PING
-    lastPingMs = NO_PING
+    if (firstPingMs != NO_PING) {
+      firstPingMs = NO_PING
+      lastPingMs = NO_PING
+      wakeLiveness.trySend(Unit)
+    }
     probe.exchange(null)?.complete(true)
     try {
       slicer.slice(text, router)
@@ -254,15 +314,22 @@ private constructor(
         val call = take(calls, requestId)
         val stream = if (call == null) take(streams, requestId) else null
         if (call == null && stream == null) return
-        val frame = RpcFrames.parseOne(jsonObjectOf("_tag" to JsonPrimitive("Exit"), "requestId" to JsonPrimitive(requestId), "exit" to WireJson.parseToJsonElement(text.substring(start, end))))
-        val result = (frame as ServerFrame.Exit).result
-        if (call != null) {
-          when (result) {
-            is ExitResult.Success -> call.reply.complete(result.value)
-            is ExitResult.Failure -> call.reply.completeExceptionally(RpcFailed(call.tag, result))
+        val r = exitReader
+        r.reset(text, start, end)
+        try {
+          if (call != null) {
+            completeCall(call, r)
+          } else {
+            val endState =
+              RpcFrames.parseExitValue(
+                r,
+                onSuccess = { StreamEnd.Completed },
+                onFailure = { streamEnd(it) },
+              )
+            stream?.sink?.ended(endState)
           }
-        } else {
-          stream?.sink?.ended(streamEnd(result))
+        } finally {
+          r.release()
         }
       }
 
@@ -280,9 +347,22 @@ private constructor(
       override fun unknown() = Unit
     }
 
-  private fun streamEnd(result: ExitResult): StreamEnd {
-    val failure = result as? ExitResult.Failure ?: return StreamEnd.Completed
-    val tags = failure.causes.mapNotNull { ((it as? FailureCause.Fail)?.error as? JsonObject)?.string("_tag") }
+  private fun <T> completeCall(call: Call<T>, r: JsonReader) {
+    RpcFrames.parseExitValue(
+      r,
+      onSuccess = { valueReader ->
+        try {
+          call.reply.complete(call.parseSuccess(valueReader))
+        } catch (fault: RuntimeException) {
+          call.reply.completeExceptionally(fault)
+        }
+      },
+      onFailure = { failure -> call.reply.completeExceptionally(RpcFailed(call.tag, failure)) },
+    )
+  }
+
+  private fun streamEnd(failure: ExitResult.Failure): StreamEnd {
+    val tags = failure.causes.mapNotNull { (it as? FailureCause.Fail)?.tag }
     val kind =
       when {
         FORBIDDEN in tags -> RefusalKind.Forbidden
@@ -295,14 +375,25 @@ private constructor(
   private fun end(reason: SessionLoss) {
     if (!loss.complete(reason)) return
     watch?.cancel()
+    wakeLiveness.close()
     probe.exchange(null)?.complete(false)
     val lost = ConnectionLost(SessionEnd.Closed(TransportUnreachable(reason.reason), null))
     for (call in calls.exchange(emptyMap()).values) call.reply.completeExceptionally(lost)
     for (stream in streams.exchange(emptyMap()).values) stream.sink.ended(StreamEnd.Lost)
   }
 
+  private fun stoppedAnswering() {
+    if (loss.isCompleted) return
+    socket.cancel()
+    end(SessionLoss("the host stopped answering"))
+  }
+
   private suspend fun watchLiveness() {
     while (!loss.isCompleted) {
+      if (background) {
+        if (wakeLiveness.receiveCatching().isClosed) return
+        continue
+      }
       val now = nowMs()
       val idle = now - lastInboundMs
       if (idle >= liveness.idleBeforePingMs && (lastPingMs == NO_PING || now - lastPingMs >= liveness.pingEveryMs)) {
@@ -312,13 +403,13 @@ private constructor(
       }
       val firstPing = firstPingMs
       if (firstPing != NO_PING && now >= maxOf(lastInboundMs + liveness.inboundTimeoutMs, firstPing + liveness.pongGraceMs)) {
-        socket.cancel()
-        end(SessionLoss("the host stopped answering"))
+        stoppedAnswering()
         return
       }
       val nextPing = if (lastPingMs == NO_PING) lastInboundMs + liveness.idleBeforePingMs else lastPingMs + liveness.pingEveryMs
       val deadline = if (firstPing == NO_PING) Long.MAX_VALUE else maxOf(lastInboundMs + liveness.inboundTimeoutMs, firstPing + liveness.pongGraceMs)
-      delay((minOf(nextPing, deadline) - nowMs()).coerceIn(10, liveness.idleBeforePingMs))
+      val waitMs = (minOf(nextPing, deadline) - nowMs()).coerceIn(10, liveness.idleBeforePingMs)
+      withTimeoutOrNull(waitMs) { wakeLiveness.receiveCatching() }
     }
   }
 
@@ -343,6 +434,22 @@ private constructor(
       if (map.compareAndSet(current, current - id)) return value
     }
   }
+}
+
+private object ServerConfigKeys : KeyTable("serverConfig") {
+  val environment = key("environment")
+  val threadResumeCompletionMarker = key("threadResumeCompletionMarker")
+  val shellResumeCompletionMarker = key("shellResumeCompletionMarker")
+}
+
+private object ServerEnvKeys : KeyTable("environment") {
+  val serverVersion = key("serverVersion")
+  val databaseMigration = key("databaseMigration")
+  val capabilities = key("capabilities")
+}
+
+private object ServerCapKeys : KeyTable("capabilities") {
+  val wsAckWindow = key("wsAckWindow")
 }
 
 private const val FORBIDDEN = "EnvironmentAuthorizationError"

@@ -9,7 +9,6 @@ import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
-import dev.deepu.fast.core.persist.LegacySecrets
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
@@ -29,12 +28,20 @@ interface T3Core {
 
   fun lifecycle(event: AppLifecycle)
 
+  fun network(event: NetworkEvent)
+
+  fun trimMemory(pressure: MemoryPressure)
+
   /**
    * Main-safe, never suspends, never blocks, never throws. Before Ready, or for a host that is not
    * open, it returns an ended handle. The returned handle takes the thread's draft from every
    * handle opened before it (see [ThreadHandle]).
    */
   fun thread(ref: ThreadRef): ThreadHandle
+
+  fun prefetch(ref: ThreadRef)
+
+  fun cancelPrefetch(ref: ThreadRef)
 
   suspend fun pair(link: String): PairResult
 
@@ -43,29 +50,32 @@ interface T3Core {
   /** Never throws. When something could not be removed, startup becomes [Startup.Failed] with [StartupFailure.ResetIncomplete] and reset can run again. */
   suspend fun reset()
 
-  fun acknowledge(notice: StartupNotice)
+  /** Never throws. From [StartupFailure.StorageUnopenable], opens the stores again and keeps everything on them; otherwise does nothing. */
+  suspend fun retry()
 }
 
 enum class AppLifecycle { Foreground, Background }
 
+enum class NetworkEvent { Available, Unavailable }
+
+enum class MemoryPressure { Background, Low }
+
 sealed interface Startup {
   data object Loading : Startup
 
-  data class Ready(val notice: StartupNotice?) : Startup
+  data object Ready : Startup
 
-  /** [T3Core.reset] works from here and removes the old database and credentials too. */
+  /** [T3Core.retry] works from [StartupFailure.StorageUnopenable]. [T3Core.reset] works from here. */
   data class Failed(val reason: StartupFailure) : Startup
 }
 
 enum class StartupFailure {
-  /** user.db or cache.db cannot be opened. */
+  /** user.db cannot be opened, or cache.db cannot be created. Nothing was removed. */
   StorageUnopenable,
 
   /** A reset could not remove everything. Some local data may still be on the device. */
   ResetIncomplete,
 }
-
-enum class StartupNotice { LegacyDataUnreadable, LegacyDataDelayed }
 
 data class EnvironmentModel(val id: EnvironmentId, val label: String, val origin: String, val link: LinkStatus)
 
@@ -92,7 +102,6 @@ class CorePlatform(
   val files: DatabaseFiles,
   val fileExists: (String) -> Boolean,
   val vault: SecretVault,
-  val legacySecrets: LegacySecrets?,
   val sockets: WireSocketFactory,
   val http: HttpTransport,
   val scope: CoroutineScope,

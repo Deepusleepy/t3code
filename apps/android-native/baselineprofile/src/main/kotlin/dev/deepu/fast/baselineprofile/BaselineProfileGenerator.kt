@@ -19,6 +19,25 @@ class BaselineProfileGenerator {
   @get:Rule val rule = BaselineProfileRule()
 
   @Test
+  fun generateStartup() {
+    val args = InstrumentationRegistry.getArguments()
+    val pairingUrl = args.getString("pairingUrl")
+    if (!pairingUrl.isNullOrBlank()) pairOnce(pairingUrl)
+
+    rule.collect(
+      packageName = PACKAGE_NAME,
+      includeInStartupProfile = true,
+      maxIterations = 5,
+      stableIterations = 2,
+    ) {
+      killProcess()
+      pressHome()
+      startActivityAndWait()
+      check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
+    }
+  }
+
+  @Test
   fun generate() {
     val args = InstrumentationRegistry.getArguments()
     val pairingUrl = args.getString("pairingUrl")
@@ -29,7 +48,7 @@ class BaselineProfileGenerator {
     check(fakeClient || !streamControlUrl.isNullOrBlank()) {
       "A real client streams only through streamControlUrl; typing into the composer would send a real turn"
     }
-    var paired = pairingUrl.isNullOrBlank()
+    if (!pairingUrl.isNullOrBlank()) pairOnce(pairingUrl)
 
     rule.collect(
       packageName = PACKAGE_NAME,
@@ -37,15 +56,7 @@ class BaselineProfileGenerator {
       maxIterations = 5,
       stableIterations = 2,
     ) {
-      if (!paired) {
-        val pairLink = "deepufast://connections/new?pairingUrl=${Uri.encode(pairingUrl)}"
-        openDeepLink(pairLink)
-        check(device.wait(Until.hasObject(By.text("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
-        Thread.sleep(1_000)
-        killProcess()
-        paired = true
-      }
-
+      killProcess()
       pressHome()
       startActivityAndWait()
       check(device.wait(Until.hasObject(By.text("New thread")), 15_000)) { "Cold start did not reach HomeScreen" }
@@ -85,10 +96,22 @@ class BaselineProfileGenerator {
         Thread.sleep(300)
         checkNotNull(device.findObject(By.desc("Send"))) { "Send not found" }.click()
         check(device.wait(Until.hasObject(By.desc("Stop")), 5_000)) { "Fake stream did not start" }
-        Thread.sleep(4_000)
-        checkNotNull(device.findObject(By.desc("Stop"))) { "Stop not found" }.click()
+        check(device.wait(Until.gone(By.desc("Stop")), 30_000)) { "Fake stream did not complete" }
+        Thread.sleep(500)
       }
     }
+  }
+
+  private fun pairOnce(pairingUrl: String) {
+    val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    context.startActivity(checkNotNull(context.packageManager.getLaunchIntentForPackage(PACKAGE_NAME)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    if (!device.wait(Until.hasObject(By.text("New thread")), 5_000)) {
+      openDeepLink("deepufast://connections/new?pairingUrl=${Uri.encode(pairingUrl)}")
+      check(device.wait(Until.hasObject(By.text("New thread")), 30_000)) { "Pairing did not reach HomeScreen" }
+      Thread.sleep(1_000)
+    }
+    device.executeShellCommand("am force-stop $PACKAGE_NAME")
   }
 
   private fun openDeepLink(uri: String) {

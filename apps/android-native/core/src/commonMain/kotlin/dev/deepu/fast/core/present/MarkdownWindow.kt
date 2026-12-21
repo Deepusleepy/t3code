@@ -19,9 +19,8 @@ internal class MarkdownWindow {
     val source: TextChunks
     val cost: Long
 
-    class Parsed(val doc: StreamingMarkdown) : Entry {
-      override val source: TextChunks
-        get() = doc.source
+    class Parsed(override val source: TextChunks, val doc: StreamingMarkdown) : Entry {
+      constructor(doc: StreamingMarkdown) : this(doc.source, doc)
 
       override val cost: Long
         get() = doc.cost
@@ -153,16 +152,17 @@ internal class MarkdownWindow {
         continue
       }
       val entry = entries[key]
-      if (entry != null && entry.source === text) {
+      if (entry != null && (entry.source === text || entry.source.sameText(text))) {
         when (entry) {
           is Entry.Rejected -> {
+            if (entry.source !== text) entries[key] = Entry.Rejected(text)
             out = attach(out, at, row, null)
             continue
           }
           is Entry.Parsed -> {
             if (used + entry.cost <= caps.bytes) {
               entries.remove(key)
-              entries[key] = entry
+              entries[key] = if (entry.source === text) entry else Entry.Parsed(text, entry.doc)
               used += entry.cost
               out = attach(out, at, row, entry.doc.blocks)
             } else {
@@ -268,6 +268,28 @@ internal class MarkdownWindow {
     return out
   }
 
+  fun clear(rows: ChunkedList<FeedRow>, index: Map<String, Int>): ChunkedList<FeedRow> {
+    laneAsked = null
+    laneLineage = false
+    laneAppended = 0
+    sliced = ""
+    slicedText = null
+    wanted = emptySet()
+    var out = rows
+    if (entries.isNotEmpty()) {
+      for ((key, entry) in entries) if (entry is Entry.Parsed) out = strip(out, index, key)
+      entries.clear()
+      entriesBytes = 0L
+      parsedCount = 0
+    }
+    val streamingRow = streamingKey
+    if (streamingRow != null) {
+      dropStreaming()
+      out = strip(out, index, streamingRow)
+    }
+    return out
+  }
+
   fun retireParse(key: String, source: TextChunks) {
     if (laneAsked?.key == key && laneAsked?.source === source) {
       laneAsked = null
@@ -358,7 +380,7 @@ internal class MarkdownWindow {
         parsedCount--
         iterator.remove()
         out = strip(out, index, key)
-      } else if (index[key]?.let { textOf(out[it]) } !== entry.source) {
+      } else if (index[key]?.let { textOf(out[it]) }?.let { it === entry.source || it.sameText(entry.source) } != true) {
         iterator.remove()
       }
     }
@@ -428,7 +450,7 @@ internal class MarkdownWindow {
   private fun estimate(key: String, text: TextChunks): Long {
     if (key == streamingKey && streamingSource != null) return streamingCost
     val entry = entries[key]
-    if (entry != null && entry.source === text) return entry.cost
+    if (entry != null && (entry.source === text || entry.source.sameText(text))) return entry.cost
     return text.length * 4L
   }
 

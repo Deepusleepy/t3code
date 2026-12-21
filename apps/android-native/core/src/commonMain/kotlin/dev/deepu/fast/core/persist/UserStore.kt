@@ -39,7 +39,6 @@ data class SentRevision(val revision: Long, val operation: OperationId)
 internal class UserStartup(
   val cacheStale: Boolean,
   val floors: GrantFloors,
-  val legacy: LegacyMarker?,
   val registrations: List<Registration>,
   val staged: List<CredentialRef>,
   val operations: Map<EnvironmentId, List<StoredOperation>>,
@@ -55,7 +54,7 @@ class GrantFloors internal constructor(private val live: Map<EnvironmentId, Long
  * device. [unreadable] is set when its stored status or reason is one this version cannot read; it
  * then loads as [ReceiptStatus.Failed], so only a tap sends it, and the gate is asked again first.
  * A stop or decision made on this device loads with [isControl] set, [kind] as
- * [OperationKind.ImportedControl] and, for a decision, [shown] as the outbox stored it.
+ * [OperationKind.UnreadableControl] and, for a decision, [shown] as the outbox stored it.
  */
 data class StoredOperation(
   val id: OperationId,
@@ -148,9 +147,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         ),
       )
 
-    internal const val LEGACY_IMPORT = "legacy_import"
-    private const val LEGACY_TRIES = "legacy_import_tries"
-    const val IMPORTED_GEN = 0L
     private const val NEXT_GEN = "next_gen"
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
@@ -174,6 +170,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       try {
         sql.queryOne("PRAGMA busy_timeout=5000") {}
         sql.script("PRAGMA synchronous=FULL")
+        sql.queryOne("PRAGMA journal_size_limit=${CacheStore.WAL_KEPT_BYTES}") {}
         val version = sql.queryOne("PRAGMA user_version") { it.getLong(0).toInt() } ?: 0
         if (version < migrations.last().version) sql.queryOne("PRAGMA journal_mode=WAL") {}
         sql.migrate(migrations, version)
@@ -234,7 +231,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     return UserStartup(
       cacheStale = CACHE_STALE in meta,
       floors = GrantFloors(registrations.associate { it.owner.env to it.owner.gen }, meta[NEXT_GEN] ?: 1L),
-      legacy = meta[LEGACY_IMPORT]?.let { LegacyMarker.of(it) },
       registrations = registrations,
       staged = staged,
       operations = operations,
@@ -283,11 +279,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
       override suspend fun lower() = onStore { exec("DELETE FROM meta WHERE key = ?", CACHE_STALE) }
     }
-
-  internal suspend fun cacheIsStale(): Boolean = onStore { queryOne("SELECT value FROM meta WHERE key = ?", CACHE_STALE) { true } ?: false }
-
-  internal suspend fun grantFloors(): GrantFloors =
-    onStore { GrantFloors(query("SELECT env, gen FROM registrations") { EnvironmentId(it.getText(0)) to it.getLong(1) }.toMap(), unallocatedGen()) }
 
   suspend fun draft(env: EnvironmentId, thread: ThreadId): Draft? =
     onStore {
@@ -416,49 +407,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun settle(grant: GrantLease, id: OperationId) = recording(grant) { exec("DELETE FROM outbox WHERE op = ?", id.value) }
 
-  internal suspend fun legacyMarker(): LegacyMarker? = onStore { importMarker() }
-
-  internal suspend fun legacyTries(): Int = onStore { queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_TRIES) { it.getLong(0).toInt() } ?: 0 }
-
-  internal suspend fun countLegacyTry() = onStore { exec("INSERT INTO meta(key, value) VALUES (?, 1) ON CONFLICT(key) DO UPDATE SET value = value + 1", LEGACY_TRIES) }
-
-  internal suspend fun markLegacy(marker: LegacyMarker) =
-    onStore {
-      transaction {
-        setMarker(marker)
-        exec("DELETE FROM meta WHERE key = ?", LEGACY_TRIES)
-      }
-    }
-
-  internal suspend fun acknowledgeLegacyUnreadable() =
-    onStore { exec("UPDATE meta SET value = ? WHERE key = ? AND value = ?", LegacyMarker.UnreadableSeen.code, LEGACY_IMPORT, LegacyMarker.Unreadable.code) }
-
-  internal suspend fun commitLegacyImport(hosts: List<Pair<LegacyHost, CredentialRef>>, commands: List<LegacyCommand>): Boolean =
-    changingRegistrations {
-      transaction {
-        if (importMarker() != null) return@transaction false
-        for ((host, ref) in hosts) {
-          if (registrationOf(host.env) != null) continue
-          exec(
-            "INSERT INTO registrations(env, gen, label, origin, descriptor, credential, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            host.env.value, allocateGen(), host.label, host.origin, host.descriptor, ref.key, host.addedAtMs,
-          )
-          exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key)
-        }
-        for (command in commands) {
-          val message = command.kind as? OperationKind.Message
-          exec(
-            "INSERT OR IGNORE INTO outbox(op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at) VALUES (?, ?, ?, $IMPORTED_GEN, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
-            command.commandId, command.env.value, command.thread.value, message?.messageId, message?.text, command.commandId, command.payload,
-            statusColumn(command.status), (command.status as? ReceiptStatus.Rejected)?.reason, command.attempts, command.firstSentAtMs, command.createdAtMs,
-          )
-        }
-        setMarker(LegacyMarker.Done)
-        exec("DELETE FROM meta WHERE key = ?", LEGACY_TRIES)
-        true
-      }
-    }
-
   suspend fun close() =
     withContext(dispatcher + NonCancellable) {
       registered.store(null)
@@ -473,11 +421,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.allRegistrations(): List<Registration> =
     query("SELECT env, gen, label, origin, descriptor, credential, added_at FROM registrations ORDER BY added_at, env", row = ::registration)
-
-  private fun Sql.importMarker(): LegacyMarker? = queryOne("SELECT value FROM meta WHERE key = ?", LEGACY_IMPORT) { LegacyMarker.of(it.getLong(0)) }
-
-  private fun Sql.setMarker(marker: LegacyMarker) =
-    exec("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", LEGACY_IMPORT, marker.code)
 
   private fun Sql.nextOrder(): Long = queryOne("SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox") { it.getLong(0) } ?: 1L
 
@@ -518,7 +461,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       env = EnvironmentId(row.getText(1)),
       thread = ThreadId(row.getText(2)),
       gen = row.getLong(3),
-      kind = row.text(4)?.let { id -> CommandWire.readMessage(row.getText(8), row.getLong(13))?.let { OperationKind.Message(id, row.getText(5), row.long(6), it) } } ?: OperationKind.ImportedControl,
+      kind = row.text(4)?.let { id -> CommandWire.readMessage(row.getText(8), row.getLong(13))?.let { OperationKind.Message(id, row.getText(5), it) } } ?: OperationKind.UnreadableControl,
       commandId = row.getText(7),
       payload = row.getText(8),
       status = status,
@@ -538,20 +481,3 @@ private const val FAILED = "Failed"
 private const val REJECTED = "Rejected"
 private const val WITHHELD = "Withheld"
 private const val UNCONFIRMED = "Unconfirmed"
-
-private fun statusColumn(status: ReceiptStatus.Progress): String =
-  when (status) {
-    ReceiptStatus.Failed -> FAILED
-    is ReceiptStatus.Rejected -> REJECTED
-    else -> PENDING
-  }
-
-internal enum class LegacyMarker(val code: Long) {
-  Done(1),
-  Unreadable(2),
-  UnreadableSeen(3);
-
-  companion object {
-    fun of(code: Long): LegacyMarker = entries.firstOrNull { it.code == code } ?: Done
-  }
-}

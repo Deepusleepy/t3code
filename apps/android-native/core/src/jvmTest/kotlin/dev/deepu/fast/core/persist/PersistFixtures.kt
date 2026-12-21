@@ -164,37 +164,9 @@ class MemoryVault : SecretVault {
   }
 }
 
-class MemoryLegacySecrets(private val credentials: Map<EnvironmentId, Credential> = emptyMap()) : LegacySecrets {
-  val reads = ArrayList<EnvironmentId>()
-
-  /** Files these secrets report as their own and never delete, as a discard that silently left them does. */
-  var keptFiles: List<String> = emptyList()
-  var discarded = false
-
-  override val files: List<String>
-    get() = keptFiles
-
-  /** Environments whose read throws, as an unavailable Keystore does, until removed. */
-  val failing = HashSet<EnvironmentId>()
-
-  /** When set, every read waits here first. */
-  var gate: CompletableDeferred<Unit>? = null
-
-  override suspend fun read(environment: EnvironmentId, origin: String): Credential? {
-    gate?.await()
-    reads += environment
-    if (environment in failing) throw IllegalStateException("keystore unavailable")
-    return credentials[environment]?.takeIf { it.origin == origin }
-  }
-
-  override suspend fun discard() {
-    discarded = true
-  }
-}
-
 class TempStorage {
-  val dir: File = Files.createTempDirectory("fast-persist").toFile().also { it.deleteOnExit() }
-  val paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, File(dir, "fast.db").path)
+  val dir: File = Files.createTempDirectory(runRoot.toPath(), "store").toFile()
+  val paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path)
   private var keys = 0
 
   suspend fun open(
@@ -204,6 +176,11 @@ class TempStorage {
     driver: SQLiteDriver = BundledSQLiteDriver(),
     budget: CacheBudget = CacheBudget(),
   ): Storage = Storage.open(driver, paths, JvmDatabaseFiles, vault, StorageDispatchers(dispatcher, dispatcher, dispatcher), scope, { "cred-${++keys}" }, budget)
+
+  private companion object {
+    val runRoot: File =
+      Files.createTempDirectory("fast-persist").toFile().also { root -> Runtime.getRuntime().addShutdownHook(Thread { root.deleteRecursively() }) }
+  }
 }
 
 class CacheEvents(private val storage: Storage) {

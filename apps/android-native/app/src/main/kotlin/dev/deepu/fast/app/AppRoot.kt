@@ -31,17 +31,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.nav.BackStack
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.pair.PairScreen
+import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.FastButton
+import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.unsupported.UnsupportedScreen
 import dev.deepu.fast.core.EnvironmentId
@@ -50,7 +53,6 @@ import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
-import dev.deepu.fast.core.runtime.StartupNotice
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -60,7 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchRequest>) {
+fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: StateFlow<LaunchRequest>) {
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
@@ -71,14 +73,9 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
       return
     }
     is Startup.Failed -> {
-      StartupFailed(current.reason, onReset = { scope.launch { core.reset() } })
+      StartupFailed(current.reason, onRetry = { scope.launch { core.retry() } }, onReset = { scope.launch { core.reset() } })
       return
     }
-  }
-  val notice = (startup as? Startup.Ready)?.notice
-  if (notice != null) {
-    StartupNoticeScreen(notice, onAcknowledge = { core.acknowledge(notice) })
-    return
   }
   val warm = remember(core) { WarmHandles(core) }
   val initial = remember { launches.value }
@@ -94,6 +91,17 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
   var awaited by rememberSaveable(saver = AwaitedThread.Saver) { mutableStateOf(null) }
   val holder = rememberSaveableStateHolder()
   val replaceAll: (make: (String) -> Route) -> Unit = { make -> stack.replaceAll(make).forEach(holder::removeState) }
+  val openThread: (ThreadRef) -> Unit = { ref ->
+    warm.press(ref)
+    stack.push { id -> Route.Thread(id, ref) }
+  }
+  fun openLink(thread: ThreadRef, autoSend: String?) {
+    pendingSend = PendingSend.of(thread, autoSend)
+    val top = stack.top
+    if (top is Route.Thread && top.ref == thread) return
+    replaceAll { id -> Route.Home(id) }
+    openThread(thread)
+  }
   LaunchedEffect(stack.top.id) { warm.clear() }
   LaunchedEffect(Unit) {
     snapshotFlow { stack.routes.singleOrNull() is Route.Pair }
@@ -109,7 +117,10 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
         if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
         else stack.push { id -> Route.Pair(id, pairingUrl) }
       } else {
-        AwaitedThread.of(request)?.let { awaited = it }
+        val link = AwaitedThread.of(request) ?: return@collect
+        val thread = link.destination(core.environments.value)
+        awaited = if (thread == null) link else null
+        if (thread != null) openLink(thread, link.autoSend)
       }
     }
   }
@@ -118,17 +129,10 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
     val thread =
       request.destination(core.environments.value)
         ?: if (request.waitsForPairing) withTimeoutOrNull(PAIRING_WAIT_MS) { core.environments.mapNotNull(request::destination).first() } else null
+    if (awaited !== request) return@LaunchedEffect
     awaited = null
-    if (thread == null) {
-      stack.push { id -> Route.HostNotPaired(id) }
-      return@LaunchedEffect
-    }
-    pendingSend = PendingSend.of(thread, request.autoSend)
-    val top = stack.top
-    if (!(top is Route.Thread && top.ref == thread)) {
-      replaceAll { id -> Route.Home(id) }
-      stack.push { id -> Route.Thread(id, thread) }
-    }
+    if (thread == null) stack.push { id -> Route.HostNotPaired(id) }
+    else openLink(thread, request.autoSend)
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   val pop: () -> Unit = {
@@ -137,13 +141,15 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
   }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
-  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
+  val context = LocalContext.current
+  val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
+  CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors, LocalIs24Hour provides is24Hour) {
     val route = stack.top
     holder.SaveableStateProvider(route.id) {
       when (route) {
         is Route.Pair ->
           PairScreen(
-            core,
+            pairings,
             initialLink = route.link,
             pairImmediately = BuildConfig.LAUNCH_AUTOMATION && route.link != null,
             onPaired = { if (stack.top == route) replaceAll { id -> Route.Home(id) } },
@@ -154,7 +160,7 @@ fun FastAppRoot(core: T3Core, fronts: IntState, launches: StateFlow<LaunchReques
             core,
             warm,
             homeList,
-            onOpen = { ref -> stack.push { id -> Route.Thread(id, ref) } },
+            onOpen = openThread,
             onOpenUnsupported = openUnsupported,
             onPair = { stack.push { id -> Route.Pair(id) } },
           )
@@ -222,16 +228,17 @@ private class PendingSend(val thread: ThreadRef, val text: String) {
 }
 
 @Composable
-private fun StartupFailed(reason: StartupFailure, onReset: () -> Unit) {
+private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: () -> Unit) {
   var confirming by rememberSaveable(reason) { mutableStateOf(false) }
   val (title, detail) =
     when (reason) {
-      StartupFailure.StorageUnopenable -> "Could not open local data" to "The data saved on this device could not be read."
+      StartupFailure.StorageUnopenable -> "Could not open local data" to "The data saved on this device could not be read. Nothing has been removed."
       StartupFailure.ResetIncomplete -> "Reset did not finish" to "Some local data could not be removed. Reset again to finish."
     }
   Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
     EmptyState(title, detail, Modifier.align(Alignment.Center)) {
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Fast.space.unit * 3)) {
+        if (reason == StartupFailure.StorageUnopenable) FastButton("Try again", ButtonTone.Primary, onClick = onRetry)
         Txt(
           "Resetting removes cached threads, saved hosts and unsent messages from this device. You will pair again.",
           Fast.type.bodyCentered,
@@ -257,22 +264,6 @@ private fun HostNotPairedScreen(onBack: () -> Unit) {
         "This link opens a thread on a host that is not paired with this device. Pair that host, then open the link again.",
         Modifier.align(Alignment.Center),
       )
-    }
-  }
-}
-
-@Composable
-private fun StartupNoticeScreen(notice: StartupNotice, onAcknowledge: () -> Unit) {
-  val (title, detail) =
-    when (notice) {
-      StartupNotice.LegacyDataUnreadable ->
-        "Saved hosts could not be read" to "The hosts and unsent messages saved by the previous version could not be read. Pair your hosts again."
-      StartupNotice.LegacyDataDelayed ->
-        "Saved hosts were not read" to "Your saved hosts could not be read this time. They will be tried again next time the app starts."
-    }
-  Box(Modifier.fillMaxSize().background(Fast.colors.screen)) {
-    EmptyState(title, detail, Modifier.align(Alignment.Center)) {
-      FastButton("Continue", ButtonTone.Primary, onClick = onAcknowledge)
     }
   }
 }

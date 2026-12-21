@@ -13,7 +13,6 @@ import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.Draft
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
-import dev.deepu.fast.core.persist.MemoryLegacySecrets
 import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.TempStorage
@@ -42,7 +41,6 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   val temp = TempStorage()
   val world = FakeWorld(host, test.backgroundScope)
   val vault = MemoryVault()
-  var legacy: MemoryLegacySecrets? = null
   var files: DatabaseFiles = JvmDatabaseFiles
   val driver = CountingDriver()
   val errors = ArrayList<Throwable>()
@@ -66,7 +64,6 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       files = files,
       fileExists = { File(it).exists() },
       vault = vault,
-      legacySecrets = legacy,
       sockets = host,
       http = host,
       scope = scope,
@@ -78,10 +75,11 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       bounds = bounds,
     )
 
-  fun start(): T3Core {
+  fun start(beforeStart: T3Core.() -> Unit = {}): T3Core {
     val job = Job(test.backgroundScope.coroutineContext[Job])
     process = job
     core = T3Core(platform(CoroutineScope(test.backgroundScope.coroutineContext + job)))
+    core.beforeStart()
     core.start()
     test.runCurrent()
     return core

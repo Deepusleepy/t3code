@@ -70,8 +70,8 @@ class SubscribeWireTest {
   fun aHistoryPathEscapesTheThreadAndTheCursorAndAsksOnlyForTheFormsOfItsSubscribe() {
     assertEquals("/api/orchestration/threads/t1/history?cursor=cursor-1&view=activity", SubscribeWire.historyPath(ThreadId("t1"), "cursor-1", OptInSet.None))
     assertEquals(
-      "/api/orchestration/threads/a%2Fb%20c/history?cursor=x%3D1%26y%2B%C3%A9&view=activity&compactIds=1&dedupeBodies=1",
-      SubscribeWire.historyPath(ThreadId("a/b c"), "x=1&y+é", OptInSet.None + OptIn.ThreadCompactIds + OptIn.DedupedBodies + OptIn.TextDeltas),
+      "/api/orchestration/threads/a%2Fb%20c/history?cursor=x%3D1%26y%2B%C3%A9&view=activity&compactIds=1&dedupeBodies=1&compactItemBodies=1",
+      SubscribeWire.historyPath(ThreadId("a/b c"), "x=1&y+é", OptInSet.None + OptIn.ThreadCompactIds + OptIn.DedupedBodies + OptIn.CompactItemBodies + OptIn.TextDeltas),
     )
   }
 }

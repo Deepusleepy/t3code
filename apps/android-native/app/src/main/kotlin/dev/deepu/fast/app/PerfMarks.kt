@@ -5,7 +5,6 @@ import dev.deepu.fast.core.ThreadRef
 
 internal object PerfMarks {
   private const val TAG = "T3Perf"
-  private val THREAD_ID = Regex("\"threadId\"\\s*:\\s*\"([^\"]+)\"")
 
   fun touchDown(ref: ThreadRef) {
     if (BuildConfig.BENCH_BUILD) Log.i(TAG, "touch_down thread=${ref.threadId.value}")
@@ -13,7 +12,7 @@ internal object PerfMarks {
 
   fun subscribeSent(frame: String) {
     if (!BuildConfig.BENCH_BUILD || !frame.contains("\"orchestration.subscribeThread\"")) return
-    val threadId = THREAD_ID.find(frame)?.groupValues?.getOrNull(1) ?: return
+    val threadId = Regex("\"threadId\"\\s*:\\s*\"([^\"]+)\"").find(frame)?.groupValues?.getOrNull(1) ?: return
     Log.i(TAG, "subscribe_sent thread=$threadId")
   }
 

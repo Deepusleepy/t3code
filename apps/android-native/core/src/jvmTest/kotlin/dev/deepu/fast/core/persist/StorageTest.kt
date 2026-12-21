@@ -76,18 +76,18 @@ class StorageTest {
   }
 
   @Test
-  fun repairingTheCacheEmptiesItAndKeepsUserData() = runTest {
-    val storage = TempStorage().open(backgroundScope, StandardTestDispatcher(testScheduler))
+  fun forgettingAHostGivesItsCacheDiskSpaceBack() = runTest {
+    val temp = TempStorage()
+    val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler))
     val owner = storage.pair("e1").owner
-    storage.user.saveDraft(held(owner), thread, 1, "draft")
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(1))))
+    val big = ByteArray(1 shl 20) { (it * 31 + it / 7).toByte() }
+    for (index in 0 until 8) storage.cache.submit(CacheChange.ThreadBase(owner, ThreadId("t$index"), index + 1L, Blob.adopt(byteArrayOf(0)), 1, Blob.adopt(byteArrayOf(1)), Blob.adopt(big.copyOf())))
     storage.cache.flush()
-    storage.repairCache()
-    assertNull(storage.cache.paint(owner, thread))
-    assertEquals("draft", storage.user.draft(env, thread)?.text)
-    storage.cache.submit(CacheChange.ThreadPaint(owner, thread, 1, Blob.adopt(byteArrayOf(3))))
+    storage.forgetHost(env)
+    storage.cache.submit(CacheChange.ThreadPaint(storage.pair("e2").owner, thread, 100, Blob.adopt(byteArrayOf(2))))
     storage.cache.flush()
-    assertEquals(Blob.adopt(byteArrayOf(3)), storage.cache.paint(owner, thread))
+    val kept = listOf("", "-wal").sumOf { File(temp.paths.cache + it).length() }
+    assertTrue(kept < 2L * (1 shl 20), "cache.db and its WAL still hold $kept bytes after an 8 MB host was forgotten")
     storage.close()
   }
 
@@ -111,51 +111,40 @@ class StorageTest {
   }
 
   @Test
-  fun cleanupRunningDuringAnImportOrAPairingNeverDeletesTheNewSecret() = runTest {
-    for (during in listOf("pairing", "import")) {
-      val temp = TempStorage()
-      val vault = MemoryVault()
-      val dispatcher = StandardTestDispatcher(testScheduler)
-      val crashed = CredentialRef("cred-crashed")
-      val first = temp.open(backgroundScope, dispatcher, vault)
-      first.user.stageCredential(crashed)
-      vault.write(crashed, "half-paired")
-      first.close()
-      if (during == "import") OldDatabase.write(temp.paths.legacy, 2) { host("e1", "Desk", "https://e1.example", 11) }
-      val storage = temp.open(backgroundScope, dispatcher, vault)
-      vault.holdAfterWrite = CompletableDeferred()
-      val credential = Credential(env, "https://e1.example", "token", TokenBinding.Bearer, emptyList(), 9_000_000_000_000)
-      val switching =
-        async {
-          if (during == "pairing") storage.pair("e1", secret = "new")
-          else storage.importLegacy({ File(it).exists() }, MemoryLegacySecrets(mapOf(env to credential)))
-        }
-      testScheduler.runCurrent()
-      val cleanup = async { storage.releaseAbandoned() }
-      testScheduler.runCurrent()
-      assertTrue(cleanup.isCompleted, "$during: cleanup waits on no lock while the vault is slow")
-      assertEquals(listOf(crashed), vault.deleted, during)
-      vault.holdAfterWrite!!.complete(Unit)
-      switching.await()
-      val registration = assertNotNull(storage.user.registration(env), during)
-      assertNotNull(vault.read(registration.credential), "$during: the new secret is still there")
-      storage.close()
-    }
+  fun cleanupRunningDuringAPairingNeverDeletesTheNewSecret() = runTest {
+    val temp = TempStorage()
+    val vault = MemoryVault()
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val crashed = CredentialRef("cred-crashed")
+    val first = temp.open(backgroundScope, dispatcher, vault)
+    first.user.stageCredential(crashed)
+    vault.write(crashed, "half-paired")
+    first.close()
+    val storage = temp.open(backgroundScope, dispatcher, vault)
+    vault.holdAfterWrite = CompletableDeferred()
+    val switching = async { storage.pair("e1", secret = "new") }
+    testScheduler.runCurrent()
+    val cleanup = async { storage.releaseAbandoned() }
+    testScheduler.runCurrent()
+    assertTrue(cleanup.isCompleted, "cleanup waits on no lock while the vault is slow")
+    assertEquals(listOf(crashed), vault.deleted)
+    vault.holdAfterWrite!!.complete(Unit)
+    switching.await()
+    val registration = assertNotNull(storage.user.registration(env))
+    assertNotNull(vault.read(registration.credential), "the new secret is still there")
+    storage.close()
   }
 
   @Test
-  fun aWipeLeavesNoDatabaseNoSecretAndNoLegacyFile() = runTest {
+  fun aWipeLeavesNoDatabaseAndNoSecret() = runTest {
     val temp = TempStorage()
     val vault = MemoryVault()
     val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
     storage.pair("e1")
     storage.close()
-    OldDatabase.write(temp.paths.legacy, 2) { host("e1", "Desk", "https://desk", 11) }
-    val legacy = MemoryLegacySecrets()
-    Storage.wipe(BundledSQLiteDriver(), temp.paths, JvmDatabaseFiles, { File(it).exists() }, vault, legacy, onError = { throw it })
+    Storage.wipe(BundledSQLiteDriver(), temp.paths, JvmDatabaseFiles, { File(it).exists() }, vault, onError = { throw it })
     assertTrue(vault.secrets.isEmpty())
-    for (path in listOf(temp.paths.user, temp.paths.cache, temp.paths.legacy)) assertFalse(File(path).exists(), path)
-    assertTrue(legacy.discarded)
+    for (path in listOf(temp.paths.user, temp.paths.cache)) assertFalse(File(path).exists(), path)
   }
 
   @Test
@@ -165,7 +154,7 @@ class StorageTest {
     val storage = temp.open(backgroundScope, StandardTestDispatcher(testScheduler), vault)
     storage.pair("e1")
     storage.pair("e2")
-    storage.fullReset({ File(it).exists() }, null, onError = { throw it })
+    storage.fullReset({ File(it).exists() }, onError = { throw it })
     assertTrue(vault.secrets.isEmpty())
     assertFalse(File(temp.paths.user).exists())
     assertFalse(File(temp.paths.cache).exists())

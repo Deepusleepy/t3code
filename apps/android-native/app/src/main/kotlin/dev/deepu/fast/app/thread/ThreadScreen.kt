@@ -22,7 +22,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -39,7 +38,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.nav.Route
@@ -52,8 +50,8 @@ import dev.deepu.fast.app.ui.ApprovalCardView
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.OperationLine
+import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
@@ -65,6 +63,7 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.RequestCard
 import dev.deepu.fast.core.present.SendOffer
@@ -127,31 +126,27 @@ fun ThreadScreen(
       )
     }
   val theme = Fast.theme
-  val context = LocalContext.current
-  val is24Hour = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
   ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
-    CompositionLocalProvider(LocalIs24Hour provides is24Hour) {
-      Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-          AppBar(
-            title = model.header.title,
-            subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
-            subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
-            onBack = onBack,
-          ) {
-            IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
-            IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
-            IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
-          }
-          Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-            if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
-            Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
-            ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
-          }
-          BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.composer, model.stop, handle, field, open.claims, transcript)
+    Box(Modifier.fillMaxSize()) {
+      Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+        AppBar(
+          title = model.header.title,
+          subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
+          subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
+          onBack = onBack,
+        ) {
+          IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
+          IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
+          IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
         }
-        PresentedMark(handle, model, fronts)
+        Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+          if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
+          Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
+          ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+        }
+        BottomPanels(model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, handle, field, open.claims, transcript)
       }
+      PresentedMark(handle, model, fronts)
     }
   }
 }
@@ -192,6 +187,7 @@ private fun BottomPanels(
   requests: List<RequestCard>,
   requestsAreLive: Boolean,
   operations: List<OperationModel>,
+  queue: QueueModel,
   composer: ComposerModel,
   stop: StopControl?,
   handle: ThreadHandle,
@@ -212,7 +208,8 @@ private fun BottomPanels(
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
-    if (card != null || operations.isNotEmpty()) {
+    val queued = queue.messages.isNotEmpty() || queue.resume != null
+    if (card != null || operations.isNotEmpty() || queued) {
       Column(
         Modifier
           .heightIn(max = maxPanel)
@@ -220,6 +217,16 @@ private fun BottomPanels(
           .padding(top = theme.space.panelGap),
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
+        if (queued) {
+          QueueView(
+            queue,
+            listMaxHeight = if (card != null || operations.isNotEmpty()) maxPanel * theme.size.panelOperationsMaxShare else maxPanel,
+            onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
+            onCancel = { message -> handle.act(ThreadAction.CancelQueued(message)) },
+            onRetry = handle::retry,
+            onDiscard = handle::discard,
+          )
+        }
         if (operations.isNotEmpty()) {
           Column(
             Modifier
@@ -246,11 +253,9 @@ private fun BottomPanels(
         claims = claims,
         composer = composer,
         stop = stop,
-        onSend = { shown ->
-          if (field.text.contentEquals(shown)) {
-            transcript.followNextAppend()
-            handle.send(shown.toString(), composer)?.let { field.clearText() }
-          }
+        onSend = {
+          transcript.followNextAppend()
+          handle.send(field.text.toString(), composer)?.let { field.clearText() }
         },
         onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
       )

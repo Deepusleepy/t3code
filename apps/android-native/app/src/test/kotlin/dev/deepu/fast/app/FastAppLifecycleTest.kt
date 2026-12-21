@@ -1,16 +1,24 @@
 package dev.deepu.fast.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.res.Configuration
+import android.net.ConnectivityManager
 import androidx.activity.ComponentActivity
-import org.robolectric.RuntimeEnvironment
+import androidx.core.view.WindowCompat
 import dev.deepu.fast.core.runtime.AppLifecycle
+import dev.deepu.fast.core.runtime.MemoryPressure
+import dev.deepu.fast.core.runtime.NetworkEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -42,5 +50,50 @@ class FastAppLifecycleTest {
     second.start()
     assertEquals(listOf(AppLifecycle.Foreground, AppLifecycle.Background, AppLifecycle.Foreground), edges)
     assertEquals(2, activities.fronts.intValue)
+  }
+
+  @Test
+  @Config(sdk = [34], application = FastApp::class)
+  fun aSwitchToDarkModeRedrawsTheSystemBarIconsForTheNewTheme() {
+    RuntimeEnvironment.setQualifiers("notnight")
+    val screen = Robolectric.buildActivity(MainActivity::class.java).setup()
+    fun lightIcons() = screen.get().window.let { WindowCompat.getInsetsController(it, it.decorView).isAppearanceLightStatusBars }
+    assertEquals(true, lightIcons())
+    val dark = Configuration(screen.get().resources.configuration).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
+    screen.configurationChange(dark)
+    assertEquals("dark bars need light icons", false, lightIcons())
+    screen.pause().stop().destroy()
+  }
+
+  @Test
+  @Suppress("DEPRECATION")
+  fun trimMemoryLevelsMapToBackgroundAndLowPressure() {
+    assertNull(FastApp.memoryPressureFor(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE))
+    assertEquals(MemoryPressure.Background, FastApp.memoryPressureFor(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN))
+    assertEquals(MemoryPressure.Low, FastApp.memoryPressureFor(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW))
+    assertEquals(MemoryPressure.Low, FastApp.memoryPressureFor(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL))
+    assertEquals(MemoryPressure.Low, FastApp.memoryPressureFor(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND))
+    assertEquals(MemoryPressure.Low, FastApp.memoryPressureFor(ComponentCallbacks2.TRIM_MEMORY_COMPLETE))
+  }
+
+  @Test
+  fun networkMonitorReportsOfflineAndAvailableTransitions() {
+    val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val events = ArrayList<NetworkEvent>()
+    val monitor = NetworkMonitor(cm, events::add)
+    monitor.start()
+    try {
+      val shadow = Shadows.shadowOf(cm)
+      val callback = shadow.networkCallbacks.single()
+      val active = cm.activeNetwork!!
+      shadow.setDefaultNetworkActive(false)
+      shadow.setActiveNetworkInfo(null)
+      callback.onLost(active)
+      assertEquals(NetworkEvent.Unavailable, events.last())
+      callback.onAvailable(active)
+      assertEquals(NetworkEvent.Available, events.last())
+    } finally {
+      monitor.stop()
+    }
   }
 }

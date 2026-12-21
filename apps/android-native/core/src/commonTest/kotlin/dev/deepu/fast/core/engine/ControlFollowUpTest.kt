@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.domain.RequestStatus
@@ -63,7 +64,7 @@ class ControlFollowUpTest {
 
   @Test
   fun aRetryWhoseAttemptIsUnseenIsCheckedAgainAndNeverInheritsTheRefusalBeforeIt() {
-    val tracker = ControlFollowUp(T1)
+    val tracker = ControlFollowUp(T1, Grant())
     val state = running()
     tracker.receipts(receipts(ReceiptStatus.Rejected("busy"), attempt = 1), completions = 0)
     tracker.resolve(state, Freshness.Current, completions = 0) {}
@@ -92,7 +93,7 @@ class ControlFollowUpTest {
         ReceiptStatus.Withheld(OverReason.RunEnded),
         ReceiptStatus.Unconfirmed(OverReason.RunEnded),
         ReceiptStatus.NotSent,
-        ReceiptStatus.Held(HoldReason.OlderGrant),
+        ReceiptStatus.Held(HoldReason.OlderGrant, ReceiptStatus.Uncertain),
       )
     val outcomes = listOf(null, ControlOutcome.Checking, ControlOutcome.RetryOffered, ControlOutcome.Superseded)
     for (status in statuses) {
@@ -123,9 +124,9 @@ class ControlFollowUpTest {
         "a card that cannot be answered" to pending.withApproval { it.copy(prompt = " ", reason = null) },
         "no state" to null,
       )
-    for (status in listOf(ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Held(HoldReason.OlderGrant))) {
+    for (status in listOf(ReceiptStatus.Uncertain, ReceiptStatus.Failed, ReceiptStatus.Held(HoldReason.OlderGrant, ReceiptStatus.Uncertain))) {
       for ((case, state) in unresolved) {
-        val tracker = ControlFollowUp(T1)
+        val tracker = ControlFollowUp(T1, Grant())
         val released = ArrayList<OperationId>()
         val receipt = Receipt(allow, T1, kind, status, attempt = 1)
         tracker.receipts(mapOf(allow to receipt), completions = 0)
@@ -151,7 +152,7 @@ class ControlFollowUpTest {
     val allow = OperationId("allow")
     val kind = OperationKind.Control(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), assertNotNull(RequestShown.of(pending, rq1)))
     for (status in listOf(ReceiptStatus.Rejected("busy"), ReceiptStatus.NotSent)) {
-      val tracker = ControlFollowUp(T1)
+      val tracker = ControlFollowUp(T1, Grant())
       val receipt = Receipt(allow, T1, kind, status, attempt = 1)
       tracker.receipts(mapOf(allow to receipt), completions = 0)
       tracker.resolve(pending.withApproval { it.copy(prompt = "a different question") }, Freshness.Current, completions = 1) {}

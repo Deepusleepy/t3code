@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.engine
 
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.outbox.ControlKey
@@ -36,7 +37,7 @@ internal enum class Tap {
   Replace,
 }
 
-internal class ControlFollowUp(private val thread: ThreadId) {
+internal class ControlFollowUp(private val thread: ThreadId, private val grant: Grant) {
   private sealed interface Verdict {
     data object RefusedByHost : Verdict
 
@@ -57,7 +58,9 @@ internal class ControlFollowUp(private val thread: ThreadId) {
     var nextKeyed: HashMap<ControlKey, Receipt>? = null
     for (receipt in receipts.values) {
       val kind = receipt.kind as? OperationKind.Control ?: continue
-      if (receipt.thread == thread) (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[ControlKey.of(kind.command)] = receipt
+      val key = ControlKey.of(kind.command)
+      if (receipt.thread != thread || (key.freedWhenSettled && isSettled(receipt))) continue
+      (nextKeyed ?: HashMap<ControlKey, Receipt>().also { nextKeyed = it })[key] = receipt
     }
     keyed = nextKeyed ?: emptyMap()
     val each = open.entries.iterator()
@@ -88,7 +91,7 @@ internal class ControlFollowUp(private val thread: ThreadId) {
       val verdict = control.verdict
       if (freshness != Freshness.Deleted && verdict is Verdict.UnknownUntilCaughtUp && completions <= verdict.pastCompletions) continue
       if (earlier == ControlOutcome.Superseded) continue
-      val refusal = ThreadIntents.refusal(control.kind.command, control.kind.shown, state, freshness)
+      val refusal = ThreadIntents.refusal(control.kind.command, control.kind.shown, state, freshness, grant)
       val outcome =
         when {
           refusal == null -> ControlOutcome.RetryOffered
@@ -137,6 +140,8 @@ internal class ControlFollowUp(private val thread: ThreadId) {
       }
     }
   }
+
+  private fun isSettled(receipt: Receipt): Boolean = receipt.status == ReceiptStatus.Accepted || receipt.status is ReceiptStatus.Withheld || outcomes[receipt.id] == ControlOutcome.Superseded
 
   private fun isOpen(status: ReceiptStatus?): Boolean =
     status == ReceiptStatus.Uncertain || status == ReceiptStatus.Failed || status == ReceiptStatus.NotSent || status is ReceiptStatus.Rejected || status is ReceiptStatus.Held

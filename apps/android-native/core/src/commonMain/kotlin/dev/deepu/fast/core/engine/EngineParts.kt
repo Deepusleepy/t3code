@@ -2,6 +2,7 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadState
@@ -24,7 +25,7 @@ data class EngineBounds(
   /** How long a thread stays resident and subscribed after its last lease ended. */
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
-  val backgroundGraceMs: Long = 60_000,
+  val backgroundGraceMs: Long = 10_000,
   val probeMs: Long = 1_500,
   /** The quiet stretch after which an idle thread is written to the cache. */
   val settleMs: Long = 500,
@@ -37,6 +38,8 @@ data class EngineBounds(
   val hardPendingChars: Long = 32L * 1024 * 1024,
   /** Token patches published and not yet reported drawn. At this many the owner stops patching until a frame is drawn. */
   val unpresentedPatches: Int = 2,
+  /** Fail-safe refill interval when streaming credit is exhausted and no draw report arrives. */
+  val creditRefillMs: Long = 250,
   /** An open markdown block longer than this is patched on the owner's pool, not the socket reader. */
   val inlineOpenBlockChars: Int = 4_096,
   /** The quiet stretch after the last keystroke before a draft is written. */
@@ -125,6 +128,7 @@ internal class EngineParts(
   val dispatchers: EngineDispatchers,
   val storage: Storage,
   val fills: FillPort,
+  val grant: Grant,
   val toEngine: (EngineMessage) -> Unit,
 ) {
   val decodeScope = CoroutineScope(scope.coroutineContext + dispatchers.decode)

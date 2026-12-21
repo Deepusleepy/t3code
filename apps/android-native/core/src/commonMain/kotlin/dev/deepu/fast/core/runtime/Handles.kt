@@ -37,7 +37,7 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
     if (!engineLive || text.isBlank() || shown.offer == SendOffer.Unavailable) return null
     val operation = OperationId(newId())
     val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
-    return if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, attachments.toList(), lease::submit, lease::unsent))) operation else null
+    return if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, attachments.toList(), lease::submit, lease::unsent, shown.paused))) operation else null
   }
 
   override fun act(action: ThreadAction) {
@@ -49,12 +49,14 @@ internal class LiveHandle(override val ref: ThreadRef, private val lease: Thread
         is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, RequestCards.decisionOf(action.choice.kind), action.feedback, action.choice.holder)
         is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers, action.card.operation)
         is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown, action.card.operation)
+        is ThreadAction.ResumeQueue -> ThreadIntent.ResumeQueue(action.queue.resume)
+        is ThreadAction.CancelQueued -> ThreadIntent.CancelQueued(action.message.run, action.message.cancel)
       }
     lease.submit(operation, intent)
   }
 
   override fun retry(operation: OperationModel) {
-    if (engineLive && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation.id))
+    if (engineLive && operation.canRetry) lease.submit(operation.id, ThreadIntent.Retry(operation))
   }
 
   override fun discard(operation: OperationModel) {

@@ -179,7 +179,8 @@ class RecordMap<V : Any> private constructor(
     private var keys = arrayOfNulls<String>(maxOf(initialCapacity, 4))
     private var values = arrayOfNulls<Any>(keys.size)
     private var count = 0
-    private var table = IntArray(tableSizeFor(maxOf(initialCapacity, 4)))
+    private var shortTable: ShortArray? = if (initialCapacity <= SHORT_INDEX_MAX) ShortArray(tableSizeFor(maxOf(initialCapacity, 4))) else null
+    private var intTable: IntArray? = if (shortTable == null) IntArray(tableSizeFor(maxOf(initialCapacity, 4))) else null
 
     val size: Int
       get() = count
@@ -193,21 +194,46 @@ class RecordMap<V : Any> private constructor(
     operator fun contains(id: String): Boolean = indexOf(id) >= 0
 
     fun put(id: String, value: V) {
-      val mask = table.size - 1
+      val sTable = shortTable
+      if (sTable != null) {
+        val mask = sTable.size - 1
+        var slot = mix(id.hashCode()) and mask
+        while (true) {
+          val raw = sTable[slot].toInt() and 0xFFFF
+          if (raw == 0) {
+            if (count == SHORT_INDEX_MAX) {
+              promoteToInt(sTable.size * 2)
+              put(id, value)
+              return
+            }
+            if (count == keys.size) growArrays()
+            val at = count++
+            keys[at] = id
+            values[at] = value
+            sTable[slot] = (at + 1).toShort()
+            if (count * 4 >= sTable.size * 3) rehashShort(sTable.size * 2)
+            return
+          }
+          val at = raw - 1
+          if (keys[at] == id) {
+            values[at] = value
+            return
+          }
+          slot = (slot + 1) and mask
+        }
+      }
+      val iTable = intTable!!
+      val mask = iTable.size - 1
       var slot = mix(id.hashCode()) and mask
       while (true) {
-        val raw = table[slot]
+        val raw = iTable[slot]
         if (raw == 0) {
-          if (count == keys.size) {
-            val nextCap = keys.size * 2
-            keys = keys.copyOf(nextCap)
-            values = values.copyOf(nextCap)
-          }
+          if (count == keys.size) growArrays()
           val at = count++
           keys[at] = id
           values[at] = value
-          table[slot] = at + 1
-          if (count * 4 >= table.size * 3) rehash(table.size * 2)
+          iTable[slot] = at + 1
+          if (count * 4 >= iTable.size * 3) rehashInt(iTable.size * 2)
           return
         }
         val at = raw - 1
@@ -217,6 +243,12 @@ class RecordMap<V : Any> private constructor(
         }
         slot = (slot + 1) and mask
       }
+    }
+
+    private fun growArrays() {
+      val nextCap = keys.size * 2
+      keys = keys.copyOf(nextCap)
+      values = values.copyOf(nextCap)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -236,10 +268,23 @@ class RecordMap<V : Any> private constructor(
     }
 
     private fun indexOf(id: String): Int {
-      val mask = table.size - 1
+      val sTable = shortTable
+      if (sTable != null) {
+        val mask = sTable.size - 1
+        var slot = mix(id.hashCode()) and mask
+        while (true) {
+          val raw = sTable[slot].toInt() and 0xFFFF
+          if (raw == 0) return -1
+          val at = raw - 1
+          if (keys[at] == id) return at
+          slot = (slot + 1) and mask
+        }
+      }
+      val iTable = intTable!!
+      val mask = iTable.size - 1
       var slot = mix(id.hashCode()) and mask
       while (true) {
-        val raw = table[slot]
+        val raw = iTable[slot]
         if (raw == 0) return -1
         val at = raw - 1
         if (keys[at] == id) return at
@@ -247,7 +292,23 @@ class RecordMap<V : Any> private constructor(
       }
     }
 
-    private fun rehash(newCap: Int) {
+    private fun rehashShort(newCap: Int) {
+      val next = ShortArray(newCap)
+      val mask = newCap - 1
+      for (i in 0 until count) {
+        var slot = mix(keys[i]!!.hashCode()) and mask
+        while (next[slot].toInt() != 0) slot = (slot + 1) and mask
+        next[slot] = (i + 1).toShort()
+      }
+      shortTable = next
+    }
+
+    private fun promoteToInt(newCap: Int) {
+      shortTable = null
+      rehashInt(newCap)
+    }
+
+    private fun rehashInt(newCap: Int) {
       val next = IntArray(newCap)
       val mask = newCap - 1
       for (i in 0 until count) {
@@ -255,7 +316,7 @@ class RecordMap<V : Any> private constructor(
         while (next[slot] != 0) slot = (slot + 1) and mask
         next[slot] = i + 1
       }
-      table = next
+      intTable = next
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -265,17 +326,23 @@ class RecordMap<V : Any> private constructor(
       val finalValues = (if (count == values.size) values else values.copyOf(count)) as Array<Any>
       val cap = tableSizeFor(count)
       return if (count <= SHORT_INDEX_MAX) {
-        val slots = ShortArray(cap)
-        val mask = cap - 1
-        for (i in 0 until count) {
-          var slot = mix(finalKeys[i].hashCode()) and mask
-          while (slots[slot].toInt() != 0) slot = (slot + 1) and mask
-          slots[slot] = (i + 1).toShort()
-        }
+        val sTable = shortTable
+        val slots =
+          if (sTable != null && sTable.size == cap) sTable
+          else
+            ShortArray(cap).also { next ->
+              val mask = cap - 1
+              for (i in 0 until count) {
+                var slot = mix(finalKeys[i].hashCode()) and mask
+                while (next[slot].toInt() != 0) slot = (slot + 1) and mask
+                next[slot] = (i + 1).toShort()
+              }
+            }
         Base(finalKeys, finalValues, slots, null)
       } else {
+        val iTable = intTable
         val slots =
-          if (table.size == cap) table
+          if (iTable != null && iTable.size == cap) iTable
           else
             IntArray(cap).also { next ->
               val mask = cap - 1

@@ -7,8 +7,6 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
-import dev.deepu.fast.core.persist.MemoryLegacySecrets
-import dev.deepu.fast.core.persist.OldDatabase
 import dev.deepu.fast.core.persist.withConnection
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.ThreadListRow
@@ -235,6 +233,83 @@ class T3CoreTest {
   }
 
   @Test
+  fun aHostThatIsStillStartingSaysSoAndAPairedClientRidesOutItsRestart() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.host.startingUp = true
+    val refused = assertIs<PairResult.Failed>(rig.core.pair(FakeWorld.PAIRING_LINK))
+    assertEquals("The host is still starting. Try again in a moment.", refused.message)
+    rig.host.startingUp = false
+    rig.pair()
+    rig.pass()
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+
+    rig.host.startingUp = true
+    rig.host.killAll()
+    rig.pass(10_000)
+    assertTrue(rig.core.environments.value.none { it.link == LinkStatus.NeedsPairing })
+    rig.host.startingUp = false
+    rig.pass(60_000)
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun aColdStartWithoutNetworkOpensNoSocketUntilTheNetworkReturns() = runTest {
+    val rig = paired()
+    rig.kill()
+    val opened = rig.host.connections.size
+    rig.start { network(NetworkEvent.Unavailable) }
+    rig.pass(60_000)
+    assertEquals(opened, rig.host.connections.size, "an offline start never dials the host")
+    assertEquals(listOf(LinkStatus.Offline), rig.core.environments.value.map { it.link })
+    rig.core.network(NetworkEvent.Available)
+    rig.pass()
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun aNetworkThatReturnsWhileAnOfflineStartIsStillPaintingBringsTheHostOnlineWithNoFurtherCallback() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.driver.failStatement = { sql ->
+      if (sql.startsWith("SELECT basis, state FROM shell_cache")) {
+        rig.driver.failStatement = null
+        rig.registry.holding = true
+      }
+      null
+    }
+    rig.start { network(NetworkEvent.Unavailable) }
+    assertEquals(Startup.Loading, rig.core.startup.value, "first paint is still held")
+    rig.core.network(NetworkEvent.Available)
+    rig.registry.release()
+    rig.pass(1_000)
+    assertEquals(Startup.Ready, rig.core.startup.value)
+    assertEquals(listOf(LinkStatus.Online), rig.core.environments.value.map { it.link })
+  }
+
+  @Test
+  fun aNetworkLostWhileAnOnlineStartIsStillPaintingParksTheHost() = runTest {
+    val rig = paired()
+    rig.kill()
+    rig.driver.failStatement = { sql ->
+      if (sql.startsWith("SELECT basis, state FROM shell_cache")) {
+        rig.driver.failStatement = null
+        rig.registry.holding = true
+      }
+      null
+    }
+    rig.start()
+    rig.core.network(NetworkEvent.Unavailable)
+    rig.host.killAll()
+    rig.registry.release()
+    rig.pass(1_000)
+    val dialed = rig.host.connections.size
+    rig.pass(60_000)
+    assertEquals(listOf(LinkStatus.Offline), rig.core.environments.value.map { it.link })
+    assertEquals(dialed, rig.host.connections.size, "no redial while the network is gone")
+  }
+
+  @Test
   fun aListOfTheOldGrantThatIsStillOnItsWayWhenTheHostIsReplacedIsNeverPublished() = runTest {
     val rig = paired()
     rig.pass(1_000)
@@ -316,25 +391,6 @@ class T3CoreTest {
   }
 
   @Test
-  fun anOldAppCommandImportedOnALaterStartReachesTheOutboxOfAHostAlreadyPaired() = runTest {
-    val rig = CoreRig(this)
-    val payload = """{"type":"message.dispatch","commandId":"c-old","threadId":"t1","messageId":"m-old","text":"hi","attachments":[],"dispatchMode":{"type":"start_immediately"},"deliveryIntent":"auto"}"""
-    OldDatabase.write(rig.temp.paths.legacy, 2) { command("c-old", "message.dispatch", "m-old", payload, "Queued", 20, 0, null, env = FakeWorld.ENVIRONMENT) }
-    val lock = BundledSQLiteDriver().open(rig.temp.paths.legacy)
-    lock.execSQL("BEGIN EXCLUSIVE")
-    lock.execSQL("UPDATE outbox SET attempts = 0")
-    rig.start()
-    rig.pair()
-    rig.pass(1_000)
-    lock.execSQL("ROLLBACK")
-    lock.close()
-    rig.restart()
-    rig.pass(1_000)
-    val engine = (rig.core as Registry).engines.single()
-    assertEquals(listOf("c-old"), engine.receipts.value.keys.map { it.value })
-  }
-
-  @Test
   fun aHostWhoseListReadFailsDoesNotHoldUpReady() = runTest {
     val rig = paired()
     rig.pass(1_000)
@@ -377,13 +433,45 @@ class T3CoreTest {
   }
 
   @Test
-  fun resetFromFailedLeavesNoDatabaseNoVaultEntryAndNoLegacyFile() = runTest {
+  fun aCacheMissingATableIsRebuiltAndTheHostsAndDraftsStay() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Keep this")
+    rig.kill()
+    withConnection(rig.temp.paths.cache) { it.execSQL("DROP TABLE thread_meta") }
+    val core = rig.start()
+    rig.pass()
+    assertEquals(Startup.Ready, core.startup.value)
+    assertEquals(listOf(env), core.environments.value.map { it.id })
+    val screen = rig.screen(ref)
+    rig.pass()
+    assertEquals("Keep this", screen.field)
+    screen.leave()
+  }
+
+  @Test
+  fun aStartThatCouldNotOpenUserDataRetriesWithoutLosingAnything() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Keep this")
+    rig.kill()
+    rig.driver.failStatement = { sql -> if (sql == "PRAGMA synchronous=FULL") IllegalStateException("the disk is busy") else null }
+    val core = rig.start()
+    rig.settle()
+    assertEquals(Startup.Failed(StartupFailure.StorageUnopenable), core.startup.value)
+    val retrying = async { core.retry() }
+    rig.pass()
+    retrying.await()
+    assertEquals(Startup.Ready, core.startup.value)
+    assertEquals(listOf(env), core.environments.value.map { it.id })
+    assertEquals("Keep this", rig.stored(ref).first?.text)
+  }
+
+  @Test
+  fun resetFromFailedLeavesNoDatabaseAndNoVaultEntry() = runTest {
     val rig = paired()
     rig.kill()
     assertTrue(rig.vault.secrets.isNotEmpty())
-    val legacy = MemoryLegacySecrets()
-    rig.legacy = legacy
-    File(rig.temp.paths.legacy).writeText("not a database")
     rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
     val core = rig.start()
     rig.settle()
@@ -393,8 +481,6 @@ class T3CoreTest {
     resetting.await()
     assertIs<Startup.Ready>(core.startup.value)
     assertEquals(emptyMap(), rig.vault.secrets)
-    assertTrue(legacy.discarded)
-    assertFalse(File(rig.temp.paths.legacy).exists())
     assertEquals(emptyList(), core.environments.value)
     assertEquals(emptyList(), core.threads.value.rows)
   }
@@ -427,7 +513,6 @@ class T3CoreTest {
   fun aDatabaseTheFileSystemKeptIsAnIncompleteResetNotAFreshStart() = runTest {
     val rig = paired()
     rig.kill()
-    File(rig.temp.paths.legacy).writeText("not a database")
     rig.driver.failStatement = { IllegalStateException("the disk is unreadable") }
     rig.files = DatabaseFiles {}
     val core = rig.start()
@@ -437,27 +522,7 @@ class T3CoreTest {
     rig.pass()
     resetting.await()
     assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
-    assertTrue(File(rig.temp.paths.legacy).exists())
-  }
-
-  @Test
-  fun aResetThatCouldNotRemoveTheOldDatabaseKeepsUserDataSoARestartNeverImportsItAgain() = runTest {
-    val rig = paired()
-    OldDatabase.write(rig.temp.paths.legacy, 2) { host("e-old", "Old desk", "https://old.example", 11) }
-    val legacyPath = rig.temp.paths.legacy
-    rig.files = DatabaseFiles { path -> if (path != legacyPath) JvmDatabaseFiles.delete(path) }
-    val core = rig.restart()
-    rig.pass()
-    assertEquals(listOf(env), core.environments.value.map { it.id })
-    val resetting = async { core.reset() }
-    rig.pass()
-    resetting.await()
-    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
-    rig.files = JvmDatabaseFiles
-    val restarted = rig.restart()
-    rig.pass()
-    assertIs<Startup.Ready>(restarted.startup.value)
-    assertFalse(EnvironmentId("e-old") in restarted.environments.value.map { it.id }, "a reset killed after it failed must not bring the old app's hosts back")
+    assertTrue(File(rig.temp.paths.user).exists())
   }
 
   @Test
@@ -554,19 +619,14 @@ class T3CoreTest {
 
   @Test
   fun aSecretFileTheResetCouldNotRemoveIsAnIncompleteReset() = runTest {
-    for (kept in listOf("vault", "legacy")) {
-      val rig = paired()
-      val file = File(rig.temp.dir, "$kept.bin").apply { writeText("sealed") }
-      val legacy = MemoryLegacySecrets()
-      if (kept == "vault") rig.vault.keptFiles = listOf(file.path) else legacy.keptFiles = listOf(file.path)
-      rig.legacy = legacy
-      val core = rig.restart()
-      rig.pass()
-      val resetting = async { core.reset() }
-      rig.pass()
-      resetting.await()
-      assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value, kept)
-      rig.kill()
-    }
+    val rig = paired()
+    rig.vault.keptFiles = listOf(File(rig.temp.dir, "vault.bin").apply { writeText("sealed") }.path)
+    val core = rig.restart()
+    rig.pass()
+    val resetting = async { core.reset() }
+    rig.pass()
+    resetting.await()
+    assertEquals(Startup.Failed(StartupFailure.ResetIncomplete), core.startup.value)
+    rig.kill()
   }
 }

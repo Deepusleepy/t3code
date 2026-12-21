@@ -4,7 +4,6 @@ import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
-import dev.deepu.fast.core.auth.Credential
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -36,19 +35,7 @@ interface SecretVault {
   val files: List<String>
 }
 
-/** The credentials the old app kept, read once by the import and removed only by a full reset. */
-interface LegacySecrets {
-  /** The old credential for [environment], validated against it and [origin]. Null when there is none or it does not match. Throws when it cannot be read right now. */
-  suspend fun read(environment: EnvironmentId, origin: String): Credential?
-
-  /** Removes the old file and key. Called by a full reset only. */
-  suspend fun discard()
-
-  /** Every file that holds the old credentials, so a reset can prove each one is gone. */
-  val files: List<String>
-}
-
-class StoragePaths(val user: String, val cache: String, val legacy: String) {
+class StoragePaths(val user: String, val cache: String) {
   /** Exists from the moment a reset starts until it has proven everything else gone. It sits outside both databases, so no failure to open or erase them can hide it. */
   val resetStarted = "$user.reset-started"
 }
@@ -107,12 +94,10 @@ private constructor(
   private val files: DatabaseFiles,
   private val vault: SecretVault,
   private val newCredentialKey: () -> String,
-  private val openCache: suspend () -> CacheStore,
   val user: UserStore,
-  cache: CacheStore,
+  val cache: CacheStore,
   val cacheEvents: CacheEventStream,
   abandoned: List<CredentialRef>,
-  legacyAtOpen: LegacyMarker?,
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
 ) {
   companion object {
@@ -150,19 +135,13 @@ private constructor(
             }
           Triple(user, startup, cache)
         }
-      val cacheAfter: suspend (Boolean, GrantFloors) -> CacheStore = { stale, floors ->
-        if (stale) {
-          files.delete(paths.cache)
-          user.cacheStale.lower()
-        }
-        CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, floors, user.cacheStale, budget)
-      }
-      val reopenCache = suspend { cacheAfter(user.cacheIsStale(), user.grantFloors()) }
       val cache =
         try {
           if (startup.cacheStale) {
             openedCache.close()
-            cacheAfter(true, startup.floors)
+            files.delete(paths.cache)
+            user.cacheStale.lower()
+            CacheStore.open(driver, paths.cache, files::delete, dispatchers.cacheReader, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
           } else {
             CacheStore.attach(driver, paths.cache, openedCache, dispatchers.cacheWriter, scope, events, startup.floors, user.cacheStale, budget)
           }
@@ -171,7 +150,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, reopenCache, user, cache, events, startup.staged, startup.legacy, startup.operations)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -186,23 +165,16 @@ private constructor(
     fun resetUnfinished(paths: StoragePaths, exists: (String) -> Boolean): Boolean = exists(paths.resetStarted)
 
     /**
-     * Removes everything this app and the old one stored, without opening either database: for a
+     * Removes everything this app stored, without opening either database: for a
      * start that could not open its stores, or a reset that stopped part way. Throws when anything
      * is left; running it again continues.
      */
-    suspend fun wipe(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) =
-      erase(driver, paths, files, exists, vault, legacySecrets, onError)
-
-    private suspend fun erase(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) {
+    suspend fun wipe(driver: SQLiteDriver, paths: StoragePaths, files: DatabaseFiles, exists: (String) -> Boolean, vault: SecretVault, onError: (Throwable) -> Unit) {
       try {
         markResetStarted(driver, paths.resetStarted)
       } catch (failure: Exception) {
         onError(failure)
       }
-      files.delete(paths.legacy)
-      requireGone(databaseFiles(paths.legacy), exists)
-      legacySecrets?.discard()
-      requireGone(legacySecrets?.files.orEmpty(), exists)
       vault.clear()
       requireGone(vault.files, exists)
       files.delete(paths.cache)
@@ -229,33 +201,16 @@ private constructor(
   private val leases = AtomicReference<List<GrantLease>>(emptyList())
   private val abandoned = AtomicReference(abandoned)
   private val startupOperations = AtomicReference(startupOperations)
-  private var legacyAtOpen: LegacyMarker? = legacyAtOpen
-  private var legacyRead = true
 
-  /** Revisions for every cache change of this process. They outlive a cache that is thrown away and reopened. */
+  /** Revisions for every cache change of this process. */
   val cacheRevisions = CacheRevisions()
 
-  var cache: CacheStore = cache
-    private set
-
   internal fun takeOperationsReadAtOpen(): Map<EnvironmentId, List<StoredOperation>> = startupOperations.exchange(emptyMap())
-
-  /** Carries the old app's hosts, credentials and unsent commands over once (see [LegacyImport]). */
-  suspend fun importLegacy(exists: (String) -> Boolean, secrets: LegacySecrets?): LegacyImportResult =
-    lifecycle.withLock {
-      val marker = if (legacyRead) legacyAtOpen else user.legacyMarker()
-      legacyRead = false
-      legacyAtOpen = null
-      LegacyImport(driver, paths.legacy, exists).run(user, vault, secrets, newCredentialKey, marker)
-    }
-
-  /** The old database could not be read: the notice that says so stops showing. */
-  suspend fun acknowledgeLegacyUnreadable() = lifecycle.withLock { user.acknowledgeLegacyUnreadable() }
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at
    * open. It takes no lifecycle lock, so a slow vault holds up nothing, and it never touches a secret
-   * staged since open, by an import or a pairing still running.
+   * staged since open, by a pairing still running.
    */
   suspend fun releaseAbandoned() {
     for (ref in abandoned.exchange(emptyList())) {
@@ -310,29 +265,19 @@ private constructor(
       cleared.await()
     }
 
-  /** Throws the cache away and starts an empty one. User data is untouched. */
-  suspend fun repairCache() =
-    lifecycle.withLock {
-      cache.close()
-      files.delete(paths.cache)
-      cache = openCache()
-    }
-
   /**
    * Closes the storage, then removes what [wipe] removes, the same way: the reset is marked started
-   * first ([resetUnfinished]); the old app's data is proven gone before user data is touched, so a
-   * process killed part way never starts empty with the old data still there to import; and the
-   * mark goes only once everything else is proven gone. A mark that cannot be written is reported
+   * first ([resetUnfinished]), and the mark goes only once everything else is proven gone. A mark that cannot be written is reported
    * to [onError] and never stops the erase. Throws when anything is left; [wipe] continues.
    */
-  suspend fun fullReset(exists: (String) -> Boolean, legacySecrets: LegacySecrets?, onError: (Throwable) -> Unit) =
+  suspend fun fullReset(exists: (String) -> Boolean, onError: (Throwable) -> Unit) =
     lifecycle.withLock {
       try {
         cache.close()
       } finally {
         user.close()
       }
-      erase(driver, paths, files, exists, vault, legacySecrets, onError)
+      wipe(driver, paths, files, exists, vault, onError)
     }
 
   suspend fun close() =

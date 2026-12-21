@@ -13,9 +13,11 @@ import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
+import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreDispatchers
 import dev.deepu.fast.core.runtime.CorePlatform
@@ -37,6 +39,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,16 +98,19 @@ class LiveServerTest {
   private val port = freePort()
   private val controlPort = freePort()
   private var env: Process? = null
+  private val spawned = LinkedHashSet<ProcessHandle>()
   private val report = StringBuilder()
 
   private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
   @AfterTest
   fun tearDown() {
+    env?.descendants()?.forEach(spawned::add)
     runCatching { control("POST", "/quit") }
     env?.let { process ->
       if (!process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) process.destroy()
     }
+    spawned.filter { it.isAlive }.forEach { it.destroy() }
     scope.cancel()
     File(baseDir, "env.log").takeIf { it.exists() }?.copyTo(File("build/perf/live-env.log"), overwrite = true)
     File(baseDir, "server/server.log").takeIf { it.exists() }?.copyTo(File("build/perf/live-server.log"), overwrite = true)
@@ -143,6 +149,7 @@ class LiveServerTest {
         .start()
     val deadline = System.currentTimeMillis() + 15 * 60_000
     while (System.currentTimeMillis() < deadline) {
+      env!!.descendants().forEach(spawned::add)
       check(env!!.isAlive) { "env.ts exited: " + File(baseDir, "env.log").readText().takeLast(4_000) }
       runCatching { return control("GET", "/info") }
       delay(500)
@@ -177,11 +184,10 @@ class LiveServerTest {
       T3Core(
         CorePlatform(
           driver = BundledSQLiteDriver(),
-          paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, File(dir, "fast.db").path),
+          paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
           files = JvmDatabaseFiles,
           fileExists = { File(it).exists() },
           vault = MemoryVault(),
-          legacySecrets = null,
           sockets = sockets,
           http = transport,
           scope = scope,
@@ -212,6 +218,21 @@ class LiveServerTest {
     assertIs<PairResult.Paired>(core.pair(control("POST", "/pairing").string("url")!!))
     val listed = core.threads.await("thread list") { list -> list.rows.any { it.ref == big } }
     report.appendLine("list rows: ${listed.rows.size}")
+    val seeded = threads.keys.map { key -> big.copy(threadId = ThreadId(threads.string(key)!!)) }
+    assertEquals(emptyList(), seeded - listed.rows.map { it.ref }.toSet())
+
+    for (row in listed.rows) {
+      val handle = core.thread(row.ref)
+      val opened = handle.model.await("${row.ref.threadId.value} current") { it.status == ThreadStatus.Current && it.rows.isNotEmpty() }
+      if (row.ref == shortRef) {
+        handle.folds(opened.rows.filterIsInstance<RunFoldRow>().map { it.key }.toSet())
+        val unfolded = handle.model.await("tool work unfolded") { model -> model.rows.any { it is WorkGroupRow } }
+        val work = unfolded.rows.filterIsInstance<WorkGroupRow>().flatMap { group -> group.entries.map { it.label } }
+        report.appendLine("tool thread work: $work")
+      }
+      handle.close()
+    }
+    report.appendLine("opened every listed thread to current")
 
     val openedAt = System.nanoTime()
     val bigHandle = core.thread(big)
@@ -263,5 +284,6 @@ class LiveServerTest {
     report.appendLine("send to server-confirmed row: ${(System.nanoTime() - sentAt) / 1_000_000} ms")
     short.model.await("reply settles", 60_000) { it.stop == null && it.lastAssistant()?.streaming == false }
     short.close()
+    assertTrue(report.lines().none { it.startsWith("core error") }, report.toString())
   }
 }

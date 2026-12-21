@@ -267,7 +267,14 @@ data class Question(
 
 data class QuestionOption(val label: String, val description: String?, val value: String?)
 
-data class ApprovalOption(val decision: String, val label: String?, val warning: String?)
+/** [projectScope]: choosing it remembers the approval for the whole project, a change to the host's settings. */
+data class ApprovalOption(val decision: String, val label: String?, val warning: String?, val projectScope: Boolean)
+
+/** What a change did to its one file, when the host says so. A move or delete has none. */
+enum class FileAction {
+  Create,
+  Edit,
+}
 
 enum class TodoStepStatus {
   Pending,
@@ -575,6 +582,7 @@ sealed interface TurnItem {
     val additions: Int?,
     val deletions: Int?,
     val paths: List<String>,
+    val action: FileAction?,
     val detail: Detail,
   ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
@@ -583,6 +591,7 @@ sealed interface TurnItem {
   data class CommandExecution(
     override val header: ItemHeader,
     val input: String,
+    val description: String?,
     val exitCode: Int?,
     val outputIndicatesFailure: Boolean,
     val detail: Detail,
@@ -617,13 +626,11 @@ sealed interface TurnItem {
     val total: FileTotals?,
     val detail: Detail,
   ) : TurnItem {
-    val fileCount: Int
-      get() = total?.count ?: files.size
-
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 
-  data class RunInterruptRequest(override val header: ItemHeader, val message: String) : TurnItem {
+  /** [unresponsiveAt] is when the host gave up waiting for the provider to confirm the stop, or [Timestamp.None]. */
+  data class RunInterruptRequest(override val header: ItemHeader, val message: String, val unresponsiveAt: Timestamp = Timestamp.None) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }
 

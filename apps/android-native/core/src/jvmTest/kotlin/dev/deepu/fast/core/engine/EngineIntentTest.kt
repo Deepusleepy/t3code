@@ -519,7 +519,7 @@ class EngineIntentTest {
     val allow = assertIs<IntentResult.Issued>(lease.tap(ApprovalDecision.Accept)).operation
     rig.pass(1_000)
     val seen = lease.operation(allow)
-    assertEquals(OperationPhase.Failed to true, seen.phase to seen.canDiscard)
+    assertEquals(OperationPhase.Rejected to true, seen.phase to seen.canDiscard)
     assertEquals(IntentResult.Retried(Reopened.Going), lease.submit(ThreadIntent.Retry(allow)))
     rig.pass(1_000)
     assertIs<ReceiptStatus.Rejected>(rig.engine.receipts.value[allow]?.status)
@@ -836,7 +836,7 @@ class EngineIntentTest {
     assertEquals("steer_active", mode.string("type"))
     assertEquals(SendTarget.Steer(RunId(assertNotNull(mode.string("targetRunId")))), pending.target)
     assertEquals(SendTarget.Steer(r1), pending.target)
-    assertEquals(steer to OperationPhase.Held, pending.operation.id to pending.operation.phase)
+    assertEquals(steer to OperationPhase.Rejected, pending.operation.id to pending.operation.phase, "the host refused it before the re-pair, and the screen still says so")
     assertEquals("faster\nplease", row.text)
     assertEquals(listOf(AttachmentChip("f1", "shot.png", "image/png", isImage = true)), row.attachments)
     assertEquals("m1", reopened.view.value.live().runs[r1.value]?.userMessageId?.value)

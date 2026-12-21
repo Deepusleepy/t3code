@@ -15,9 +15,10 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.MemoryPressure
+import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
-import dev.deepu.fast.core.runtime.StartupNotice
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
@@ -148,6 +149,14 @@ class WarmHandlesTest {
 
     override fun lifecycle(event: AppLifecycle) = Unit
 
+    override fun network(event: NetworkEvent) = Unit
+
+    override fun trimMemory(pressure: MemoryPressure) = Unit
+
+    override fun prefetch(ref: ThreadRef) = Unit
+
+    override fun cancelPrefetch(ref: ThreadRef) = Unit
+
     override fun thread(ref: ThreadRef): ThreadHandle = CountingHandle(ref).also { opened += it }
 
     override suspend fun pair(link: String): PairResult = error("not called")
@@ -156,6 +165,6 @@ class WarmHandlesTest {
 
     override suspend fun reset() = Unit
 
-    override fun acknowledge(notice: StartupNotice) = Unit
+    override suspend fun retry() = Unit
   }
 }

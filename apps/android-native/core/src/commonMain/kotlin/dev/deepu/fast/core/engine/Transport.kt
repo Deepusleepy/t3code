@@ -63,6 +63,9 @@ interface SessionPort {
   /** True when the host answered anything within [timeoutMs] of an app-level ping. */
   suspend fun probe(timeoutMs: Long): Boolean
 
+  /** Suppresses idle keepalive pings while the app is backgrounded. */
+  fun setBackground(background: Boolean) = Unit
+
   fun close()
 }
 

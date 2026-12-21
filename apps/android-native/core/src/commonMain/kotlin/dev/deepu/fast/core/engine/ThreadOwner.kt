@@ -47,6 +47,7 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +60,8 @@ internal sealed interface ThreadMessage {
   data object Refused : ThreadMessage
 
   class PaintLoaded(val paint: ThreadState?) : ThreadMessage
+
+  class PaintPrepared(val prepared: PreparedPaint) : ThreadMessage
 
   class BaseLoaded(val attempt: Long, val gen: Long, val base: StoredBase<ThreadState>?, val failure: BaseMismatch?, val bytes: Long) : ThreadMessage
 
@@ -81,6 +84,10 @@ internal sealed interface ThreadMessage {
   data object WriteLost : ThreadMessage
 
   class Trim(val targetBytes: Long) : ThreadMessage
+
+  data object TrimPresentation : ThreadMessage
+
+  data object CreditRefill : ThreadMessage
 
   class Receipts(val receipts: Map<OperationId, Receipt>) : ThreadMessage
 
@@ -131,33 +138,57 @@ private value class VisitLeases(val bits: Long) {
 
 private class VisitRefusal(val visit: Long, val model: OperationModel)
 
+internal class PreparedPaint(
+  val state: ThreadState,
+  val freshness: Freshness,
+  val project: String?,
+  val receipts: List<Receipt>,
+  val modelOwner: Any,
+  val presenter: ThreadPresenter,
+  val model: ThreadModel,
+  val needsLane: Boolean,
+)
+
 @kotlin.OptIn(ExperimentalAtomicApi::class, ExperimentalCoroutinesApi::class)
-internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val outbox: Outbox, initialProject: String? = null) :
+internal class ThreadOwner(
+  val thread: ThreadId,
+  parts: EngineParts,
+  private val outbox: Outbox,
+  initialProject: String? = null,
+  private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
+  initialPaint: PreparedPaint? = null,
+  sharedModelOwner: Any? = null,
+) :
   StreamActor<ThreadState, ThreadStreamValue, ThreadMessage>(ThreadSpec(thread), parts) {
   private val leases = AtomicLong(VisitLeases.NONE.bits)
   private val viewed = AtomicBoolean(false)
-  private val published = MutableStateFlow(ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION))
+  private val published =
+    MutableStateFlow(
+      if (initialPaint != null) ThreadView(1, initialPaint.state, ViewSource.Paint, initialPaint.freshness, emptyMap(), Subscription.NO_SESSION)
+      else ThreadView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused), emptyMap(), Subscription.NO_SESSION)
+    )
   val view: StateFlow<ThreadView> = published.asStateFlow()
 
-  val modelOwner = Any()
-  private val models = MutableStateFlow(ThreadPresenter.opening(modelOwner))
+  val modelOwner = initialPaint?.modelOwner ?: sharedModelOwner ?: Any()
+  private val models = MutableStateFlow(initialPaint?.model ?: ThreadPresenter.opening(modelOwner))
   val model: StateFlow<ThreadModel> = models.asStateFlow()
-  private var presenter: ThreadPresenter? = null
+  private var presenter: ThreadPresenter? = initialPaint?.presenter
   private var allFast = true
   private var presentAsked = false
   private var paintArrived = false
-  private var project: String? = initialProject
-  private var threadReceipts: List<Receipt> = emptyList()
+  private var attachedOnce = false
+  private var project: String? = initialPaint?.project ?: initialProject
+  private var threadReceipts: List<Receipt> = initialPaint?.receipts ?: emptyList()
   private var visitRefusals: List<VisitRefusal> = emptyList()
   private var refusals: List<OperationModel> = emptyList()
   private var presentedBytes = 0L
 
-  private val controls = ControlFollowUp(thread)
+  private val controls = ControlFollowUp(thread, parts.grant)
   private val visits = Visits(thread, parts.visitMarks, { parts.front().epoch }, { subscription.currentOn }, { subscription.state?.meta?.lastVisitedAt ?: Timestamp.None }) { request -> parts.toEngine(EngineMessage.Visit(this, request)) }
   private val writes = WriteBehind(thread, parts, subscription, { mark -> postLater(parts.bounds.settleMs, ThreadMessage.Settled(mark)) }) { bytes, failure -> post(ThreadMessage.Encoded(bytes, failure)) }
-  private var revision = 0L
-  private var paint: ThreadState? = null
-  private val paintAsked = AtomicBoolean(false)
+  private var revision = if (initialPaint != null) 1L else 0L
+  private var paint: ThreadState? = initialPaint?.state
+  private val paintAsked = AtomicBoolean(initialPaint != null)
   private var changed = false
   private var checkControls = false
   private var fillCursor: String? = null
@@ -167,6 +198,14 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   private var reportedBytes = 0L
   private var awaitingEcho: List<String> = emptyList()
   private var flushAsked = false
+  private var creditRefill: Job? = null
+
+  init {
+    if (initialPaint != null) {
+      initialPaint.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+      if (initialPaint.needsLane) initialPaint.presenter.requestWindowApply()
+    }
+  }
 
   val isLeased: Boolean
     get() = VisitLeases(leases.load()).open > 0
@@ -225,6 +264,22 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
+  fun markPaintAsked() {
+    paintAsked.store(true)
+  }
+
+  fun deliverPaint(state: ThreadState?) {
+    deliverOffMain(ThreadMessage.PaintLoaded(state))
+  }
+
+  fun deliverPreparedPaint(prepared: PreparedPaint) {
+    deliverOffMain(ThreadMessage.PaintPrepared(prepared))
+  }
+
+  override fun onAttached() {
+    attachedOnce = true
+  }
+
   fun refused() {
     post(ThreadMessage.Refused)
   }
@@ -255,6 +310,10 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   fun trim(targetBytes: Long) {
     post(ThreadMessage.Trim(targetBytes))
+  }
+
+  fun trimPresentation() {
+    post(ThreadMessage.TrimPresentation)
   }
 
   fun receipts(receipts: Map<OperationId, Receipt>) {
@@ -304,11 +363,16 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
       ThreadMessage.Present -> presentAsked = false
       is ThreadMessage.Presented -> {
+        creditRefill?.cancel()
+        creditRefill = null
         presenter?.presented(message.revision)
         visits.presented(message.proof, message.visible, message.front, message.lease)
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
-      is ThreadMessage.Front -> visits.cameToFront(message.epoch)
+      is ThreadMessage.Front -> {
+        visits.cameToFront(message.epoch)
+        presenter?.cameToFront()
+      }
       is ThreadMessage.Viewport -> if (isLeased) presenter?.viewport(message.first, message.last, published.value.state)
       is ThreadMessage.Folds -> presenter?.folds(message.toggled)
       is ThreadMessage.Parsed -> {
@@ -339,6 +403,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
       ThreadMessage.Refused -> subscription.forbidden()
       is ThreadMessage.PaintLoaded -> showPaint(message.paint)
+      is ThreadMessage.PaintPrepared -> adoptPrepared(message.prepared)
       is ThreadMessage.BaseLoaded -> {
         if (message.failure == BaseMismatch.Unreadable || message.failure == BaseMismatch.Resource) parts.toEngine(EngineMessage.BaseUnusable(thread))
         subscription.baseLoaded(message.attempt, message.gen, message.base, message.failure)
@@ -357,6 +422,17 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       ThreadMessage.Flush -> flushAsked = true
       ThreadMessage.WriteLost -> writes.lost()
       is ThreadMessage.Trim -> trim(message.targetBytes, subscription.state)
+      ThreadMessage.TrimPresentation -> {
+        val held = presenter
+        if (held != null) {
+          publish(held.trimCaches())
+          reportPresentedBytes(held, force = true)
+        }
+      }
+      ThreadMessage.CreditRefill -> {
+        creditRefill = null
+        presenter?.refillCredit()
+      }
       is ThreadMessage.Receipts -> followReceipts(message.receipts)
       is ThreadMessage.Retire -> endAfterTurn(message)
     }
@@ -364,6 +440,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
 
   override fun finish(message: ThreadMessage) {
     if (message !is ThreadMessage.Retire) return
+    creditRefill?.cancel()
+    creditRefill = null
     publish(ThreadPresenter.ended(models.value))
     dropStream()
     if (message.unwritten == Unwritten.Drop) writes.dropped()
@@ -434,13 +512,22 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       checkControls = false
       if (!controls.isEmpty && controls.resolve(subscription.state, freshness, subscription.completions, outbox::superseded)) changed = true
     }
+    var presentChanges = changes
     if (!changes.isEmpty || changed) {
       changed = false
       val live = subscription.state
-      published.value = ThreadView(++revision, live ?: paint, if (live == null && paint != null) ViewSource.Paint else ViewSource.Live, subscription.freshness, controls.outcomes, subscription.currentOn)
+      val nextState = live ?: paint
+      val nextSource = if (live == null && paint != null) ViewSource.Paint else ViewSource.Live
+      val nextFreshness = effectiveFreshness()
+      val prev = published.value
+      if (prev.state === nextState && prev.source == nextSource && prev.freshness == nextFreshness && prev.controls === controls.outcomes && prev.currentOn == subscription.currentOn) {
+        if (presentChanges == Changes.Freshness) presentChanges = Changes.None
+      } else {
+        published.value = ThreadView(++revision, nextState, nextSource, nextFreshness, controls.outcomes, subscription.currentOn)
+      }
       if (changes.any(Changes.Freshness + Changes.Terminal + Changes.Cleared) && subscription.freshness != Freshness.Syncing) outbox.recheck()
     }
-    present(changes, inPlace)
+    present(presentChanges, inPlace)
     if (flushAsked) {
       flushAsked = false
       writes.flush()
@@ -461,6 +548,18 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       PresentStep.DeferToPool -> if (!presentAsked) presentAsked = post(ThreadMessage.Present)
       PresentStep.Unchanged -> Unit
     }
+    if (isLeased && held.isCreditBlocked && parts.bounds.creditRefillMs > 0) {
+      if (creditRefill == null) {
+        if (inPlace) {
+          if (!presentAsked) presentAsked = post(ThreadMessage.Present)
+        } else {
+          creditRefill = postLater(parts.bounds.creditRefillMs, ThreadMessage.CreditRefill)
+        }
+      }
+    } else if (creditRefill != null) {
+      creditRefill?.cancel()
+      creditRefill = null
+    }
   }
 
   private fun reportPresentedBytes(held: ThreadPresenter, force: Boolean) {
@@ -478,7 +577,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
   }
 
   private fun newPresenter(): ThreadPresenter {
-    val created = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars)
+    val created = ThreadPresenter(modelOwner, parts.bounds.unpresentedPatches, parts.bounds.inlineOpenBlockChars, parts.grant)
     created.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
     presenter = created
     return created
@@ -500,6 +599,33 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
       }
     }
 
+  private fun effectiveFreshness(): Freshness {
+    val sub = subscription.freshness
+    return if (subscription.state == null && paint != null && isLeased && !attachedOnce && sub == Freshness.Stale(StaleReason.Paused)) initialFreshness else sub
+  }
+
+  private fun adoptPrepared(prepared: PreparedPaint) {
+    if (prepared.state.meta.id != thread || subscription.state != null || subscription.isGone) return
+    if (presenter != null || !isLeased || project != prepared.project || threadReceipts != prepared.receipts || prepared.modelOwner !== modelOwner) {
+      showPaint(prepared.state)
+      return
+    }
+    paint = prepared.state
+    val freshness = effectiveFreshness()
+    if (freshness != prepared.freshness) {
+      changed = true
+      paintArrived = true
+      newPresenter().leased(prepared.state)
+      return
+    }
+    prepared.presenter.lane = { ask -> fetch({ ThreadMessage.Parsed(ask.key, ask.source, null) }) { ThreadMessage.Parsed(ask.key, ask.source, StreamingParser.parse(ask.source)) } }
+    presenter = prepared.presenter
+    if (prepared.needsLane) prepared.presenter.requestWindowApply()
+    published.value = ThreadView(++revision, paint, ViewSource.Paint, freshness, controls.outcomes, subscription.currentOn)
+    publish(prepared.model)
+    reportPresentedBytes(prepared.presenter, force = false)
+  }
+
   private fun showPaint(stored: ThreadState?) {
     if (stored == null || stored.meta.id != thread || subscription.state != null || subscription.isGone) return
     paint = stored
@@ -512,7 +638,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     if (intent is ThreadIntent.Discard) return discard(intent.operation, reply)
     val state = subscription.state
     val freshness = subscription.freshness
-    val refusal = ThreadIntents.refusal(intent, state, freshness)
+    val refusal = ThreadIntents.refusal(intent, state, freshness, parts.grant)
     subscription.recoverIfDiverged()
     if (refusal != null) {
       ThreadIntents.kindOf(intent)?.let { kind -> refused(operation, kind, refusal) }
@@ -524,7 +650,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         val messageId = intent.messageId ?: outbox.freshId()
         val command = MessageCommand(thread, intent.text, intent.attachments, intent.mode)
         presenter?.submitting(operation, CommandWire.shown(command, messageId, parts.nowMs()))
-        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder)
+        val stored = outbox.send(operation, messageId, command, intent.draftRevision, intent.remainder, intent.pausedSeen)
         stored.invokeOnCompletion { failure ->
           val refusal =
             if (failure != null) Refusal.Storage
@@ -538,7 +664,7 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
         }
         stored.answer(reply, IntentResult::Sent)
       }
-      is ThreadIntent.Retry -> retry(intent.operation, state, freshness, reply)
+      is ThreadIntent.Retry -> retry(intent, state, freshness, reply)
       else -> control(operation, checkNotNull(ThreadIntents.command(intent, thread)), ThreadIntents.shown(intent), ThreadIntents.seen(intent), reply)
     }
   }
@@ -604,7 +730,8 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     }
   }
 
-  private fun retry(operation: OperationId, state: ThreadState?, freshness: Freshness, reply: CompletableDeferred<IntentResult>) {
+  private fun retry(intent: ThreadIntent.Retry, state: ThreadState?, freshness: Freshness, reply: CompletableDeferred<IntentResult>) {
+    val operation = intent.operation
     val receipt = outbox.receipts.value[operation]
     if (receipt == null || receipt.thread != thread) {
       reply.complete(IntentResult.UnknownOperation)
@@ -613,12 +740,12 @@ internal class ThreadOwner(val thread: ThreadId, parts: EngineParts, private val
     subscription.renew()
     parts.toEngine(EngineMessage.Hurry(this))
     val kind = receipt.kind
-    val refusal = if (kind is OperationKind.Control) ThreadIntents.refusal(kind.command, kind.shown, state, freshness) else null
+    val refusal = if (kind is OperationKind.Control) ThreadIntents.refusal(kind.command, kind.shown, state, freshness, parts.grant) else null
     if (refusal != null) {
       reply.complete(IntentResult.Refused(refusal))
       return
     }
-    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn)
+    val reopened = if (receipt.status is ReceiptStatus.Held && kind is OperationKind.Message) outbox.confirm(operation, thread) else outbox.retry(operation, thread, subscription.currentOn, intent.startsPaused)
     reopened.answer(reply, IntentResult::Retried)
   }
 

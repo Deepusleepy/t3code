@@ -20,28 +20,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Everything the seeded benchmark server can send, in both the forms the old runtime asks for and
- * the forms the new client ships, decodes through the strict codecs. A benchmark that the new
- * client could not read would measure nothing.
+ * Everything the seeded benchmark server can send, in the forms the client ships, decodes through
+ * the strict codecs. A benchmark that the client could not read would measure nothing.
  */
 class SeededServerShapeTest {
-  private enum class Side(val shell: (Seq) -> String, val thread: (ThreadId, Seq) -> String, val history: (ThreadId, String) -> String) {
-    Old(
-      shell = { after -> oldShell(after) },
-      thread = { thread, after -> oldThread(thread, after) },
-      history = { thread, cursor -> "/api/orchestration/threads/${thread.value}/history?cursor=$cursor&view=activity" },
-    ),
-    New(
-      shell = { after -> SubscribeWire.shell(after, OptInSet.shipped(OptInStream.Shell)) },
-      thread = { thread, after -> SubscribeWire.thread(thread, after, OptInSet.shipped(OptInStream.Thread)) },
-      history = { thread, cursor -> SubscribeWire.historyPath(thread, cursor, OptInSet.shipped(OptInStream.Thread)) },
-    ),
-  }
-
   private var decoded = 0
 
   @Test
-  fun bothStrictCodecsDecodeEverySnapshotDeltaAndHistoryPageOfEveryScenario() {
+  fun strictCodecsDecodeEverySnapshotDeltaAndHistoryPageOfEveryScenario() {
     SeededT3Server().use { server ->
       checkAll(server, since = null, label = "seeded")
       val mutations =
@@ -61,38 +47,38 @@ class SeededServerShapeTest {
       }
       checkStream(server)
     }
-    assertTrue(decoded > 200, "only $decoded payloads were decoded")
+    assertTrue(decoded > 100, "only $decoded payloads were decoded")
   }
 
   private fun checkAll(server: SeededT3Server, since: Long?, label: String) {
-    for (side in Side.entries) {
-      shell(server, side, Seq.None, "$label shell fresh $side")
-      if (since != null) shell(server, side, Seq(since), "$label shell resume $side")
-      for (id in server.threadData.keys.toList()) {
-        val thread = ThreadId(id)
-        val snapshot = thread(server, side, thread, Seq.None, "$label $id fresh $side")
-        history(server, side, thread, snapshot, "$label $id history $side")
-        if (since != null) thread(server, side, thread, Seq(since), "$label $id resume $side")
-      }
+    shell(server, Seq.None, "$label shell fresh")
+    if (since != null) shell(server, Seq(since), "$label shell resume")
+    for (id in server.threadData.keys.toList()) {
+      val thread = ThreadId(id)
+      val snapshot = thread(server, thread, Seq.None, "$label $id fresh")
+      history(server, thread, snapshot, "$label $id history")
+      if (since != null) thread(server, thread, Seq(since), "$label $id resume")
     }
   }
 
-  private fun shell(server: SeededT3Server, side: Side, after: Seq, label: String) {
+  private fun shell(server: SeededT3Server, after: Seq, label: String) {
     val codec = ShellStreamCodec()
-    for (chunk in server.handleSubscribeShell(request(side.shell(after)))) decode(label) { codec.chunkValues(frame(chunk)) }
+    val payload = SubscribeWire.shell(after, OptInSet.shipped(OptInStream.Shell))
+    for (chunk in server.handleSubscribeShell(request(payload))) decode(label) { codec.chunkValues(frame(chunk)) }
   }
 
-  private fun thread(server: SeededT3Server, side: Side, thread: ThreadId, after: Seq, label: String): JsonObject? {
-    val values = server.handleSubscribeThread(request(side.thread(thread, after)))
+  private fun thread(server: SeededT3Server, thread: ThreadId, after: Seq, label: String): JsonObject? {
+    val payload = SubscribeWire.thread(thread, after, OptInSet.shipped(OptInStream.Thread))
+    val values = server.handleSubscribeThread(request(payload))
     decode(label) { ThreadStreamCodec(thread).chunkValues(frame(values)) }
     return values.firstOrNull { (it as JsonObject).string("kind") == "snapshot" } as JsonObject?
   }
 
-  private fun history(server: SeededT3Server, side: Side, thread: ThreadId, snapshot: JsonObject?, label: String) {
+  private fun history(server: SeededT3Server, thread: ThreadId, snapshot: JsonObject?, label: String) {
     var cursor = snapshot?.string("historyCursor")
     var pages = 0
     while (cursor != null && pages < 50) {
-      val path = side.history(thread, cursor)
+      val path = SubscribeWire.historyPath(thread, cursor, OptInSet.shipped(OptInStream.Thread))
       val page = server.buildHistoryPage(thread.value, query(path)) ?: throw AssertionError("$label: no page for $path")
       decode("$label page $pages") { ThreadStreamCodec(thread).decodeHistoryPage(page.toString()) }
       cursor = page.string("nextCursor")
@@ -111,12 +97,11 @@ class SeededServerShapeTest {
         reply.emitAll()
       }
       val codec = ThreadStreamCodec(thread)
-      val snapshot = server.handleSubscribeThread(request(Side.New.thread(thread, Seq.None)))
+      val snapshot = server.handleSubscribeThread(request(SubscribeWire.thread(thread, Seq.None, OptInSet.shipped(OptInStream.Thread))))
       decode("stream snapshot deltas=$deltas") { codec.chunkValues(frame(snapshot)) }
       for ((index, values) in pushed.withIndex()) decode("stream push $index deltas=$deltas") { codec.chunkValues(frame(values)) }
       assertTrue(pushed.size > PresentFixtures.richReply.length / 11, "the reply went out in ${pushed.size} pushes")
-      thread(server, Side.New, thread, Seq(before), "stream resume deltas=$deltas")
-      thread(server, Side.Old, thread, Seq(before), "stream resume old deltas=$deltas")
+      thread(server, thread, Seq(before), "stream resume deltas=$deltas")
     }
   }
 
@@ -141,14 +126,4 @@ class SeededServerShapeTest {
 
   private fun visit(thread: String, at: String): JsonObject =
     request("""{"type":"thread.visit","commandId":"c-visit","threadId":"$thread","visitedAt":"$at","opened":true}""")
-
-  private companion object {
-    fun oldShell(after: Seq): String =
-      if (after.isKnown) """{"requestCompletionMarker":true,"acceptShellDeltas":true,"afterSequence":${after.value}}"""
-      else """{"requestCompletionMarker":true,"acceptShellDeltas":true}"""
-
-    fun oldThread(thread: ThreadId, after: Seq): String =
-      """{"threadId":"${thread.value}","requestCompletionMarker":true,"acceptBoundedSnapshot":true,"acceptPrunedOffWindowMessages":true,"acceptTextDeltas":true""" +
-        (if (after.isKnown) ""","afterSequence":${after.value}}""" else "}")
-  }
 }

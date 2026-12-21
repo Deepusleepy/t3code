@@ -2,6 +2,8 @@ package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.auth.Grant
+import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.ControlOutcome
 import dev.deepu.fast.core.outbox.AnswerValue
@@ -11,6 +13,7 @@ import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.RequestShown
+import dev.deepu.fast.core.outbox.ShownCard
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.AnsweredPrompt
 import dev.deepu.fast.core.present.ApprovalCard
@@ -66,7 +69,7 @@ class RequestCardsTest {
 
     assertTrue(cards.of("rq1").answerable)
     assertTrue(cards.of("rq2").answerable)
-    for (card in cards) assertEquals(card.answerable, RequestCards.answerable(RequestShown.find(retained, card.request)!!), card.request.value)
+    for (card in cards) assertEquals(card.answerable, RequestCards.answerable(RequestShown.find(retained, card.request)!!, Grant()), card.request.value)
   }
 
   @Test
@@ -97,7 +100,7 @@ class RequestCardsTest {
   @Test
   fun pendingRequestsBecomeApprovalAndQuestionCards() {
     val cards = cards(TypedFeed.load("requests.json"))
-    assertEquals(listOf("rq1", "rq2", "rq3", "rq5"), cards.map { it.request.value })
+    assertEquals(listOf("rq1", "rq2", "rq3"), cards.map { it.request.value }, "an auth refresh is the host's to handle and never shows a card")
 
     val command = assertIs<ApprovalCard>(cards[0])
     assertNull(command.title)
@@ -118,8 +121,21 @@ class RequestCardsTest {
     val edit = assertIs<ApprovalCard>(cards[2])
     assertEquals(listOf(ChoiceKind.AllowOnce to null, ChoiceKind.AllowForSession to null, ChoiceKind.Decline to null), edit.choices.map { it.kind to it.label })
     assertFalse(edit.takesFeedback)
+  }
 
-    assertIs<WaitingCard>(cards[3])
+  @Test
+  fun aRequestShownTwiceShowsAndChecksItsLatestCardOfItsOwnKind() {
+    val root = Json.parseToJsonElement(FeedFixtures.resource("requests.json")) as JsonObject
+    val later =
+      Json.parseToJsonElement(
+        """[
+          {"id": "i5", "runId": "r1", "type": "approval_request", "status": "waiting", "requestId": "rq1", "requestKind": "command", "prompt": "Run all tests?", "at": 4},
+          {"id": "i6", "runId": "r1", "type": "user_input_request", "status": "waiting", "requestId": "rq1", "questions": [{"id": "q1", "header": "H", "question": "Not this", "options": []}], "at": 5}
+        ]""",
+      ) as JsonArray
+    val state = TypedFeed.state(JsonObject(root + ("items" to JsonArray((root["items"] as JsonArray) + later))))
+    assertEquals("Run all tests?", assertIs<ApprovalCard>(cards(state).of("rq1")).prompt)
+    assertEquals("i5", RequestShown.find(state, RuntimeRequestId("rq1"))?.item?.header?.id?.value)
   }
 
   @Test
@@ -127,7 +143,7 @@ class RequestCardsTest {
     assertTrue(cards(retained, current = false).none { it.answerable })
     val sending = operation(ReceiptStatus.Sending)
     val failed = operation(ReceiptStatus.Rejected("nope"), ControlOutcome.RetryOffered)
-    assertEquals(OperationPhase.Failed, failed.phase)
+    assertEquals(OperationPhase.Rejected, failed.phase)
     val cards = cards(retained) { if (it.value == "rq1") sending else if (it.value == "rq2") failed else null }
     assertFalse(cards.of("rq1").answerable)
     assertSame(sending, cards.of("rq1").operation)
@@ -194,5 +210,31 @@ class RequestCardsTest {
         if ((item["id"] as JsonPrimitive).content == itemId) JsonObject(item + (key to JsonPrimitive(value))) else item
       }
     return JsonObject(root + ("retained" to JsonArray(retained)))
+  }
+
+  @Test
+  fun aProjectWideApprovalIsOfferedOnlyToACredentialThatMayChangeSettingsAndStaysInTheDecisionsIdentity() {
+    val state =
+      TypedFeed.inline(
+        """
+        {"runs": [{"id": "r1", "ordinal": 1, "status": "waiting", "startedAt": 0}],
+         "items": [{"id": "i1", "runId": "r1", "type": "approval_request", "status": "waiting", "requestId": "rq1", "requestKind": "permission", "prompt": "Use the T3 tools?",
+           "options": [{"decision": "accept", "label": "Allow"}, {"decision": "acceptAlways", "label": "Always allow in this project", "scope": "project"}, {"decision": "decline", "label": "Deny"}]}],
+         "runtimeRequests": [{"id": "rq1", "kind": "permission", "status": "pending", "responseCapability": {"type": "live", "providerSessionId": "ps1"}, "createdAt": 1}]}
+        """,
+      )
+    fun offered(scopes: List<String>?): List<String?> {
+      val grant = Grant().also { grant -> scopes?.let(grant::learn) }
+      return assertIs<ApprovalCard>(RequestCards(grant).derive(state, true) { null }.single()).choices.map { it.label }
+    }
+    val all = listOf("Allow", "Always allow in this project", "Deny")
+    assertEquals(listOf("Allow", "Deny"), offered(listOf("orchestration:read", "orchestration:operate")))
+    assertEquals(all, offered(listOf("orchestration:read", "orchestration:operate", "settings:write")))
+    assertEquals(all, offered(emptyList()))
+    assertEquals(all, offered(null))
+
+    val shown = RequestShown.of(state, RuntimeRequestId("rq1"))!!
+    assertEquals(listOf(false, true, false), (shown.card as ShownCard.Approval).options!!.map { it.projectScope })
+    assertEquals(shown, ModelBlobs.shown.decode(ModelBlobs.shown.encode(shown)))
   }
 }

@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.present.derive
 
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.ApprovalOption
 import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.QuestionOption
@@ -28,7 +29,7 @@ import dev.deepu.fast.core.present.Requirement
 import dev.deepu.fast.core.present.WaitingCard
 import dev.deepu.fast.core.present.freesItsCard
 
-internal class RequestCards {
+internal class RequestCards(private val grant: Grant = Grant()) {
   private class Version(val shown: RequestShown, val key: String)
 
   private var versions = HashMap<String, Version>()
@@ -36,7 +37,7 @@ internal class RequestCards {
 
   fun derive(state: ThreadState, current: Boolean, operations: (RuntimeRequestId) -> OperationModel?): List<RequestCard> {
     val pending = ArrayList<RuntimeRequest>()
-    state.requests.forEach { if (it.status == RequestStatus.Pending) pending.add(it) }
+    state.requests.forEach { if (it.status == RequestStatus.Pending && it.kind != RequestKind.AuthRefresh && it.kind != RequestKind.DynamicToolCall) pending.add(it) }
     if (pending.isEmpty()) {
       versions = HashMap()
       return if (last.isEmpty()) last else emptyList<RequestCard>().also { last = it }
@@ -51,7 +52,7 @@ internal class RequestCards {
       next[request.id.value] = version
       val operation = operations(request.id)
       val open = operation == null || operation.freesItsCard
-      cards.add(card(record, version.key, operation, current && open && answerable(record)))
+      cards.add(card(record, version.key, operation, current && open && answerable(record, grant)))
     }
     versions = next
     val previous = last
@@ -80,7 +81,7 @@ internal class RequestCards {
           prompt = card.prompt,
           reason = card.reason,
           appName = card.appName,
-          choices = choices(card, shown, operation),
+          choices = choices(card, shown, operation, grant.remembersProjectApprovals),
           takesFeedback = answerable && (request.capability as? ResponseCapability.Live)?.supportsFeedback == true,
           shown = shown,
         )
@@ -103,15 +104,21 @@ internal class RequestCards {
 
     private val DEFAULT_DECISIONS = listOf(ApprovalDecision.Accept, ApprovalDecision.AcceptForSession, ApprovalDecision.Decline)
 
-    fun answerable(record: RequestRecord): Boolean {
+    fun answerable(record: RequestRecord, grant: Grant): Boolean {
       val shown = record.shown
       val request = shown.request
       if (request.status != RequestStatus.Pending) return false
       return when (val card = shown.card) {
         null -> false
         is ShownCard.Input -> request.capability is ResponseCapability.Live || messageMode(request, card)
-        is ShownCard.Approval -> request.capability is ResponseCapability.Live && hasContext(card) && choices(card, shown, null).isNotEmpty()
+        is ShownCard.Approval -> request.capability is ResponseCapability.Live && hasContext(card) && choices(card, shown, null, grant.remembersProjectApprovals).isNotEmpty()
       }
+    }
+
+    /** Whether the card [shown] offers [decision] under [grant], by the same rule that draws its buttons. */
+    fun offers(shown: RequestShown, decision: ApprovalDecision, grant: Grant): Boolean {
+      val card = shown.card as? ShownCard.Approval ?: return false
+      return choices(card, shown, null, grant.remembersProjectApprovals).any { decisionOf(it.kind) == decision }
     }
 
     fun kindOf(decision: ApprovalDecision): ChoiceKind =
@@ -142,7 +149,7 @@ internal class RequestCards {
 
     private fun hasContext(card: ShownCard.Approval): Boolean = !card.prompt.isNullOrBlank() || !card.reason.isNullOrBlank()
 
-    private fun choices(card: ShownCard.Approval, shown: RequestShown, holder: OperationModel?): List<ApprovalChoice> {
+    private fun choices(card: ShownCard.Approval, shown: RequestShown, holder: OperationModel?, remembersProject: Boolean): List<ApprovalChoice> {
       val request = shown.request
       val options = card.options
       if (options == null) {
@@ -151,6 +158,7 @@ internal class RequestCards {
       }
       val out = ArrayList<ApprovalChoice>(options.size)
       for (option in options) {
+        if (option.projectScope && !remembersProject) continue
         val decision = ApprovalDecision.entries.firstOrNull { it.wire == option.decision } ?: continue
         out.add(ApprovalChoice(kindOf(decision), label(option), option.warning?.trim()?.ifEmpty { null }, request.id, shown, holder))
       }

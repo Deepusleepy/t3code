@@ -7,9 +7,7 @@ import dev.deepu.fast.core.net.FailureCause
 import dev.deepu.fast.core.net.ReplyTimeout
 import dev.deepu.fast.core.net.RequestNotSent
 import dev.deepu.fast.core.net.RpcFailed
-import dev.deepu.fast.core.net.string
 import kotlinx.coroutines.Deferred
-import kotlinx.serialization.json.JsonObject
 
 sealed interface DispatchOutcome {
   data object Accepted : DispatchOutcome
@@ -34,8 +32,12 @@ sealed interface DispatchOutcome {
 sealed interface Departure {
   val thread: ThreadId
 
-  /** A message. [run] is the run the user aimed it at, or null for one the host places itself. */
-  data class Message(override val thread: ThreadId, val run: RunId?) : Departure
+  /**
+   * A message. [run] is the run the user aimed it at, or null for one the host places itself. The host starts every paused
+   * run of the thread when a message from this device arrives; [pausedSeen] are the paused runs the composer showed when the
+   * user sent it, or null once it may already have reached the host, when nothing it would start can hold it back.
+   */
+  data class Message(override val thread: ThreadId, val run: RunId?, val pausedSeen: Set<RunId>? = emptySet()) : Departure
 
   /** A stop or a decision. [shown] is the request as the user saw it when deciding; a stop names its run and has none. */
   data class Control(val command: ControlCommand, val shown: RequestShown?) : Departure {
@@ -59,6 +61,12 @@ enum class WaitReason {
 
   /** The host refuses this grant the thread. That says nothing about the run or the request, so it is never taken for their end. */
   AccessDenied,
+
+  /** This device could not record that it is about to send, so it did not send. It tries again with the next change. */
+  Storage,
+
+  /** Sending it would start paused messages the user was never shown. A tap sends it anyway. */
+  WouldStartPaused,
 }
 
 /**
@@ -87,6 +95,12 @@ enum class OverReason(val endsWhatItActedOn: Boolean) {
 
   /** A decision: the card cannot be answered from this device, by the same rule that leaves its buttons off. */
   NotAnswerable(false),
+
+  /** A resume: nothing in the queue is held any more. */
+  NothingHeld(true),
+
+  /** A cancel: the run left the queue, started or ended. */
+  NotQueued(true),
 }
 
 sealed interface GateAnswer {
@@ -135,11 +149,9 @@ internal fun isProvenRefusal(failed: RpcFailed): Boolean {
 }
 
 internal fun refusalTag(failed: RpcFailed): String {
-  val error = failed.typedError ?: return ""
-  val tag = error.string("_tag").orEmpty()
+  val tag = failed.errorTag ?: return ""
   if (tag != DISPATCH_FAILURE_TAG) return tag
-  val cause = error["cause"] as? JsonObject ?: return tag
-  return cause.string("_tag") ?: cause.string("name") ?: tag
+  return failed.errorCauseTag ?: tag
 }
 
 private const val DISPATCH_FAILURE_TAG = "OrchestrationV2DispatchCommandError"

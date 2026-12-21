@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
@@ -32,6 +33,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.SolidColor
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
@@ -45,6 +47,8 @@ import dev.deepu.fast.core.present.QuestionAnswers
 import dev.deepu.fast.core.present.QuestionCard
 import dev.deepu.fast.core.present.QuestionDraft
 import dev.deepu.fast.core.present.QuestionPrompt
+import dev.deepu.fast.core.present.QueueModel
+import dev.deepu.fast.core.present.QueuedMessage
 import dev.deepu.fast.core.present.WaitingCard
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -129,7 +133,7 @@ fun OperationStatus(operation: OperationModel, onRetry: (OperationModel) -> Unit
     if (operation.canRetry || operation.canDiscard) {
       Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
         if (operation.canRetry) FastButton("Try again", ButtonTone.Primary, onClick = { onRetry(operation) }, modifier = Modifier.weight(1f))
-        if (operation.canDiscard) FastButton("Discard", ButtonTone.Secondary, onClick = { onDiscard(operation) }, modifier = Modifier.weight(1f))
+        if (operation.canDiscard) FastButton(Words.forget(operation), ButtonTone.Secondary, onClick = { onDiscard(operation) }, modifier = Modifier.weight(1f))
       }
     }
   }
@@ -361,6 +365,49 @@ fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, 
     val what = if (decision != null) Words.action(operation.kind) + ": " + Words.decision(decision) else Words.action(operation.kind)
     Txt("$what · ${Words.phase(operation)}", type.label, colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
     if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation) }, maxLines = 1)
-    if (operation.canDiscard) Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
+    if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
+  }
+}
+
+@Composable
+fun QueueView(queue: QueueModel, listMaxHeight: Dp, onResume: () -> Unit, onCancel: (QueuedMessage) -> Unit, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  val gap = Arrangement.spacedBy(theme.space.unit * 3)
+  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+    if (queue.messages.isNotEmpty()) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+        Txt(Words.queue(queue), type.labelMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
+        if (queue.held && queue.resume == null) Txt("Resume queue", type.labelMedium, colors.primaryText, Modifier.tap(onClick = onResume), maxLines = 1)
+      }
+    }
+    queue.resume?.let { OperationLine(it, onRetry, onDiscard) }
+    if (queue.messages.isNotEmpty()) QueuedMessages(queue.messages, listMaxHeight, gap, onCancel, onRetry, onDiscard)
+  }
+}
+
+@Composable
+private fun QueuedMessages(messages: List<QueuedMessage>, maxHeight: Dp, gap: Arrangement.Horizontal, onCancel: (QueuedMessage) -> Unit, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
+    for (message in messages) {
+      key(message.run.value) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+          val line = message.text.trim().substringBefore('\n').ifEmpty { "Queued message" }
+          Txt(line, type.label, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
+          val cancel = message.cancel
+          if (cancel == null) {
+            Txt("Cancel", type.labelMedium, colors.primaryText, Modifier.tap { onCancel(message) }, maxLines = 1)
+          } else {
+            Txt(Words.phase(cancel), type.label, colors.foregroundMuted, maxLines = 1)
+            if (cancel.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(cancel) }, maxLines = 1)
+            if (cancel.canDiscard) Txt(Words.forget(cancel), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(cancel) }, maxLines = 1)
+          }
+        }
+      }
+    }
   }
 }

@@ -47,7 +47,6 @@ import dev.deepu.fast.app.ui.ShowMoreFooter
 import dev.deepu.fast.app.ui.ThreadCardRow
 import dev.deepu.fast.app.ui.ThreadSlimRow
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.app.nav.Press
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
@@ -92,7 +91,7 @@ fun homeItems(rows: List<ThreadListRow>, expandedShelves: Set<String>, settledLi
     if (sectionRows.isEmpty()) continue
     when (section) {
       ThreadListSection.Unsent -> {
-        items += HomeItem.Divider("Unsent")
+        items += HomeItem.Divider("Not confirmed")
         sectionRows.mapTo(items) { HomeItem.Thread(it, slim = false) }
       }
       ThreadListSection.Pinned, ThreadListSection.Active -> sectionRows.mapTo(items) { HomeItem.Thread(it, slim = false) }
@@ -131,8 +130,6 @@ fun HomeScreen(
   val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
-  val press: (ThreadRef) -> Press = remember(warm) { { ref -> warm.press(ref) } }
-  val cancel: (Press) -> Unit = remember(warm) { { press -> warm.cancel(press) } }
   val openThread: (ThreadRef) -> Unit = remember { { ref -> currentOpen(ref) } }
   ProvideTicker(if (anyTicking) theme.motion.timerTickMs else theme.motion.relativeTimeTickMs) {
     Box(Modifier.fillMaxSize()) {
@@ -170,8 +167,8 @@ fun HomeScreen(
                 when (val item = items[index]) {
                   is HomeItem.Divider -> DividerHeader(item.label)
                   is HomeItem.Thread -> {
-                    if (item.slim) ThreadSlimRow(item.row, onPress = press, onCancel = cancel, onOpen = openThread)
-                    else ThreadCardRow(item.row, onPress = press, onCancel = cancel, onOpen = openThread)
+                    if (item.slim) ThreadSlimRow(item.row, warm = warm, onOpen = openThread)
+                    else ThreadCardRow(item.row, warm = warm, onOpen = openThread)
                   }
                   is HomeItem.Shelf ->
                     ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }

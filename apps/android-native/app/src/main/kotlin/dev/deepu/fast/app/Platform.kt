@@ -5,18 +5,20 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
 import android.util.Log
 import androidx.sqlite.driver.AndroidSQLiteDriver
-import dev.deepu.fast.app.data.KeystoreLegacyCredentials
 import dev.deepu.fast.app.data.KeystoreSecretVault
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.OkHttpTransport
+import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.DatabaseFiles
-import dev.deepu.fast.core.persist.LegacySecrets
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.runtime.CoreDispatchers
 import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.production
 import java.io.File
@@ -40,9 +42,7 @@ fun coreScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.D
 
 fun corePlatform(
   dir: File,
-  legacy: File,
   vault: SecretVault,
-  legacySecrets: LegacySecrets?,
   sockets: WireSocketFactory,
   http: HttpTransport,
   scope: CoroutineScope,
@@ -52,11 +52,10 @@ fun corePlatform(
   dir.mkdirs()
   return CorePlatform(
     driver = AndroidSQLiteDriver(),
-    paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path, legacy.path),
+    paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
     files = AndroidDatabaseFiles,
     fileExists = { File(it).exists() },
     vault = vault,
-    legacySecrets = legacySecrets,
     sockets = sockets,
     http = http,
     scope = scope,
@@ -69,19 +68,38 @@ fun corePlatform(
 }
 
 fun realCore(app: Application): T3Core {
-  val transport = OkHttpTransport.noDelay()
+  val transport = LazyTransport()
   val databases = app.getDatabasePath("user.db").parentFile ?: app.filesDir
-  return T3Core(
-    corePlatform(
-      dir = databases,
-      legacy = app.getDatabasePath("fast.db"),
-      vault = KeystoreSecretVault(app.noBackupFilesDir),
-      legacySecrets = KeystoreLegacyCredentials(app.noBackupFilesDir),
-      sockets = benchSockets(transport),
-      http = transport,
-      scope = coreScope(),
+  val core =
+    T3Core(
+      corePlatform(
+        dir = databases,
+        vault = KeystoreSecretVault(app.noBackupFilesDir),
+        sockets = benchSockets(transport),
+        http = transport,
+        scope = coreScope(),
+      )
     )
-  )
+  return object : T3Core by core {
+    override fun trimMemory(pressure: MemoryPressure) {
+      core.trimMemory(pressure)
+      if (pressure == MemoryPressure.Low) transport.evictIdleConnections()
+    }
+  }
+}
+
+private class LazyTransport : HttpTransport, WireSocketFactory {
+  private val client = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { OkHttpTransport.noDelay() }
+  private val delegate by client
+
+  fun evictIdleConnections() {
+    if (client.isInitialized()) delegate.evictIdleConnections()
+  }
+
+  override suspend fun execute(request: HttpRequest): HttpResponse = delegate.execute(request)
+
+  override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket =
+    delegate.open(url, headers, listener)
 }
 
 private fun benchSockets(delegate: WireSocketFactory): WireSocketFactory {

@@ -4,6 +4,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.BearerAuthorizer
 import dev.deepu.fast.core.auth.Credential
+import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
 import dev.deepu.fast.core.auth.Origin
@@ -22,10 +23,6 @@ import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.engine.WireConnector
-import dev.deepu.fast.core.net.WireJson
-import dev.deepu.fast.core.net.long
-import dev.deepu.fast.core.net.obj
-import dev.deepu.fast.core.persist.LegacyImportResult
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
@@ -52,12 +49,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.JsonObject
 
 internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
 
@@ -79,6 +73,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val started = AtomicBoolean(false)
   private var observing = false
   private val latch = AtomicReference(Front(inFront = true, epoch = 0))
+  private val networkAvailable = AtomicBoolean(true)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
   private val http = EnvironmentHttp(platform.http)
@@ -120,6 +115,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     if (event == AppLifecycle.Background) stores.load()?.drafts?.flushAll()
   }
 
+  override fun network(event: NetworkEvent) {
+    networkAvailable.store(event == NetworkEvent.Available)
+    for (host in hosts.value.byEnv.values) host.engine?.networkChanged()
+  }
+
+  override fun trimMemory(pressure: MemoryPressure) {
+    for (host in hosts.value.byEnv.values) host.engine?.trimMemory(pressure)
+  }
+
   override fun thread(ref: ThreadRef): ThreadHandle {
     if (startups.value !is Startup.Ready) return ended(ref, ThreadStatus.Unpaired)
     val host = hosts.value.byEnv[ref.environmentId] ?: return ended(ref, ThreadStatus.Unpaired)
@@ -133,6 +137,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId)
   }
 
+  override fun prefetch(ref: ThreadRef) {
+    if (startups.value !is Startup.Ready) return
+    hosts.value.byEnv[ref.environmentId]?.engine?.prefetch(ref.threadId)
+  }
+
+  override fun cancelPrefetch(ref: ThreadRef) {
+    hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
+  }
+
   override suspend fun pair(link: String): PairResult = scope.async { lifecycleLock.withLock { paired(link) } }.await()
 
   override suspend fun forget(environment: EnvironmentId) {
@@ -143,12 +156,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     scope.async { lifecycleLock.withLock { wiped() } }.await()
   }
 
-  override fun acknowledge(notice: StartupNotice) {
-    startups.update { if (it is Startup.Ready && it.notice == notice) Startup.Ready(null) else it }
-    if (notice == StartupNotice.LegacyDataUnreadable) {
-      val storage = stores.load()?.storage ?: return
-      scope.launch { guarded { storage.acknowledgeLegacyUnreadable() } }
-    }
+  override suspend fun retry() {
+    scope.async { lifecycleLock.withLock { if (startups.value == Startup.Failed(StartupFailure.StorageUnopenable)) boot() } }.await()
   }
 
   private suspend fun boot() {
@@ -179,22 +188,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         startups.value = Startup.Failed(StartupFailure.StorageUnopenable)
         return
       }
-    val imported =
-      try {
-        storage.importLegacy(platform.fileExists, platform.legacySecrets)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Throwable) {
-        platform.onError(failure)
-        LegacyImportResult.Delayed
-      }
-    val notice =
-      when (imported) {
-        LegacyImportResult.Unreadable -> StartupNotice.LegacyDataUnreadable
-        LegacyImportResult.Delayed -> StartupNotice.LegacyDataDelayed
-        else -> null
-      }
-    val readAtOpen = storage.takeOperationsReadAtOpen().takeUnless { imported is LegacyImportResult.Imported }
+    val readAtOpen = storage.takeOperationsReadAtOpen()
     val registrations =
       try {
         storage.user.registrations()
@@ -210,14 +204,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val installed =
       when (registrations.size) {
         0 -> emptyList()
-        1 -> listOf(install(registrations[0], storage, feed, readAtOpen?.get(registrations[0].owner.env)))
-        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen?.get(registration.owner.env)) } }.awaitAll()
+        1 -> listOf(install(registrations[0], storage, feed, readAtOpen[registrations[0].owner.env]))
+        else -> registrations.map { registration -> scope.async { install(registration, storage, feed, readAtOpen[registration.owner.env]) } }.awaitAll()
       }
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
-    for (host in installed) host.engine?.lifecycleChanged()
-    startups.value = Startup.Ready(notice)
+    for (host in installed) host.engine?.let(::begin)
+    startups.value = Startup.Ready
     startObserving()
     storesScope.launch {
       warm.join()
@@ -229,14 +223,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val env = registration.owner.env
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
-      val headers = credentials(registration, origin)
+      val grant = Grant()
+      val headers = credentials(registration, origin, grant)
       val engine =
         EnvironmentEngine.open(
           EngineConfig(
             owner = registration.owner,
             storage = storage,
             cacheFeed = feed,
-            connector = WireConnector(platform.sockets, origin, headers, scope, platform.nowMs),
+            connector = WireConnector(platform.sockets, origin, headers, scope, platform.elapsedMs),
             fills = HttpFillPort(platform.http, origin, headers),
             scope = scope,
             dispatchers = platform.dispatchers.engine,
@@ -250,6 +245,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             ackWindow = lazy { ackWindowOf(registration.descriptor) },
             label = registration.label,
             operationsReadAtOpen = readAtOpen,
+            grant = grant,
+            network = networkAvailable::load,
           )
         )
       Host(env, registration.label, registration.origin, engine)
@@ -261,7 +258,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
   }
 
-  private fun credentials(registration: Registration, origin: Origin): suspend (String, String) -> List<Pair<String, String>> = { method, url ->
+  private fun credentials(registration: Registration, origin: Origin, grant: Grant): suspend (String, String) -> List<Pair<String, String>> = { method, url ->
     warmed.load()?.join()
     val secret =
       try {
@@ -271,10 +268,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       } catch (failure: Exception) {
         throw ConnectFailure(ConnectFailureKind.Unreachable, failure)
       }
-    val credential = secret?.let { runCatching { WireJson.decodeFromString(Credential.serializer(), it) }.getOrNull() }
+    val credential = secret?.let { runCatching { Credential.decodeJson(it) }.getOrNull() }
     if (credential == null || credential.binding != TokenBinding.Bearer || credential.isExpired(platform.nowMs()) || credential.environmentId != registration.owner.env) {
       throw ConnectFailure(ConnectFailureKind.Unauthorized)
     }
+    grant.learn(credential.scopes)
     BearerAuthorizer.headers(credential, method, url)
   }
 
@@ -303,13 +301,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     try {
       val registration =
         held.storage.register(
-          env, descriptor.label, target.origin.value, WireJson.encodeToString(EnvironmentDescriptor.serializer(), descriptor),
-          WireJson.encodeToString(Credential.serializer(), credential), platform.nowMs(),
+          env, descriptor.label, target.origin.value, EnvironmentDescriptor.encodeJson(descriptor),
+          Credential.encodeJson(credential), platform.nowMs(),
         )
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
       swap(hosts.value.byEnv + (env to host))
-      host.engine?.lifecycleChanged()
+      host.engine?.let(::begin)
       held.drafts.hostChanged(env)
       done = true
       return PairResult.Paired(env)
@@ -333,8 +331,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val host = install(registration, held.storage, held.feed)
     held.drafts.open(env)
     swap(hosts.value.byEnv + (env to host))
-    host.engine?.lifecycleChanged()
+    host.engine?.let(::begin)
     held.drafts.hostChanged(env)
+  }
+
+  private fun begin(engine: EnvironmentEngine) {
+    engine.networkKnown()
+    engine.lifecycleChanged()
   }
 
   private suspend fun forgotten(env: EnvironmentId) {
@@ -355,7 +358,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           for (slot in held.drafts.closeAll()) slot.end()
           for (host in hosts.value.byEnv.values) host.engine?.close()
           swap(emptyMap())
-          held.storage.fullReset(platform.fileExists, platform.legacySecrets, platform.onError)
+          held.storage.fullReset(platform.fileExists, platform.onError)
         } finally {
           held.job.cancel()
         }
@@ -370,7 +373,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     boot()
   }
 
-  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, platform.vault, platform.legacySecrets, platform.onError)
+  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, platform.vault, platform.onError)
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
@@ -434,14 +437,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         },
       )
 
-    fun ackWindowOf(descriptor: String): Int {
-      val root =
-        try {
-          WireJson.parseToJsonElement(descriptor) as? JsonObject
-        } catch (unreadable: SerializationException) {
-          null
-        }
-      return root?.obj("capabilities")?.long("wsAckWindow")?.toInt() ?: 1
-    }
+    fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)
   }
 }

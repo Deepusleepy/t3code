@@ -1,5 +1,9 @@
 package dev.deepu.fast.app.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -114,8 +118,8 @@ fun UserBubble(
             val time = remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
             Txt(time, type.labelMedium, colors.foregroundMuted, maxLines = 1)
           }
-          Delivery.Failed -> Txt("Not sent", type.labelMedium, colors.dangerForeground, maxLines = 1)
-          is Delivery.Pending -> PendingLine(delivery, onRetry, onDiscard)
+          Delivery.Failed -> Txt("Failed", type.labelMedium, colors.dangerForeground, maxLines = 1)
+          is Delivery.Pending -> PendingLine(delivery, row.text, onRetry, onDiscard)
         }
       }
     }
@@ -123,12 +127,13 @@ fun UserBubble(
 }
 
 @Composable
-private fun RowScope.PendingLine(pending: Delivery.Pending, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
+private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val operation = pending.operation
   val failed = operation.canRetry && operation.phase != OperationPhase.Sending
+  val context = LocalContext.current
   val target = Words.target(pending.target, pending.targetLabel)
   Txt(
     if (target != null) "$target · ${Words.phase(operation)}" else Words.phase(operation),
@@ -138,7 +143,12 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, onRetry: (OperationM
     maxLines = 2,
   )
   if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation) }, maxLines = 1)
-  if (operation.canDiscard) Txt("Discard", type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
+  if (!operation.canRetry && operation.canDiscard) Txt("Copy", type.labelMedium, colors.primaryText, Modifier.tap { copy(context, text) }, maxLines = 1)
+  if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
+}
+
+private fun copy(context: Context, text: String) {
+  context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Message", text))
 }
 
 @Composable

@@ -30,7 +30,7 @@ enum class OptIn(val wireKey: String, val stream: OptInStream, val support: OptI
   CompactShell("compactShell", OptInStream.Shell, OptInSupport.Lossless),
   ShellCompactIds("compactIds", OptInStream.Shell, OptInSupport.Lossless),
   OmitOlderSettled("omitOlderSettled", OptInStream.Shell, OptInSupport.Partial),
-  OmitIdleSubagents("omitIdleSubagents", OptInStream.Shell, OptInSupport.Partial);
+  OmitIdleSubagents("omitIdleSubagents", OptInStream.Shell, OptInSupport.Supported);
 
   val bit: Int
     get() = 1 shl ordinal

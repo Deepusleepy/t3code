@@ -5,24 +5,22 @@ import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.persist.StoredOperation
 
 sealed interface OperationKind {
-  /**
-   * [draftRevision] is null for a message imported from the old app, which kept no draft revisions.
-   * [shown] is read from the stored payload, so the row shows what the command will send.
-   */
-  data class Message(val messageId: String, val text: String, val draftRevision: Long?, val shown: MessageShown) : OperationKind
+  /** [shown] is read from the stored payload, so the row shows what the command will send. */
+  data class Message(val messageId: String, val text: String, val shown: MessageShown) : OperationKind
 
   /**
    * A stop or a decision made on this device. It is sent only on the session it was checked on and
    * never replayed on its own. [shown] is the request as the user saw it when deciding, which a later
-   * tap is checked against; a stop names its run and has none.
+   * tap is checked against; a stop names its run and has none. A decision whose stored card this version cannot read back
+   * has none either: it keeps its request and what it may have done, and is never sent again.
    */
   data class Control(val command: ControlCommand, val shown: RequestShown?) : OperationKind
 
-  /** A decision the old app queued. Nothing records what the user saw, so it is never sent and can only be discarded. */
-  data object ImportedControl : OperationKind
+  /** A stored stop or decision this version cannot read back. Nothing proves what the user saw, so it is never sent and can only be discarded. */
+  data object UnreadableControl : OperationKind
 }
 
-enum class HoldReason { OlderGrant, Imported }
+enum class HoldReason { OlderGrant, Unreadable }
 
 /** The local outcome of one operation. Separate from what the thread shows: [Accepted] is the host's reply, [Echoed] is the thread showing the message. */
 sealed interface ReceiptStatus {
@@ -41,7 +39,7 @@ sealed interface ReceiptStatus {
 
   data object Echoed : Progress
 
-  /** The outcome stayed unknown and automatic sending stopped. Retry sends the same command again. */
+  /** It may have reached the host, no reply said so, and automatic sending stopped. Retry sends the same command again. */
   data object Failed : Progress
 
   /** The host proved it refused the command and committed nothing, which is the only thing that lets a retry send a new command. [reason] is the host's error tag. */
@@ -65,8 +63,8 @@ sealed interface ReceiptStatus {
   /** Nothing went out: a stop or a decision the gate kept back for what [Receipt.waitingOn] names, or a message this device could not record. Retry sends it. */
   data object NotSent : Progress
 
-  /** Submitted under another grant or imported from the old app. A message goes only after the user confirms. */
-  data class Held(val reason: HoldReason) : ReceiptStatus
+  /** Submitted under another grant, or a control this version cannot read back. A message goes only after the user confirms. [progress] is how far it got before. */
+  data class Held(val reason: HoldReason, val progress: Progress) : ReceiptStatus
 }
 
 /**

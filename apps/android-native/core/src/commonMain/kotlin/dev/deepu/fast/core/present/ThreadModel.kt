@@ -22,6 +22,7 @@ class ThreadModel internal constructor(
   val requests: List<RequestCard>,
   val composer: ComposerModel,
   val operations: List<OperationModel>,
+  val queue: QueueModel,
   internal val owner: Any,
   internal val proof: VisitProof?,
 ) {
@@ -36,12 +37,34 @@ data class ThreadHeader(val title: String, val project: String?, val providerIns
 
 enum class OlderHistory { None, Available, Loading, Failed }
 
-/** [startedAtEpochMs] is null until the host sends the run's start, and no timer shows. */
+/**
+ * [startedAtEpochMs] is null until the host sends the run's start, and no timer shows. [unresponsive] is true once the
+ * host gave up waiting for the provider to confirm a stop of this run; only the host can force it to end.
+ */
 @ConsistentCopyVisibility
-data class StopControl internal constructor(val run: RunId, val startedAtEpochMs: Long?, val operation: OperationModel?)
+data class StopControl internal constructor(val run: RunId, val startedAtEpochMs: Long?, val operation: OperationModel?, val unresponsive: Boolean = false)
 
+/** [releasesHeld] is how many held queued messages a send starts too: the host lets the held queue go with the next message the user sends. */
 @ConsistentCopyVisibility
-data class ComposerModel internal constructor(val offer: SendOffer)
+data class ComposerModel internal constructor(val offer: SendOffer, internal val paused: Set<RunId> = emptySet()) {
+  val releasesHeld: Int
+    get() = paused.size
+}
+
+/**
+ * The thread's queue: messages the host took that wait for a run of their own, in the host's order. [held] is true while
+ * the host keeps the queue from starting; [resume] is the live request to let it go.
+ */
+@ConsistentCopyVisibility
+data class QueueModel internal constructor(val messages: List<QueuedMessage>, val held: Boolean, val resume: OperationModel?) {
+  internal companion object {
+    val EMPTY = QueueModel(emptyList(), held = false, resume = null)
+  }
+}
+
+/** One queued message. [cancel] is the live request to take it out of the queue. */
+@ConsistentCopyVisibility
+data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val held: Boolean, val cancel: OperationModel?)
 
 enum class SendOffer { Send, Queue, Unavailable }
 
@@ -57,16 +80,25 @@ data class OperationModel internal constructor(
   val canDiscard: Boolean,
   val decision: DecisionSummary?,
   internal val attempt: Long,
+  internal val startsPaused: Set<RunId> = emptySet(),
 )
 
+/** Whether the host may hold what this operation sent. A word that says it did not arrive is said only when this is false. */
+val OperationModel.mayHaveLanded: Boolean
+  get() = phase.mayHaveLanded
+
 internal val OperationModel.freesItsCard: Boolean
-  get() = phase == OperationPhase.Failed || phase == OperationPhase.Over
+  get() = phase == OperationPhase.NotSent || phase == OperationPhase.Rejected || phase == OperationPhase.Over
 
 /** What a stored stop or decision will send, as the user chose it. Read-only. The app words it. */
 sealed interface DecisionSummary {
   data object Stop : DecisionSummary
 
   data object Dismiss : DecisionSummary
+
+  data object ResumeQueue : DecisionSummary
+
+  data object CancelQueued : DecisionSummary
 
   /** [label] is the host's words for the choice, or null when the app names [choice] itself. */
   @ConsistentCopyVisibility
@@ -80,9 +112,46 @@ sealed interface DecisionSummary {
 @ConsistentCopyVisibility
 data class AnsweredPrompt internal constructor(val prompt: String?, val choices: List<String>)
 
-enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, Imported }
+enum class ActionKind { Send, Stop, Respond, Answer, Dismiss, ResumeQueue, CancelQueued, Unreadable }
 
-enum class OperationPhase { Sending, Waiting, Checking, NotApplied, Failed, Unconfirmed, Held, Over, Refused }
+/**
+ * What became of an operation, as far as this device can prove. Each phase says one thing about whether the
+ * host may hold it ([mayHaveLanded]); the words for a phase never claim more.
+ */
+enum class OperationPhase(val mayHaveLanded: Boolean) {
+  /** Leaving now, or on the wire. */
+  Sending(true),
+
+  /** The host took it. */
+  Sent(true),
+
+  /** On this device and never sent; it goes once what [OperationModel.waitingOn] names allows. */
+  Waiting(false),
+
+  /** It left once and no reply came; it goes again as the same command, which the host takes at most once. */
+  Resending(true),
+
+  /** It may have landed; the thread is being read before anything is offered. */
+  Checking(true),
+
+  /** It may have landed and no reply says so. [OperationModel.canRetry] sends the same command again, which the host takes at most once. */
+  NoReply(true),
+
+  /** It never reached the host. */
+  NotSent(false),
+
+  /** The host refused it and kept nothing. */
+  Rejected(false),
+
+  /** Saved under an earlier pairing or unreadable by this version, never sent from this pairing; it goes once the user says so. */
+  Held(false),
+
+  /** It never landed and never will: what it acted on is over. */
+  Over(false),
+
+  /** This device refused it before saving it. */
+  Refused(false),
+}
 
 enum class Refusal {
   NotCurrent,
@@ -95,6 +164,8 @@ enum class Refusal {
   RequestChanged,
   PromptNotShown,
   NotAnswerable,
+  NothingHeld,
+  NotQueued,
   Unpaired,
   StaleDraft,
   Storage,
