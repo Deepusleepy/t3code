@@ -228,6 +228,7 @@ class CardsPressTest {
 
   @Test
   fun typingRecomposesNeitherTheComposerNorTheSendButton() {
+    awaitSettled()
     compose.onNode(hasSetTextAction()).performTextInput("a")
     compose.waitForIdle()
     val before = counts["Composer"] to counts["SendButton"]
@@ -672,6 +673,12 @@ class CardsPressTest {
 
   private fun awaitStatus(match: (ThreadStatus) -> Boolean) {
     runBlocking { withTimeout(WAIT_MS) { screen.model.first { match(it.status) } } }
+  }
+
+  private fun awaitSettled() {
+    awaitStatus { it == ThreadStatus.Current }
+    compose.waitUntil(WAIT_MS) { core.facts.value[ref.environmentId]?.abilities != null }
+    compose.waitForIdle()
   }
 
   private fun feedbackField() = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasScrollAction()))
