@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.bench
 
+import dev.deepu.fast.core.auth.SealedProofKeys
 import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.engine.EngineBounds
@@ -70,6 +71,7 @@ internal class BenchClient(
         files = JvmDatabaseFiles,
         fileExists = { File(it).exists() },
         vault = vault,
+        proofKeys = SealedProofKeys(vault),
         sockets = transport,
         http = transport,
         scope = scope,

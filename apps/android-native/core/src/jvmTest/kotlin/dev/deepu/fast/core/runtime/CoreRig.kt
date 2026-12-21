@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.runtime
 
+import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
@@ -64,6 +65,7 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
       files = files,
       fileExists = { File(it).exists() },
       vault = vault,
+      proofKeys = SealedProofKeys(vault),
       sockets = host,
       http = host,
       scope = scope,

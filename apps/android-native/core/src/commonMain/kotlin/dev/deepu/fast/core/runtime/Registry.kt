@@ -2,8 +2,10 @@ package dev.deepu.fast.core.runtime
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.auth.BearerAuthorizer
 import dev.deepu.fast.core.auth.Credential
+import dev.deepu.fast.core.auth.PairedVault
+import dev.deepu.fast.core.auth.SessionAuthority
+import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
@@ -12,10 +14,7 @@ import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.PairingFailed
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
-import dev.deepu.fast.core.auth.TokenBinding
 import dev.deepu.fast.core.engine.CacheFeed
-import dev.deepu.fast.core.engine.ConnectFailure
-import dev.deepu.fast.core.engine.ConnectFailureKind
 import dev.deepu.fast.core.engine.EngineConfig
 import dev.deepu.fast.core.engine.EnvironmentEngine
 import dev.deepu.fast.core.engine.HttpFillPort
@@ -53,7 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?)
+internal class Host(val env: EnvironmentId, val label: String, val origin: String, val engine: EnvironmentEngine?, val auth: SessionAuthority? = null)
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
 class StreamFaultError internal constructor(val environment: EnvironmentId, val stream: StreamKey, val fault: StreamFault) : Exception("${environment.value} $stream: $fault")
@@ -76,6 +75,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val networkAvailable = AtomicBoolean(true)
   private val stores = AtomicReference<Stores?>(null)
   private val warmed = AtomicReference<Job?>(null)
+  private val vault = PairedVault(platform.vault, platform.proofKeys)
   private val http = EnvironmentHttp(platform.http)
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
@@ -180,7 +180,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val storesScope = CoroutineScope(scope.coroutineContext + storesJob)
     val storage =
       try {
-        Storage.open(platform.driver, platform.paths, platform.files, platform.vault, platform.dispatchers.storage, storesScope, platform.newId)
+        Storage.open(platform.driver, platform.paths, platform.files, vault, platform.dispatchers.storage, storesScope, platform.newId)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Throwable) {
@@ -228,15 +228,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return try {
       val origin = checkNotNull(Origin.parse(registration.origin)) { "unreadable origin for ${env.value}" }
       val grant = Grant()
-      val headers = credentials(registration, origin, grant)
+      val auth = SessionAuthority(platform, registration, origin, grant) { warmed.load()?.join() }
       val engine =
         EnvironmentEngine.open(
           EngineConfig(
             owner = registration.owner,
             storage = storage,
             cacheFeed = feed,
-            connector = WireConnector(platform.sockets, origin, headers, scope, platform.elapsedMs),
-            fills = HttpFillPort(platform.http, origin, headers),
+            connector = WireConnector(platform.sockets, origin, auth, scope, platform.elapsedMs),
+            fills = HttpFillPort(auth, origin),
             scope = scope,
             dispatchers = platform.dispatchers.engine,
             nowMs = platform.nowMs,
@@ -252,31 +252,13 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             grant = grant,
           )
         )
-      Host(env, registration.label, registration.origin, engine)
+      Host(env, registration.label, registration.origin, engine, auth)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Throwable) {
       platform.onError(failure)
       Host(env, registration.label, registration.origin, null)
     }
-  }
-
-  private fun credentials(registration: Registration, origin: Origin, grant: Grant): suspend (String, String) -> List<Pair<String, String>> = { method, url ->
-    warmed.load()?.join()
-    val secret =
-      try {
-        platform.vault.read(registration.credential)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        throw ConnectFailure(ConnectFailureKind.Unreachable, failure)
-      }
-    val credential = secret?.let { runCatching { Credential.decodeJson(it) }.getOrNull() }
-    if (credential == null || credential.binding != TokenBinding.Bearer || credential.isExpired(platform.nowMs()) || credential.environmentId != registration.owner.env) {
-      throw ConnectFailure(ConnectFailureKind.Unauthorized)
-    }
-    grant.learn(credential.scopes)
-    BearerAuthorizer.headers(credential, method, url)
   }
 
   private suspend fun paired(link: String): PairResult {
@@ -287,26 +269,31 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         is PairingParse.Invalid -> return PairResult.Failed(PairFailure.InvalidLink, parsed.reason)
       }
     val descriptor: EnvironmentDescriptor
-    val credential: Credential
     try {
       descriptor = http.discover(target.origin)
-      credential = http.exchangeBearer(target, descriptor, platform.nowMs())
+      if (!descriptor.capability("accessTokenRenewal")) {
+        return PairResult.Failed(PairFailure.ProtocolMismatch, "Update the host to support renewable sessions")
+      }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: PairingFailed) {
       return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
     } catch (failure: Exception) {
-      return PairResult.Failed(PairFailure.Unknown, failure.message ?: failure.toString())
+      return PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
     }
-    val env = credential.environmentId
-    held.drafts.flush(env)
+    val env = EnvironmentId(descriptor.environmentId)
     var done = false
     try {
       val registration =
         held.storage.register(
           env, descriptor.label, target.origin.value, EnvironmentDescriptor.encodeJson(descriptor),
-          Credential.encodeJson(credential), platform.nowMs(),
-        )
+          platform.nowMs(),
+        ) { ref ->
+          val proofs = Proofs(platform.proofKeys.create(ref.key), platform.nowMs, platform.newId)
+          val credential = http.pair(target, env, ref.key, proofs, platform.nowMs)
+          held.drafts.flush(env)
+          Credential.encodeJson(credential)
+        }
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
       swap(hosts.value.byEnv + (env to host))
@@ -319,9 +306,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       return PairResult.Paired(env)
     } catch (cancelled: CancellationException) {
       throw cancelled
+    } catch (failure: PairingFailed) {
+      return PairResult.Failed(failure.reason, failure.message ?: failure.reason.name)
     } catch (failure: Exception) {
       platform.onError(failure)
-      return PairResult.Failed(PairFailure.Unknown, failure.message ?: failure.toString())
+      return PairResult.Failed(PairFailure.Unknown, "Could not complete pairing")
     } finally {
       if (!done) restore(env, held)
     }
@@ -374,7 +363,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     boot()
   }
 
-  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, platform.vault, platform.onError)
+  private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.onError)
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
@@ -393,9 +382,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
     val all = next.byEnv.values.toList()
-    val engines = all.mapNotNull { it.engine }
-    if (engines.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
-    return combine(engines.map { it.link }) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
+    val signals = all.flatMap { listOfNotNull(it.engine?.link, it.auth?.session) }
+    if (signals.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
+    return combine(signals) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
   }
 
   private fun publish(rows: List<ThreadListRow>) {
@@ -429,13 +418,14 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     fun model(host: Host, link: LinkState?): EnvironmentModel =
       EnvironmentModel(
         host.env, host.label, host.origin,
-        when (link) {
+        if (host.auth?.session?.value is SessionModel.SignedOut) LinkStatus.NeedsPairing else when (link) {
           null -> LinkStatus.Failed
           LinkState.Connecting -> LinkStatus.Connecting
           LinkState.Online -> LinkStatus.Online
           is LinkState.Offline -> LinkStatus.Offline
           LinkState.Unauthorized -> LinkStatus.NeedsPairing
         },
+        host.auth?.session?.value ?: SessionModel.Renewing,
       )
 
     fun ackWindowOf(descriptor: String): Int = EnvironmentDescriptor.ackWindowOf(descriptor)

@@ -1,0 +1,140 @@
+package dev.deepu.fast.core.auth
+
+import dev.deepu.fast.core.engine.ConnectFailure
+import dev.deepu.fast.core.engine.ConnectFailureKind
+import dev.deepu.fast.core.engine.SessionPort
+import dev.deepu.fast.core.net.HttpRequest
+import dev.deepu.fast.core.net.HttpResponse
+import dev.deepu.fast.core.net.HttpTransport
+import dev.deepu.fast.core.persist.Registration
+import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.SessionModel
+import dev.deepu.fast.core.runtime.SignOutReason
+import dev.deepu.fast.core.wire.JsonReader
+import dev.deepu.fast.core.wire.WireFault
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+internal class SessionAuthority(
+  private val platform: CorePlatform,
+  registration: Registration,
+  private val origin: Origin,
+  private val grant: Grant,
+  private val warmed: suspend () -> Unit,
+) : HttpTransport {
+  private class Access(val credential: Credential, val proofs: Proofs, val hash: String) {
+    suspend fun headers(method: String, url: String) =
+      listOf("Authorization" to "DPoP ${credential.accessToken}", "DPoP" to proofs.sign(method, url, hash))
+  }
+
+  val session = MutableStateFlow<SessionModel>(SessionModel.Renewing)
+  private val lock = Mutex()
+  private var current: Access? = null
+  private var useTicket = false
+  private val ref = registration.credential
+  private val env = registration.owner.env
+
+  private fun signedOut(reason: SignOutReason): Nothing {
+    session.compareAndSet(SessionModel.Renewing, SessionModel.SignedOut(reason))
+    throw ConnectFailure(ConnectFailureKind.Unauthorized)
+  }
+
+  private fun hash(token: String) = unpadded.encode(platform.proofKeys.sha256(token.encodeToByteArray()))
+
+  private fun remember(credential: Credential, proofs: Proofs): Access {
+    grant.learn(credential.scopes)
+    return Access(credential, proofs, hash(credential.accessToken)).also { current = it }
+  }
+
+  private suspend fun load(): Access {
+    warmed()
+    val secret = platform.vault.read(ref) ?: signedOut(SignOutReason.KeyLost)
+    val credential = try {
+      Credential.decodeJson(secret)
+    } catch (_: WireFault) {
+      signedOut(SignOutReason.KeyLost)
+    }
+    if (credential.binding == TokenBinding.Bearer) signedOut(SignOutReason.LegacyBearer)
+    if (credential.environmentId != env || credential.origin != origin.value || credential.binding != TokenBinding.Dpop(ref.key)) signedOut(SignOutReason.Refused)
+    val key = platform.proofKeys.load(ref.key) ?: signedOut(SignOutReason.KeyLost)
+    return remember(credential, Proofs(key, platform.nowMs, platform.newId))
+  }
+
+  private suspend fun access(rejected: Access? = null): Access = lock.withLock {
+    if (session.value is SessionModel.SignedOut) throw ConnectFailure(ConnectFailureKind.Unauthorized)
+    val active = current ?: load()
+    if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
+    val response = EnvironmentHttp(platform.http).exchange(origin, active.credential.accessToken, active.proofs, pairing = false)
+    if (response.code == 401 || response.code == 403) signedOut(response.refusal())
+    if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
+    val next = response.credential(env, origin, ref.key, platform.nowMs())
+    platform.vault.write(ref, Credential.encodeJson(next))
+    remember(next, active.proofs)
+  }
+
+  override suspend fun execute(request: HttpRequest): HttpResponse {
+    require(request.url.startsWith(origin.value + "/"))
+    suspend fun send(active: Access) = platform.http.execute(request.copy(headers = request.headers + active.headers(request.method, request.url)))
+    return try {
+      val active = access()
+      val first = send(active)
+      if (first.code != 401) return first
+      val reason = first.refusal()
+      if (reason == SignOutReason.Revoked || reason == SignOutReason.ClockSkew) signedOut(reason)
+      val second = send(access(active))
+      if (second.code == 401) signedOut(second.refusal())
+      second
+    } catch (_: ProofKeyLost) {
+      signedOut(SignOutReason.KeyLost)
+    }
+  }
+
+  suspend fun upgrade(url: String, open: suspend (String, List<Pair<String, String>>) -> SessionPort): SessionPort {
+    require(url.startsWith(origin.webSocketBase + "/"))
+    try {
+      if (!useTicket) {
+        val active = access()
+        try {
+          return open(url, active.headers("GET", url))
+        } catch (failure: ConnectFailure) {
+          if (failure.kind != ConnectFailureKind.Unauthorized) throw failure
+        }
+      }
+      val endpoint = origin.value + "/api/auth/websocket-ticket"
+      val rpc = execute(HttpRequest("POST", "$endpoint/rpc"))
+      val response = if (rpc.code == 404) execute(HttpRequest("POST", endpoint)) else rpc
+      if (response.code == 403) signedOut(SignOutReason.Refused)
+      if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      val ticket = response.field("ticket")?.takeIf { it.isNotBlank() } ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+      val proof = access().proofs.sign("GET", url, hash(ticket))
+      val target = url + "&wsTicket=" + PairingLinks.formEncode(ticket) + "&dpop=" + proof
+      return open(target, emptyList()).also { useTicket = true }
+    } catch (_: ProofKeyLost) {
+      signedOut(SignOutReason.KeyLost)
+    } catch (failure: ConnectFailure) {
+      if (failure.kind == ConnectFailureKind.Unauthorized) signedOut(SignOutReason.Refused)
+      throw failure
+    }
+  }
+}
+
+private fun HttpResponse.refusal() = when (field("credentialFailureReason")) {
+  "session_expired" -> SignOutReason.Expired
+  "session_revoked" -> SignOutReason.Revoked
+  else -> if (field("dpopFailureReason") == "time_window") SignOutReason.ClockSkew else SignOutReason.Refused
+}
+
+private fun HttpResponse.field(name: String): String? {
+  val reader = JsonReader(body)
+  try {
+    reader.beginObject()
+    while (true) {
+      val key = reader.nextKeyString() ?: return null
+      if (key == name) return reader.readStringOrNull()
+      reader.skipValue()
+    }
+  } catch (_: WireFault) {
+    return null
+  }
+}

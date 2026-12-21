@@ -336,14 +336,14 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
     val elapsed = { test.testScheduler.currentTime }
     val now = { test.testScheduler.currentTime + wallAheadMs }
     val origin = Origin("http", "host", null)
-    fills = GatedFills(HttpFillPort(host, origin) { _, _ -> emptyList() })
+    fills = GatedFills(HttpFillPort(host, origin))
     engine =
       EnvironmentEngine.open(
         EngineConfig(
           owner = owner,
           storage = storage,
           cacheFeed = feed,
-          connector = LoggedConnector(WireConnector(host, origin, { _, _ -> emptyList() }, test.backgroundScope + dispatcher, elapsed, liveness), portSubscribes),
+          connector = LoggedConnector(WireConnector(host, origin, null, test.backgroundScope + dispatcher, elapsed, liveness), portSubscribes),
           fills = fills,
           scope = scope,
           dispatchers = EngineDispatchers(turns, owners, decode),

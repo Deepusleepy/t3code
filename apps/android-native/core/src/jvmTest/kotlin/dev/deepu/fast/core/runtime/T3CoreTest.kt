@@ -3,6 +3,9 @@ package dev.deepu.fast.core.runtime
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.auth.Credential
+import dev.deepu.fast.core.auth.TokenBinding
+import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.persist.DatabaseFiles
@@ -41,6 +44,101 @@ class T3CoreTest {
   private fun CoreRig.visits(): List<String?> = world.ledger.committed.values.filter { it.string("type") == "thread.visit" }.map { it.string("threadId") }
 
   private fun CoreRig.openConnections(): Int = host.connections.count { it.open }
+
+  @Test
+  fun anExpiredAccessTokenReconnectsWithThePairedKey() = runTest {
+    val rig = paired()
+    val first = rig.host.connections.single()
+    assertTrue(first.headers.any { it.first == "DPoP" })
+    rig.wallAheadMs += 7 * 24 * 3_600_000L
+    rig.restart()
+    rig.pass()
+    assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
+    val next = rig.host.connections.last()
+    assertTrue(next.headers.toMap()["Authorization"] != first.headers.toMap()["Authorization"])
+    assertTrue("wsTicket" !in next.url)
+  }
+
+  @Test
+  fun legacyAndMissingKeysRequirePairingWithoutSendingCredentials() = runTest {
+    for (reason in listOf(SignOutReason.LegacyBearer, SignOutReason.KeyLost)) {
+      val rig = paired()
+      rig.kill()
+      val ref = rig.vault.secrets.keys.single { !it.key.startsWith("dpop.") }
+      if (reason == SignOutReason.LegacyBearer) {
+        val old = Credential.decodeJson(rig.vault.secrets.getValue(ref)).copy(binding = TokenBinding.Bearer)
+        rig.vault.write(ref, Credential.encodeJson(old))
+      } else {
+        rig.vault.delete(rig.vault.secrets.keys.single { it.key.startsWith("dpop.") })
+      }
+      rig.host.onHttp { error("No network request before re-pairing") }
+      rig.start()
+      rig.pass()
+      val model = rig.core.environments.value.single()
+      assertEquals(LinkStatus.NeedsPairing, model.link)
+      assertEquals(SessionModel.SignedOut(reason), model.session)
+      assertEquals(1, rig.host.connections.size)
+    }
+  }
+
+  @Test
+  fun failedPairingKeepsTheWorkingKeyAndForgetRemovesIt() = runTest {
+    val rig = paired()
+    val before = rig.vault.secrets.toMap()
+    assertIs<PairResult.Failed>(rig.core.pair("${FakeWorld.ORIGIN}/pair#token=invalid"))
+    assertTrue(before == rig.vault.secrets)
+    assertEquals(1, rig.openConnections())
+    rig.core.forget(env)
+    assertTrue(rig.vault.secrets.isEmpty())
+  }
+
+  @Test
+  fun losingRenewalDoesNotLoseTheSessionButRevocationDoes() = runTest {
+    val rig = paired()
+    val before = rig.vault.secrets.toMap()
+    rig.wallAheadMs += 3_600_000
+    rig.host.faults.httpDown = true
+    rig.restart()
+    rig.pass()
+    assertEquals(LinkStatus.Offline, rig.core.environments.value.single().link)
+    assertTrue(before == rig.vault.secrets)
+    rig.host.faults.httpDown = false
+    rig.pass(60_000)
+    assertEquals(LinkStatus.Online, rig.core.environments.value.single().link)
+    rig.host.onHttp { HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""") }
+    rig.wallAheadMs += 3_600_000
+    rig.restart()
+    rig.pass()
+    val model = rig.core.environments.value.single()
+    assertEquals(LinkStatus.NeedsPairing, model.link)
+    assertEquals(SessionModel.SignedOut(SignOutReason.Revoked), model.session)
+  }
+
+  @Test
+  fun aProxyThatStripsUpgradeHeadersGetsAFreshBoundTicketOnEveryReconnect() = runTest {
+    val rig = paired()
+    val proofs = mutableSetOf<String>()
+    var tickets = 0
+    rig.host.onHttp { request ->
+      assertTrue(proofs.add(request.headers.toMap().getValue("DPoP")))
+      if (request.url.endsWith("/rpc")) HttpResponse(404, "")
+      else {
+        rig.host.refuseUpgrades = null
+        HttpResponse(200, """{"ticket":"ticket-${++tickets}"}""")
+      }
+    }
+    rig.host.refuseUpgrades = 401
+    repeat(2) {
+      rig.host.killAll()
+      rig.pass(30_000)
+      val upgrade = rig.host.connections.last()
+      assertTrue(upgrade.open)
+      assertTrue(upgrade.headers.isEmpty())
+      assertTrue("&wsTicket=ticket-${it + 1}&dpop=" in upgrade.url)
+    }
+    assertEquals(4, rig.host.connections.size)
+    assertEquals(4, proofs.size)
+  }
 
   @Test
   fun pairListOpenSendAndTheReplyStreams() = runTest {

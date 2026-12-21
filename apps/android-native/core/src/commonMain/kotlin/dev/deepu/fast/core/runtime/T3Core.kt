@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteDriver
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.net.HttpTransport
@@ -77,7 +78,14 @@ enum class StartupFailure {
   ResetIncomplete,
 }
 
-data class EnvironmentModel(val id: EnvironmentId, val label: String, val origin: String, val link: LinkStatus)
+data class EnvironmentModel(val id: EnvironmentId, val label: String, val origin: String, val link: LinkStatus, val session: SessionModel = SessionModel.Renewing)
+
+sealed interface SessionModel {
+  data object Renewing : SessionModel
+  data class SignedOut(val why: SignOutReason) : SessionModel
+}
+
+enum class SignOutReason { LegacyBearer, Expired, Revoked, KeyLost, Refused, ClockSkew }
 
 enum class LinkStatus { Connecting, Online, Offline, NeedsPairing, Failed }
 
@@ -102,6 +110,7 @@ class CorePlatform(
   val files: DatabaseFiles,
   val fileExists: (String) -> Boolean,
   val vault: SecretVault,
+  val proofKeys: ProofKeys,
   val sockets: WireSocketFactory,
   val http: HttpTransport,
   val scope: CoroutineScope,

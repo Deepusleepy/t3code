@@ -1,11 +1,14 @@
 package dev.deepu.fast.app
 
+import dev.deepu.fast.core.auth.SealedProofKeys
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
 import android.util.Log
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import dev.deepu.fast.app.data.KeystoreSecretVault
+import dev.deepu.fast.app.data.AndroidProofKeys
+import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
@@ -48,6 +51,7 @@ fun corePlatform(
   scope: CoroutineScope,
   nowMs: () -> Long = System::currentTimeMillis,
   elapsedMs: () -> Long = SystemClock::elapsedRealtime,
+  proofKeys: ProofKeys = SealedProofKeys(vault),
 ): CorePlatform {
   dir.mkdirs()
   return CorePlatform(
@@ -56,6 +60,7 @@ fun corePlatform(
     files = AndroidDatabaseFiles,
     fileExists = { File(it).exists() },
     vault = vault,
+    proofKeys = proofKeys,
     sockets = sockets,
     http = http,
     scope = scope,
@@ -75,6 +80,7 @@ fun realCore(app: Application): T3Core {
       corePlatform(
         dir = databases,
         vault = KeystoreSecretVault(app.noBackupFilesDir),
+        proofKeys = AndroidProofKeys(),
         sockets = benchSockets(transport),
         http = transport,
         scope = coreScope(),

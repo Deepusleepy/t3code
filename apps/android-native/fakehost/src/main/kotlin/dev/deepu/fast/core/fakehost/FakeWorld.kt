@@ -53,6 +53,7 @@ class FakeWorld(
   private val shellLog = ArrayList<Pair<Long, String>>()
   private val withheldCards = HashSet<String>()
   private var sequence = 0L
+  private var issued = 0
   private var clock = 0L
   val ledger: CommandLedger
 
@@ -101,10 +102,12 @@ class FakeWorld(
   private fun http(request: HttpRequest): HttpResponse =
     when {
       request.method == "GET" && request.url.endsWith("/.well-known/t3/environment") ->
-        HttpResponse(200, """{"environmentId":"$environment","label":"$label","serverVersion":"0.9.0","orchestrationProtocolVersion":2,"capabilities":{}}""")
+        HttpResponse(200, """{"environmentId":"$environment","label":"$label","serverVersion":"0.9.0","orchestrationProtocolVersion":2,"capabilities":{"accessTokenRenewal":true}}""")
       request.method == "POST" && request.url.endsWith("/oauth/token") ->
-        if ("subject_token=$CODE" in request.body.orEmpty()) HttpResponse(200, """{"access_token":"fake-access-token","token_type":"Bearer","expires_in":31536000,"scope":"orchestration"}""")
-        else HttpResponse(401, """{"error":"invalid_grant"}""")
+        if (request.headers.none { it.first == "DPoP" }) HttpResponse(401, "")
+        else if ("subject_token=$CODE" in request.body.orEmpty() || "subject_token=fake-" in request.body.orEmpty()) {
+          HttpResponse(200, """{"access_token":"fake-${++issued}","token_type":"DPoP","expires_in":3600,"scope":"orchestration"}""")
+        } else HttpResponse(401, """{"error":"invalid_grant"}""")
       else -> HttpResponse(404, "")
     }
 

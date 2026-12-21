@@ -251,11 +251,26 @@ private constructor(
    * crash abandoned are all cleaned up after the switch commits.
    */
   suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, secret: String, nowMs: Long): Registration =
+    register(env, label, origin, descriptor, nowMs) { secret }
+
+  internal suspend fun register(env: EnvironmentId, label: String, origin: String, descriptor: String, nowMs: Long, prepare: suspend (CredentialRef) -> String): Registration =
     lifecycle.withLock {
-      revoke(env)
       val ref = CredentialRef(newCredentialKey())
       user.stageCredential(ref)
-      vault.write(ref, secret)
+      try {
+        vault.write(ref, prepare(ref))
+      } catch (failure: Throwable) {
+        withContext(NonCancellable) {
+          try {
+            vault.delete(ref)
+            user.unstage(ref)
+          } catch (cleanup: Exception) {
+            failure.addSuppressed(cleanup)
+          }
+        }
+        throw failure
+      }
+      revoke(env)
       val registration = user.commitRegistration(env, label, origin, descriptor, ref, nowMs)
       cache.retire(env, registration.owner.gen)
       releaseOrphans()
