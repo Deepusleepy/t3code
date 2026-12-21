@@ -350,6 +350,27 @@ class DraftsTest {
   }
 
   @Test
+  fun textTypedWhileTheFirstDraftReadIsInFlightSurvivesThatReadFailingOnce() = runTest {
+    val rig = paired()
+    val ref = rig.ref(2)
+    rig.storeDraft(ref, "Stored plan")
+    rig.restart()
+    var failing = true
+    rig.driver.failStatement = { sql -> if (failing && sql.contains("FROM drafts")) IllegalStateException("read failed").also { failing = false } else null }
+    rig.disk.holding = true
+    val screen = rig.screen(ref)
+    rig.settle()
+    screen.type("Typed while it loaded")
+    rig.core.lifecycle(AppLifecycle.Background)
+    rig.settle()
+    rig.disk.release()
+    rig.settle()
+    assertEquals(listOf("read failed"), rig.errors.map { it.message })
+    rig.kill()
+    assertEquals("Stored plan\n\nTyped while it loaded", rig.stored(ref).first?.text)
+  }
+
+  @Test
   fun aDraftReadThatKeepsFailingRetriesOncePerSaveAndNeverLoops() = runTest {
     val rig = paired()
     val ref = rig.ref(2)
