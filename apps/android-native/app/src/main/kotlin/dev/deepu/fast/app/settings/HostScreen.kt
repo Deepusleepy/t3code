@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
@@ -31,6 +32,7 @@ import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.HostHandle
 import dev.deepu.fast.core.runtime.HostModel
 import dev.deepu.fast.core.runtime.HostRoute
@@ -41,17 +43,35 @@ import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.launch
 
 @Composable
-fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: () -> Unit, onForgotten: () -> Unit) {
+fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: (address: String) -> Unit, onForgotten: () -> Unit) {
   val environments by core.environments.collectAsStateWithLifecycle()
   val allFacts by core.facts.collectAsStateWithLifecycle()
   val scope = rememberCoroutineScope()
-  var forgetting by rememberSaveable { mutableStateOf(false) }
+  var forgetting by remember { mutableStateOf(false) }
+  var result by rememberSaveable { mutableStateOf<ForgetResult?>(null) }
+  val forget: () -> Unit = {
+    forgetting = true
+    result = null
+    scope.launch {
+      result = core.forget(environment)
+      forgetting = false
+      if (result == ForgetResult.Forgotten) onForgotten()
+    }
+  }
   val model = environments.firstOrNull { it.id == environment }
   if (model == null) {
     Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
       AppBar(title = "Host", subtitle = null, onBack = onBack)
       Box(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen)) {
-        EmptyState("Host removed", "This host is no longer paired with this phone.", Modifier.align(Alignment.Center))
+        if (forgetting) {
+          EmptyState("Removing host", "Deleting what it left on this phone.", Modifier.align(Alignment.Center))
+        } else if (result == ForgetResult.Unfinished) {
+          EmptyState("Host removed", "Some of its data on this phone could not be deleted yet. The app tries again at its next start.", Modifier.align(Alignment.Center)) {
+            FastButton("Try again now", ButtonTone.Primary, onClick = forget)
+          }
+        } else {
+          EmptyState("Host removed", "This host is no longer paired with this phone.", Modifier.align(Alignment.Center))
+        }
       }
     }
     return
@@ -61,7 +81,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val facts = allFacts[environment]
   val status = HostWords.status(model, host)
   SettingsPage(model.label, status.text, onBack) {
-    item(key = "status") { StatusBlock(model, status, handle, onPair) }
+    item(key = "status") { StatusBlock(model, status, handle, onPair = { onPair(model.origin) }) }
     section("Name")
     item(key = "name") { NameBlock(core, model) }
     section("Addresses")
@@ -78,7 +98,7 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
     item(key = "forget") {
       Block(Modifier.padding(top = Fast.space.unit * 4)) {
         Txt(
-          "Forget removes this host, its cached threads and its unsent messages from this phone. Text you were starting a new thread with stays as a draft. The host keeps its threads.",
+          "Forget removes this host, its cached threads, its images and its unsent messages from this phone. A new thread you have not started yet keeps its text and photos and waits until you pick another host. The host keeps its threads.",
           Fast.type.footnote,
           Fast.colors.foregroundMuted,
         )
@@ -87,14 +107,9 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
           "Tap again to forget",
           enabled = !forgetting,
           modifier = Modifier.fillMaxWidth(),
-          onConfirm = {
-            forgetting = true
-            scope.launch {
-              core.forget(environment)
-              onForgotten()
-            }
-          },
+          onConfirm = forget,
         )
+        if (result == ForgetResult.Failed) Txt("This host could not be removed, so nothing changed. Try again.", Fast.type.footnote, Fast.colors.dangerForeground)
       }
     }
   }
@@ -183,7 +198,7 @@ private fun AddRouteBlock(host: HostModel, facts: HostFacts?, handle: HostHandle
       theme.type.footnote,
       theme.colors.foregroundMuted,
     )
-    Field(field, "http://studio.tailnet.ts.net:3773", keyboard = KeyboardType.Uri)
+    Field(field, "http://studio.tailnet.ts.net:3773", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
     FastButton(
       if (checking) "Checking…" else "Add address",
       ButtonTone.Secondary,

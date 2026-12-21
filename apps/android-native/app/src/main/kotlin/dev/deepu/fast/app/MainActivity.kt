@@ -31,7 +31,7 @@ data class LaunchRequest(
     const val EXTRA_OPEN_THREAD = "open"
     const val EXTRA_AUTO_SEND = "autosend"
     const val SCHEME = "deepufast"
-    const val PAIRING_SCHEME = "t3code"
+    const val OFFICIAL_SCHEME = "t3code"
 
     /** Shared text past this many characters is cut at intake, so one share never outgrows a draft or a message. */
     const val SHARE_LIMIT = 50_000
@@ -41,6 +41,7 @@ data class LaunchRequest(
         if (BuildConfig.LAUNCH_AUTOMATION) {
           LaunchRequest(seq, fakeThreadId = intent?.getStringExtra(EXTRA_OPEN_THREAD), autoSend = intent?.getStringExtra(EXTRA_AUTO_SEND))
         } else LaunchRequest(seq)
+      if (intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return base
       if (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE) {
         val images = imagesOf(intent)
         val withImages = if (images.isEmpty()) base else base.copy(sharedImages = images)
@@ -50,11 +51,11 @@ data class LaunchRequest(
         return withImages.copy(shared = text.subSequence(0, end).toString(), sharedCut = true)
       }
       val uri = intent?.data ?: return base
-      if (uri.scheme == PAIRING_SCHEME) return if (uri.host == "pair") base.copy(pairingUrl = uri.getQueryParameter("pairingUrl")) else base
-      if (uri.scheme != SCHEME) return base
+      if (uri.scheme != SCHEME && uri.scheme != OFFICIAL_SCHEME) return base
       val segments = uri.pathSegments
+      val pairingHost = if (uri.scheme == OFFICIAL_SCHEME) "pair" else "connections"
       return when (uri.host) {
-        "connections" -> base.copy(pairingUrl = uri.getQueryParameter("pairingUrl"))
+        pairingHost -> base.copy(pairingUrl = uri.getQueryParameter("pairingUrl"))
         "threads" ->
           if (segments.size >= 2) base.copy(thread = ThreadRef(EnvironmentId(segments[0]), ThreadId(segments[1]))) else base
         else -> base

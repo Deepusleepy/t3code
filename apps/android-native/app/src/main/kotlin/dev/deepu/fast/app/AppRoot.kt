@@ -58,6 +58,7 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.runtime.EnvironmentModel
+import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.StartupFailure
 import dev.deepu.fast.core.runtime.T3Core
@@ -68,7 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: StateFlow<LaunchRequest>) {
+fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: StateFlow<LaunchRequest>, automation: Boolean = BuildConfig.LAUNCH_AUTOMATION) {
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
@@ -103,29 +104,77 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
   val intakeContext = LocalContext.current
   val pictures = LocalPictures.current
   val holder = rememberSaveableStateHolder()
-  val replaceAll: (make: (String) -> Route) -> Unit = { make -> stack.replaceAll(make).forEach(holder::removeState) }
+  val replaceAll: (make: (String) -> Route) -> Unit = { make ->
+    stack.replaceAll(make).forEach(holder::removeState)
+    pairings.leave()
+  }
   val openThread: (ThreadRef) -> Unit = { ref ->
     warm.press(ref)
     stack.push { id -> Route.Thread(id, ref) }
+  }
+  val pop: () -> Unit = {
+    val leaving = stack.top
+    if (stack.pop()) {
+      holder.removeState(leaving.id)
+      if (stack.routes.none { it is Route.Pair }) pairings.leave()
+    }
+  }
+  val openPairing: (String) -> Unit = { address ->
+    pairings.begin(address)
+    stack.push { id -> Route.Pair(id) }
   }
   fun openLink(thread: ThreadRef, autoSend: String?) {
     pendingSend = PendingSend.of(thread, autoSend)
     val top = stack.top
     if (top is Route.Thread && top.ref == thread) return
-    replaceAll { id -> Route.Home(id) }
+    if (stack.routes.first() !is Route.Home) replaceAll { id -> Route.Home(id) }
     openThread(thread)
+  }
+  fun paired(environment: EnvironmentId) {
+    if (!pairings.isBlank) {
+      if (stack.routes.first() is Route.Pair) stack.putUnder { id -> Route.Home(id) }
+      return
+    }
+    val waiting = stack.routes.lastOrNull { it is Route.HostNotPaired } as Route.HostNotPaired?
+    replaceAll { id -> Route.Home(id) }
+    if (waiting != null) {
+      if (waiting.thread.environmentId == environment) openThread(waiting.thread) else stack.push { id -> Route.HostNotPaired(id, waiting.thread) }
+    } else if (newThreadAfterPair) {
+      newThreadAfterPair = false
+      stack.push { id -> Route.NewThread(id) }
+    }
   }
   ReleaseWarmOnRouteChange(warm, stack.top.id)
   if (stack.routes.size == 1 && stack.top is Route.Pair) {
     LaunchedEffect(Unit) {
-      core.environments.first { it.isNotEmpty() }
-      if (stack.routes.size == 1 && stack.top is Route.Pair) {
-        replaceAll { id -> Route.Home(id) }
-        if (newThreadAfterPair) {
-          newThreadAfterPair = false
-          stack.push { id -> Route.NewThread(id) }
-        }
+      val first = core.environments.first { it.isNotEmpty() }.first()
+      if (stack.routes.size == 1 && stack.top is Route.Pair && pairings.isSettled) paired(first.id)
+    }
+  }
+  val linked = stack.top
+  if (linked is Route.HostNotPaired) {
+    LaunchedEffect(linked) {
+      core.environments.first { all -> all.any { it.id == linked.thread.environmentId } }
+      if (stack.top == linked) {
+        pop()
+        openLink(linked.thread, null)
       }
+    }
+  }
+  val ended = pairings.outcome
+  if (ended != null) {
+    LaunchedEffect(ended) {
+      pairings.outcomeSeen()
+      val watching = stack.top is Route.Pair
+      when (ended) {
+        is PairResult.Paired -> {
+          val label = core.environments.value.firstOrNull { it.id == ended.environment }?.label ?: "the host"
+          if (!watching || !pairings.isBlank) Toast.makeText(intakeContext, "Paired with $label", Toast.LENGTH_LONG).show()
+          if (watching) paired(ended.environment)
+        }
+        is PairResult.Failed -> if (!watching || pairings.error != ended.message) Toast.makeText(intakeContext, "Pairing did not finish. ${ended.message}", Toast.LENGTH_LONG).show()
+      }
+      if (stack.routes.none { it is Route.Pair }) pairings.leave()
     }
   }
   LaunchedEffect(Unit) {
@@ -135,8 +184,9 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
       val pairingUrl = request.pairingUrl
       val shared = request.shared
       if (pairingUrl != null) {
-        if (stack.routes.size == 1 && stack.top is Route.Pair) replaceAll { id -> Route.Pair(id, pairingUrl) }
-        else stack.push { id -> Route.Pair(id, pairingUrl) }
+        val readable = pairings.offer(pairingUrl, Pairings.Source.Link)
+        if (stack.top !is Route.Pair) stack.push { id -> Route.Pair(id) }
+        if (readable && automation) pairings.pair()
       } else if (shared != null || request.sharedImages.isNotEmpty()) {
         if (request.sharedCut) Toast.makeText(intakeContext, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
         if (request.sharedImages.isNotEmpty()) {
@@ -157,7 +207,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             stack.push { id -> Route.NewThread(id) }
           } else {
             newThreadAfterPair = true
-            if (stack.top !is Route.Pair) stack.push { id -> Route.Pair(id) }
+            if (stack.top !is Route.Pair) openPairing("")
           }
         }
       } else {
@@ -176,15 +226,11 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
           ?: if (pendingAwaited.waitsForPairing) withTimeoutOrNull(PAIRING_WAIT_MS) { core.environments.mapNotNull(pendingAwaited::destination).first() } else null
       if (awaited !== pendingAwaited) return@LaunchedEffect
       awaited = null
-      if (thread == null) stack.push { id -> Route.HostNotPaired(id) }
-      else openLink(thread, pendingAwaited.autoSend)
+      val missing = pendingAwaited.thread
+      if (thread != null) openLink(thread, pendingAwaited.autoSend) else if (missing != null && (stack.top as? Route.HostNotPaired)?.thread != missing) stack.push { id -> Route.HostNotPaired(id, missing) }
     }
   }
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-  val pop: () -> Unit = {
-    val leaving = stack.top.id
-    if (stack.pop()) holder.removeState(leaving)
-  }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val openUnsupported: (String) -> Unit = { title -> stack.push { id -> Route.Unsupported(id, title) } }
   CompositionLocalProvider(LocalTextSelectionColors provides Fast.theme.textSelectionColors) {
@@ -192,21 +238,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
     holder.SaveableStateProvider(route.id) {
       when (route) {
         is Route.Pair ->
-          PairScreen(
-            pairings,
-            initialLink = route.link,
-            pairImmediately = BuildConfig.LAUNCH_AUTOMATION && route.link != null,
-            onPaired = {
-              if (stack.top == route) {
-                replaceAll { id -> Route.Home(id) }
-                if (newThreadAfterPair) {
-                  newThreadAfterPair = false
-                  stack.push { id -> Route.NewThread(id) }
-                }
-              }
-            },
-            onBack = if (stack.routes.size > 1) pop else null,
-          )
+          PairScreen(pairings, core.environments.collectAsState().value, onBack = if (stack.routes.size > 1) pop else null)
         is Route.Home ->
           HomeScreen(
             core,
@@ -214,7 +246,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             homeList,
             onOpen = openThread,
             onOpenUnsupported = openUnsupported,
-            onPair = { stack.push { id -> Route.Pair(id) } },
+            onPair = { openPairing("") },
             onOpenArchived = { stack.push { id -> Route.Archived(id) } },
             onNewThread = { stack.push { id -> Route.NewThread(id) } },
             onSettings = { stack.push { id -> Route.Settings(id) } },
@@ -245,14 +277,14 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             },
           )
         is Route.Unsupported -> UnsupportedScreen(route.title, onBack = pop)
-        is Route.HostNotPaired -> HostNotPairedScreen(onBack = pop)
+        is Route.HostNotPaired -> HostNotPairedScreen(onPair = { openPairing("") }, onBack = pop)
         is Route.Archived -> ArchivedScreen(core, onBack = pop)
         is Route.Settings ->
           SettingsScreen(
             core,
             onBack = pop,
             onOpenHost = { environment -> stack.push { id -> Route.Host(id, environment) } },
-            onPair = { stack.push { id -> Route.Pair(id) } },
+            onPair = { openPairing("") },
             onLicenses = { stack.push { id -> Route.Licenses(id) } },
           )
         is Route.Host ->
@@ -260,7 +292,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             core,
             route.environment,
             onBack = pop,
-            onPair = { stack.push { id -> Route.Pair(id) } },
+            onPair = openPairing,
             onForgotten = { if (stack.top == route) pop() },
           )
         is Route.Licenses -> LicensesScreen(onBack = pop)
@@ -342,15 +374,17 @@ private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: 
 }
 
 @Composable
-private fun HostNotPairedScreen(onBack: () -> Unit) {
+private fun HostNotPairedScreen(onPair: () -> Unit, onBack: () -> Unit) {
   Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
     AppBar(title = "Thread unavailable", subtitle = null, onBack = onBack)
     Box(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.navigationBars)) {
       EmptyState(
         "Host not paired",
-        "This link opens a thread on a host that is not paired with this device. Pair that host, then open the link again.",
+        "This link opens a thread on a host that is not paired with this phone. Pair that host and the thread opens.",
         Modifier.align(Alignment.Center),
-      )
+      ) {
+        FastButton("Pair a host", ButtonTone.Primary, onClick = onPair)
+      }
     }
   }
 }

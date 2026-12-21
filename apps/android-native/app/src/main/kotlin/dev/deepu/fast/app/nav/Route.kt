@@ -7,7 +7,7 @@ import dev.deepu.fast.core.ThreadRef
 sealed interface Route {
   val id: String
 
-  data class Pair(override val id: String, val link: String? = null) : Route
+  data class Pair(override val id: String) : Route
 
   data class Home(override val id: String) : Route
 
@@ -17,9 +17,11 @@ sealed interface Route {
 
   data class Unsupported(override val id: String, val title: String) : Route
 
-  data class HostNotPaired(override val id: String) : Route
+  /** A link to [thread], whose host is not paired yet. */
+  data class HostNotPaired(override val id: String, val thread: ThreadRef) : Route
 
   data class Archived(override val id: String) : Route
+
   data class Settings(override val id: String) : Route
 
   data class Host(override val id: String, val environment: EnvironmentId) : Route
@@ -27,37 +29,40 @@ sealed interface Route {
   data class Licenses(override val id: String) : Route
 
   companion object {
-    private const val SEP = '\u001F'
-
-    fun encode(route: Route): String =
+    /** [route] as separate fields, so an id restores exactly whatever characters it holds. */
+    fun encode(route: Route): List<String> =
       when (route) {
-        is Pair -> listOfNotNull("pair", route.id, route.link)
+        is Pair -> listOf("pair", route.id)
         is Home -> listOf("home", route.id)
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value)
         is NewThread -> listOf("new-thread", route.id)
         is Unsupported -> listOf("unsupported", route.id, route.title)
-        is HostNotPaired -> listOf("host-not-paired", route.id)
+        is HostNotPaired -> listOf("host-not-paired", route.id, route.thread.environmentId.value, route.thread.threadId.value)
         is Archived -> listOf("archived", route.id)
         is Settings -> listOf("settings", route.id)
         is Host -> listOf("host", route.id, route.environment.value)
         is Licenses -> listOf("licenses", route.id)
-      }.joinToString(SEP.toString())
+      }
 
-    fun decode(raw: String): Route {
-      val parts = raw.split(SEP)
-      return when (parts[0]) {
-        "pair" -> Pair(parts[1], parts.getOrNull(2))
-        "home" -> Home(parts[1])
-        "thread" -> Thread(parts[1], ThreadRef(EnvironmentId(parts[2]), ThreadId(parts[3])))
-        "new-thread" -> NewThread(parts[1])
-        "unsupported" -> Unsupported(parts[1], parts[2])
-        "host-not-paired" -> HostNotPaired(parts[1])
-        "archived" -> Archived(parts[1])
-        "settings" -> Settings(parts[1])
-        "host" -> Host(parts[1], EnvironmentId(parts[2]))
-        "licenses" -> Licenses(parts[1])
-        else -> Home(parts.getOrElse(1) { "0" })
+    /** Null for a route this build did not write, such as one an earlier build saved before an update. */
+    fun decode(fields: List<String>): Route? {
+      val id = fields.getOrNull(1) ?: return null
+      val given = fields.drop(2)
+      return when (fields[0]) {
+        "pair" -> Pair(id)
+        "home" -> Home(id)
+        "thread" -> threadOf(given)?.let { Thread(id, it) }
+        "new-thread" -> NewThread(id)
+        "unsupported" -> given.singleOrNull()?.let { Unsupported(id, it) }
+        "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }
+        "archived" -> Archived(id)
+        "settings" -> Settings(id)
+        "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
+        "licenses" -> Licenses(id)
+        else -> null
       }
     }
+
+    private fun threadOf(fields: List<String>): ThreadRef? = if (fields.size == 2) ThreadRef(EnvironmentId(fields[0]), ThreadId(fields[1])) else null
   }
 }

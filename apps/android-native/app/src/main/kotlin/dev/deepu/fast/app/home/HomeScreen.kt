@@ -72,7 +72,7 @@ sealed interface HomeItem {
   }
 
   data class Thread(val row: ThreadListRow, val slim: Boolean) : HomeItem {
-    override val key = "thread:${row.ref.environmentId.value}/${row.ref.threadId.value}"
+    override val key = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
   }
 
   data class Shelf(val section: ThreadListSection, val count: Int, val expanded: Boolean) : HomeItem {

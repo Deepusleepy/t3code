@@ -1,7 +1,8 @@
 package dev.deepu.fast.app.pair
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,114 +15,147 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import dev.deepu.fast.app.settings.Field
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.core.runtime.PairResult
-import java.util.UUID
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberUpdatedState
+import dev.deepu.fast.core.auth.Origin
+import dev.deepu.fast.core.auth.PairingLinks
+import dev.deepu.fast.core.auth.PairingParse
+import dev.deepu.fast.core.runtime.EnvironmentModel
 
 @Composable
-fun PairScreen(pairings: Pairings, initialLink: String?, pairImmediately: Boolean, onPaired: () -> Unit, onBack: (() -> Unit)?) {
+fun PairScreen(pairings: Pairings, environments: List<EnvironmentModel>, onBack: (() -> Unit)?) {
+  val context = LocalContext.current
+  val scans = remember(context) { canScan(context) }
+  if (pairings.scanning) {
+    BackHandler { pairings.scanning = false }
+    ScanPane(
+      onText = { text ->
+        when (val parsed = PairingLinks.parse(text)) {
+          is PairingParse.Ok -> {
+            pairings.offer(text, Pairings.Source.Scan)
+            null
+          }
+          is PairingParse.Invalid -> parsed.reason
+        }
+      },
+      onClose = { pairings.scanning = false },
+    )
+    return
+  }
   val theme = Fast.theme
-  val colors = theme.colors
-  val type = theme.type
-  val link = rememberTextFieldState(initialLink.orEmpty())
-  var error by rememberSaveable { mutableStateOf<String?>(null) }
-  var attempt by rememberSaveable { mutableStateOf<String?>(null) }
-  val busy = attempt != null
-  val currentPaired by rememberUpdatedState(onPaired)
-  LaunchedEffect(attempt) {
-    val key = attempt ?: return@LaunchedEffect
-    val result = pairings.running(key)?.await()
-    pairings.consume(key)
-    attempt = null
-    when (result) {
-      is PairResult.Paired -> currentPaired()
-      is PairResult.Failed -> error = result.message
-      null -> Unit
-    }
-  }
-  val pair: () -> Unit = {
-    val key = UUID.randomUUID().toString()
-    error = null
-    pairings.start(key, link.text.toString())
-    attempt = key
-  }
-  var autoPairStarted by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(Unit) {
-    if (pairImmediately && !autoPairStarted) {
-      autoPairStarted = true
-      pair()
-    }
-  }
   Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-    AppBar(title = "Add environment", subtitle = null, onBack = onBack)
+    AppBar(title = "Pair a host", subtitle = null, onBack = onBack)
     Box(
-      Modifier
-        .weight(1f)
-        .fillMaxWidth()
-        .background(colors.screen)
-        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+      Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       contentAlignment = Alignment.TopCenter,
     ) {
       Column(
-        Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(theme.space.gutter),
+        Modifier.verticalScroll(rememberScrollState()).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().padding(theme.space.gutter),
         verticalArrangement = Arrangement.spacedBy(theme.space.cardGap * 1.5f),
       ) {
-        Txt("Paste a pairing link", type.headlineBold, colors.foreground)
-        Txt(
-          "On your computer, open T3 Code Settings › Sharing & access. Turn on Network access, then tap Create link under This machine. Paste the link here.",
-          type.footnote,
-          colors.foregroundMuted,
-        )
-        val shape = theme.radius.fieldShape
-        BasicTextField(
-          state = link,
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .background(colors.card, shape)
-              .border(theme.size.hairline, colors.border, shape)
-              .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 3),
-          textStyle = theme.composerTextStyle,
-          cursorBrush = theme.cursorBrush,
-          lineLimits = TextFieldLineLimits.MultiLine(1, 4),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-          decorator = { field ->
-            Box {
-              if (link.text.isEmpty()) Txt("http://192.168.1.20:3773/pair#…", type.body, colors.placeholder, maxLines = 1)
-              field()
-            }
-          },
-        )
-        val message = error
-        if (message != null) Txt(message, type.footnote, colors.dangerForeground)
-        FastButton(
-          if (busy) "Pairing…" else "Pair",
-          ButtonTone.Primary,
-          enabled = !busy && link.text.isNotBlank(),
-          modifier = Modifier.fillMaxWidth(),
-          onClick = pair,
-        )
+        Form(pairings, environments, scans)
       }
     }
+  }
+}
+
+@Composable
+private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, scans: Boolean) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val type = theme.type
+  val busy = pairings.attempt != null
+  val destination by remember(pairings) { derivedStateOf { Origin.parse(pairings.address.text.toString())?.takeIf { it.scheme == "http" || it.scheme == "https" } } }
+  when (pairings.source) {
+    Pairings.Source.Link -> {
+      Txt("Pair with this host?", type.headlineBold, colors.foreground)
+      Txt("A link asked to pair this phone. Only pair if you made that link and the address below is your host.", type.footnote, colors.foregroundMuted)
+    }
+    Pairings.Source.Scan -> {
+      Txt("Pair with this host?", type.headlineBold, colors.foreground)
+      Txt("Check that the address below is your host.", type.footnote, colors.foregroundMuted)
+    }
+    null ->
+      Txt(
+        "On your computer, open T3 Code Settings › Sharing & access. Turn on Network access, then tap Create link under This machine. Or run t3 pair.",
+        type.footnote,
+        colors.foregroundMuted,
+      )
+  }
+  if (scans) FastButton("Scan QR code", ButtonTone.Secondary, enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
+  if (pairings.source == null) Txt("Paste the pairing link as the address, or type both.", type.footnote, colors.foregroundMuted)
+  val pastedLink = remember(pairings) { splitsPastedLink(pairings) }
+  Labelled("Address") {
+    Field(
+      pairings.address,
+      "http://192.168.1.20:3773",
+      label = "Address",
+      enabled = !busy,
+      keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+      transform = pastedLink,
+    )
+  }
+  Labelled("Code") {
+    Field(
+      pairings.code,
+      "Pairing code",
+      label = "Code",
+      enabled = !busy,
+      keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+      onKeyboardAction = pairings::pair,
+    )
+  }
+  destination?.let { origin ->
+    Txt("The code goes to ${origin.value}", type.footnote, colors.foreground)
+    environments.firstOrNull { it.origin == origin.value }?.let { Txt("You already have ${it.label} at this address. Pairing again replaces its sign-in.", type.footnote, colors.foregroundMuted) }
+  }
+  pairings.error?.let { Txt(it, type.footnote, colors.dangerForeground) }
+  FastButton(
+    if (busy) "Pairing…" else "Pair",
+    ButtonTone.Primary,
+    enabled = !busy && pairings.address.text.isNotBlank() && pairings.code.text.isNotBlank(),
+    modifier = Modifier.fillMaxWidth(),
+    onClick = pairings::pair,
+  )
+  if (busy) Txt("You can leave this screen. Pairing goes on, and the app tells you how it ended.", type.footnote, colors.foregroundMuted)
+}
+
+@Composable
+private fun Labelled(label: String, field: @Composable () -> Unit) {
+  Column(verticalArrangement = Arrangement.spacedBy(Fast.space.unit)) {
+    Txt(label, Fast.type.labelMedium, Fast.colors.foregroundMuted)
+    field()
+  }
+}
+
+/** A whole pairing link pasted into the address becomes the address its code goes to, and the code. */
+@OptIn(ExperimentalFoundationApi::class)
+private fun splitsPastedLink(pairings: Pairings) = InputTransformation {
+  if (changes.changeCount != 1) return@InputTransformation
+  val inserted = changes.getRange(0)
+  if (inserted.length <= 1) return@InputTransformation
+  val pasted = PairingLinks.parse(asCharSequence().substring(inserted.min, inserted.max))
+  if (pasted is PairingParse.Ok) {
+    replace(0, length, pasted.target.origin.value)
+    pairings.code.setTextAndPlaceCursorAtEnd(pasted.target.code)
   }
 }
