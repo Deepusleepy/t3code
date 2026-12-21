@@ -43,6 +43,8 @@ import kotlinx.coroutines.launch
 fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onPair: () -> Unit, onForgotten: () -> Unit) {
   val environments by core.environments.collectAsStateWithLifecycle()
   val allFacts by core.facts.collectAsStateWithLifecycle()
+  val scope = rememberCoroutineScope()
+  var forgetting by rememberSaveable { mutableStateOf(false) }
   val model = environments.firstOrNull { it.id == environment }
   if (model == null) {
     Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
@@ -57,8 +59,6 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   val host = handle?.model?.collectAsStateWithLifecycle()?.value
   val facts = allFacts[environment]
   val status = HostWords.status(model, host)
-  val scope = rememberCoroutineScope()
-  var forgetting by rememberSaveable { mutableStateOf(false) }
   SettingsPage(model.label, status.text, onBack) {
     item(key = "status") { StatusBlock(model, status, handle, onPair) }
     section("Name")
@@ -130,7 +130,7 @@ private fun NameBlock(core: T3Core, model: EnvironmentModel) {
       FastButton("Save name", ButtonTone.Primary, enabled = typed.isNotEmpty() && typed != nickname, onClick = { core.rename(model.id, typed) })
       if (nickname != null) {
         FastButton(
-          "Use ${model.hostLabel}",
+          "Use host's name",
           ButtonTone.Secondary,
           onClick = {
             field.clearText()
@@ -231,7 +231,7 @@ private fun AboutBlock(model: EnvironmentModel, facts: HostFacts?) {
       Fact("Server version", facts.serverVersion)
       Fact("Calls itself", facts.label ?: model.hostLabel)
       val providers = facts.providers.joinToString("\n") { provider ->
-        if (provider.usable) "${provider.label}: ${provider.models.size} models" else "${provider.label}: ${provider.unavailableReason ?: "not available"}"
+        if (provider.usable) "${provider.label}: ${provider.models.size} ${if (provider.models.size == 1) "model" else "models"}" else "${provider.label}: ${provider.unavailableReason ?: "not available"}"
       }
       if (providers.isNotEmpty()) Fact("Providers", providers)
       Fact("Projects", facts.projects.size.toString())

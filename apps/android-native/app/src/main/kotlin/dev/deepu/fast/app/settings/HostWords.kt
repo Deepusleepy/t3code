@@ -17,7 +17,7 @@ class HostStatus(val text: String, val tone: HostTone)
 object HostWords {
   fun status(environment: EnvironmentModel, host: HostModel?): HostStatus {
     val session = environment.session
-    if (session is SessionModel.SignedOut) return HostStatus(signedOut(session.why), HostTone.Bad)
+    if (session is SessionModel.SignedOut) return HostStatus("Signed out", HostTone.Bad)
     return when (environment.link) {
       LinkStatus.Online -> {
         val kind = host?.routes?.firstOrNull { it.origin == host.activeOrigin }?.kind
@@ -28,6 +28,14 @@ object HostWords {
       LinkStatus.NeedsPairing -> HostStatus("Signed out. Pair again to reconnect.", HostTone.Bad)
       LinkStatus.Failed -> HostStatus("Could not be opened on this phone", HostTone.Bad)
     }
+  }
+
+  fun summary(environment: EnvironmentModel, host: HostModel?): String {
+    val session = environment.session
+    if (session is SessionModel.SignedOut) return signedOut(session.why)
+    val status = status(environment, host).text
+    val route = host?.activeOrigin
+    return if (route == null) status else "$status · $route"
   }
 
   fun session(session: SessionModel): String =

@@ -69,7 +69,7 @@ class SettingsFlowTest {
     compose.onAllNodes(hasSetTextAction())[0].performTextInput("Desk")
     compose.onNode(hasText("Save name")).performClick()
     compose.waitUntil(WAIT_MS) { core.environments.value.single().label == "Desk" }
-    compose.onNode(hasText("Use ${FakeWorld.LABEL}")).assertExists()
+    compose.onNode(hasText("Use host's name")).assertExists()
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()
     compose.waitUntil(WAIT_MS) { shows("Pair a host") }
     compose.onAllNodes(hasContentDescription("Back"))[0].performClick()

@@ -50,13 +50,11 @@ fun SettingsScreen(core: T3Core, onBack: () -> Unit, onOpenHost: (EnvironmentId)
 @Composable
 private fun HostRow(core: T3Core, environment: EnvironmentModel, onOpenHost: (EnvironmentId) -> Unit) {
   val host = core.host(environment.id)?.model?.collectAsStateWithLifecycle()?.value
-  val status = HostWords.status(environment, host)
-  val route = host?.activeOrigin
   SettingRow(
     environment.label,
-    if (route == null) status.text else "${status.text} · $route",
+    HostWords.summary(environment, host),
     onClick = { onOpenHost(environment.id) },
-    leading = { ToneDot(status.tone) },
+    leading = { ToneDot(HostWords.status(environment, host).tone) },
   )
 }
 
