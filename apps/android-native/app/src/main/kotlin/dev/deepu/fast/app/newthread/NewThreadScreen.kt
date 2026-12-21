@@ -55,6 +55,7 @@ import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.NewThreadModel
 import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.newthread.WorkspaceMode
+import dev.deepu.fast.core.newthread.joinWritten
 import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -94,7 +95,7 @@ fun NewThreadScreen(core: T3Core, warm: WarmHandles, route: Route.NewThread, sha
   LaunchedEffect(handle) {
     shares.take().collect { shared ->
       val now = handle.model.value
-      if (now.busy) handle.receive(shared) else field.setTextAndPlaceCursorAtEnd(joinShared(field.text.toString(), shared))
+      if (now.busy) handle.receive(shared) else field.setTextAndPlaceCursorAtEnd(joinWritten(field.text.toString(), shared))
     }
   }
   LaunchedEffect(handle) {
@@ -349,5 +350,3 @@ class SharedText {
 
 private val NewThreadModel.busy: Boolean
   get() = locked || phase == LaunchPhase.Starting
-
-fun joinShared(current: String, shared: String): String = if (current.isBlank()) shared else current.trimEnd() + "\n\n" + shared

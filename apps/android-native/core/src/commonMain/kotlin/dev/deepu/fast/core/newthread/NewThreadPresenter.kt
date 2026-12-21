@@ -214,7 +214,7 @@ internal object NewThreadPresenter {
       workspaces = resolved.workspaces,
       workspace = resolved.workspace,
       text = text,
-      kept = if (sent != null) Launcher.join(draft.text, incoming) else incoming,
+      kept = if (sent != null) joinWritten(draft.text, incoming) else incoming,
       locked = sent != null,
       phase = phase,
       blockers = blockers(resolved, if (sent != null) sent.initialMessage?.text.orEmpty() else draft.text),

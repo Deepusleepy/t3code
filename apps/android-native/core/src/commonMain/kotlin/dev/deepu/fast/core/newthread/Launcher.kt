@@ -136,10 +136,10 @@ internal class Launcher(
       val now = states.value
       val next =
         if (now.phase == LaunchPhase.Starting) {
-          State(now.draft, now.phase, now.attempt, join(now.incoming, shared))
+          State(now.draft, now.phase, now.attempt, joinWritten(now.incoming, shared))
         } else {
           val draft = now.draft
-          State(draft.copy(revision = draft.revision + 1, text = join(draft.text, shared)), if (draft.sent != null) now.phase else LaunchPhase.Editing)
+          State(draft.copy(revision = draft.revision + 1, text = joinWritten(draft.text, shared)), if (draft.sent != null) now.phase else LaunchPhase.Editing)
         }
       if (states.compareAndSet(now, next)) {
         if (next.attempt == null) dirty.trySend(Unit)
@@ -181,7 +181,7 @@ internal class Launcher(
     }
   }
 
-  fun editAgain() = leave { draft -> draft.copy(text = join(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }
+  fun editAgain() = leave { draft -> draft.copy(text = joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text)) }
 
   fun discard() = leave { draft -> draft.copy(text = "") }
 
@@ -230,7 +230,7 @@ internal class Launcher(
     val started =
       end(attempt) { now ->
         val current = now.draft
-        val next = fresh(current).copy(revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), text = join(current.text, now.incoming), sent = null)
+        val next = fresh(current).copy(revision = current.revision + 1, environment = target, project = ProjectPick.Existing(launch.projectId), text = joinWritten(current.text, now.incoming), sent = null)
         State(next, LaunchPhase.Started(ThreadRef(target, reply.threadId)))
       } ?: return
     reply.projection?.let { seedLaunch(target, reply.threadId, it) }
@@ -262,7 +262,7 @@ internal class Launcher(
         false
       }
     if (stored) return built
-    end(attempt) { now -> State(draft.copy(revision = locked.revision + 1, text = join(draft.text, now.incoming)), LaunchPhase.Failed(LaunchFailure.NotSaved, null)) }?.let { dirty.trySend(Unit) }
+    end(attempt) { now -> State(draft.copy(revision = locked.revision + 1, text = joinWritten(draft.text, now.incoming)), LaunchPhase.Failed(LaunchFailure.NotSaved, null)) }?.let { dirty.trySend(Unit) }
     return null
   }
 
@@ -272,9 +272,9 @@ internal class Launcher(
       end(attempt) { now ->
         val current = now.draft
         if (left || current.sent == null) {
-          if (now.incoming.isEmpty()) State(current, phase) else State(current.copy(revision = current.revision + 1, text = join(current.text, now.incoming)), phase)
+          if (now.incoming.isEmpty()) State(current, phase) else State(current.copy(revision = current.revision + 1, text = joinWritten(current.text, now.incoming)), phase)
         } else {
-          State(before.copy(revision = current.revision + 1, text = join(before.text, now.incoming)), phase)
+          State(before.copy(revision = current.revision + 1, text = joinWritten(before.text, now.incoming)), phase)
         }
       } ?: return
     if (ended.draft.revision != before.revision) write(ended.draft)
@@ -300,7 +300,7 @@ internal class Launcher(
     }
 
   private fun gone(draft: Draft, incoming: String, fresh: Boolean): Draft {
-    val text = join(join(draft.sent?.initialMessage?.text.orEmpty(), draft.text), incoming)
+    val text = joinWritten(joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text), incoming)
     val next = draft.copy(revision = draft.revision + 1, environment = null, project = null, model = null, workspace = null, text = text, sent = null)
     return if (fresh || draft.sent != null) fresh(next) else next
   }
@@ -376,14 +376,6 @@ internal class Launcher(
   }
 
   internal companion object {
-    /** Two pieces of text the user wrote or shared, one after the other. */
-    fun join(first: String, second: String): String =
-      when {
-        second.isEmpty() -> first
-        first.isBlank() -> second
-        else -> first.trimEnd() + "\n\n" + second
-      }
-
     private val LAUNCH_WITH_PROJECTION =
       Rpc(PlainRpcs.launchThread.tag, LaunchThread::write) { r ->
         var threadId: ThreadId? = null
