@@ -11,12 +11,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
@@ -52,7 +52,7 @@ class ActionNotes(private val core: T3Core) {
 
 @Composable
 fun ActionBar(core: T3Core, notes: ActionNotes, modifier: Modifier = Modifier) {
-  val model by core.actions.collectAsStateWithLifecycle()
+  val model by core.actions.collectAsState()
   val newest = model.actions.lastOrNull()
   val issued = notes.issued
   if (newest != null) {

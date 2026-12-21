@@ -12,8 +12,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.thread.MutableSetHolder
-import dev.deepu.fast.app.thread.stringSetSaver
+import dev.deepu.fast.app.ui.MutableSetHolder
+import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 

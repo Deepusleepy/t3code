@@ -15,14 +15,22 @@ import dev.deepu.fast.core.wire.KeyTable
 import dev.deepu.fast.core.wire.readMembers
 
 internal object PlainRpcs {
-  val archiveThread = CommandRpc("orchestration.dispatchCommand", ArchiveThread::write, Dispatched::read)
-  val unarchiveThread = CommandRpc("orchestration.dispatchCommand", UnarchiveThread::write, Dispatched::read)
-  val deleteThread = CommandRpc("orchestration.dispatchCommand", DeleteThread::write, Dispatched::read)
-  val renameThread = CommandRpc("orchestration.dispatchCommand", RenameThread::write, Dispatched::read)
-  val forceStopThread = Rpc("orchestration.forceStopThread", ForceStopThread::write, ForceStopped::read)
-  val launchThread = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read)
-  val ensureScratch = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read)
-  val getConfig = Rpc("server.getConfig", NO_PAYLOAD, HostConfig::read)
+  val archiveThread get() = ArchiveThreadRpc.rpc
+  private object ArchiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", ArchiveThread::write, Dispatched::read) }
+  val unarchiveThread get() = UnarchiveThreadRpc.rpc
+  private object UnarchiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnarchiveThread::write, Dispatched::read) }
+  val deleteThread get() = DeleteThreadRpc.rpc
+  private object DeleteThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", DeleteThread::write, Dispatched::read) }
+  val renameThread get() = RenameThreadRpc.rpc
+  private object RenameThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", RenameThread::write, Dispatched::read) }
+  val forceStopThread get() = ForceStopThreadRpc.rpc
+  private object ForceStopThreadRpc { val rpc = Rpc("orchestration.forceStopThread", ForceStopThread::write, ForceStopped::read) }
+  val launchThread get() = LaunchThreadRpc.rpc
+  private object LaunchThreadRpc { val rpc = CommandRpc("orchestration.launchThread", LaunchThread::write, Launched::read) }
+  val ensureScratch get() = EnsureScratchRpc.rpc
+  private object EnsureScratchRpc { val rpc = Rpc("projects.ensureScratch", NO_PAYLOAD, ScratchProject::read) }
+  val getConfig get() = GetConfigRpc.rpc
+  private object GetConfigRpc { val rpc = Rpc("server.getConfig", NO_PAYLOAD, HostConfig::read) }
 }
 
 internal data class Dispatched(

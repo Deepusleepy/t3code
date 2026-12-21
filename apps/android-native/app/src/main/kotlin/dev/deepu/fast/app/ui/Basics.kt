@@ -14,8 +14,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -307,7 +311,13 @@ fun ProvideTicker(periodMs: Long, content: @Composable () -> Unit) {
   val coarsePeriod = Fast.motion.relativeTimeTickMs
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   LaunchedEffect(periodMs, lifecycle) {
+    var first = true
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      if (first) {
+        first = false
+        val current = System.currentTimeMillis()
+        delay(periodMs - current % periodMs)
+      }
       while (true) {
         val current = System.currentTimeMillis()
         now.longValue = current
@@ -318,6 +328,16 @@ fun ProvideTicker(periodMs: Long, content: @Composable () -> Unit) {
   }
   val ticker = remember(now, coarse) { Ticker(now, coarse) }
   CompositionLocalProvider(LocalTicker provides ticker, content = content)
+}
+
+val stringSetSaver = listSaver<MutableSetHolder, String>({ it.value.toList() }, { MutableSetHolder(it.toSet()) })
+
+class MutableSetHolder(initial: Set<String>) {
+  var value by mutableStateOf(initial)
+
+  fun toggle(key: String) {
+    value = if (key in value) value - key else value + key
+  }
 }
 
 @Composable

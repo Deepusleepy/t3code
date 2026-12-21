@@ -14,6 +14,9 @@ class WarmHandles(private val core: T3Core) : RememberObserver {
 
   private var held: Held? = null
 
+  val hasHeld: Boolean
+    get() = held != null
+
   fun touchDown(ref: ThreadRef) {
     core.prefetch(ref)
   }

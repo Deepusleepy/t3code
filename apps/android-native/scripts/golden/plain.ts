@@ -548,20 +548,22 @@ const rpcLines = Object.entries<any>(rpcs).map(([name, rpc]) => {
     fail(name + ": " + payload.name + " is not a payload");
   const isCommand = payload?.fields.some((field) => field.key === "commandId") ?? false;
   const write = payload ? payload.name + "::write" : "NO_PAYLOAD";
-  return (
-    "  val " +
-    name +
-    " = " +
-    (isCommand ? "CommandRpc" : "Rpc") +
-    '("' +
-    rpc.tag +
-    '", ' +
-    write +
-    ", " +
-    success.name +
-    "::read)"
-  );
-});
+  const holder = name[0]!.toUpperCase() + name.slice(1) + "Rpc";
+  return [
+    "  val " + name + " get() = " + holder + ".rpc",
+    "  private object " +
+      holder +
+      " { val rpc = " +
+      (isCommand ? "CommandRpc" : "Rpc") +
+      '("' +
+      rpc.tag +
+      '", ' +
+      write +
+      ", " +
+      success.name +
+      "::read) }",
+  ];
+}).flat();
 
 const idImports = (text: string) =>
   [...new Set<string>(Object.values(ids))]

@@ -2,14 +2,16 @@ package dev.deepu.fast.core.engine
 
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal interface LinkEvents {
@@ -100,10 +102,10 @@ internal class Link(
         published.value = LinkState.Online
         events.up(opened)
         try {
-          val loss = select {
-            connector.unauthorized?.onAwait { null }
-            opened.ended.onAwait { it }
-          }
+          val unauthorized = connector.unauthorized
+          val loss =
+            if (unauthorized == null) opened.ended.await()
+            else awaitEndOrUnauthorized(opened.ended, unauthorized)
           if (loss == null) {
             published.value = LinkState.Unauthorized
             return
@@ -123,6 +125,24 @@ internal class Link(
       val waitMs = if (failures == 0 || hurried.tryReceive().isSuccess) 0 else minOf(bounds.connectBaseMs shl minOf(failures - 1, 16), bounds.connectMaxMs)
       published.value = LinkState.Offline(reason, waitMs)
       if (waitMs > 0) withTimeoutOrNull(waitMs) { hurried.receive() }
+    }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private suspend fun awaitEndOrUnauthorized(ended: Deferred<SessionLoss>, unauthorized: Deferred<*>): SessionLoss? {
+    if (unauthorized.isCompleted) return null
+    if (ended.isCompleted) return ended.await()
+    val result = CompletableDeferred<SessionLoss?>()
+    val endHandle =
+      ended.invokeOnCompletion { cause ->
+        if (cause != null) result.completeExceptionally(cause) else result.complete(ended.getCompleted())
+      }
+    val authHandle = unauthorized.invokeOnCompletion { result.complete(null) }
+    return try {
+      result.await()
+    } finally {
+      endHandle.dispose()
+      authHandle.dispose()
     }
   }
 }
