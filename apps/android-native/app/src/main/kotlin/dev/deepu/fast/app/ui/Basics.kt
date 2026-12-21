@@ -266,7 +266,7 @@ fun FastButton(
     modifier =
       modifier
         .heightIn(min = Fast.size.buttonMinHeight)
-        .background(fill, shape)
+        .background(if (enabled) fill else fill.copy(alpha = fill.alpha * Fast.motion.disabledAlpha), shape)
         .then(if (tone == ButtonTone.Secondary) Modifier.border(Fast.size.hairline, colors.secondaryBorder, shape) else Modifier)
         .padding(horizontal = Fast.space.cardPad),
   ) {
