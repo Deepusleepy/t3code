@@ -29,6 +29,10 @@ interface T3Core {
 
   fun lifecycle(event: AppLifecycle)
 
+  fun network(event: NetworkEvent) = Unit
+
+  fun trimMemory(pressure: MemoryPressure) = Unit
+
   /**
    * Main-safe, never suspends, never blocks, never throws. Before Ready, or for a host that is not
    * open, it returns an ended handle. The returned handle takes the thread's draft from every
@@ -51,6 +55,10 @@ interface T3Core {
 }
 
 enum class AppLifecycle { Foreground, Background }
+
+enum class NetworkEvent { Available, Unavailable }
+
+enum class MemoryPressure { Background, Low }
 
 sealed interface Startup {
   data object Loading : Startup

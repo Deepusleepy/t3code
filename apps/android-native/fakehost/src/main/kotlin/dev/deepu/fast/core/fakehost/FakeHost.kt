@@ -4,7 +4,6 @@ import dev.deepu.fast.core.net.HttpRequest
 import dev.deepu.fast.core.net.HttpResponse
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.TransportUnreachable
-import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
@@ -277,7 +276,7 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
     }
 
     private fun receive(text: String) {
-      val frames = when (val root = WireJson.parseToJsonElement(text)) {
+      val frames = when (val root = FakeWireJson.parseToJsonElement(text)) {
         is JsonArray -> root.map { it as JsonObject }
         else -> listOf(root as JsonObject)
       }

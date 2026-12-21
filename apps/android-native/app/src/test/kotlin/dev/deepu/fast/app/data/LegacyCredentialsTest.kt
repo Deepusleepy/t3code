@@ -3,7 +3,6 @@ package dev.deepu.fast.app.data
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.TokenBinding
-import dev.deepu.fast.core.net.WireJson
 import java.io.File
 import java.io.IOException
 import kotlin.io.path.createTempDirectory
@@ -16,7 +15,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.builtins.ListSerializer
 
 class LegacyCredentialsTest {
   private val dir = createTempDirectory("legacy").toFile()
@@ -27,7 +25,7 @@ class LegacyCredentialsTest {
   private fun legacy() = LegacyCredentials(file, sealer) { now }
 
   private fun stored(vararg credentials: Credential) {
-    file.writeBytes(sealer.seal(WireJson.encodeToString(ListSerializer(Credential.serializer()), credentials.toList()).encodeToByteArray()))
+    file.writeBytes(sealer.seal(Credential.encodeJsonList(credentials.toList()).encodeToByteArray()))
   }
 
   @AfterTest

@@ -94,6 +94,7 @@ class EngineStoreTest {
     assertNull(lease.view.value.live().timeline.olderCursor)
     assertEquals(2, rig.fills.asked)
     assertTrue(rig.driver.writes - writes in 1..5, "a fill took ${rig.driver.writes - writes} writes")
+    rig.foreground()
     rig.restart()
     val again = rig.engine.lease(T1)
     rig.pass(2_000)

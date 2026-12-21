@@ -720,7 +720,7 @@ class SyncBenchmarkTest {
     val SQL_WRITES =
       mapOf(
         "S1_cold_start_noop" to 0L..0L,
-        "S1_aged" to 1L..1L,
+        "S1_aged" to 0L..0L,
         "S2_cold_start_delta10" to 1L..1L,
         "S3_cold_start_snapshot" to 1L..1L,
         "S5_open_cached_untouched" to 0L..1L,

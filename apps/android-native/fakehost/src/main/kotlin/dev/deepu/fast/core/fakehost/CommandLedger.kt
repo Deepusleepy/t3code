@@ -1,6 +1,5 @@
 package dev.deepu.fast.core.fakehost
 
-import dev.deepu.fast.core.net.string
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 

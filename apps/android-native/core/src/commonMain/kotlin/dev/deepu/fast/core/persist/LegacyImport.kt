@@ -5,7 +5,6 @@ import androidx.sqlite.SQLiteException
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.Credential
-import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.OperationKind
 import dev.deepu.fast.core.outbox.ReceiptStatus
@@ -83,7 +82,7 @@ class LegacyImport(private val driver: SQLiteDriver, private val legacyPath: Str
           val credential = secrets?.read(host.env, host.origin)
           if (credential != null) {
             user.stageCredential(ref)
-            vault.write(ref, WireJson.encodeToString(Credential.serializer(), credential))
+            vault.write(ref, Credential.encodeJson(credential))
           }
           credential != null
         } catch (cancelled: CancellationException) {

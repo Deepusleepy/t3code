@@ -4,15 +4,14 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.TokenBinding
-import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.persist.LegacySecrets
+import dev.deepu.fast.core.wire.WireFault
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.ListSerializer
 
 /**
  * The old app's sealed credential file, read for the import. Whatever it finds, it never changes
@@ -52,15 +51,13 @@ class LegacyCredentials(
   private fun load(): Map<EnvironmentId, Credential> {
     if (!file.exists()) return emptyMap()
     return try {
-      WireJson.decodeFromString(serializer, sealer.open(file.readBytes()).decodeToString()).associateBy { it.environmentId }
+      Credential.decodeJsonList(sealer.open(file.readBytes()).decodeToString()).associateBy { it.environmentId }
     } catch (unusable: UnusableSecrets) {
+      emptyMap()
+    } catch (unreadable: WireFault) {
       emptyMap()
     } catch (unreadable: IllegalArgumentException) {
       emptyMap()
     }
-  }
-
-  private companion object {
-    val serializer = ListSerializer(Credential.serializer())
   }
 }

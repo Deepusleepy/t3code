@@ -58,9 +58,9 @@ class DemandTest {
   }
 
   @Test
-  fun aThreadOnScreenOrWaitedOnAlwaysStreamsAndARecentlyViewedOneOnlyInFront() {
+  fun onlyAwaitedThreadsStreamInTheBackgroundWhileForegroundAndRetainedStreamInFront() {
     assertTrue(Demand.streams(DemandLevel.Foreground, appInFront = true))
-    assertTrue(Demand.streams(DemandLevel.Foreground, appInFront = false))
+    assertFalse(Demand.streams(DemandLevel.Foreground, appInFront = false))
     assertTrue(Demand.streams(DemandLevel.Retained, appInFront = true))
     assertFalse(Demand.streams(DemandLevel.Retained, appInFront = false))
     assertTrue(Demand.streams(DemandLevel.Awaited, appInFront = true))

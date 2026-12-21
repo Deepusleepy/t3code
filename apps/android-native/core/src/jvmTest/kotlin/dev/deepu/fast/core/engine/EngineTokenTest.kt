@@ -79,17 +79,17 @@ class EngineTokenTest {
   fun aBurstBehindABusyOwnerWithNoDrawPublishesNoPatchAndEndsWithOneDeriveHoldingAllTheText() = runTest {
     val s = streaming()
     s.token("one ")
-    s.rig.pass(100)
+    s.rig.pass(10)
     s.token("two ")
-    s.rig.pass(100)
+    s.rig.pass(10)
     val (derives, patches) = s.lease.presenterWork
     val published = s.models.size
     s.rig.owners.holding = true
     s.lease.viewport("not-a-row", "not-a-row")
     repeat(40) { s.token("w$it ") }
-    s.rig.pass(100)
+    s.rig.pass(20)
     s.rig.owners.release()
-    s.rig.pass(100)
+    s.rig.pass(20)
     assertEquals(published, s.models.size, "no frame was drawn, so the burst publishes nothing")
     assertEquals(derives to patches, s.lease.presenterWork, "text alone never derives")
     assertEquals(s.text, s.lease.view.value.live().messages["m2"]!!.text.toString())
@@ -107,11 +107,26 @@ class EngineTokenTest {
     val published = s.models.size
     repeat(6) {
       s.token("t$it ")
-      s.rig.pass(100)
+      s.rig.pass(10)
     }
     assertEquals(published + 2, s.models.size, "credit 2: later tokens wait for a drawn frame")
     s.drawn()
     assertEquals(published + 3, s.models.size, "the drawn frame publishes the waiting text once")
+    assertEquals(s.text, s.row().text.toString())
+    s.rig.assertQuiet()
+  }
+
+  @Test
+  fun streamingNeverFreezesIfPresentedReportsStopArriving() = runTest {
+    val s = streaming()
+    val published = s.models.size
+    repeat(6) {
+      s.token("t$it ")
+      s.rig.pass(10)
+    }
+    assertEquals(published + 2, s.models.size, "within refill window, credit 2 holds back burst")
+    s.rig.pass(s.rig.bounds.creditRefillMs + 50)
+    assertEquals(published + 3, s.models.size, "fail-safe refill publishes waiting tokens even without a drawn report")
     assertEquals(s.text, s.row().text.toString())
     s.rig.assertQuiet()
   }
@@ -264,7 +279,7 @@ class EngineTokenTest {
       val chunk = "step $index "
       host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
       text += chunk
-      rig.pass(100)
+      rig.pass(10)
     }
     assertEquals(publishedBefore + 2, models.size, "credit 2: reasoning tokens past credit wait for a drawn frame")
     assertEquals(derivesBefore, lease.presenterWork.first, "reasoning text deltas must patch without structural derives")
@@ -323,7 +338,7 @@ class EngineTokenTest {
       val chunk = "file$index "
       host.happen(itemDelta(++seq, reasoningId, text.length, chunk, done = false))
       text += chunk
-      rig.pass(100)
+      rig.pass(10)
     }
     assertEquals(publishedBefore + 2, models.size, "credit 2 applies to work-group reasoning entries")
     assertEquals(derivesBefore, lease.presenterWork.first, "work-group reasoning deltas must not derive")

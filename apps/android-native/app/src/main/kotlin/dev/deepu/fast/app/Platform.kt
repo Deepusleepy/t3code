@@ -17,6 +17,7 @@ import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.runtime.CoreDispatchers
 import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.production
 import java.io.File
@@ -71,17 +72,24 @@ fun corePlatform(
 fun realCore(app: Application): T3Core {
   val transport = OkHttpTransport.noDelay()
   val databases = app.getDatabasePath("user.db").parentFile ?: app.filesDir
-  return T3Core(
-    corePlatform(
-      dir = databases,
-      legacy = app.getDatabasePath("fast.db"),
-      vault = KeystoreSecretVault(app.noBackupFilesDir),
-      legacySecrets = KeystoreLegacyCredentials(app.noBackupFilesDir),
-      sockets = benchSockets(transport),
-      http = transport,
-      scope = coreScope(),
+  val core =
+    T3Core(
+      corePlatform(
+        dir = databases,
+        legacy = app.getDatabasePath("fast.db"),
+        vault = KeystoreSecretVault(app.noBackupFilesDir),
+        legacySecrets = KeystoreLegacyCredentials(app.noBackupFilesDir),
+        sockets = benchSockets(transport),
+        http = transport,
+        scope = coreScope(),
+      )
     )
-  )
+  return object : T3Core by core {
+    override fun trimMemory(pressure: MemoryPressure) {
+      core.trimMemory(pressure)
+      if (pressure == MemoryPressure.Low) transport.evictIdleConnections()
+    }
+  }
 }
 
 private fun benchSockets(delegate: WireSocketFactory): WireSocketFactory {

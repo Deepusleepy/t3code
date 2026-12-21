@@ -274,8 +274,6 @@ class SubscriptionTest {
         StoredBase(basis(schema = 2), Sum(Seq(5), 10)) to BaseMismatch.Schema,
         StoredBase(basis(of = Owner(owner.env, 2)), Sum(Seq(5), 10)) to BaseMismatch.Owner,
         StoredBase(basis(build = "0.9.0"), Sum(Seq(5), 10)) to BaseMismatch.ServerIdentity,
-        StoredBase(basis(receivedAtMs = 1_000 - day), Sum(Seq(5), 10)) to BaseMismatch.Age,
-        StoredBase(basis(receivedAtMs = 2_000), Sum(Seq(5), 10)) to BaseMismatch.Age,
       )
     for ((stored, expected) in cases) {
       val host = Host()
@@ -291,14 +289,19 @@ class SubscriptionTest {
   }
 
   @Test
-  fun aBaseHalfADayOldIsStillWithinTheCap() {
-    val machine = machine()
-    machine.durable(Seq(5))
-    host.now = 500 + CacheBasis.RESUME_MAX_AGE_MS - 1
-    machine.attach(1, info)
-    machine.values(host.attempt, listOf(Value.Marker()))
-    machine.baseLoaded(host.loads.single().first, host.loads.single().second, StoredBase(basis(), Sum(Seq(5), 10)), null)
-    assertEquals(Freshness.Current, machine.freshness)
+  fun anAgedOrClockSkewedBaseStillResumesBySequence() {
+    val week = 7L * 24 * 60 * 60 * 1000
+    for (now in listOf(500L + week, 100L)) {
+      val host = Host().also { it.now = now }
+      val machine = Subscription(Spec(), host, owner, FormLedger(), AttemptIds(), StreamLimits())
+      machine.durable(Seq(5))
+      machine.attach(1, info)
+      machine.values(host.attempt, listOf(Value.Add(6, 3), Value.Marker()))
+      machine.baseLoaded(host.loads.single().first, host.loads.single().second, StoredBase(basis(receivedAtMs = 500), Sum(Seq(5), 10)), null)
+      assertEquals(Freshness.Current, machine.freshness)
+      assertEquals(Sum(Seq(6), 13), machine.state)
+      assertTrue(host.faults.isEmpty())
+    }
   }
 
   @Test

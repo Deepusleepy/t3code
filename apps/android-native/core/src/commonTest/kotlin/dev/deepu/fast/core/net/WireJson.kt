@@ -37,5 +37,3 @@ fun JsonObject.with(key: String, value: JsonElement): JsonObject {
 fun jsonObjectOf(vararg pairs: Pair<String, JsonElement>): JsonObject = JsonObject(linkedMapOf(*pairs))
 
 fun String.toJson(): JsonPrimitive = JsonPrimitive(this)
-
-class MalformedWire(message: String) : RuntimeException(message)

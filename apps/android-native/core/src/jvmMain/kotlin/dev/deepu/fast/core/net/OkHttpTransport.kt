@@ -44,6 +44,10 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
     fun noDelay(): OkHttpTransport = OkHttpTransport(defaultClient().socketFactory(NoDelaySocketFactory()).build())
   }
 
+  fun evictIdleConnections() {
+    client.connectionPool.evictAll()
+  }
+
   override suspend fun execute(request: HttpRequest): HttpResponse {
     val builder = Request.Builder().url(request.url)
     for ((name, value) in request.headers) builder.addHeader(name, value)

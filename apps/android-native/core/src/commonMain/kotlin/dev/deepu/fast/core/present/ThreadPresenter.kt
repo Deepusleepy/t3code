@@ -124,6 +124,13 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
   private val hasCredit: Boolean
     get() = unreportedCount < unpresentedPatches
 
+  val isCreditBlocked: Boolean
+    get() = dirtyCount > 0 && !hasCredit
+
+  fun refillCredit() {
+    if (unreportedCount >= unpresentedPatches) unreportedCount = (unpresentedPatches - 1).coerceAtLeast(0)
+  }
+
   fun invalidate() {
     needsDerive = true
   }
@@ -430,6 +437,30 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     lastItemSlot = null
     clearDirty()
     return republish(next)
+  }
+
+  fun trimCaches(): ThreadModel? {
+    val hadLane = window.lanePending()
+    val beforeBytes = window.bytes
+    val next = window.clear(rows, index)
+    windowTrimmed = windowTrimmed || next !== rows || hadLane || window.bytes != beforeBytes
+    deriver = FeedDeriver()
+    index = HashMap()
+    itemSlots = HashMap()
+    foldedItems = HashSet()
+    lastMessageTarget = null
+    lastMessageRow = UNSLOTTED_ROW
+    lastItemTarget = null
+    lastItemSlot = null
+    if (!retained) derivedTimeline = null
+    return republish(next)
+  }
+
+  fun cameToFront(state: ThreadState?) {
+    if (!windowTrimmed) return
+    windowTrimmed = false
+    derivedTimeline = state?.timeline
+    windowMoved = true
   }
 
   private fun foldedMessagesAlsoShown(): HashSet<String> {

@@ -33,7 +33,7 @@ internal class DemandPlan(
 )
 
 internal object Demand {
-  fun streams(level: DemandLevel, appInFront: Boolean): Boolean = level != DemandLevel.Retained || appInFront
+  fun streams(level: DemandLevel, appInFront: Boolean): Boolean = appInFront || level == DemandLevel.Awaited
 
   fun settle(engine: Owner, residents: Residents, nowMs: Long, bounds: EngineBounds, held: () -> List<Resident>, evict: (ThreadId) -> Boolean): DemandPlan {
     while (true) {
