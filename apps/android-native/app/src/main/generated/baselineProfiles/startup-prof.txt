@@ -8533,10 +8533,6 @@ SPLdev/deepu/fast/app/LaunchRequest$Companion;-><init>(Lkotlin/jvm/internal/Defa
 SPLdev/deepu/fast/app/LaunchRequest$Companion;->from(Landroid/content/Intent;J)Ldev/deepu/fast/app/LaunchRequest;
 Ldev/deepu/fast/app/LaunchRequest;
 SPLdev/deepu/fast/app/LaunchRequest;-><clinit>()V
-SPLdev/deepu/fast/app/LaunchRequest;-><init>(JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
-SPLdev/deepu/fast/app/LaunchRequest;-><init>(JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
-SPLdev/deepu/fast/app/LaunchRequest;->copy$default(Ldev/deepu/fast/app/LaunchRequest;JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ldev/deepu/fast/app/LaunchRequest;
-SPLdev/deepu/fast/app/LaunchRequest;->copy(JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ldev/deepu/fast/app/LaunchRequest;
 SPLdev/deepu/fast/app/LaunchRequest;->equals(Ljava/lang/Object;)Z
 SPLdev/deepu/fast/app/LaunchRequest;->getFakeThreadId()Ljava/lang/String;
 SPLdev/deepu/fast/app/LaunchRequest;->getPairingUrl()Ljava/lang/String;
@@ -8741,7 +8737,6 @@ SPLdev/deepu/fast/app/home/HomeScreenKt;->HomeScreen$lambda$4(Landroidx/compose/
 SPLdev/deepu/fast/app/home/HomeScreenKt;->HomeScreen$lambda$5(Landroidx/compose/runtime/State;)Ljava/util/List;
 SPLdev/deepu/fast/app/home/HomeScreenKt;->HomeScreen$lambda$7$lambda$6()Ldev/deepu/fast/app/thread/MutableSetHolder;
 SPLdev/deepu/fast/app/home/HomeScreenKt;->HomeScreen$lambda$9$lambda$8()Landroidx/compose/runtime/MutableIntState;
-SPLdev/deepu/fast/app/home/HomeScreenKt;->HomeScreen(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
 SPLdev/deepu/fast/app/home/HomeScreenKt;->NewThreadFab(Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;I)V
 SPLdev/deepu/fast/app/home/HomeScreenKt;->homeItems(Ljava/util/List;Ljava/util/Set;I)Ljava/util/List;
 SPLdev/deepu/fast/app/home/HomeScreenKt;->linkSubtitle(Ljava/util/List;)Ljava/lang/String;
@@ -10656,7 +10651,6 @@ SPLdev/deepu/fast/core/runtime/Registry$Companion;->ackWindowOf(Ljava/lang/Strin
 SPLdev/deepu/fast/core/runtime/Registry$Companion;->merge(Ljava/util/List;)Ljava/util/List;
 SPLdev/deepu/fast/core/runtime/Registry$Companion;->model(Ldev/deepu/fast/core/runtime/Host;Ldev/deepu/fast/core/engine/LinkState;)Ldev/deepu/fast/core/runtime/EnvironmentModel;
 Ldev/deepu/fast/core/runtime/Registry$Stores;
-SPLdev/deepu/fast/core/runtime/Registry$Stores;-><init>(Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/runtime/Drafts;Ldev/deepu/fast/core/engine/CacheFeed;Lkotlinx/coroutines/CompletableJob;)V
 Ldev/deepu/fast/core/runtime/Registry$WhenMappings;
 SPLdev/deepu/fast/core/runtime/Registry$WhenMappings;-><clinit>()V
 Ldev/deepu/fast/core/runtime/Registry$boot$1;
@@ -14214,3 +14208,9 @@ SPLokio/internal/-ByteString;-><clinit>()V
 SPLokio/internal/-ByteString;->access$decodeHexDigit(C)I
 SPLokio/internal/-ByteString;->commonWrite(Lokio/ByteString;Lokio/Buffer;II)V
 SPLokio/internal/-ByteString;->decodeHexDigit(C)I
+SPLdev/deepu/fast/app/LaunchRequest;-><init>(JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+SPLdev/deepu/fast/app/LaunchRequest;-><init>(JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+SPLdev/deepu/fast/app/LaunchRequest;->copy$default(Ldev/deepu/fast/app/LaunchRequest;JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ldev/deepu/fast/app/LaunchRequest;
+SPLdev/deepu/fast/app/LaunchRequest;->copy(JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ldev/deepu/fast/app/LaunchRequest;
+SPLdev/deepu/fast/app/home/HomeScreenKt;->HomeScreen(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
+SPLdev/deepu/fast/core/runtime/Registry$Stores;-><init>(Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/runtime/Drafts;Ldev/deepu/fast/core/newthread/Launcher;Ldev/deepu/fast/core/engine/CacheFeed;Lkotlinx/coroutines/CompletableJob;)V
