@@ -162,7 +162,7 @@ fun ThreadScreen(
           BottomPanels(
             model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
             attachments = attachments,
-            setup = model.setup?.let { setup -> { maxHeight -> SetupCard(core, route.ref, setup, maxHeight) } },
+            setup = model.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, setup, maxHeight, modifier) } },
           )
         }
         PresentedMark(handle, model, fronts)
@@ -216,7 +216,7 @@ private fun BottomPanels(
   claims: IntState,
   transcript: TranscriptHandle,
   attachments: Boolean,
-  setup: (@Composable (maxHeight: Dp) -> Unit)?,
+  setup: (@Composable (maxHeight: Dp, modifier: Modifier) -> Unit)?,
 ) {
   countComposition("BottomPanels")
   val theme = Fast.theme
@@ -231,9 +231,10 @@ private fun BottomPanels(
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
-    if (setup != null) {
-      Box(Modifier.padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap)) { setup(if (card != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel) }
-    }
+    setup?.invoke(
+      if (card != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel,
+      Modifier.padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap),
+    )
     val queued = queue.messages.isNotEmpty() || queue.resume != null
     if (card != null || operations.isNotEmpty() || queued) {
       Column(
