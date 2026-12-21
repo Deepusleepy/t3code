@@ -233,7 +233,7 @@ enum class MessageRole {
   Unknown,
 }
 
-data class Attachment(val id: String, val name: String, val mimeType: String, val isImage: Boolean)
+data class Attachment(val id: String, val name: String, val mimeType: String, val isImage: Boolean, val sizeBytes: Long)
 
 /** Who besides the user wrote a user message. [createdBy] and [creationSource] are the host's own words. */
 @ConsistentCopyVisibility

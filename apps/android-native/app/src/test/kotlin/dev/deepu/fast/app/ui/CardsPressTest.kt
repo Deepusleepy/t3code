@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
@@ -27,17 +28,28 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.newthread.NewThreadScreen
+import dev.deepu.fast.app.newthread.SharedText
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
@@ -53,12 +65,17 @@ import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
+import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -91,6 +108,10 @@ class CardsPressTest {
   private val fontScale = mutableFloatStateOf(1f)
   private val restoration = StateRestorationTester(compose)
   private var away = false
+  private var newThread = false
+  private val store = GatedStore()
+  private val vault = InMemoryVault()
+  private var process: Job? = null
   private val returns = mutableIntStateOf(0)
   private val openedThreads = ArrayList<ThreadRef>()
 
@@ -106,31 +127,96 @@ class CardsPressTest {
       val shownOn = core
       FastThemeProvider {
         CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
-          ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it })
+          if (newThread) NewThreadScreen(shownOn, WarmHandles(shownOn), Route.NewThread("2"), SharedText(), {}, {})
+          else ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it })
         }
       }
     }
   }
 
   private fun pairedCore(name: String): ScreenCore {
-    val dir = File(compose.activity.filesDir, name).apply { deleteRecursively() }
-    val core = ScreenCore(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, { "test" }, nowMs = ::realMs, elapsedMs = ::realMs)))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking {
-      withTimeout(WAIT_MS) {
-        core.startup.first { it is Startup.Ready }
-        check(core.pair(world.pairingLink) is PairResult.Paired)
-      }
-    }
+    File(compose.activity.filesDir, name).deleteRecursively()
+    val core = startedCore(name)
+    runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
     return core
   }
+
+  private fun startedCore(name: String): ScreenCore {
+    val job = Job(scope.coroutineContext[Job]).also { process = it }
+    val core = ScreenCore(T3Core(corePlatform(File(compose.activity.filesDir, name), vault, host, host, CoroutineScope(scope.coroutineContext + job), { "test" }, nowMs = ::realMs, elapsedMs = ::realMs, driver = store)))
+    core.start()
+    core.lifecycle(AppLifecycle.Foreground)
+    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    return core
+  }
+
+  /** The device's own database, whose reads of a composer's images can be held, and which can refuse to delete any. */
+  private class GatedStore(private val real: SQLiteDriver = AndroidSQLiteDriver()) : SQLiteDriver {
+    @Volatile var held: CountDownLatch? = null
+    @Volatile var refusesDeletes = false
+    val draftSaves = AtomicInteger()
+
+    override fun open(fileName: String): SQLiteConnection {
+      val connection = real.open(fileName)
+      return object : SQLiteConnection by connection {
+        override fun prepare(sql: String): SQLiteStatement {
+          val statement = connection.prepare(sql)
+          return object : SQLiteStatement by statement {
+            override fun step(): Boolean {
+              if (sql.startsWith("SELECT") && "FROM images WHERE kind = ?" in sql) held?.await()
+              if (refusesDeletes && sql.startsWith("DELETE FROM images")) throw IOException("disk full")
+              return statement.step().also { if (sql.startsWith("INSERT INTO launch_draft")) draftSaves.incrementAndGet() }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** New thread on a process that just started, whose stored draft is [text] and maybe a photo, with the read of its images held until [read]. */
+  private fun coldNewThread(text: String, photo: Boolean) {
+    leaveTheScreen()
+    core.newThread().apply {
+      edit(text)
+      if (photo) runBlocking { withTimeout(WAIT_MS) { check(attach(listOf(ImageSource { PreparedImage("photo", "thumb", "old.png", "image/png", 10, 4, 4) })).await().added == 1) } }
+      runBlocking { withTimeout(WAIT_MS) { model.first { it.canStart && it.images.isNotEmpty() == photo } } }
+      close()
+    }
+    val saves = store.draftSaves.get()
+    core.lifecycle(AppLifecycle.Background)
+    compose.waitUntil(WAIT_MS) { store.draftSaves.get() > saves }
+    runBlocking { process!!.cancelAndJoin() }
+    store.held = CountDownLatch(1)
+    core = startedCore("cards-press")
+    newThread = true
+    showTheScreen()
+    awaitNode(hasText("Start") and isEnabled())
+  }
+
+  private fun read() {
+    store.held!!.countDown()
+    store.held = null
+  }
+
+  private fun launches(): Int = synchronized(world) { world.launched.size }
 
   private class ScreenCore(private val core: T3Core) : T3Core by core {
     lateinit var opened: ThreadHandle
     var lateDrafts = false
+    var lateImages = false
 
-    override fun thread(ref: ThreadRef): ThreadHandle = core.thread(ref).let { if (lateDrafts) LateDraft(it) else it }.also { opened = it }
+    override fun thread(ref: ThreadRef): ThreadHandle =
+      core.thread(ref).let {
+        when {
+          lateDrafts -> LateDraft(it)
+          lateImages -> LateImages(it)
+          else -> it
+        }
+      }.also { opened = it }
+  }
+
+  private class LateImages(inner: ThreadHandle) : ThreadHandle by inner {
+    override val images = MutableStateFlow(HeldImages.LOADING)
   }
 
   private class LateDraft(private val inner: ThreadHandle) : ThreadHandle by inner {
@@ -227,8 +313,129 @@ class CardsPressTest {
   }
 
   @Test
+  fun aSendTappedWhileTheDraftsImagesAreReadGoesOnceWhenThereAreNone() {
+    core.lateImages = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("only words")
+    repeat(2) { compose.onNode(hasContentDescription("Send")).performClick() }
+    compose.waitForIdle()
+    assertEquals(emptyList(), texts())
+    showImages(HeldImages.NONE)
+    compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
+    compose.onNode(hasSetTextAction()).assert(hasText(""))
+    compose.waitForIdle()
+    assertEquals(listOf<String?>("only words"), texts())
+  }
+
+  @Test
+  fun aSendTappedWhileTheDraftsImagesAreReadSendsNothingWhenThereIsOneTheTextChangedOrTheScreenClosed() {
+    core.lateImages = true
+    reopenTheScreen()
+    val photo = LocalImage("local-1", "old.png", "image/png", 10, 4, 4, "photo", "thumb")
+    compose.onNode(hasSetTextAction()).performTextInput("words")
+    compose.onNode(hasContentDescription("Send")).performClick()
+    showImages(HeldImages(listOf(photo), 0))
+    awaitNode(hasText("This draft has images you had not seen yet", substring = true))
+    compose.onNode(hasContentDescription("Remove old.png")).assertExists()
+
+    showImages(HeldImages.LOADING)
+    compose.onNode(hasContentDescription("Send")).performClick()
+    compose.onNode(hasSetTextAction()).performTextInput(" and more ")
+    showImages(HeldImages.NONE)
+    awaitNode(hasText("changed just before it was sent", substring = true))
+
+    showImages(HeldImages.LOADING)
+    compose.onNode(hasContentDescription("Send")).performClick()
+    showImages(HeldImages(emptyList(), 0, StoredRead.Failed))
+    awaitNode(hasText("could not be read, so nothing was sent", substring = true))
+
+    showImages(HeldImages.LOADING)
+    compose.onNode(hasContentDescription("Send")).performClick()
+    val left = screen as LateImages
+    leaveTheScreen()
+    left.images.value = HeldImages.NONE
+    showTheScreen()
+    showImages(HeldImages.NONE)
+    compose.waitForIdle()
+    assertEquals(emptyList(), texts())
+  }
+
+  @Test
+  fun aTapWhileTheDraftsImagesAreStillReadQueuesOnceAndNeverStopsTheRunningAgent() {
+    onHost { world.ask(THREAD, emptyList()) }
+    awaitNode(hasContentDescription("Stop"))
+    core.lateImages = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("only words")
+    compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
+    compose.onNode(hasContentDescription("Queue message")).performClick()
+    showImages(HeldImages.NONE)
+    compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
+    compose.waitForIdle()
+    assertEquals(listOf<String?>("only words"), texts())
+    assertFalse(sent(INTERRUPT))
+  }
+
+  @Test
+  fun startTappedTwiceOnAColdStartWithOnlyWordsMakesOneThread() {
+    coldNewThread("only words", photo = false)
+    repeat(2) { compose.onNode(hasText("Start")).performClick() }
+    compose.waitForIdle()
+    assertEquals(0, launches())
+    read()
+    compose.waitUntil(WAIT_MS) { launches() > 0 }
+    compose.waitForIdle()
+    assertEquals(1, launches())
+  }
+
+  @Test
+  fun startTappedOnAColdStartWithAPhotoShowsItAndStartsNothing() {
+    coldNewThread("words", photo = true)
+    compose.onNode(hasText("Start")).performClick()
+    read()
+    awaitNode(hasText("This draft has images you had not seen yet", substring = true))
+    compose.onNode(hasContentDescription("Remove old.png")).assertExists()
+    assertEquals(0, launches())
+  }
+
+  @Test
+  fun startTappedOnAColdStartIsDroppedWhenTheScreenCloses() {
+    coldNewThread("only words", photo = false)
+    compose.onNode(hasText("Start")).performClick()
+    leaveTheScreen()
+    read()
+    showTheScreen()
+    runBlocking { withTimeout(WAIT_MS) { core.newThread().model.first { it.canStart } } }
+    compose.waitForIdle()
+    compose.onNode(hasSetTextAction()).assert(hasText("only words"))
+    assertEquals(0, launches())
+  }
+
+  @Test
+  fun clearOnAColdStartEmptiesTheDraftOrKeepsAllOfItAndSaysSo() {
+    coldNewThread("old words", photo = true)
+    store.refusesDeletes = true
+    compose.onNode(hasText("Clear")).performClick()
+    read()
+    awaitNode(hasText("This phone could not clear the draft", substring = true))
+    awaitNode(hasContentDescription("Remove old.png"))
+    compose.onNode(hasSetTextAction()).assert(hasText("old words"))
+
+    store.refusesDeletes = false
+    compose.onNode(hasText("Clear")).performClick()
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Remove old.png") or hasText("old words")).fetchSemanticsNodes().isEmpty() }
+    compose.onNode(hasSetTextAction()).performTextInput("new words")
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).assert(hasText("new words"))
+    compose.onNode(hasContentDescription("Remove old.png")).assertDoesNotExist()
+  }
+
+  private fun showImages(held: HeldImages) = compose.runOnIdle { (screen as LateImages).images.value = held }
+
+  @Test
   fun typingRecomposesNeitherTheComposerNorTheSendButton() {
     awaitSettled()
+    runBlocking { withTimeout(WAIT_MS) { screen.images.first { it.stored == StoredRead.Done } } }
     compose.onNode(hasSetTextAction()).performTextInput("a")
     compose.waitForIdle()
     val before = counts["Composer"] to counts["SendButton"]
@@ -687,9 +894,17 @@ class CardsPressTest {
   }
 
   private fun reopenTheScreen() {
+    leaveTheScreen()
+    showTheScreen()
+  }
+
+  private fun leaveTheScreen() {
     away = true
     returns.intValue++
     compose.waitForIdle()
+  }
+
+  private fun showTheScreen() {
     away = false
     returns.intValue++
     compose.waitForIdle()

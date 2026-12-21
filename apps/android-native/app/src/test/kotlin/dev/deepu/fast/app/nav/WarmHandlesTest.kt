@@ -147,6 +147,8 @@ class WarmHandlesTest {
 
     override fun detach(id: String) = Unit
 
+    override fun retryImages() = Unit
+
     override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 
     override fun act(action: ThreadAction) = Unit
@@ -228,6 +230,8 @@ class WarmHandlesTest {
     override fun host(environment: EnvironmentId) = error("not called")
 
     override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef) = error("not called")
+
+    override suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef) = error("not called")
 
     override fun rename(environment: EnvironmentId, nickname: String?) = error("not called")
 
