@@ -693,7 +693,7 @@ internal class ThreadOwner(
     }
   }
 
-  private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal, words: DecisionSummary?) {
+  private fun refused(operation: OperationId, kind: ActionKind, refusal: Refusal, words: DecisionSummary? = null) {
     val visit = VisitLeases(leases.load()).visitOfANewRefusal
     showRefusals((visitRefusals + VisitRefusal(visit, Operations.refused(operation, kind, refusal, words))).takeLast(MAX_REFUSALS))
   }

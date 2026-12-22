@@ -1149,7 +1149,8 @@ class FakeWorld(
     private fun run(id: String, thread: String, ordinal: Long, status: String, at: String, userMessage: String, completedAt: String?) =
       obj(
         "id" to str(id), "threadId" to str(thread), "ordinal" to JsonPrimitive(ordinal), "status" to str(status), "userMessageId" to str(userMessage),
-        "providerInstanceId" to str("codex"), "requestedAt" to str(at), "startedAt" to str(at), "completedAt" to (completedAt?.let(::str) ?: JsonNull),
+        "providerInstanceId" to str("codex"), "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
+        "requestedAt" to str(at), "startedAt" to str(at), "completedAt" to (completedAt?.let(::str) ?: JsonNull),
       )
 
     private fun message(id: String, thread: String, run: String, role: String, text: String, streaming: Boolean, at: String, attachments: JsonArray = EMPTY) =

@@ -90,6 +90,10 @@ object TypedFeed {
     put("threadId", JsonPrimitive("t1"))
     put("ordinal", shorthand.getValue("ordinal"))
     put("providerInstanceId", JsonPrimitive("codex"))
+    put("modelSelection", buildJsonObject {
+      put("instanceId", JsonPrimitive("codex"))
+      put("model", JsonPrimitive("gpt-5.4"))
+    })
     put("userMessageId", JsonPrimitive("um-" + (shorthand.getValue("id") as JsonPrimitive).content))
     put("status", shorthand.getValue("status"))
     put("requestedAt", stamp(shorthand, if ("requestedAt" in shorthand) "requestedAt" else "startedAt"))

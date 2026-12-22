@@ -1976,6 +1976,7 @@ class SeededT3Server(
         "status" to JsonPrimitive(status),
         "userMessageId" to JsonPrimitive(userMessageId),
         "providerInstanceId" to JsonPrimitive("codex"),
+        "modelSelection" to JsonObject(mapOf("instanceId" to JsonPrimitive("codex"), "model" to JsonPrimitive("gpt-5.4"))),
         "requestedAt" to JsonPrimitive(ts),
         "startedAt" to JsonPrimitive(ts),
         "completedAt" to if (status == "completed") JsonPrimitive(completedAt) else JsonNull,
