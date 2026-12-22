@@ -9744,8 +9744,6 @@ SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$26$lambda$25()Landroidx/com
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$27(Landroidx/compose/runtime/MutableState;)Ldev/deepu/fast/app/AwaitedThread;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$30$lambda$29()Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$44$lambda$43()Landroidx/compose/foundation/lazy/LazyListState;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$84$lambda$83(Ldev/deepu/fast/app/nav/Route;Ldev/deepu/fast/app/pair/Pairings;Ldev/deepu/fast/app/nav/BackStack;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$84(Ldev/deepu/fast/app/nav/BackStack;Landroidx/compose/runtime/saveable/SaveableStateHolder;Ldev/deepu/fast/app/pair/Pairings;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/pair/Pairings;Landroidx/compose/runtime/IntState;Lkotlinx/coroutines/flow/StateFlow;Landroidx/compose/runtime/Composer;I)V
 PLdev/deepu/fast/app/AppRootKt;->access$FastAppRoot$lambda$15(Landroidx/compose/runtime/MutableLongState;)J
 Ldev/deepu/fast/app/AppRootKt$$ExternalSyntheticLambda10;
@@ -12712,7 +12710,6 @@ SPLdev/deepu/fast/core/runtime/ChildAnswers$Companion;-><init>()V
 SPLdev/deepu/fast/core/runtime/ChildAnswers$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 Ldev/deepu/fast/core/runtime/CoreDispatchers;
 SPLdev/deepu/fast/core/runtime/CoreDispatchers;-><clinit>()V
-SPLdev/deepu/fast/core/runtime/CoreDispatchers;-><init>(Ldev/deepu/fast/core/engine/EngineDispatchers;Ldev/deepu/fast/core/persist/StorageDispatchers;Lkotlinx/coroutines/CoroutineDispatcher;)V
 SPLdev/deepu/fast/core/runtime/CoreDispatchers;->getEngine()Ldev/deepu/fast/core/engine/EngineDispatchers;
 SPLdev/deepu/fast/core/runtime/CoreDispatchers;->getRegistry()Lkotlinx/coroutines/CoroutineDispatcher;
 SPLdev/deepu/fast/core/runtime/CoreDispatchers;->getStorage()Ldev/deepu/fast/core/persist/StorageDispatchers;
@@ -12813,7 +12810,6 @@ SPLdev/deepu/fast/core/runtime/Registry;->access$publish(Ldev/deepu/fast/core/ru
 SPLdev/deepu/fast/core/runtime/Registry;->appBuild_delegate$lambda$0(Ldev/deepu/fast/core/runtime/Registry;)Ljava/lang/String;
 SPLdev/deepu/fast/core/runtime/Registry;->begin$feed(Ldev/deepu/fast/core/runtime/Host;Ldev/deepu/fast/core/engine/EnvironmentEngine;Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/persist/Storage;Ljava/lang/String;)Ldev/deepu/fast/core/facts/FactsFeed;
 SPLdev/deepu/fast/core/runtime/Registry;->begin(Ldev/deepu/fast/core/runtime/Host;Ldev/deepu/fast/core/persist/Storage;Ljava/util/Map;Lkotlinx/coroutines/Deferred;)V
-SPLdev/deepu/fast/core/runtime/Registry;->boot$lambda$11(Ldev/deepu/fast/core/persist/Storage;)Ldev/deepu/fast/core/persist/UserStore;
 SPLdev/deepu/fast/core/runtime/Registry;->boot(Lkotlinx/coroutines/Deferred;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry;->getActions()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->getAppBuild()Ljava/lang/String;
@@ -12821,7 +12817,6 @@ SPLdev/deepu/fast/core/runtime/Registry;->getEnvironments()Lkotlinx/coroutines/f
 SPLdev/deepu/fast/core/runtime/Registry;->getStartup()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->getThreads()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->guarded(Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry;->install$lambda$19(Ldev/deepu/fast/core/engine/ConfigMemory;Ldev/deepu/fast/core/persist/Registration;)I
 SPLdev/deepu/fast/core/runtime/Registry;->install(Ldev/deepu/fast/core/persist/Registration;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ljava/util/List;Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry;->lifecycle(Ldev/deepu/fast/core/runtime/AppLifecycle;)V
 SPLdev/deepu/fast/core/runtime/Registry;->linked(Ldev/deepu/fast/core/runtime/Hosts;)Lkotlinx/coroutines/flow/Flow;
@@ -12861,7 +12856,6 @@ SPLdev/deepu/fast/core/runtime/Registry$Companion;-><init>(Lkotlin/jvm/internal/
 SPLdev/deepu/fast/core/runtime/Registry$Companion;->merge(Ljava/util/List;)Ljava/util/List;
 SPLdev/deepu/fast/core/runtime/Registry$Companion;->model(Ldev/deepu/fast/core/runtime/Host;Ldev/deepu/fast/core/engine/LinkState;)Ldev/deepu/fast/core/runtime/EnvironmentModel;
 Ldev/deepu/fast/core/runtime/Registry$Stores;
-SPLdev/deepu/fast/core/runtime/Registry$Stores;-><init>(Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/runtime/Drafts;Ldev/deepu/fast/core/engine/CacheFeed;Lkotlinx/coroutines/CompletableJob;Ldev/deepu/fast/core/attach/ImageService;Lkotlin/jvm/functions/Function0;)V
 SPLdev/deepu/fast/core/runtime/Registry$Stores;->getImages()Ldev/deepu/fast/core/attach/ImageService;
 Ldev/deepu/fast/core/runtime/Registry$WhenMappings;
 SPLdev/deepu/fast/core/runtime/Registry$WhenMappings;-><clinit>()V
@@ -12878,22 +12872,6 @@ SPLdev/deepu/fast/core/runtime/Registry$begin$feed$2;-><init>(Ldev/deepu/fast/co
 Ldev/deepu/fast/core/runtime/Registry$boot$1;
 SPLdev/deepu/fast/core/runtime/Registry$boot$1;-><init>(Ldev/deepu/fast/core/runtime/Registry;Lkotlin/coroutines/Continuation;)V
 SPLdev/deepu/fast/core/runtime/Registry$boot$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
-Ldev/deepu/fast/core/runtime/Registry$boot$4;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4;-><init>(Lkotlinx/coroutines/Job;Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/attach/ImageService;Lkotlin/coroutines/Continuation;)V
-SPLdev/deepu/fast/core/runtime/Registry$boot$4;->create(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
-Ldev/deepu/fast/core/runtime/Registry$boot$4$1;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;-><init>(Ldev/deepu/fast/core/persist/Storage;Lkotlin/coroutines/Continuation;)V
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;->create(Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;->invoke(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
-Ldev/deepu/fast/core/runtime/Registry$boot$4$2;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;-><init>(Ldev/deepu/fast/core/attach/ImageService;Lkotlin/coroutines/Continuation;)V
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;->create(Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;->invoke(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry$boot$4$2;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
 Ldev/deepu/fast/core/runtime/Registry$boot$drafts$1;
 SPLdev/deepu/fast/core/runtime/Registry$boot$drafts$1;-><init>(Ljava/lang/Object;)V
 Ldev/deepu/fast/core/runtime/Registry$boot$images$2;
