@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.actions.ForceStopOffer
 import dev.deepu.fast.app.actions.forceStopOffer
+import dev.deepu.fast.app.files.LocalFileLinks
+import dev.deepu.fast.app.files.rememberThreadFiles
 import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
@@ -114,6 +116,7 @@ fun ThreadScreen(
   onBack: () -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
   onOpenThread: (ThreadRef) -> Unit,
+  onPush: ((id: String) -> Route) -> Unit = {},
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
@@ -153,7 +156,8 @@ fun ThreadScreen(
   val theme = Fast.theme
   val context = LocalContext.current
   val is24Hour = remember(context, fronts.intValue) { android.text.format.DateFormat.is24HourFormat(context) }
-  CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId) {
+  val files = rememberThreadFiles(core, route.ref, model.header, onPush)
+  CompositionLocalProvider(LocalIs24Hour provides is24Hour, LocalImageHost provides route.ref.environmentId, LocalFileLinks provides files.openLink) {
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.header)) {
@@ -168,7 +172,7 @@ fun ThreadScreen(
                 subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
                 onBack = onBack,
               ) {
-                IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
+                IconButton(Glyphs.Folder, "Files", onClick = files::browse)
                 IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
                 IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
               }

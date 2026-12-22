@@ -3,6 +3,7 @@ package dev.deepu.fast.app.nav
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.files.Workspace
 
 sealed interface Route {
   val id: String
@@ -30,6 +31,11 @@ sealed interface Route {
 
   data class Licenses(override val id: String) : Route
 
+  data class Files(override val id: String, val workspace: Workspace, val project: String?, val branch: String?) : Route
+
+  /** [path] is relative to [workspace] when inside it. Lines count from 1. */
+  data class File(override val id: String, val workspace: Workspace, val path: String, val project: String?, val line: Int? = null, val endLine: Int? = null) : Route
+
   companion object {
     /** [route] as separate fields, so an id restores exactly whatever characters it holds. */
     fun encode(route: Route): List<String> =
@@ -44,6 +50,8 @@ sealed interface Route {
         is Settings -> listOf("settings", route.id)
         is Host -> listOf("host", route.id, route.environment.value)
         is Licenses -> listOf("licenses", route.id)
+        is Files -> listOf("files", route.id) + fieldsOf(route.workspace) + listOf(route.project.orEmpty(), route.branch.orEmpty())
+        is File -> listOf("file", route.id) + fieldsOf(route.workspace) + listOf(route.path, route.project.orEmpty(), route.line?.toString().orEmpty(), route.endLine?.toString().orEmpty())
       }
 
     /** Null for a route this build did not write, such as one an earlier build saved before an update. */
@@ -61,10 +69,16 @@ sealed interface Route {
         "settings" -> Settings(id)
         "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
         "licenses" -> Licenses(id)
+        "files" -> if (given.size == 5) Files(id, workspaceOf(given), given[3].ifEmpty { null }, given[4].ifEmpty { null }) else null
+        "file" -> if (given.size == 7) File(id, workspaceOf(given), given[3], given[4].ifEmpty { null }, given[5].toIntOrNull(), given[6].toIntOrNull()) else null
         else -> null
       }
     }
 
     private fun threadOf(fields: List<String>): ThreadRef? = if (fields.size == 2) ThreadRef(EnvironmentId(fields[0]), ThreadId(fields[1])) else null
+
+    private fun fieldsOf(workspace: Workspace) = listOf(workspace.environment.value, workspace.thread.value, workspace.root)
+
+    private fun workspaceOf(fields: List<String>) = Workspace(EnvironmentId(fields[0]), ThreadId(fields[1]), fields[2])
   }
 }

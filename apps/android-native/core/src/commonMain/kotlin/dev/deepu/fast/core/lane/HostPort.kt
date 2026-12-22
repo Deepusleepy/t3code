@@ -27,7 +27,13 @@ internal sealed interface Outcome<out R> {
    * The host answered no. For a command it proved it committed nothing. [message] is the host's own words. [threadIdTaken]
    * says a launch asked for a thread the host already has.
    */
-  data class Refused(val tag: String, val message: String?, val threadIdTaken: Boolean = false) : Outcome<Nothing>
+  data class Refused(val tag: String, val message: String?, val threadIdTaken: Boolean = false) : Outcome<Nothing> {
+    /** The whole error as the host sent it, for a caller that tells its fields apart. */
+    var error: String? = null
+      private set
+
+    fun saying(error: String?): Refused = apply { this.error = error }
+  }
 
   /** No session came within the wait and nothing left this device. */
   data object Offline : Outcome<Nothing>
@@ -124,12 +130,13 @@ internal class HostPort(
   private fun refused(failed: RpcFailed, command: Boolean): Outcome<Nothing> {
     if (failed.errorTag == AUTHORIZATION) return Outcome.NotPermitted
     val proven = if (command) isProvenRefusal(failed) else failed.failure.causes.any { it is FailureCause.Fail }
-    return if (proven) refusalOf(failed) else Outcome.Unconfirmed
+    if (!proven) return Outcome.Unconfirmed
+    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw }
+    val tag = refusalTag(failed)
+    return (raw?.let { refusalOf(tag, it) } ?: Outcome.Refused(tag, null)).saying(raw)
   }
 
-  private fun refusalOf(failed: RpcFailed): Outcome.Refused {
-    val tag = refusalTag(failed)
-    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw } ?: return Outcome.Refused(tag, null)
+  private fun refusalOf(tag: String, raw: String): Outcome.Refused {
     var message: String? = null
     var taken = false
     try {

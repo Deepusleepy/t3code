@@ -562,7 +562,7 @@ internal class ImageService(
           is ImageSlot.Launch -> null
         }
 
-    private fun safe(text: String): String = buildString(text.length) { for (c in text) append(if (c.isLetterOrDigit() || c == '-') c else '_') }
+    fun safe(text: String): String = buildString(text.length) { for (c in text) append(if (c.isLetterOrDigit() || c == '-') c else '_') }
   }
 }
 
