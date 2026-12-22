@@ -14,7 +14,6 @@ import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageService
-import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.auth.Credential
 import dev.deepu.fast.core.auth.EnvironmentDescriptor
 import dev.deepu.fast.core.auth.EnvironmentHttp
@@ -43,11 +42,20 @@ import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.newthread.EndedNewThread
+import dev.deepu.fast.core.newthread.LaunchDraft
+import dev.deepu.fast.core.newthread.LaunchStore
 import dev.deepu.fast.core.newthread.Launcher
 import dev.deepu.fast.core.newthread.NewThreadHandle
+import dev.deepu.fast.core.newthread.Shared
+import dev.deepu.fast.core.newthread.UnsentThread
 import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.Registration
+import dev.deepu.fast.core.persist.LaunchClaim
+import dev.deepu.fast.core.persist.StoredLaunchDraft
+import dev.deepu.fast.core.persist.StoredLaunchLast
+import dev.deepu.fast.core.persist.UserStore
+import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.present.AskingChild
@@ -175,6 +183,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
   private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
   private val threadActions = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ThreadActions(scope, ::actionHost, platform.newId, actionsState) }
+
+  private val unsentThreads = MutableStateFlow<List<UnsentThread>>(emptyList())
+  override val unsent: StateFlow<List<UnsentThread>> = unsentThreads.asStateFlow()
 
   private val answers = ChildAnswers(scope, platform.newId) { env -> hosts.value.byEnv[env]?.engine?.takeIf { startups.value is Startup.Ready } }
 
@@ -333,9 +344,18 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun dismissAnswer(answer: ChildAnswer) = answers.dismiss(answer)
 
-  override fun newThread(): NewThreadHandle {
-    if (startups.value !is Startup.Ready) return EndedNewThread()
-    return stores.load()?.launcher?.open() ?: EndedNewThread()
+  private fun launcher(): Launcher? = if (startups.value is Startup.Ready) stores.load()?.launcher else null
+
+  override fun newThread(draft: String?): NewThreadHandle = launcher()?.open(draft) ?: EndedNewThread(draft.orEmpty())
+
+  override suspend fun share(id: String, text: String, images: List<ImageSource>): Shared? = launcher()?.share(id, text, images)
+
+  override fun startAgain(draft: String): Boolean = launcher()?.startAgain(draft) == true
+
+  override fun throwAway(draft: String): Boolean = launcher()?.throwAway(draft) == true
+
+  override fun bringBack(draft: String) {
+    launcher()?.bringBack(draft)
   }
 
   override fun prefetch(ref: ThreadRef) {
@@ -465,8 +485,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     stores.store(
       Stores(storage, drafts, feed, storesJob, images) {
         Launcher(
-          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim, clears -> storage.user.saveLaunchDraft(draft, claim, clears) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
-          platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
+          storesScope, storage.launchDraftsAtOpen, storage.launchLastAtOpen, read?.mapTo(HashSet()) { it.owner.env }, launchStore(storage.user), ::port, environments, facts,
+          { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
     )
@@ -487,6 +507,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     for (host in installed) drafts.open(host.env)
     for (host in installed) host.engine?.firstListPaint?.await()
     swap(installed.associateBy { it.env })
+    if (storage.launchDraftsAtOpen.isNotEmpty()) stores.load()?.launcher
     startups.value = Startup.Ready
     startObserving()
     for (host in installed) begin(host, storage, factsAtOpen, firstFrame)
@@ -683,17 +704,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private suspend fun forgotten(env: EnvironmentId): ForgetResult {
     val held = stores.load() ?: return ForgetResult.Failed
-    val seen = environments.value
-    var launcher = held.launcherOrNull()
-    var holdsImages = false
-    var leaving: Launcher.Leaving? = null
-    launcher?.stay(env)
+    val launcher = held.launcherOrNull()
+    var leaving = emptyList<LaunchDraft.Leaving>()
     try {
       hosts.value.byEnv[env]?.engine?.close()
-      holdsImages = LAUNCH_SLOTS.any { held.storage.user.images(it).isNotEmpty() }
-      if (launcher == null && (holdsImages || held.storage.launchDraftAtOpen != null)) launcher = held.launcher
-      leaving = launcher?.leaving(env, holdsImages, seen)
-      held.storage.forgetHost(env, leaving?.stored) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
+      leaving = launcher?.leaving(env).orEmpty()
+      held.storage.forgetHost(env, leaving.map { it.stored }) { ImageService.fetchedPrefix(it.owner.env, it.addedAtMs) }
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
@@ -703,7 +719,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
     held.forgotten += env
     for (slot in held.drafts.close(env)) slot.end()
-    launcher?.hostGone(env, holdsImages, leaving, seen)
+    launcher?.hostGone(env, leaving)
     if (threadActions.isInitialized()) threadActions.value.forget(env)
     answers.hostGone(env)
     swap(hosts.value.byEnv - env)
@@ -726,6 +742,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           }
           answers.clear()
           swap(emptyMap())
+          unsentThreads.value = emptyList()
           held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)
         } finally {
           held.job.cancel()
@@ -742,6 +759,19 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   private suspend fun wipeUnopened() = Storage.wipe(platform.driver, platform.paths, platform.files, platform.fileExists, vault, platform.blobs, platform.onError)
+
+  private fun launchStore(user: UserStore): LaunchStore =
+    object : LaunchStore {
+      override suspend fun save(draft: StoredLaunchDraft) = user.saveLaunchDraft(draft)
+
+      override suspend fun saveLast(last: StoredLaunchLast) = user.saveLaunchLast(last)
+
+      override suspend fun markThrown(draft: String, thrown: Boolean) = user.markThrown(draft, thrown)
+
+      override suspend fun drop(draft: String) = user.dropLaunchDraft(draft)
+
+      override suspend fun launched(draft: String, claim: LaunchClaim?, rest: StoredLaunchDraft): Int = user.launched(draft, claim, rest)
+    }
 
   private fun grantOf(env: EnvironmentId) = hosts.value.byEnv[env]?.engine?.grantLease
 
@@ -779,7 +809,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
 
   private companion object {
-    val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     fun model(host: Host, link: LinkState?): EnvironmentModel {
       val session = host.auth?.session ?: SessionModel.Renewing
       val routes = host.routes?.model?.value

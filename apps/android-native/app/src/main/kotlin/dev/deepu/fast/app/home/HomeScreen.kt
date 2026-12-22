@@ -134,11 +134,13 @@ fun HomeScreen(
   onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
   onOpenArchived: () -> Unit,
-  onNewThread: () -> Unit,
+  unsent: UnsentThreads,
+  onNewThread: (full: Boolean) -> Unit,
   onSettings: () -> Unit,
 ) {
   val theme = Fast.theme
   val list by core.threads.collectAsStateWithLifecycle()
+  val notStarted by core.unsent.collectAsStateWithLifecycle()
   val actions by core.actions.collectAsState()
   var notes by remember(core) { mutableStateOf<ActionNotes?>(null) }
   var menu by remember { mutableStateOf<ThreadRef?>(null) }
@@ -173,7 +175,7 @@ fun HomeScreen(
             IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
           }
           Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-            if (items.isEmpty()) {
+            if (items.isEmpty() && notStarted.isEmpty()) {
               HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
             } else {
               LazyColumn(
@@ -182,6 +184,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = theme.size.fabHeight + theme.space.gutter * 2),
               ) {
                 item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
+                unsentRows(notStarted, unsent)
                 items(
                   items.size,
                   key = { items[it].key },
@@ -225,7 +228,7 @@ fun HomeScreen(
             }
             if (environments.isNotEmpty()) {
               NewThreadFab(
-                onClick = onNewThread,
+                onOpen = onNewThread,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = theme.space.gutter, bottom = theme.space.gutter),
               )
             }
@@ -301,11 +304,13 @@ private fun HomeEmpty(environments: List<EnvironmentModel>, onPair: () -> Unit, 
 }
 
 @Composable
-private fun NewThreadFab(onClick: () -> Unit, modifier: Modifier) {
+private fun NewThreadFab(onOpen: (full: Boolean) -> Unit, modifier: Modifier) {
   val theme = Fast.theme
   val colors = theme.colors
   PressFade(
-    onClick = onClick,
+    onClick = { onOpen(false) },
+    onLongClick = { onOpen(true) },
+    longClickLabel = "Open the whole page",
     modifier =
       modifier
         .height(theme.size.fabHeight)

@@ -4,15 +4,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.core.os.BundleCompat
 import dev.deepu.fast.app.images.LocalPictures
+import dev.deepu.fast.app.newthread.Share
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 
 data class LaunchRequest(
@@ -21,11 +25,10 @@ data class LaunchRequest(
   val fakeThreadId: String? = null,
   val autoSend: String? = null,
   val pairingUrl: String? = null,
-  val shared: String? = null,
-  /** True when [shared] was cut to [SHARE_LIMIT] characters. */
-  val sharedCut: Boolean = false,
-  /** Images another app shared, readable while this activity holds the share. */
-  val sharedImages: List<Uri> = emptyList(),
+  /** What another app shared. Its images are readable while this activity's task lives. */
+  val share: Share? = null,
+  /** True when the text of [share] was cut to [SHARE_LIMIT] characters. */
+  val shareCut: Boolean = false,
 ) {
   override fun toString() = "LaunchRequest($seq)"
 
@@ -46,11 +49,10 @@ data class LaunchRequest(
       if (intent != null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return base
       if (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE) {
         val images = imagesOf(intent)
-        val withImages = if (images.isEmpty()) base else base.copy(sharedImages = images)
-        val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))?.takeIf { it.isNotBlank() } ?: return withImages
-        if (text.length <= SHARE_LIMIT) return withImages.copy(shared = text.toString())
-        val end = if (Character.isHighSurrogate(text[SHARE_LIMIT - 1])) SHARE_LIMIT - 1 else SHARE_LIMIT
-        return withImages.copy(shared = text.subSequence(0, end).toString(), sharedCut = true)
+        val text = (intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))?.takeIf { it.isNotBlank() } ?: ""
+        if (text.isEmpty() && images.isEmpty()) return base
+        val end = if (text.length > SHARE_LIMIT && Character.isHighSurrogate(text[SHARE_LIMIT - 1])) SHARE_LIMIT - 1 else SHARE_LIMIT
+        return base.copy(share = Share(UUID.randomUUID().toString(), text.take(end).toString(), images), shareCut = text.length > SHARE_LIMIT)
       }
       val uri = intent?.data ?: return base
       if (uri.scheme != SCHEME && uri.scheme != OFFICIAL_SCHEME) return base
@@ -89,9 +91,23 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { splash -> splash.remove() }
     val app = application as FastApp
-    launches.value =
-      if (savedInstanceState == null) LaunchRequest.from(intent, 1) else LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
-    setContent { FastThemeProvider { CompositionLocalProvider(LocalPictures provides app.pictures) { FastAppRoot(app.core, app.pairings, app.activities.fronts, launches) } } }
+    if (savedInstanceState == null) {
+      take(LaunchRequest.from(intent, 1))
+    } else {
+      launches.value = LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
+      BundleCompat.getParcelableArrayList(savedInstanceState, STATE_SHARES, Bundle::class.java)?.forEach { Share.from(it)?.let(app.shares::offer) }
+    }
+    setContent { FastThemeProvider { CompositionLocalProvider(LocalPictures provides app.pictures) { FastAppRoot(app.core, app.pairings, app.shares, app.activities.fronts, launches) } } }
+  }
+
+  private fun take(request: LaunchRequest) {
+    val share = request.share
+    if (share == null) {
+      launches.value = request
+      return
+    }
+    if (request.shareCut) Toast.makeText(this, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
+    (application as FastApp).shares.offer(share)
   }
 
   override fun reportFullyDrawn() {
@@ -102,12 +118,15 @@ class MainActivity : ComponentActivity() {
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     outState.putLong(STATE_LAUNCH_SEQ, launches.value.seq)
+    val unstored = (application as FastApp).shares.unstored
+    if (unstored.isNotEmpty()) outState.putParcelableArrayList(STATE_SHARES, unstored.mapTo(ArrayList(), Share::toBundle))
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    launches.value = LaunchRequest.from(intent, launches.value.seq + 1)
+    take(LaunchRequest.from(intent, launches.value.seq + 1))
   }
 }
 
 private const val STATE_LAUNCH_SEQ = "launch_seq"
+private const val STATE_SHARES = "shares"

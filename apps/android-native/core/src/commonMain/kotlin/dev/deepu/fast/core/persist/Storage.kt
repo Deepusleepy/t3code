@@ -105,7 +105,8 @@ private constructor(
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
   startupFacts: Map<EnvironmentId, String>,
   startupConfigCaches: Map<EnvironmentId, String>,
-  startupLaunchDraft: StoredLaunchDraft?,
+  startupLaunchDrafts: List<StoredLaunchDraft>,
+  startupLaunchLast: StoredLaunchLast?,
 ) {
   companion object {
     /**
@@ -157,7 +158,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDraft)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDrafts, startup.launchLast)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -223,8 +224,10 @@ private constructor(
 
   internal fun takeConfigCachesReadAtOpen(): Map<EnvironmentId, String> = startupConfigCaches.exchange(emptyMap())
 
-  /** The launch draft as user.db held it at open. */
-  internal val launchDraftAtOpen: StoredLaunchDraft? = startupLaunchDraft
+  /** The launch drafts as user.db held them at open. */
+  internal val launchDraftsAtOpen: List<StoredLaunchDraft> = startupLaunchDrafts
+
+  internal val launchLastAtOpen: StoredLaunchLast? = startupLaunchLast
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at
@@ -312,14 +315,14 @@ private constructor(
   }
 
   /**
-   * Forgets one host in one commit: its registration, drafts, outbox and images. [launch] replaces a launch draft that was on
-   * the host. Its cache rows read as gone from then on. Throws only when nothing was forgotten. What it left on disk goes
+   * Forgets one host in one commit: its registration, drafts, outbox and images. [launches] replace the launch drafts that
+   * were on the host. Its cache rows read as gone from then on. Throws only when nothing was forgotten. What it left on disk goes
    * with [clearForgotten].
    */
-  suspend fun forgetHost(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: ((Registration) -> String)? = null) =
+  suspend fun forgetHost(env: EnvironmentId, launches: List<StoredLaunchDraft> = emptyList(), fetched: ((Registration) -> String)? = null) =
     lifecycle.withLock {
       revoke(env)
-      val belowGen = user.forget(env, launch, fetched)
+      val belowGen = user.forget(env, launches, fetched)
       forgottenRows[env] = ForgottenRows(belowGen, cache.retire(env, belowGen))
     }
 

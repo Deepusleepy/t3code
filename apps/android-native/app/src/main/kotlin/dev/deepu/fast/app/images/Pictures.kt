@@ -83,8 +83,13 @@ class Pictures(
 
   /** Hands [uris] to [into] as one batch, made ready only as core asks, and tells the user what did not make it once it is done. */
   fun take(uris: List<Uri>, into: (List<ImageSource>) -> Deferred<Intake>) {
-    if (uris.isEmpty()) return
-    val intake = into(uris.map { uri -> ImageSource { (prep?.prepare(uri) as? ImagePrep.Result.Ready)?.image } })
+    if (uris.isNotEmpty()) report(into(sources(uris)))
+  }
+
+  fun sources(uris: List<Uri>): List<ImageSource> = uris.map { uri -> ImageSource { (prep?.prepare(uri) as? ImagePrep.Result.Ready)?.image } }
+
+  /** Tells the user what did not make it, once [intake] is done. */
+  fun report(intake: Deferred<Intake>) {
     telling.launch {
       val done = intake.await()
       intakeWords(done)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }

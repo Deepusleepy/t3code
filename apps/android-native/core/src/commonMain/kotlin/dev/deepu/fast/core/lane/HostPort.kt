@@ -23,8 +23,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal sealed interface Outcome<out R> {
   data class Ok<R>(val value: R) : Outcome<R>
 
-  /** The host answered no. For a command it proved it committed nothing. [message] is the host's own words. */
-  data class Refused(val tag: String, val message: String?) : Outcome<Nothing>
+  /**
+   * The host answered no. For a command it proved it committed nothing. [message] is the host's own words. [threadIdTaken]
+   * says a launch asked for a thread the host already has.
+   */
+  data class Refused(val tag: String, val message: String?, val threadIdTaken: Boolean = false) : Outcome<Nothing>
 
   /** No session came within the wait and nothing left this device. */
   data object Offline : Outcome<Nothing>
@@ -121,25 +124,32 @@ internal class HostPort(
   private fun refused(failed: RpcFailed, command: Boolean): Outcome<Nothing> {
     if (failed.errorTag == AUTHORIZATION) return Outcome.NotPermitted
     val proven = if (command) isProvenRefusal(failed) else failed.failure.causes.any { it is FailureCause.Fail }
-    return if (proven) Outcome.Refused(refusalTag(failed), messageOf(failed)) else Outcome.Unconfirmed
+    return if (proven) refusalOf(failed) else Outcome.Unconfirmed
   }
 
-  private fun messageOf(failed: RpcFailed): String? {
-    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw } ?: return null
+  private fun refusalOf(failed: RpcFailed): Outcome.Refused {
+    val tag = refusalTag(failed)
+    val raw = failed.failure.causes.firstNotNullOfOrNull { (it as? FailureCause.Fail)?.raw } ?: return Outcome.Refused(tag, null)
     var message: String? = null
+    var taken = false
     try {
       val r = JsonReader(raw)
-      if (r.isObject()) r.readMembers(ErrorKeys) { if (r.isString()) message = r.readString() else r.skipValue() }
+      if (r.isObject()) r.readMembers(ErrorKeys) { key ->
+        when {
+          key == ErrorKeys.message && r.isString() -> message = r.readString()
+          key == ErrorKeys.threadIdTaken && r.isBoolean() -> taken = r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
     } catch (fault: WireFault) {
-      return null
+      return Outcome.Refused(tag, null)
     }
-    return message
+    return Outcome.Refused(tag, message, taken)
   }
 
   private object ErrorKeys : KeyTable("error") {
-    init {
-      key("message")
-    }
+    val message = key("message")
+    val threadIdTaken = key("threadIdTaken")
   }
 
   private companion object {

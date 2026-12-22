@@ -15,6 +15,7 @@ import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.fakehost.FakeHost
@@ -59,7 +60,7 @@ class ThreadActionsUiTest {
   @Test
   fun archiveUndoRestoreAndRenameFromTheList() {
     val core = pairedCore()
-    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.waitUntil(WAIT_MS) { shows(TITLE) }
 
     menuOn(TITLE)
@@ -96,7 +97,7 @@ class ThreadActionsUiTest {
     val thread = core.threads.value.rows.first { it.title == TITLE }.ref.threadId.value
     host.onStream("subscribeWorktreeSetup") { it.emit(Json.parseToJsonElement(FAILED_SETUP)) }
     world.failSetup(thread, "Couldn't fetch main")
-    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.waitUntil(WAIT_MS) { shows(TITLE) }
     compose.onNode(hasText(TITLE)).performClick()
     compose.waitUntil(WAIT_MS) { shows("Worktree setup failed") && shows("Fetch base branch") && shows("network unreachable") }

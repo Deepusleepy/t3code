@@ -66,14 +66,11 @@ data class HeldImages(val images: List<LocalImage>, val preparing: Int, val stor
   }
 }
 
-/** Where an image waits: a thread's composer, the new-thread draft, images kept for the next draft, or the message that took it. */
+/** Where an image waits: a thread's composer, a new-thread draft, or the message that took it. */
 sealed interface ImageSlot {
   data class Composer(val env: EnvironmentId, val thread: ThreadId) : ImageSlot
 
-  data object Launch : ImageSlot
-
-  /** Images that arrived while a new-thread launch was out. They join the draft once it is open again. */
-  data object Kept : ImageSlot
+  data class Launch(val draft: String) : ImageSlot
 
   data class Sent(val env: EnvironmentId, val messageId: String) : ImageSlot
 }

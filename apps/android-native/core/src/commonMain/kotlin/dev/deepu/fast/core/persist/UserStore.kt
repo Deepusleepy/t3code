@@ -53,23 +53,22 @@ internal class UserStartup(
   val operations: Map<EnvironmentId, List<StoredOperation>>,
   val facts: Map<EnvironmentId, String>,
   val configCaches: Map<EnvironmentId, String>,
-  val launchDraft: StoredLaunchDraft?,
+  val launchDrafts: List<StoredLaunchDraft>,
+  val launchLast: StoredLaunchLast?,
 )
 
 /**
- * The one new-thread draft of this device. A choice is null where the user picked nothing, so the
- * host's defaults apply. [sent] is the launch exactly as it may have left this device; while it is
- * set, a retry sends that text again with the same ids. A save lands only above the stored [revision].
+ * One new thread this device has not handed to a host yet. A choice is null where the user picked nothing, so the host's
+ * defaults apply. [sent] is the launch exactly as it may have left this device; while it is set, a retry sends that text again
+ * with the same ids. [images] is how many images wait in it; it is read, never saved.
  */
 data class StoredLaunchDraft(
-  val revision: Long,
+  val id: String,
   val environment: String?,
   val project: String?,
   val scratch: Boolean,
   val instanceId: String?,
   val model: String?,
-  val lastInstanceId: String?,
-  val lastModel: String?,
   val runtime: String?,
   val plan: Boolean?,
   val workspace: String?,
@@ -78,9 +77,18 @@ data class StoredLaunchDraft(
   val commandId: String,
   val messageId: String,
   val sent: String?,
-  /** The draft lost its host and holds work, so it goes nowhere until the user picks one. */
-  val needsHost: Boolean = false,
+  /** The draft lost its host, so it goes nowhere until the user picks one. */
+  val needsHost: Boolean,
+  /** The host refused a launch with these ids, so what it made of them is unknown. */
+  val tried: Boolean,
+  /** The user threw it away and may still take that back. */
+  val thrown: Boolean,
+  val touchedAtMs: Long,
+  val images: Int = 0,
 )
+
+/** Where the last new thread was made or placed, and the model last picked. The next one starts there. */
+data class StoredLaunchLast(val environment: String?, val project: String?, val scratch: Boolean, val instanceId: String?, val model: String?)
 
 /** Files a forgotten host left: the one at [name], or with [fetched] every download whose name starts with it. */
 internal data class ForgottenFiles(val name: String, val fetched: Boolean)
@@ -144,8 +152,8 @@ class NewSubmission(
   val images: List<String> = emptyList(),
 )
 
-/** A launch the host made: the draft images that went up as [uploadIds] now belong to its first message [messageId] on [env], in that order. */
-class LaunchClaim(val env: EnvironmentId, val messageId: String, val uploadIds: List<String>)
+/** A launch the host made from [draft]: the draft images that went up as [uploadIds] now belong to its first message [messageId] on [env], in that order. */
+class LaunchClaim(val draft: String, val env: EnvironmentId, val messageId: String, val uploadIds: List<String>)
 
 /** A host's id for an image this device uploaded, and when. */
 internal class StoredUpload(val env: EnvironmentId, val id: String, val atMs: Long)
@@ -230,10 +238,35 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE TABLE forgotten_files(name TEXT NOT NULL, fetched INTEGER NOT NULL, PRIMARY KEY(name, fetched)) WITHOUT ROWID",
           ),
         ),
+        Migration(12, manyLaunchDrafts()),
       )
 
     private const val NEXT_GEN = "next_gen"
-    private const val LAUNCH_DRAFT_COLUMNS = "revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, last_instance, last_model, needs_host"
+    private const val LAUNCH_DRAFT_COLUMNS = "id, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, needs_host, tried, thrown, touched_at"
+
+    /**
+     * The one launch draft becomes a draft of its own among many. What arrived while its launch was out waited beside it under
+     * the key 'kept'; that becomes a second draft in the same place, or joins the first when no launch is out.
+     */
+    private fun manyLaunchDrafts(): List<String> {
+      val newId = "lower(hex(randomblob(16)))"
+      val now = "CAST(strftime('%s', 'now') AS INTEGER) * 1000"
+      val kept = "EXISTS (SELECT 1 FROM images WHERE kind = 1 AND key = 'kept')"
+      val blank = "trim(text, ' ' || char(9, 10, 13)) = ''"
+      return listOf(
+        "CREATE TABLE launch_drafts(id TEXT PRIMARY KEY, env TEXT, project TEXT, scratch INTEGER NOT NULL, instance TEXT, model TEXT, runtime TEXT, plan INTEGER, workspace TEXT, text TEXT NOT NULL, thread TEXT NOT NULL, command TEXT NOT NULL, message TEXT NOT NULL, sent TEXT, needs_host INTEGER NOT NULL, tried INTEGER NOT NULL, thrown INTEGER NOT NULL, touched_at INTEGER NOT NULL) WITHOUT ROWID",
+        "CREATE TABLE launch_last(slot INTEGER PRIMARY KEY CHECK (slot = 1), env TEXT, project TEXT, scratch INTEGER NOT NULL, instance TEXT, model TEXT)",
+        "INSERT OR IGNORE INTO launch_draft(slot, revision, scratch, text, thread, command, message, needs_host) SELECT 1, 0, 0, '', $newId, $newId, $newId, 0 WHERE EXISTS (SELECT 1 FROM images WHERE kind = 1)",
+        "INSERT INTO launch_last(slot, env, project, scratch, instance, model) SELECT 1, env, project, scratch, last_instance, last_model FROM launch_draft",
+        "INSERT INTO launch_drafts($LAUNCH_DRAFT_COLUMNS) SELECT $newId, env, project, scratch, NULL, NULL, NULL, NULL, NULL, text, $newId, $newId, $newId, NULL, 0, 0, 0, $now FROM launch_draft WHERE sent IS NOT NULL AND (NOT $blank OR $kept)",
+        "UPDATE images SET key = (SELECT id FROM launch_drafts) WHERE kind = 1 AND key = 'kept' AND EXISTS (SELECT 1 FROM launch_drafts)",
+        "UPDATE images SET key = '', ord = ord + (SELECT COALESCE(MAX(ord), -1) + 1 FROM images WHERE kind = 1 AND key = '') WHERE kind = 1 AND key = 'kept'",
+        "INSERT INTO launch_drafts($LAUNCH_DRAFT_COLUMNS) SELECT thread, env, project, scratch, instance, model, runtime, plan, workspace, CASE WHEN sent IS NULL THEN text ELSE '' END, thread, command, message, sent, needs_host, 0, 0, $now FROM launch_draft WHERE sent IS NOT NULL OR NOT $blank OR EXISTS (SELECT 1 FROM images WHERE kind = 1 AND key = '')",
+        "UPDATE images SET key = (SELECT thread FROM launch_draft) WHERE kind = 1 AND key = ''",
+        "DROP TABLE launch_draft",
+      )
+    }
+
     private const val CACHE_STALE = "cache_stale"
     private const val OPERATION_COLUMNS =
       "op, env, thread, gen, message_id, text, draft_revision, command_id, payload, status, reason, attempts, first_sent_at, created_at, seq, control, shown, upload_refused"
@@ -326,7 +359,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       operations = operations,
       facts = facts,
       configCaches = configCaches,
-      launchDraft = sql.queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft),
+      launchDrafts = sql.launchDrafts(),
+      launchLast = sql.queryOne("SELECT env, project, scratch, instance, model FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4)) },
     )
   }
 
@@ -350,20 +384,36 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     return Triple(regs, facts ?: emptyMap(), caches ?: emptyMap())
   }
 
-  internal suspend fun launchDraft(): StoredLaunchDraft? = onStore { queryOne("SELECT $LAUNCH_DRAFT_COLUMNS FROM launch_draft", row = ::launchDraft) }
+  internal suspend fun launchDrafts(): List<StoredLaunchDraft> = onStore { launchDrafts() }
 
-  /** True once [draft] is what is stored. A late save of an older revision changes nothing and is false; one revision is only ever one draft. */
-  /**
-   * Saves [draft] unless a newer one is stored, and moves the images [claim] names to their message in the same commit. When it
-   * [clears] the draft before it, every image still waiting in that draft or kept for the next one goes in that commit too.
-   */
-  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, claim: LaunchClaim? = null, clears: Boolean = false): Boolean =
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft) = onStore { storeLaunchDraft(draft) }
+
+  internal suspend fun saveLaunchLast(last: StoredLaunchLast) =
+    onStore { exec("INSERT OR REPLACE INTO launch_last(slot, env, project, scratch, instance, model) VALUES (1, ?, ?, ?, ?, ?)", last.environment, last.project, last.scratch, last.instanceId, last.model) }
+
+  /** Records only that the user threw [draft] away or took that back, and touches nothing else of it. */
+  internal suspend fun markThrown(draft: String, thrown: Boolean) = onStore { exec("UPDATE launch_drafts SET thrown = ? WHERE id = ?", thrown, draft) }
+
+  internal suspend fun dropLaunchDraft(draft: String) =
     onStore {
       transaction {
-        val stored = storeLaunchDraft(draft)
+        exec("DELETE FROM images WHERE kind = $LAUNCH AND key = ?", draft)
+        exec("DELETE FROM launch_drafts WHERE id = ?", draft)
+      }
+    }
+
+  /**
+   * The host made the thread of [draft], so it is no draft any more, and the images [claim] names move to its first message in
+   * the same commit. Images the launch did not take move to [rest], which is stored when there are any. Gives how many there were.
+   */
+  internal suspend fun launched(draft: String, claim: LaunchClaim?, rest: StoredLaunchDraft): Int =
+    onStore {
+      transaction {
         if (claim != null) claimLaunch(claim)
-        if (clears) exec("DELETE FROM images WHERE kind = $LAUNCH")
-        stored
+        val left = update("UPDATE images SET key = ? WHERE kind = $LAUNCH AND key = ?", rest.id, draft)
+        if (left > 0) storeLaunchDraft(rest)
+        exec("DELETE FROM launch_drafts WHERE id = ?", draft)
+        left
       }
     }
 
@@ -416,14 +466,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   internal suspend fun unstage(ref: CredentialRef) = onStore { exec("DELETE FROM orphan_credentials WHERE credential = ?", ref.key) }
 
   /**
-   * Forgets [env]'s registration, drafts, outbox and images at once, storing [launch] in place of a launch draft that was on
-   * it. The same commit lists the files that now belong to nothing, [fetched] telling how its downloads' names start.
+   * Forgets [env]'s registration, drafts, outbox and images at once, storing [launches] in place of the launch drafts that were
+   * on it. The same commit lists the files that now belong to nothing, [fetched] telling how its downloads' names start.
    */
-  internal suspend fun forget(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: ((Registration) -> String)? = null): Long =
+  internal suspend fun forget(env: EnvironmentId, launches: List<StoredLaunchDraft> = emptyList(), fetched: ((Registration) -> String)? = null): Long =
     changingRegistrations {
       transaction {
         val registration = registrationOf(env)
-        if (launch != null) storeLaunchDraft(launch)
+        launches.forEach { storeLaunchDraft(it) }
+        exec("DELETE FROM launch_last WHERE env = ?", env.value)
         exec("DELETE FROM registrations WHERE env = ?", env.value)
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
@@ -594,12 +645,13 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   suspend fun images(slot: ImageSlot): List<LocalImage> =
     onStore { val (kind, env, key) = slot.columns(); query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = ? AND env IS ? AND key = ? ORDER BY ord", kind, env, key, row = ::image) }
 
-  /** Adds [image] at the end of [slot]. False when the slot is full or its host is not paired. */
+  /** Adds [image] at the end of [slot]. False when the slot is full, its host is not paired, or its new-thread draft is gone. */
   internal suspend fun addImage(slot: ImageSlot, image: LocalImage, nowMs: Long): Boolean =
     onStore {
       transaction {
         val (kind, env, key) = slot.columns()
         if (env != null && queryOne("SELECT 1 FROM registrations WHERE env = ?", env) { true } == null) return@transaction false
+        if (kind == LAUNCH && queryOne("SELECT 1 FROM launch_drafts WHERE id = ?", key) { true } == null) return@transaction false
         val count = queryOne("SELECT COUNT(*) FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key) { it.getLong(0) } ?: 0
         if (count >= ImageRules.MAX_PER_MESSAGE) return@transaction false
         val ord = queryOne("SELECT COALESCE(MAX(ord), -1) + 1 FROM images WHERE kind = ? AND env IS ? AND key = ?", kind, env, key) { it.getLong(0) } ?: 0
@@ -632,18 +684,9 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.claimLaunch(claim: LaunchClaim) {
     claim.uploadIds.forEachIndexed { index, uploadId ->
-      exec("UPDATE images SET kind = $SENT, env = ?, key = ?, ord = ? WHERE kind = $LAUNCH AND key = '' AND upload_env = ? AND upload_id = ?", claim.env.value, claim.messageId, index, claim.env.value, uploadId)
+      exec("UPDATE images SET kind = $SENT, env = ?, key = ?, ord = ? WHERE kind = $LAUNCH AND key = ? AND upload_env = ? AND upload_id = ?", claim.env.value, claim.messageId, index, claim.draft, claim.env.value, uploadId)
     }
   }
-
-  /** Moves the kept images to the end of the new-thread draft, in their order. False when none was kept. */
-  internal suspend fun unkeep(): Boolean =
-    onStore {
-      transaction {
-        val next = queryOne("SELECT COALESCE(MAX(ord), -1) + 1 FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = ''") { it.getLong(0) } ?: 0
-        update("UPDATE images SET key = '', ord = ord + ? WHERE kind = $LAUNCH AND env IS NULL AND key = ?", next, KEPT_KEY) > 0
-      }
-    }
 
   /**
    * This device's own copy of [ref], or null when nothing proves which of its images that is. The proof is the host's id, or
@@ -717,33 +760,37 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.operationOf(id: OperationId): StoredOperation? = queryOne("SELECT $OPERATION_COLUMNS FROM outbox WHERE op = ?", id.value, row = ::operation)
 
-  private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft): Boolean =
-    update(
-      "INSERT INTO launch_draft(slot, $LAUNCH_DRAFT_COLUMNS) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slot) DO UPDATE SET revision = excluded.revision, env = excluded.env, project = excluded.project, scratch = excluded.scratch, instance = excluded.instance, model = excluded.model, runtime = excluded.runtime, plan = excluded.plan, workspace = excluded.workspace, text = excluded.text, thread = excluded.thread, command = excluded.command, message = excluded.message, sent = excluded.sent, last_instance = excluded.last_instance, last_model = excluded.last_model, needs_host = excluded.needs_host WHERE excluded.revision >= launch_draft.revision",
-      draft.revision, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace,
-      draft.text, draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.lastInstanceId, draft.lastModel, draft.needsHost,
-    ) > 0
-
-  private fun launchDraft(row: SQLiteStatement) =
-    StoredLaunchDraft(
-      revision = row.getLong(0),
-      environment = row.text(1),
-      project = row.text(2),
-      scratch = row.getLong(3) != 0L,
-      instanceId = row.text(4),
-      model = row.text(5),
-      runtime = row.text(6),
-      plan = row.long(7)?.let { it != 0L },
-      workspace = row.text(8),
-      text = row.getText(9),
-      threadId = row.getText(10),
-      commandId = row.getText(11),
-      messageId = row.getText(12),
-      sent = row.text(13),
-      lastInstanceId = row.text(14),
-      lastModel = row.text(15),
-      needsHost = row.getLong(16) != 0L,
+  private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft) =
+    exec(
+      "INSERT OR REPLACE INTO launch_drafts($LAUNCH_DRAFT_COLUMNS) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      draft.id, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace, draft.text,
+      draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.needsHost, draft.tried, draft.thrown, draft.touchedAtMs,
     )
+
+  private fun Sql.launchDrafts(): List<StoredLaunchDraft> =
+    query("SELECT $LAUNCH_DRAFT_COLUMNS, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id) FROM launch_drafts ORDER BY touched_at, id") { row ->
+      StoredLaunchDraft(
+        id = row.getText(0),
+        environment = row.text(1),
+        project = row.text(2),
+        scratch = row.getLong(3) != 0L,
+        instanceId = row.text(4),
+        model = row.text(5),
+        runtime = row.text(6),
+        plan = row.long(7)?.let { it != 0L },
+        workspace = row.text(8),
+        text = row.getText(9),
+        threadId = row.getText(10),
+        commandId = row.getText(11),
+        messageId = row.getText(12),
+        sent = row.text(13),
+        needsHost = row.getLong(14) != 0L,
+        tried = row.getLong(15) != 0L,
+        thrown = row.getLong(16) != 0L,
+        touchedAtMs = row.getLong(17),
+        images = row.getLong(18).toInt(),
+      )
+    }
 
   private fun registration(row: SQLiteStatement) =
     Registration(
@@ -793,7 +840,6 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 private const val COMPOSER = 0
 private const val LAUNCH = 1
 private const val SENT = 2
-private const val KEPT_KEY = "kept"
 private const val IMAGE_COLUMNS = "id, name, mime, size, width, height, path, thumb"
 
 private const val NOT_WAITING = "NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.env = images.env AND outbox.message_id = images.key)"
@@ -801,8 +847,7 @@ private const val NOT_WAITING = "NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.e
 private fun ImageSlot.columns(): Triple<Int, String?, String> =
   when (this) {
     is ImageSlot.Composer -> Triple(COMPOSER, env.value, thread.value)
-    ImageSlot.Launch -> Triple(LAUNCH, null, "")
-    ImageSlot.Kept -> Triple(LAUNCH, null, KEPT_KEY)
+    is ImageSlot.Launch -> Triple(LAUNCH, null, draft)
     is ImageSlot.Sent -> Triple(SENT, env.value, messageId)
   }
 

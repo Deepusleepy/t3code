@@ -29,6 +29,7 @@ import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.fakeSocketThread
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -308,7 +309,7 @@ class PairingFlowTest {
   }
 
   @Composable
-  private fun Root() = FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches, automation = false) }
+  private fun Root() = FastThemeProvider { FastAppRoot(core, pairings, Shares(core, { null }, scope), mutableIntStateOf(0), launches, automation = false) }
 
   private fun show() {
     core

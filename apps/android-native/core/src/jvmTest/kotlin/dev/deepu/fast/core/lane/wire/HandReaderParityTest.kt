@@ -1,7 +1,7 @@
 package dev.deepu.fast.core.lane.wire
 
 import dev.deepu.fast.core.engine.WireSession
-import dev.deepu.fast.core.newthread.Launcher
+import dev.deepu.fast.core.newthread.LaunchReply
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.wire.JsonReader
 import kotlin.test.Test
@@ -25,12 +25,12 @@ class HandReaderParityTest {
   @Test
   fun theLaunchReplyReadMatchesTheGeneratedReaderAndKeepsTheProjection() {
     val full = Golden.text("plain/Launched")
-    val (thread, projection) = Launcher.readLaunched(JsonReader(full))
-    assertEquals(Launched.read(JsonReader(full)).threadId, thread)
-    assertNotNull(projection)
+    val reply = LaunchReply.read(JsonReader(full))
+    assertEquals(Launched.read(JsonReader(full)).threadId, reply.threadId)
+    assertNotNull(reply.first)
     val pruned = Golden.text("plain/Launched.pruned")
-    val (prunedThread, none) = Launcher.readLaunched(JsonReader(pruned))
-    assertEquals(Launched.read(JsonReader(pruned)).threadId, prunedThread)
-    assertNull(none)
+    val bare = LaunchReply.read(JsonReader(pruned))
+    assertEquals(Launched.read(JsonReader(pruned)).threadId, bare.threadId)
+    assertNull(bare.first)
   }
 }

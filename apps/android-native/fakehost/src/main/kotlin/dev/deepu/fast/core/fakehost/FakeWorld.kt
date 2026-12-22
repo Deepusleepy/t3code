@@ -70,6 +70,10 @@ class FakeWorld(
   /** Answers `orchestration.launchThread` in place of the host when it returns a reply. */
   @Volatile var launchScript: ((ClientRequest) -> Reply?)? = null
 
+  /** Why the host turns a launch down, as its orchestrator does: a command id it refused once is refused for good. */
+  @Volatile var launchRefusal: String? = null
+  private val refusedLaunches = HashMap<String, String>()
+
   /** The name discovery gives the host. A pairing after a change stores the new one. */
   @Volatile var label: String = LABEL
 
@@ -103,14 +107,14 @@ class FakeWorld(
     synchronized(this) {
       val commandId = input.string("commandId")!!
       launches[commandId]?.let { return@synchronized launchReply(it, resumed = true) }
+      refusedLaunches[commandId]?.let { return@synchronized launchError(input, "Command $commandId was previously rejected: $it") }
+      launchRefusal?.let { why ->
+        refusedLaunches[commandId] = why
+        return@synchronized launchError(input, why)
+      }
       val threadId = input.string("threadId") ?: "thread-${threads.size + 1}"
       if (threadId in threads) {
-        return@synchronized Reply.Fail(
-          obj(
-            "_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(commandId), "projectId" to str(input.string("projectId")!!),
-            "message" to str("Thread $threadId already exists."), "threadIdTaken" to JsonPrimitive(true),
-          )
-        )
+        return@synchronized launchError(input, "Thread $threadId already exists.", "threadIdTaken" to JsonPrimitive(true))
       }
       val world = World(threadId, input.string("projectId")!!, input.string("title")!!)
       world.sequence = ++sequence
@@ -122,6 +126,11 @@ class FakeWorld(
       if (message != null) reply(world, message.string("messageId") ?: "$threadId-um-1", message.string("text").orEmpty(), attachments.claim(threadId, message["attachments"])) else shellChanged(world)
       launchReply(threadId, resumed = false)
     }
+
+  private fun launchError(input: JsonObject, message: String, vararg more: Pair<String, JsonPrimitive>): Reply =
+    Reply.Fail(
+      obj("_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(input.string("commandId")!!), "projectId" to str(input.string("projectId")!!), "message" to str(message), *more)
+    )
 
   private fun launchReply(threadId: String, resumed: Boolean): Reply =
     Reply.Success(
