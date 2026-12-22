@@ -19,6 +19,9 @@ interface Blobs {
 
   suspend fun exists(path: String): Boolean
 
+  /** The bytes of the file at [path], or null when it cannot be read. */
+  suspend fun read(path: String): ByteArray? = null
+
   /** True when no file is left at [path]. */
   suspend fun delete(path: String): Boolean
 
