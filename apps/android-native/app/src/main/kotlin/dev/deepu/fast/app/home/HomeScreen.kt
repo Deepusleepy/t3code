@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarksList
 import dev.deepu.fast.app.actions.ActionBar
 import dev.deepu.fast.app.actions.ActionNotes
@@ -244,7 +245,7 @@ fun HomeScreen(
             onClose = { menu = null },
           )
         }
-        PerfMarksList(list)
+        if (BuildConfig.BENCH_BUILD) PerfMarksList(list)
       }
     }
   }
