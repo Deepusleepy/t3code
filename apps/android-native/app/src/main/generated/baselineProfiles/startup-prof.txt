@@ -9771,8 +9771,6 @@ Ldev/deepu/fast/app/AndroidDatabaseFiles;
 SPLdev/deepu/fast/app/AndroidDatabaseFiles;-><clinit>()V
 SPLdev/deepu/fast/app/AndroidDatabaseFiles;-><init>()V
 Ldev/deepu/fast/app/AppRootKt;
-SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$3u2kcswDwxyOmzQOYA6ZSlI8Oq0(Ldev/deepu/fast/app/nav/BackStack;Landroidx/compose/runtime/saveable/SaveableStateHolder;Ldev/deepu/fast/app/pair/Pairings;Ldev/deepu/fast/core/runtime/T3Core;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$9P3guRrcJbgJvmAefBs1emtaBlw(Ldev/deepu/fast/app/nav/Route;Ldev/deepu/fast/app/pair/Pairings;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/BackStack;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$ZPX8PGHjx1x8VzCO63mg65wmJxE(Ldev/deepu/fast/core/ThreadRef;Ldev/deepu/fast/app/LaunchRequest;)Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$_o_ZrGjEg_F9xQqhPWzvHJ6qfDo()Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->$r8$lambda$aIb7-Ej6EKz-6W2-KhKrc2BZ194(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/core/ThreadRef;)Ldev/deepu/fast/app/nav/BackStack;
@@ -9790,8 +9788,6 @@ SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$26$lambda$25()Landroidx/com
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$27(Landroidx/compose/runtime/MutableState;)Ldev/deepu/fast/app/AwaitedThread;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$30$lambda$29()Landroidx/compose/runtime/MutableState;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$53$lambda$52()Landroidx/compose/foundation/lazy/LazyListState;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$93$lambda$92(Ldev/deepu/fast/app/nav/Route;Ldev/deepu/fast/app/pair/Pairings;Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/nav/BackStack;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
-SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot$lambda$93(Ldev/deepu/fast/app/nav/BackStack;Landroidx/compose/runtime/saveable/SaveableStateHolder;Ldev/deepu/fast/app/pair/Pairings;Ldev/deepu/fast/core/runtime/T3Core;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/app/nav/WarmHandles;Landroidx/compose/foundation/lazy/LazyListState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/IntState;Landroidx/compose/runtime/MutableState;Ldev/deepu/fast/app/newthread/SharedText;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit;
 SPLdev/deepu/fast/app/AppRootKt;->FastAppRoot(Ldev/deepu/fast/core/runtime/T3Core;Ldev/deepu/fast/app/pair/Pairings;Landroidx/compose/runtime/IntState;Lkotlinx/coroutines/flow/StateFlow;ZLandroidx/compose/runtime/Composer;II)V
 PLdev/deepu/fast/app/AppRootKt;->access$FastAppRoot$lambda$15(Landroidx/compose/runtime/MutableLongState;)J
 Ldev/deepu/fast/app/AppRootKt$$ExternalSyntheticLambda11;
@@ -12999,7 +12995,6 @@ SPLdev/deepu/fast/core/runtime/Registry;->access$lookAtThreads(Ldev/deepu/fast/c
 SPLdev/deepu/fast/core/runtime/Registry;->appBuild_delegate$lambda$0(Ldev/deepu/fast/core/runtime/Registry;)Ljava/lang/String;
 SPLdev/deepu/fast/core/runtime/Registry;->begin$feed(Ldev/deepu/fast/core/runtime/Host;Ldev/deepu/fast/core/engine/EnvironmentEngine;Ldev/deepu/fast/core/runtime/Registry;Ldev/deepu/fast/core/persist/Storage;Ljava/lang/String;)Ldev/deepu/fast/core/facts/FactsFeed;
 SPLdev/deepu/fast/core/runtime/Registry;->begin(Ldev/deepu/fast/core/runtime/Host;Ldev/deepu/fast/core/persist/Storage;Ljava/util/Map;Lkotlinx/coroutines/Deferred;)V
-SPLdev/deepu/fast/core/runtime/Registry;->boot$lambda$22(Ldev/deepu/fast/core/persist/Storage;)Ldev/deepu/fast/core/persist/UserStore;
 SPLdev/deepu/fast/core/runtime/Registry;->boot(Lkotlinx/coroutines/Deferred;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry;->getActions()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->getAppBuild()Ljava/lang/String;
@@ -13007,8 +13002,6 @@ SPLdev/deepu/fast/core/runtime/Registry;->getEnvironments()Lkotlinx/coroutines/f
 SPLdev/deepu/fast/core/runtime/Registry;->getStartup()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->getThreads()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/core/runtime/Registry;->guarded(Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLdev/deepu/fast/core/runtime/Registry;->install$lambda$31(Ldev/deepu/fast/core/engine/ConfigMemory;Ldev/deepu/fast/core/persist/Registration;)I
-SPLdev/deepu/fast/core/runtime/Registry;->install$lambda$32(Ldev/deepu/fast/core/runtime/Registry;)Lkotlin/Unit;
 SPLdev/deepu/fast/core/runtime/Registry;->install(Ldev/deepu/fast/core/persist/Registration;Ldev/deepu/fast/core/persist/Storage;Ldev/deepu/fast/core/engine/CacheFeed;Ljava/util/List;Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 PLdev/deepu/fast/core/runtime/Registry;->keepThreadsCurrent(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLdev/deepu/fast/core/runtime/Registry;->lifecycle(Ldev/deepu/fast/core/runtime/AppLifecycle;)V
