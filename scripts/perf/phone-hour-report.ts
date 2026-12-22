@@ -147,7 +147,7 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
       `- Tap to the first model, open and Back in a row: ${spread(opens.flatMap((each) => each.firstMs as number[]))}`,
       ...push.map((each) => {
         const delays = each.delaysMs as number[];
-        return `- Host stored a message to model drawn, chat open: ${spread(delays)}. ${delays.length} of ${String(each.messages)} messages measured${delays.length === each.messages ? "" : ", the others left no frame of their own"}. The clocks agree to ${Number(each.clockErrorMs).toFixed(1)} ms.`;
+        return `- From the time on the host's message to the first matching model drawn, chat open: ${spread(delays)}. ${delays.length} of ${String(each.messages)} messages measured${delays.length === each.messages ? "" : ", the others left no matching frame"}. The clocks agree to ${Number(each.clockErrorMs).toFixed(1)} ms.`;
       }),
     ].join("\n"),
   );
