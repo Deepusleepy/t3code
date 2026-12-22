@@ -228,8 +228,9 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   override fun received(values: List<ShellStreamValue>, chars: Int) {
-    ListMoves.of(values)?.let { parts.toEngine(EngineMessage.Listed(it)) }
-    val older = (subscription.state ?: stored?.state)?.takeIf { it.olderSettled != null } ?: return
+    val held = subscription.state ?: stored?.state
+    ListMoves.of(values, held?.cursor ?: Seq.None)?.let { parts.toEngine(EngineMessage.Listed(it)) }
+    val older = held?.takeIf { it.olderSettled != null } ?: return
     for (value in values) {
       when (value) {
         is ShellStreamValue.ThreadRemoved -> touch(older, value.sequence, value.threadId.value, gone = true)

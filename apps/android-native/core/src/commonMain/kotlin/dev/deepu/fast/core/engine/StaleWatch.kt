@@ -40,6 +40,11 @@ internal class StaleWatch(private val positions: ListPositions, private val elap
     watches.remove(thread)
   }
 
+  /** The host's events count from an older one again, so nothing asked or proven before says anything about them. */
+  fun restarted() {
+    for (watch in watches.entries) watch.setValue(Watch())
+  }
+
   fun looking() {
     nextLookAtMs = null
   }

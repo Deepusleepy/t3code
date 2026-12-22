@@ -5,9 +5,14 @@ import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.ShellStreamValue
 
 /** What one delivery of the list stream said about how far threads have come. */
-internal class ListMoves private constructor(val restartedAt: Seq, val threads: Map<ThreadId, Seq>) {
+internal class ListMoves private constructor(
+  val restartedAt: Seq,
+  /** The snapshot ends before what the list already held, so the host was restored from an older copy. */
+  val wentBack: Boolean,
+  val threads: Map<ThreadId, Seq>,
+) {
   companion object {
-    fun of(values: List<ShellStreamValue>): ListMoves? {
+    fun of(values: List<ShellStreamValue>, held: Seq): ListMoves? {
       var restartedAt = Seq.None
       val threads = HashMap<ThreadId, Seq>()
       for (index in values.indices) {
@@ -21,7 +26,7 @@ internal class ListMoves private constructor(val restartedAt: Seq, val threads: 
           else -> Unit
         }
       }
-      return if (restartedAt.isKnown || threads.isNotEmpty()) ListMoves(restartedAt, threads) else null
+      return if (restartedAt.isKnown || threads.isNotEmpty()) ListMoves(restartedAt, restartedAt.isKnown && restartedAt < held, threads) else null
     }
   }
 }

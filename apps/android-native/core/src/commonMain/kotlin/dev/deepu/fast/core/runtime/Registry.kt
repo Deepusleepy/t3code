@@ -166,7 +166,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val vault = PairedVault(platform.vault, platform.proofKeys)
   private val http by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { EnvironmentHttp(PairingTransport(platform.http)) }
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
-  private val ahead = AheadLane(platform.elapsedMs, platform.ahead)
+  private val ahead = AheadLane(platform.elapsedMs, platform.ahead, platform.receivedBytes)
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
   private val inbox = AtomicReference(Inbox.empty())

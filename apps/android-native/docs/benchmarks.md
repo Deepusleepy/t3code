@@ -113,7 +113,7 @@ What reading likely threads ahead gives a tap, and what it costs someone who nev
 - The columns before the tap are the cost of a tap that never comes: thread reads, bytes, client CPU and client allocation.
 - The case fails when a thread nobody opened is marked as read.
 - Without `-PbenchRounds` greater than 1 only the fast LAN host runs, so the gates stay short.
-- `AheadPaceBenchTest` prints the pacing on a virtual clock, without the phone's own work.
+- `AheadPaceBenchTest` prints the pacing on a virtual clock, without the phone's own work, and what an hour with the list open downloads on a 0.5 Mbit/s link.
 - Run it at normal or plain `nice` priority. Under `taskpolicy -c utility` macOS wakes timers up to 140 ms late.
 
 ## Bench marks

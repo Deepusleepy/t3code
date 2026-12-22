@@ -252,6 +252,8 @@ class CorePlatform(
   val bounds: EngineBounds = EngineBounds(),
   /** Which threads are read before the user opens them, and how gently. */
   val ahead: AheadLimits = AheadLimits(),
+  /** All bytes this app ever received, on any connection. It tells a big thread still arriving on a slow link from one that stopped. A constant means the platform cannot say. */
+  val receivedBytes: () -> Long = { 0 },
   /** Where image files are written and fetched. */
   val blobs: Blobs = Blobs.NONE,
 )

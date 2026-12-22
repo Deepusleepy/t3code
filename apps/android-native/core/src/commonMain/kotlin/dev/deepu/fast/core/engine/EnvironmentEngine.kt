@@ -210,6 +210,7 @@ private constructor(
     private const val NO_EPOCH = 0L
     private const val NO_EXPIRY = -1L
     private const val TOUCH_NAMES_THREAD_MS = 32L
+    private const val STORES_WITHIN_MS = 2_000L
   }
 
   private class Entry(val owner: ThreadOwner) {
@@ -219,7 +220,11 @@ private constructor(
     var bytes = 0L
     var attachedEpoch = NO_EPOCH
     var openedAtRecorded = false
+    var leavesOnceStored: Unstored? = null
   }
+
+  /** A thread read ahead whose new copy is still on its way to the disk, where [durable] is what the disk holds. */
+  private class Unstored(val durable: Seq, val untilMs: Long)
 
   private sealed interface Call {
     class Leased(val owner: ThreadOwner, val lease: Long) : Call
@@ -261,6 +266,8 @@ private constructor(
     class Expired(val atMs: Long) : Call
 
     data object Touched : Call
+
+    data object FingerLeft : Call
 
     data object AheadWoke : Call
 
@@ -408,7 +415,7 @@ private constructor(
   }
 
   fun cancelPrefetch(thread: ThreadId? = null) {
-    if (thread == null) tapped.store(null) else tapped.compareAndSet(thread, null)
+    if ((thread == null || tapped.load() == thread) && tapped.exchange(null) != null) mailbox.post(Call.FingerLeft)
     val current = prefetched.load() ?: return
     if (thread != null && current.thread != thread) return
     if (prefetched.compareAndSet(current, null)) current.cancel()
@@ -568,9 +575,9 @@ private constructor(
     mailbox.post(Call.NetworkKnown)
   }
 
-  /** The user touched the screen. A thread being read ahead stops, unless the touch turns out to be on that thread. */
+  /** The user touched the screen. A thread being read ahead stops, unless the touch turns out to be on that thread. Then [cancelPrefetch] stops it. */
   internal fun touched() {
-    if (config.ahead?.isHeldBy(config.owner) != true) return
+    if (config.ahead?.isFirstTouchOf(config.owner) != true) return
     offTurn {
       delay(TOUCH_NAMES_THREAD_MS)
       Call.Touched
@@ -695,6 +702,11 @@ private constructor(
         if (it.thread != tapped.load()) it.stop()
         it.look()
       }
+      Call.FingerLeft -> {
+        ahead?.stop()
+        reconcile(trim = false)
+        ahead?.look()
+      }
       Call.AheadWoke -> if (!closing) ahead?.woke()
       Call.LookForStale -> lookForStale()
       is Call.Close -> close(call.done, call.unwritten)
@@ -709,7 +721,7 @@ private constructor(
 
   private fun leased(owner: ThreadOwner, lease: Long) {
     ahead?.opened(owner.thread)
-    tapped.compareAndSet(owner.thread, null)
+    tapped.store(null)
     val isNew = admitIfNew(owner)
     reconcile(trim = false)
     if (isNew && owner.thread !in forbidden.load()) owner.preloadPaint()
@@ -794,9 +806,14 @@ private constructor(
       entry.owner.isLeased -> DemandLevel.Foreground
       entry.owner.thread in awaited -> DemandLevel.Awaited
       entry.owner.isViewed -> DemandLevel.Retained
-      entry.owner.thread == ahead?.thread -> DemandLevel.Ahead
+      entry.owner.thread == ahead?.thread || isLeaving(entry) -> DemandLevel.Ahead
       else -> null
     }
+
+  private fun isLeaving(entry: Entry): Boolean {
+    val unstored = entry.leavesOnceStored ?: return false
+    return entry.owner.thread == tapped.load() || (config.elapsedMs() < unstored.untilMs && mirror.durable(entry.owner.thread) == unstored.durable)
+  }
 
   private fun stream(entry: Entry, session: SessionPort) {
     val wanted = level(entry)?.let { Demand.streams(it, inFront) } ?: false
@@ -861,6 +878,10 @@ private constructor(
       is EngineMessage.Visit -> visit(message.owner, message.request)
       is EngineMessage.Listed -> {
         positions.apply(message.moves)
+        if (message.moves.wentBack) {
+          stale.restarted()
+          ahead?.restarted(message.moves.restartedAt)
+        }
         if (message.moves.threads.keys.any(residents::containsKey)) lookForStale()
       }
       is EngineMessage.Answered -> {
@@ -947,8 +968,21 @@ private constructor(
     }
 
     override fun ended(thread: ThreadId, caughtUp: Boolean) {
-      val held = residents[thread]?.owner?.view?.value?.state?.cursor ?: Seq.None
-      if (caughtUp && held > mirror.durable(thread)) config.storage.cache.opened(config.owner, thread, config.nowMs())
+      val entry = residents[thread]
+      val held = entry?.owner?.view?.value?.state?.cursor ?: Seq.None
+      val durable = mirror.durable(thread)
+      if (entry != null && caughtUp) {
+        val isNew = held.isKnown && held != durable
+        if (isNew) {
+          config.storage.cache.opened(config.owner, thread, config.nowMs())
+          entry.owner.flush()
+          offTurn {
+            delay(STORES_WITHIN_MS)
+            Call.Shed
+          }
+        }
+        entry.leavesOnceStored = Unstored(durable, if (isNew) config.elapsedMs() + STORES_WITHIN_MS else 0)
+      }
       reconcile(trim = false)
     }
 
@@ -992,7 +1026,11 @@ private constructor(
       shellOwner.writeLost()
       return
     }
-    for (thread in mirror.event(event)) residents[thread]?.owner?.writeLost()
+    for (thread in mirror.event(event)) residents[thread]?.let { entry ->
+      entry.leavesOnceStored = null
+      entry.owner.writeLost()
+    }
+    if (residents.values.any { it.leavesOnceStored != null && level(it) == null }) reconcile(trim = false)
     val shellKey = CacheKey(config.owner, CacheResource.Shell)
     val shellLost =
       when (event) {
