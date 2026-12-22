@@ -854,7 +854,7 @@ class CardsPressTest {
     compose.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasContentDescription("Take out of the queue"))).performScrollTo().performScrollToNode(hasText("queued $QUEUED"))
     assertFullyShown(hasText("queued $QUEUED"))
     val last = compose.onNode(hasText("queued $QUEUED")).fetchSemanticsNode().boundsInRoot
-    val inTheLastRow = SemanticsMatcher("in the last row") { it.boundsInRoot.center.y in last.top..last.bottom }
+    val inTheLastRow = SemanticsMatcher("in the last row") { kotlin.math.abs(it.boundsInRoot.center.y - last.center.y) < last.height / 4 }
     compose.onNode(hasContentDescription("Take out of the queue") and inTheLastRow).assertIsDisplayed().performClick()
     awaitSent(CANCEL_QUEUED)
     compose.onNode(hasText("Allow")).performScrollTo().performClick()
