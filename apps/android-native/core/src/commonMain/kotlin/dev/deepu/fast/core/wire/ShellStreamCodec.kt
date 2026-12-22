@@ -148,10 +148,7 @@ internal object PendingRequestKeys : KeyTable("pendingRuntimeRequest") {
   val kind = required("kind")
   val createdAt = time("createdAt")
   val userOnly = key("userOnly")
-
-  init {
-    skip("blocking")
-  }
+  val blocking = key("blocking")
 }
 
 internal object VisibleMessageKeys : KeyTable("latestVisibleMessage") {
@@ -931,15 +928,17 @@ class ShellStreamCodec {
     var kind = RequestKind.Unknown
     var createdAt = Timestamp.None
     var userOnly = false
+    var blocking = true
     r.readMembers(PendingRequestKeys) { key ->
       when (key) {
         PendingRequestKeys.id -> id = interned() ?: r.fail("null request id")
         PendingRequestKeys.kind -> kind = WireTokens.requestKind.readFrom(r)
         PendingRequestKeys.createdAt -> createdAt = r.readTimestamp()
         PendingRequestKeys.userOnly -> userOnly = !r.readNull() && r.readBoolean()
+        PendingRequestKeys.blocking -> blocking = r.readNull() || r.readBoolean()
       }
     }
-    return PendingRequest(RuntimeRequestId(id), kind, createdAt, userOnly)
+    return PendingRequest(RuntimeRequestId(id), kind, createdAt, userOnly, blocking || kind != RequestKind.UserInput)
   }
 
   private fun preview(): String? {

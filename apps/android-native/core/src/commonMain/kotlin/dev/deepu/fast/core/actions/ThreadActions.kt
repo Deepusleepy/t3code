@@ -201,8 +201,6 @@ enum class Stake {
   QueuedMessage,
   GuestMessage,
   GuestLink,
-  SideChats,
-  Subagents,
 }
 
 /**
@@ -223,7 +221,7 @@ data class ThreadChoices internal constructor(
   val markUnread: Boolean,
   val archiveBlock: ActionFailure?,
   val archiveStakes: Set<Stake>,
-  val deleteStakes: Map<Stake, Int>,
+  val deleteStakes: Set<Stake>,
   internal val row: ThreadSummary,
   internal val seen: Seen,
 ) {
@@ -277,11 +275,11 @@ internal interface ArchivedSink {
   fun accepted(thread: ThreadId, effect: RowEffect)
 }
 
-/** Where actions under way are kept until they end, in the order they were made. Neither call waits; what they return says whether the write went through. */
+/** Where actions under way are kept until they end, in the order they were made. Neither call waits; what they return says whether the write went through. All that is dropped together goes in one write. */
 internal interface ActionShelf {
   fun keep(action: ActionState): Deferred<Boolean>
 
-  fun drop(id: ActionId): Deferred<Boolean>
+  fun drop(ids: List<ActionId>): Deferred<Boolean>
 }
 
 internal class ActionHost(val port: HostPort, val engine: EnvironmentEngine, val canForceStop: () -> Boolean)
@@ -322,7 +320,7 @@ internal class ThreadActions(
       title = row.title,
       lead = lead,
       leadBlock = if (lead == ThreadCommand.Settle) block(Step.Settle()) else null,
-      leadStakes = if (lead == ThreadCommand.Settle) stakes(Stake.Work to (row.backgroundTaskCount > 0), Stake.ChildQuestion to (ask != null), Stake.GuestMessage to guest) else emptySet(),
+      leadStakes = if (lead == ThreadCommand.Settle) stakes(Stake.Work to (row.backgroundTaskCount > 0), Stake.Question to (row.pendingRequest?.blocking == false), Stake.ChildQuestion to (ask != null), Stake.GuestMessage to guest) else emptySet(),
       snooze = !settled || snoozed,
       snoozeBlock = block(Step.Snooze(Timestamp(Long.MAX_VALUE))),
       snoozeHides = asks,
@@ -342,11 +340,7 @@ internal class ThreadActions(
 
   private fun stakes(vararg all: Pair<Stake, Boolean>): Set<Stake> = all.mapNotNullTo(LinkedHashSet()) { (stake, there) -> stake.takeIf { there } }
 
-  private fun deleteStakes(row: ThreadSummary, inside: Inside): Map<Stake, Int> = buildMap {
-    if (inside.sideChats > 0) put(Stake.SideChats, inside.sideChats)
-    if (inside.subagents > 0) put(Stake.Subagents, inside.subagents)
-    if (Pace.of(row) != Pace.Rests || row.backgroundTaskCount > 0 || inside.atWork) put(Stake.Work, 1)
-  }
+  private fun deleteStakes(row: ThreadSummary, inside: Inside): Set<Stake> = stakes(Stake.Work to (Pace.of(row) != Pace.Rests || row.backgroundTaskCount > 0 || inside.atWork))
 
   private fun askOf(ref: ThreadRef, host: ActionHost): ChildAsk? = host.engine.hostThreads.childAsks().of(ref.threadId)
 
@@ -409,7 +403,7 @@ internal class ThreadActions(
   /** The row is back at once. When this device cannot write that down, the action would still go after a restart, so it stays under way and the Undo says that it failed. */
   private fun callOff(state: ActionState, done: DoneAction, host: ActionHost) {
     nudge(state.ref.environmentId)
-    val dropped = shelf.drop(state.keptAs)
+    val dropped = shelf.drop(listOf(state.keptAs))
     scope.launch {
       if (dropped.await() || hostOf(state.ref.environmentId) == null) return@launch
       val again = state.copy(id = ActionId(newId()))
@@ -664,7 +658,7 @@ internal class ThreadActions(
       val rest = over.fold(model) { held, action -> held.without(action.id) }
       if (rest.done?.id == state.id) rest.copy(done = null) else rest
     }
-    over.forEach { shelf.drop(it.keptAs) }
+    shelf.drop(over.map { it.keptAs })
     if (!called) state.effects.archive?.let { effect -> for (sink in sinks.value) if (sink.env == env) sink.accepted(state.ref.threadId, effect) }
     nudge(env)
   }
@@ -690,7 +684,7 @@ internal class ThreadActions(
 
   private fun accepted(state: ActionState, host: ActionHost, sequence: Seq, since: Seq) {
     val env = state.ref.environmentId
-    if (state.work != null) shelf.drop(state.keptAs)
+    if (state.work != null) shelf.drop(listOf(state.keptAs))
     val says = state.command is ThreadCommand.Rename || state.command == ThreadCommand.Delete
     book.update { model ->
       ActionsModel(
@@ -726,7 +720,7 @@ internal class ThreadActions(
       val rest = if (undo != null) model.without(undo.id).without(state.id) else ActionsModel(model.actions, model.pending.filter { it.action != state.id }, model.done).with(state.id) { it.copy(phase = phase) }
       if (rest.done?.id == state.id) rest.copy(done = null) else rest
     }
-    over.forEach { shelf.drop(it.keptAs) }
+    if (over.isNotEmpty()) shelf.drop(over.map { it.keptAs })
     nudge(state.ref.environmentId)
   }
 

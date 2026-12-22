@@ -333,11 +333,11 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
     )
   }
 
-  /** Keeps [action] until [dropThreadAction]. A host that is not paired keeps none. */
+  /** Keeps [action] until [dropThreadActions]. A host that is not paired keeps none. */
   internal suspend fun keepThreadAction(id: String, env: EnvironmentId, action: Blob) =
     onStore { exec("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, env.value) }
 
-  internal suspend fun dropThreadAction(id: String) = onStore { exec("DELETE FROM kept_actions WHERE id = ?", id) }
+  internal suspend fun dropThreadActions(ids: List<String>) = onStore { exec("DELETE FROM kept_actions WHERE id IN (${ids.joinToString { "?" }})", *ids.toTypedArray()) }
 
   private fun Sql.startupRegistrations(): Triple<List<Registration>, Map<EnvironmentId, String>, Map<EnvironmentId, String>> {
     val regs = ArrayList<Registration>()

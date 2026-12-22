@@ -207,6 +207,16 @@ class ThreadListPresenterTest {
     presenter().present(fromWire(change), emptyList(), now).associate { it.ref.threadId.value to it.status }
 
   @Test
+  fun aRequestBlocksUnlessTheHostSaysThatItIsAQuestionTheAgentWentOnWithout() {
+    fun blocks(kind: String, says: Boolean?): Boolean? =
+      fromWire { _, thread ->
+        val asking = thread.asking(kind)
+        if (says == null) asking else JsonObject(asking + ("pendingRuntimeRequest" to JsonObject(asking["pendingRuntimeRequest"] as JsonObject + ("blocking" to JsonPrimitive(says)))))
+      }.threads["t1"]?.pendingRequest?.blocking
+    assertEquals(listOf(true, true, false, true), listOf(blocks("user_input", null), blocks("user_input", true), blocks("user_input", false), blocks("command", false)))
+  }
+
+  @Test
   fun aParentShowsWhatItsHiddenChildAsksAsTheOfficialClientsRollItUp() {
     assertEquals(RowStatus.Working, statuses { _, thread -> thread }["t1"])
     assertEquals(mapOf("t1" to RowStatus.Approval, "t3" to RowStatus.Idle), statuses { id, thread -> if (id == "t2") thread.childOf("t1") else thread })

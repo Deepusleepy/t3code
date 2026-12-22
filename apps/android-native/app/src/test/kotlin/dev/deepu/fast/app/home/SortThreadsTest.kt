@@ -302,6 +302,75 @@ class SortThreadsTest {
     assertTheListGoesOn()
   }
 
+  private fun letGoOfARowThatThenSpringsBack() {
+    compose.mainClock.autoAdvance = false
+    row(TITLE).performTouchInput {
+      drag(-60.dp.toPx())
+      advanceEventTime(500)
+      up()
+    }
+    compose.mainClock.advanceTimeBy(48)
+  }
+
+  private fun swipeAwayWhileTheListStandsStill(title: String) {
+    val ref = app.refOf(title)
+    val shown = app.core.threads.value.rowOf(ref)
+    app.world.work(ref.threadId.value)
+    app.world.complete(ref.threadId.value)
+    app.waitForCore { app.core.threads.value.rowOf(ref).let { it != shown && it?.status == RowStatus.Done } }
+    row(title).performTouchInput {
+      drag(-width * 0.6f)
+      up()
+    }
+    compose.mainClock.autoAdvance = true
+  }
+
+  @Test
+  fun aRowTakenAgainWhileItSpringsBackCountsAsItIsShown() {
+    start()
+    letGoOfARowThatThenSpringsBack()
+    swipeAwayWhileTheListStandsStill(TITLE)
+    app.waitFor("Couldn't settle “$TITLE”. It changed meanwhile.")
+    assertTrue(app.shows(TITLE))
+    assertEquals(emptyList<String>(), app.committed())
+    assertTheListGoesOn()
+  }
+
+  @Test
+  fun anotherRowThatChangedWhileTheListStandsStillIsNotPutAway() {
+    start()
+    letGoOfARowThatThenSpringsBack()
+    swipeAwayWhileTheListStandsStill(OTHER)
+    compose.waitForIdle()
+    assertEquals(emptyList<String>(), app.committed())
+    assertTheListGoesOn()
+  }
+
+  @Test
+  fun aThreadWithAQuestionTheAgentWentOnWithoutIsSettledAfterOneLine() {
+    start()
+    val ref = app.refOf(TITLE)
+    app.world.askQuestions(ref.threadId.value, listOf("req-1" to "Which"), blocks = false)
+    app.waitFor { app.core.choices(ref)?.leadStakes?.isNotEmpty() == true }
+    row(TITLE).performTouchInput {
+      drag(-width * 0.6f)
+      up()
+    }
+    app.waitFor("Its question to you stays unanswered.")
+    assertEquals(emptyList<String>(), app.committed())
+    row("Settle").performClick()
+    app.waitFor { app.committed() == listOf("thread.settle") }
+  }
+
+  @Test
+  fun deleteSaysWhatGoesWithItAlsoWhenTheListKnowsOfNone() {
+    start()
+    row(TITLE).performTouchInput { longClick() }
+    row("Delete…").performClick()
+    app.waitFor("Any side chats and subagents go with it, archived ones too.")
+    assertFalse(app.shows("Work still running stops."))
+  }
+
   @Test
   fun aSidewaysDragOnARowThatIsGoneDoesNotOpenIt() {
     val ref = app.pair(TITLE)
@@ -408,10 +477,10 @@ class SortThreadsTest {
     app.world.background(ref.threadId.value, "command")
     app.world.shareWithGuest(ref.threadId.value, messages = 1)
     app.world.nest(app.refOf(OTHER).threadId.value, ref.threadId.value, sideChat = true)
-    app.waitFor { app.shows(TITLE) && app.core.choices(ref)?.let { it.archiveStakes.size + it.deleteStakes.size } == 4 }
+    app.waitFor { app.shows(TITLE) && app.core.choices(ref)?.let { it.archiveStakes.size + it.deleteStakes.size } == 3 }
     row(TITLE).performTouchInput { longClick() }
     row("Delete…").performClick()
-    for (line in listOf("The host deletes it for good.", "Its side chat goes with it.", "Work still running stops.")) app.waitFor(line)
+    for (line in listOf("The host deletes it for good.", "Any side chats and subagents go with it, archived ones too.", "Work still running stops.")) app.waitFor(line)
     row("Cancel").performClick()
     row(TITLE).performTouchInput { longClick() }
     row("Archive…").performClick()
@@ -464,7 +533,8 @@ class SortThreadsTest {
     app.world.background(ref.threadId.value, "command")
     app.world.shareWithGuest(ref.threadId.value, messages = 1)
     app.world.nest(app.refOf(OTHER).threadId.value, ref.threadId.value, sideChat = true)
-    app.waitFor { app.core.choices(ref)?.let { it.archiveStakes.size + it.deleteStakes.size + it.leadStakes.size } == 6 }
+    app.world.askQuestions(ref.threadId.value, listOf("req-0" to "Which"), blocks = false)
+    app.waitFor { app.core.choices(ref)?.let { it.archiveStakes.size + it.deleteStakes.size + it.leadStakes.size } == 7 }
     row(TITLE).performTouchInput { longClick() }
     app.waitFor("Delete…")
     shot("11-menu-asks-first")

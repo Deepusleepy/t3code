@@ -58,6 +58,7 @@ object ActionWords {
     stakes.mapNotNull {
       when (it) {
         Stake.Work -> "Its background work stops."
+        Stake.Question -> "Its question to you stays unanswered."
         Stake.ChildQuestion -> "A question from inside it stays unanswered."
         Stake.GuestMessage -> "Its guest's message stays unanswered."
         else -> null
@@ -77,19 +78,9 @@ object ActionWords {
       }
     } + "Undo brings back the thread, not these."
 
-  /** What goes with a thread that is deleted. [stakes] is null for a thread the list does not hold. */
-  fun deleting(stakes: Map<Stake, Int>?): List<String> {
-    if (stakes == null) return listOf("The host deletes it for good.", "Any side chats and subagents go with it.")
-    val inside = listOfNotNull(stakes[Stake.SideChats]?.let { counted(it, "side chat") }, stakes[Stake.Subagents]?.let { counted(it, "subagent") })
-    val alone = stakes.values.sum() - (stakes[Stake.Work] ?: 0) == 1
-    return listOfNotNull(
-      "The host deletes it for good.",
-      if (inside.isEmpty()) null else "Its ${inside.joinToString(" and ")} ${if (alone) "goes" else "go"} with it.",
-      if (Stake.Work in stakes) "Work still running stops." else null,
-    )
-  }
-
-  private fun counted(count: Int, what: String): String = if (count == 1) what else "$count ${what}s"
+  /** What goes with a thread that is deleted. The list does not know every thread inside it, so nothing is counted. */
+  fun deleting(stakes: Set<Stake>): List<String> =
+    listOfNotNull("The host deletes it for good.", "Any side chats and subagents go with it, archived ones too.", if (Stake.Work in stakes) "Work still running stops." else null)
 
   private fun doing(command: ThreadCommand, title: String?): String {
     val named = quoted(title)

@@ -74,6 +74,7 @@ internal sealed interface Step {
           activeOrderKey = null,
           snoozedUntil = Timestamp.None,
           snoozedAt = Timestamp.None,
+          pendingRequest = row.pendingRequest?.takeIf { it.blocking },
           updatedAt = if (already && !row.snoozedUntil.isPresent) row.updatedAt else at,
         )
       }
@@ -201,7 +202,8 @@ internal enum class Standing {
 /**
  * The thread as the user saw it when they chose to act, checked before every step on the way to the host. [reach] lists where
  * it may stand: as it stood then, or as any of the steps leaves it, since an earlier try may have landed. [stamp] is set for
- * taking back a change the host has, so a later change of the same kind is left alone.
+ * taking back a change the host has, so a later change of the same kind is left alone. Once the last step has landed there is
+ * nothing left to hold back for news: sending again only fetches the host's answer.
  */
 internal data class Expects(val reach: List<Placement>, val seen: Seen, val stamp: Stamp? = null) {
   fun standing(row: ThreadSummary, childAsk: ChildAsk?, steps: List<Step>, begun: Boolean, nowMs: Long): Standing {
@@ -210,7 +212,7 @@ internal data class Expects(val reach: List<Placement>, val seen: Seen, val stam
     return when {
       at < 0 || (at == 0 && stamp != null && stamp != Stamp.of(row)) -> Standing.Overtaken
       at > 0 && !begun -> if (at == reach.lastIndex) Standing.AlreadySo else Standing.Overtaken
-      steps.any(Step::putsAway) && seen.isBehind(Seen.of(row, childAsk)) -> Standing.Overtaken
+      (at == 0 || at < reach.lastIndex) && steps.any(Step::putsAway) && seen.isBehind(Seen.of(row, childAsk)) -> Standing.Overtaken
       else -> Standing.Fits
     }
   }
@@ -240,8 +242,8 @@ internal fun stepsBack(before: ThreadSummary, after: ThreadSummary, at: Timestam
   if (before.lastVisitedAt > row.lastVisitedAt) take(Step.Visit(before.lastVisitedAt))
 }
 
-/** The threads that live inside one thread, at any depth, as the list knows them. */
-internal class Inside(val sideChats: Int, val subagents: Int, val atWork: Boolean, val delegatedAtWork: Boolean) {
+/** What goes on in the threads inside one thread, at any depth, as the list knows them. */
+internal class Inside(val atWork: Boolean, val delegatedAtWork: Boolean) {
   companion object {
     fun of(threads: RecordMap<ThreadSummary>?, thread: ThreadId): Inside {
       val below = HashMap<String, ArrayList<ThreadSummary>>()
@@ -252,9 +254,8 @@ internal class Inside(val sideChats: Int, val subagents: Int, val atWork: Boolea
       val found = LinkedHashMap<String, ThreadSummary>()
       val open = ArrayDeque(listOf(thread.value))
       while (open.isNotEmpty()) for (child in below[open.removeFirst()].orEmpty()) if (child.id != thread && found.put(child.id.value, child) == null) open += child.id.value
-      val chats = found.values.count { it.lineage.kind == LineageKind.SideChat }
       val delegated = below[thread.value].orEmpty().any { it.lineage.kind == LineageKind.Subagent && !it.createdByProvider && isAtWork(it) }
-      return Inside(chats, found.size - chats, found.values.any { isAtWork(it) || it.backgroundTaskCount > 0 }, delegated)
+      return Inside(found.values.any { isAtWork(it) || it.backgroundTaskCount > 0 }, delegated)
     }
   }
 }
@@ -265,7 +266,7 @@ internal fun obstacle(step: Step, row: ThreadSummary, childAsk: ChildAsk?, deleg
   return when (step) {
     is Step.Settle ->
       when {
-        asks != null || row.backgroundTaskNeedsUser -> ActionFailure.AsksYou
+        asks?.blocking == true || row.backgroundTaskNeedsUser -> ActionFailure.AsksYou
         isAtWork(row) || row.backgroundTaskHolds -> ActionFailure.Working
         unsent -> ActionFailure.Unsent
         else -> null

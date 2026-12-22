@@ -7,6 +7,7 @@ import dev.deepu.fast.core.actions.Stake
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.fakehost.CommandLedger
 import dev.deepu.fast.core.net.string
+import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import java.io.IOException
@@ -398,7 +399,7 @@ class SeenThenChangedTest {
   }
 
   @Test
-  fun deleteNamesWhatGoesAlongAndIsDroppedWhenThatChanged() = runTest {
+  fun deleteIsDroppedWhenWorkStartedInsideMeanwhile() = runTest {
     val rig = paired()
     val ref = rig.ref(1)
     val (chat, agent, nested) = listOf(2, 4, 5).map { rig.ref(it).threadId.value }
@@ -407,10 +408,10 @@ class SeenThenChangedTest {
     rig.world.nest(nested, agent, byProvider = true)
     rig.pass()
     val choices = assertNotNull(rig.core.choices(ref))
-    assertEquals(mapOf(Stake.SideChats to 1, Stake.Subagents to 2), choices.deleteStakes)
+    assertEquals(emptySet(), choices.deleteStakes)
     rig.world.work(nested)
     rig.pass()
-    assertEquals(1, rig.core.choices(ref)?.deleteStakes?.get(Stake.Work))
+    assertEquals(setOf(Stake.Work), rig.core.choices(ref)?.deleteStakes)
     rig.core.perform(ref, ThreadCommand.Delete, choices)
     rig.pass()
     assertEquals(listOf(movedOn), rig.phases())
@@ -419,5 +420,83 @@ class SeenThenChangedTest {
     rig.pass()
     assertEquals(listOf("thread.delete"), rig.sent())
     assertEquals(listOf("thread-1", "thread-4"), rig.world.threadIds)
+  }
+
+  @Test
+  fun aQuestionTheAgentWentOnWithoutDoesNotKeepAThreadFromBeingSettled() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.world.askQuestions(ref.threadId.value, listOf("request-1" to "Which"), blocks = false)
+    rig.pass()
+    assertEquals(RowStatus.Input, rig.row(ref)?.status)
+    val choices = assertNotNull(rig.core.choices(ref))
+    assertEquals(null to setOf(Stake.Question), choices.leadBlock to choices.leadStakes)
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Settle, choices))
+    rig.settle()
+    assertEquals(ThreadListSection.Settled to false, rig.row(ref)?.let { it.section to (it.status == RowStatus.Input) })
+    rig.pass(1_000)
+    assertEquals(emptyList(), rig.phases())
+    assertEquals(ThreadListSection.Settled to false, rig.row(ref)?.let { it.section to (it.status == RowStatus.Input) })
+    rig.core.undo(id)
+    rig.pass(1_000)
+    assertEquals(ThreadListSection.Active to false, rig.row(ref)?.let { it.section to (it.status == RowStatus.Input) })
+    assertEquals(listOf("thread.settle", "thread.unsettle"), rig.sent())
+  }
+
+  @Test
+  fun aSnoozeWhoseAnswerWasLostStillCountsWhateverCameAfterIt() = runTest {
+    for (undoes in listOf(false, true)) {
+      for (restarts in listOf(false, true)) {
+        val told = "undone: $undoes, restarted: $restarts"
+        val rig = paired()
+        val ref = rig.ref(1)
+        rig.world.work(ref.threadId.value)
+        rig.pass()
+        var silent = true
+        rig.host.faults.drop { silent && it.tag == "Exit" && it.text.contains("\"sequence\"") }
+        val id = assertNotNull(rig.core.perform(ref, rig.tomorrow()))
+        rig.pass(500)
+        assertEquals(listOf("thread.snooze"), rig.sent(), told)
+        rig.offline()
+        if (undoes) rig.core.undo(id)
+        rig.pass(1_000)
+        if (restarts) rig.kill()
+        rig.world.complete(ref.threadId.value)
+        silent = false
+        if (restarts) rig.start()
+        rig.online()
+        assertEquals(emptyList(), rig.phases(), told)
+        assertEquals(if (undoes) ThreadListSection.Active else ThreadListSection.Snoozed, rig.section(ref), told)
+        assertEquals(if (undoes) listOf("thread.snooze", "thread.unsnooze") else listOf("thread.snooze"), rig.sent(), told)
+        if (!undoes && !restarts) {
+          assertNotNull(rig.core.undo(id), told)
+          rig.pass(1_000)
+          assertEquals(ThreadListSection.Active, rig.section(ref), told)
+        }
+        rig.kill()
+      }
+    }
+  }
+
+  @Test
+  fun anActionAndItsUndoAreForgottenTogether() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.host.faults.delay(3_000) { it.text.contains("thread.updated") || it.text.contains("thread.removed") }
+    rig.host.faults.delay(500) { it.tag == "Exit" }
+    rig.world.elsewhere(ref.threadId.value, "thread.archive")
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Archive))
+    rig.pass(100)
+    rig.core.undo(id)
+    rig.settle()
+    var forgotten = 0
+    rig.driver.failEvery = { sql -> IOException("killed").takeIf { sql.startsWith("DELETE") && "kept_actions" in sql && ++forgotten > 1 } }
+    rig.pass(1_000)
+    assertTrue(forgotten > 0)
+    rig.driver.failEvery = null
+    rig.restart()
+    rig.pass(60_000)
+    assertEquals(emptyList(), rig.sent())
+    assertNull(rig.row(ref))
   }
 }

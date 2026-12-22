@@ -61,9 +61,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** What swiping a row does: left gives its lead action, right opens the snooze times. The choices are the ones the finger found when it took the row. */
+/** What swiping a row does: left gives its lead action, right opens the snooze times. The choices are the ones the first finger found when it took the row, until the list goes on. */
 class RowSwipes(private val core: T3Core, private val shown: ShownThreads, private val onMenu: (ThreadRef, ThreadChoices, MenuStep) -> Unit) {
-  fun choices(row: ThreadListRow): ThreadChoices? = if (row.onHost) core.choices(row.ref) else null
+  fun choices(row: ThreadListRow): ThreadChoices? = if (row.onHost && shown.isCurrent(row)) core.choices(row.ref) else null
 
   fun hold(holder: RowHolder) = shown.hold(holder)
 
@@ -228,7 +228,7 @@ private class RowSwipeNode(private var row: ThreadListRow, private var swipes: R
   }
 
   private fun start(): Boolean {
-    val now = swipes.choices(row) ?: return false
+    val now = (if (active) choices else swipes.choices(row)) ?: return false
     settling?.cancel()
     choices = now
     swipes.hold(this)

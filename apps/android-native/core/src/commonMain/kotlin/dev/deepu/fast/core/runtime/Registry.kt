@@ -206,7 +206,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
     override fun keep(action: ActionState) = post { it.keepThreadAction(action.id.value, action.ref.environmentId, KeptActions.encode(action)) }
 
-    override fun drop(id: ActionId) = post { it.dropThreadAction(id.value) }
+    override fun drop(ids: List<ActionId>) = post { it.dropThreadActions(ids.map(ActionId::value)) }
 
     private fun post(write: suspend (UserStore) -> Unit): Deferred<Boolean> = CompletableDeferred<Boolean>().also { writes.trySend(write to it) }
   }

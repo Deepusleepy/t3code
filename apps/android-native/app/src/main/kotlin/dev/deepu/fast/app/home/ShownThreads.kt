@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadListRow
 import kotlinx.coroutines.flow.StateFlow
 
 /** A row that keeps the list still. */
@@ -28,6 +29,9 @@ class ShownThreads(private val live: StateFlow<ThreadListModel>) {
     } finally {
       holders.toList().forEach(RowHolder::letGo)
     }
+
+  /** False when the list stands still and [row] changed behind it. */
+  fun isCurrent(row: ThreadListRow): Boolean = holders.isEmpty() || live.value.rowOf(row.ref) == row
 
   fun hold(holder: RowHolder) {
     holders += holder

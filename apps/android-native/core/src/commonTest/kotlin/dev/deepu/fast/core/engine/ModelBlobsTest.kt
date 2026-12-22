@@ -173,7 +173,7 @@ class ModelBlobsTest {
         activityLive = false,
         lastError = "boom",
         lastErrorClass = "Provider",
-        pendingRequest = PendingRequest(RuntimeRequestId("q1"), RequestKind.McpElicitation, at(7), userOnly = true),
+        pendingRequest = PendingRequest(RuntimeRequestId("q1"), RequestKind.McpElicitation, at(7), userOnly = true, blocking = false),
         pendingGuestMessageCount = 2,
         preview = "last words",
         latestUserMessageAt = at(8),

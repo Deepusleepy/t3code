@@ -137,7 +137,7 @@ fun RowMenu(
         }
         MenuStep.ConfirmLead -> if (choices != null) Confirm(ActionWords.settling(choices.leadStakes), leadLabel(choices.lead), ButtonTone.Primary, onClose) { onPick(choices.lead) }
         MenuStep.ConfirmArchive -> if (choices != null) Confirm(ActionWords.archiving(choices.archiveStakes), "Archive", ButtonTone.Primary, onClose) { onPick(ThreadCommand.Archive) }
-        MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes), "Delete", ButtonTone.Danger, onClose) { onPick(ThreadCommand.Delete) }
+        MenuStep.ConfirmDelete -> Confirm(ActionWords.deleting(choices?.deleteStakes.orEmpty()), "Delete", ButtonTone.Danger, onClose) { onPick(ThreadCommand.Delete) }
       }
     }
   }
