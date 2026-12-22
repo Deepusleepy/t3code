@@ -1,5 +1,7 @@
 package dev.deepu.fast.core.files
 
+import dev.deepu.fast.core.evidence.CellWidth
+
 /** A file's text and where its lines start. Lines count from 0 here and from 1 on screen. A newline at the end starts no line of its own. */
 class SourceText(val text: String) {
   private val starts: IntArray
@@ -59,27 +61,14 @@ private fun IntArray.lastAtOrBefore(value: Int, size: Int): Int {
 object Cells {
   const val TAB = 4
 
-  /** The symbols below the CJK blocks that Unicode draws two cells wide, such as ✅ and ⭐. */
-  private const val WIDE_SYMBOLS =
-    "\u231A\u231B\u23E9\u23EA\u23EB\u23EC\u23F0\u23F3\u25FD\u25FE\u2614\u2615\u2648\u2649\u264A\u264B\u264C\u264D\u264E\u264F\u2650\u2651\u2652\u2653" +
-      "\u267F\u2693\u26A1\u26AA\u26AB\u26BD\u26BE\u26C4\u26C5\u26CE\u26D4\u26EA\u26F2\u26F3\u26F5\u26FA\u26FD\u2705\u270A\u270B\u2728\u274C\u274E" +
-      "\u2753\u2754\u2755\u2757\u2795\u2796\u2797\u27B0\u27BF\u2B1B\u2B1C\u2B50\u2B55"
-
   /** How many cells [char] takes when it starts at [column]. The second half of a surrogate pair and marks that combine take none. */
   fun width(char: Char, column: Int): Int {
     val code = char.code
     return when {
       code < 0x80 -> if (code == 9) TAB - column % TAB else 1
-      code < 0x300 -> 1
-      code <= 0x36F || code in 0x483..0x489 || code in 0x591..0x5BD || code in 0x64B..0x65F -> 0
-      code < 0x1100 -> 1
-      code in 0x231A..0x2B55 -> if (char in WIDE_SYMBOLS) 2 else 1
-      code <= 0x115F -> 2
-      code in 0x200B..0x200F || code in 0x20D0..0x20FF || code in 0xFE00..0xFE0F || code == 0xFEFF -> 0
-      code in 0xD800..0xDBFF -> 2
-      code in 0xDC00..0xDFFF -> 0
-      code in 0x2E80..0xA4CF || code in 0xAC00..0xD7A3 || code in 0xF900..0xFAFF || code in 0xFE30..0xFE6F || code in 0xFF01..0xFF60 || code in 0xFFE0..0xFFE6 -> 2
-      else -> 1
+      char.isHighSurrogate() -> 2
+      char.isLowSurrogate() -> 0
+      else -> CellWidth.of(code)
     }
   }
 

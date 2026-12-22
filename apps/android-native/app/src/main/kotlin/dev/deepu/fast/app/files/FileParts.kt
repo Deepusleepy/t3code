@@ -1,27 +1,38 @@
 package dev.deepu.fast.app.files
 
 import android.content.Context
-import android.content.Intent
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.Txt
-import dev.deepu.fast.app.ui.copyToClipboard
+import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.files.FileProblem
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.WorkspaceFiles
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.runtime.T3Core
 
 internal object FileGlyphs {
@@ -84,14 +95,27 @@ internal fun Notice(text: String, modifier: Modifier = Modifier, action: String?
   }
 }
 
-/** The system carries copied and shared text in one small parcel, and an app that hands it more than fits is killed. */
-internal const val MAX_HANDED_CHARS = 200_000
-
-internal fun handOut(context: Context, text: String, share: Boolean) {
-  when {
-    text.length > MAX_HANDED_CHARS -> tell(context, "That is too long to ${if (share) "share" else "copy"} at once. Select fewer lines.")
-    share -> context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
-    else -> copyToClipboard(context, text)
+/** Says that the thread, or a subagent of it, waits for an answer, and leads to it. A file can be read for a long time. */
+@Composable
+internal fun WaitingLine(core: T3Core, thread: ThreadRef, onThread: () -> Unit, isLowest: Boolean = true) {
+  val ask by remember(core, thread) { core.waitsFor(thread) }.collectAsState(null)
+  val waits = ask ?: return
+  val theme = Fast.theme
+  val colors = theme.colors
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .background(colors.header)
+      .tap(onClick = onThread)
+      .then(if (isLowest) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+      .heightIn(min = theme.size.touch)
+      .padding(horizontal = theme.space.gutter),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
+  ) {
+    if (waits == ChildAsk.Approval) Icon(Glyphs.Shield, colors.warningForeground, theme.size.iconSmall) else Icon(Glyphs.HelpCircle, colors.statusIndigo, theme.size.iconSmall)
+    Txt(if (waits == ChildAsk.Approval) "This thread needs your approval" else "This thread needs your input", theme.type.labelMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
+    Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
   }
 }
 

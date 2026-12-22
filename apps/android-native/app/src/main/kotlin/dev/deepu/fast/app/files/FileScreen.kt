@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -54,6 +55,8 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.copyToClipboard
+import dev.deepu.fast.app.ui.shareText
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.files.FileContent
@@ -68,6 +71,7 @@ import dev.deepu.fast.core.runtime.T3Core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val NOWHERE = 0
@@ -92,19 +96,22 @@ private class TextTools {
 
 /** One file, read only: text with its lines and colors, or an image. */
 @Composable
-internal fun FileScreen(core: T3Core, route: Route.File, onBack: () -> Unit) {
+internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, onBack: () -> Unit) {
   val workspace = route.workspace
   val files = rememberFiles(core, workspace)
   var asked by remember { mutableIntStateOf(0) }
   val view by remember(files, asked) { files.open(route.path) }.collectAsState(NOT_YET)
   val content = view.content
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   val tools = remember { TextTools() }
   var isMenuOpen by remember { mutableStateOf(false) }
   val find = rememberTextFieldState()
   var line by rememberSaveable { mutableIntStateOf(route.line ?: NOWHERE) }
   var lineEnd by rememberSaveable { mutableIntStateOf(route.endLine ?: NOWHERE) }
   val name = route.path.substringAfterLast('/')
+  val thread = remember(workspace) { ThreadRef(workspace.environment, workspace.thread) }
+  val share: (String) -> Unit = { text -> scope.launch(Dispatchers.Main.immediate) { shareText(context, text, name) } }
   Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
       AppBar(title = name, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
@@ -114,19 +121,19 @@ internal fun FileScreen(core: T3Core, route: Route.File, onBack: () -> Unit) {
       if (content is FileContent.Text && tools.isFinding) FindBar(find, tools)
       Column(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).imePadding()) {
         for (note in notesOn(view)) Txt(note, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.fillMaxWidth().background(Fast.colors.header).padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2))
-        when (content) {
-          is FileContent.Text ->
-            if (content.source.text.isEmpty()) Notice("This file is empty.")
-            else {
-              TextFile(content, route.path, tools, line, lineEnd, onArrived = { line = NOWHERE }, Modifier.weight(1f))
-              SelectionBar(core, workspace.let { ThreadRef(it.environment, it.thread) }, route.path, tools)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+          when (content) {
+            is FileContent.Text ->
+              if (content.source.text.isEmpty()) Notice("This file is empty.")
+              else TextFile(content, route.path, tools, line, lineEnd, onArrived = { line = NOWHERE }, Modifier.fillMaxSize())
+            is FileContent.Picture -> PictureFile(content, name, Modifier.fillMaxSize())
+            null -> {
+              val problem = view.problem
+              if (problem != null) Notice(problem.words(), action = "Try again") { asked++ } else SlowNotice()
             }
-          is FileContent.Picture -> PictureFile(content, name, Modifier.weight(1f))
-          null -> {
-            val problem = view.problem
-            if (problem != null) Notice(problem.words(), action = "Try again") { asked++ } else SlowNotice()
           }
         }
+        Foot(core, thread, route.path, tools.takeIf { content is FileContent.Text }, share, onThread)
       }
     }
     if (isMenuOpen) {
@@ -138,7 +145,8 @@ internal fun FileScreen(core: T3Core, route: Route.File, onBack: () -> Unit) {
           line = chosen
         },
         onRead = { asked++ },
-        onHandOut = { text, share -> handOut(context, text, share) },
+        onCopy = { copyToClipboard(context, it) },
+        onShare = share,
         onClose = { isMenuOpen = false },
       )
     }
@@ -261,7 +269,13 @@ private fun stand(layout: SourceLayout, match: Int) {
 }
 
 @Composable
-private fun SelectionBar(core: T3Core, thread: ThreadRef, path: String, tools: TextTools) {
+private fun Foot(core: T3Core, thread: ThreadRef, path: String, tools: TextTools?, onShare: (String) -> Unit, onThread: () -> Unit) {
+  WaitingLine(core, thread, onThread, isLowest = tools?.layout?.marks?.selected == null)
+  if (tools != null) SelectionBar(core, thread, path, tools, onShare)
+}
+
+@Composable
+private fun SelectionBar(core: T3Core, thread: ThreadRef, path: String, tools: TextTools, onShare: (String) -> Unit) {
   val marks = tools.layout?.marks ?: return
   val selected = marks.selected ?: return
   val context = LocalContext.current
@@ -275,10 +289,10 @@ private fun SelectionBar(core: T3Core, thread: ThreadRef, path: String, tools: T
   ) {
     Txt(if (lines.first == lines.last) "Line ${lines.first + 1}" else "Lines ${lines.first + 1}–${lines.last + 1}", theme.type.footnote, theme.colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
     BarWord("Copy") {
-      handOut(context, selected.text(marks.source), share = false)
+      copyToClipboard(context, selected.text(marks.source))
       clear()
     }
-    BarWord("Share") { handOut(context, selected.text(marks.source), share = true) }
+    BarWord("Share") { onShare(selected.text(marks.source)) }
     BarWord("Quote") {
       val quote = quoteOf(path, marks.source, lines.first, lines.last)
       if (quote == null) return@BarWord tell(context, "That is too long for one message. Select fewer lines.")
@@ -316,7 +330,7 @@ private fun PictureFile(content: FileContent.Picture, name: String, modifier: Mo
 }
 
 @Composable
-private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Unit, onRead: () -> Unit, onHandOut: (String, Boolean) -> Unit, onClose: () -> Unit) {
+private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Unit, onRead: () -> Unit, onCopy: (String) -> Unit, onShare: (String) -> Unit, onClose: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   var isChoosingLine by remember { mutableStateOf(false) }
@@ -349,10 +363,10 @@ private fun FileMenu(text: FileContent.Text?, path: String, onLine: (Int) -> Uni
         Txt("Go to line", theme.type.body, colors.foreground, Modifier.fillMaxWidth().tap { isChoosingLine = true }.heightIn(min = theme.size.touch).padding(vertical = theme.space.unit * 3))
         item(if (wrapsLines) "Stop wrapping long lines" else "Wrap long lines") { wrapsLines = !wrapsLines }
       }
-      item("Copy path") { onHandOut(path, false) }
+      item("Copy path") { onCopy(path) }
       if (text != null) {
-        item("Copy file") { onHandOut(text.source.text, false) }
-        item("Share file") { onHandOut(text.source.text, true) }
+        item("Copy file") { onCopy(text.source.text) }
+        item("Share file") { onShare(text.source.text) }
       }
       item("Load again", onRead)
     }

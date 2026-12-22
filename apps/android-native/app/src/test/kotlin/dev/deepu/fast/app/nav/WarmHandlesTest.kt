@@ -229,6 +229,8 @@ class WarmHandlesTest {
 
     override fun files(workspace: Workspace) = error("not called")
 
+    override fun waitsFor(ref: ThreadRef) = error("not called")
+
     override fun addToDraft(ref: ThreadRef, text: String) = error("not called")
 
     override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef) = error("not called")

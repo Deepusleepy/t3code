@@ -54,6 +54,7 @@ import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.Revisions
 import dev.deepu.fast.core.present.SetupModel
@@ -83,6 +84,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -303,6 +305,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun cancelPrefetch(ref: ThreadRef) {
     hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
   }
+
+  override fun waitsFor(ref: ThreadRef): Flow<ChildAsk?> =
+    hosts.flatMapLatest { all -> all.byEnv[ref.environmentId]?.engine?.shell?.map { it.asks.within(ref.threadId) } ?: flowOf(null) }.distinctUntilChanged()
 
   override fun threadTitle(ref: ThreadRef): String? =
     hosts.value.byEnv[ref.environmentId]?.engine?.shell?.value?.state?.threads?.get(ref.threadId.value)?.let(ChildAsks::titleOf)

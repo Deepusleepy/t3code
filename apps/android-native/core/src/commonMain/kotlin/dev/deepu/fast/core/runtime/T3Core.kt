@@ -21,13 +21,14 @@ import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
-import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.net.WireSocketFactory
+import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.setup.SetupProgress
@@ -131,6 +132,9 @@ interface T3Core {
   fun prefetch(ref: ThreadRef)
 
   fun cancelPrefetch(ref: ThreadRef)
+
+  /** What [ref] or a child thread below it waits on the user for, or null while nothing does. */
+  fun waitsFor(ref: ThreadRef): Flow<ChildAsk?>
 
   /** The thread's title as its paired host last listed it, or null when this client does not know the thread. */
   fun threadTitle(ref: ThreadRef): String?

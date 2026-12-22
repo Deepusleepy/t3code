@@ -61,6 +61,8 @@ class FilesFlowTest {
   private val host = FakeHost(socketThread).apply { keepsFrames = false }
   private val world = FakeWorld(host, socketThread).apply { files.writeDemo() }
 
+  private lateinit var core: T3Core
+
   @After
   fun close() {
     scope.cancel()
@@ -132,6 +134,22 @@ class FilesFlowTest {
   }
 
   @Test
+  fun aSubagentsApprovalIsOneTapAwayWhileAFileIsOpen() {
+    openFiles()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("package.json"))
+    tap("package.json")
+    page("\"demo\"")
+    val (parent, child) = core.threads.value.rows.map { it.ref.threadId.value }
+    world.nest(child, parent)
+    world.ask(child, listOf("r1" to "rm -rf build"))
+    waitFor("This thread needs your approval")
+    tap("This thread needs your approval")
+    waitFor("rm -rf build", substring = true)
+    world.resolve(child, "r1")
+    compose.waitUntil(WAIT_MS) { !shows("rm -rf build", substring = true) }
+  }
+
+  @Test
   fun filesNamedInAReplyOpenAndEverythingElseStaysAsItWas() {
     val opened = ArrayList<FileLink>()
     val blocks = MarkdownParser.parse("[feed](src/feed/FeedList.tsx#L10-L12)\n\n`src/a.ts:7`\n\n`/compact`\n\n[site](https://example.com/a.ts)")
@@ -146,7 +164,7 @@ class FilesFlowTest {
   }
 
   private fun openFiles() {
-    val core = pairedCore()
+    core = pairedCore()
     val request = LaunchRequest(1, thread = core.threads.value.rows.first().ref)
     val pairings = Pairings(core, scope)
     compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(request)) } }

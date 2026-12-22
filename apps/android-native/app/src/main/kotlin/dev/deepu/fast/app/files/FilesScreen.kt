@@ -57,6 +57,7 @@ import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.files.FileEntry
 import dev.deepu.fast.core.files.SearchModel
 import dev.deepu.fast.core.files.TreeRow
@@ -68,7 +69,7 @@ private val INDENT = 16.dp
 
 /** One workspace's files as a tree, and by name once something is typed. */
 @Composable
-internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> Unit, onBack: () -> Unit) {
+internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> Unit, onThread: () -> Unit, onBack: () -> Unit) {
   val files = rememberFiles(core, route.workspace)
   val open = remember(route.workspace) { OpenFolders.of(route.workspace) }
   val query = rememberTextFieldState()
@@ -84,15 +85,18 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
     Column(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).imePadding()) {
       LineField(query, "Search files", Modifier.padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2), Glyphs.Search)
       val found by remember(files) { files.search(snapshotFlow { query.text.toString() }) }.collectAsState(SearchModel.EMPTY)
-      if (query.text.isBlank()) {
-        Tree(files, open.value, onToggle = open::toggle, onOpen)
-      } else {
-        Found(files, found, onOpen) { folder ->
-          open.value += generateSequence(folder) { it.substringBeforeLast('/', "").ifEmpty { null } }
-          refresh()
-          query.clearText()
+      Box(Modifier.weight(1f).fillMaxWidth()) {
+        if (query.text.isBlank()) {
+          Tree(files, open.value, onToggle = open::toggle, onOpen)
+        } else {
+          Found(files, found, onOpen) { folder ->
+            open.value += generateSequence(folder) { it.substringBeforeLast('/', "").ifEmpty { null } }
+            refresh()
+            query.clearText()
+          }
         }
       }
+      WaitingLine(core, remember(route.workspace) { ThreadRef(route.workspace.environment, route.workspace.thread) }, onThread)
     }
   }
 }
