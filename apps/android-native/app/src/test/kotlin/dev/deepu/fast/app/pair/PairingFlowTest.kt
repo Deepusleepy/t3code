@@ -272,6 +272,30 @@ class PairingFlowTest {
   }
 
   @Test
+  fun aPhoneWithACameraOffersToScanAndAsksForNothingToTypeUnlessToldTo() {
+    shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+    show()
+    assertTrue(shows("Scan QR code"))
+    assertFalse(compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty())
+    tap("Type it instead")
+    pasteAndPair()
+    compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+  }
+
+  @Test
+  fun aScannedCodeAsksOnlyWhetherToPairAndCanStillBeEdited() {
+    shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+    show()
+    compose.runOnIdle { pairings.offer(world.pairingLink, Pairings.Source.Scan) }
+    compose.waitUntil(WAIT_MS) { shows("The code goes to ${FakeWorld.ORIGIN}") }
+    assertFalse(compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty())
+    tap("Edit")
+    compose.onNode(hasContentDescription("Address")).assertTextEquals(FakeWorld.ORIGIN)
+    pressPair()
+    compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+  }
+
+  @Test
   fun aRefusedCameraLeavesAWayToAllowItAndTheFormToTypeIn() {
     shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
     val refusing =
@@ -330,7 +354,7 @@ class PairingFlowTest {
 
   private fun back() = compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
 
-  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty()
+  private fun showsForm() = compose.onAllNodes(hasContentDescription("Address")).fetchSemanticsNodes().isNotEmpty() || shows("Pair with this host?")
 
   private fun shows(text: String, substring: Boolean = false) = compose.onAllNodes(hasText(text, substring)).fetchSemanticsNodes().isNotEmpty()
 
