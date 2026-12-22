@@ -367,6 +367,7 @@ class CardsPressTest {
     core.lateImages = true
     reopenTheScreen()
     compose.onNode(hasSetTextAction()).performTextInput("only words")
+    awaitNode(hasContentDescription("Queue message"))
     compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
     compose.onNode(hasContentDescription("Queue message")).performClick()
     showImages(HeldImages.NONE)

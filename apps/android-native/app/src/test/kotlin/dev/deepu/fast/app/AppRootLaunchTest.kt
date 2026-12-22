@@ -3,11 +3,12 @@ package dev.deepu.fast.app
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import dev.deepu.fast.app.pair.Pairings
@@ -242,8 +243,8 @@ class AppRootLaunchTest {
     val restore = StateRestorationTester(compose)
     val pairings = Pairings(core, scope)
     restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
-    compose.onNode(hasSetTextAction()).performTextInput(world.pairingLink)
-    compose.onNode(hasText("Pair")).performClick()
+    compose.onNode(hasContentDescription("Address")).performTextInput(world.pairingLink)
+    compose.onNode(hasText("Pair")).performScrollTo().performClick()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
 
     restore.emulateSavedInstanceStateRestore()
@@ -268,8 +269,8 @@ class AppRootLaunchTest {
     restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.onNode(hasContentDescription("Pair a host")).performClick()
     exchange = CompletableDeferred()
-    compose.onNode(hasSetTextAction()).performTextInput(world.pairingLink)
-    compose.onNode(hasText("Pair")).performClick()
+    compose.onNode(hasContentDescription("Address")).performTextInput(world.pairingLink)
+    compose.onNode(hasText("Pair")).performScrollTo().performClick()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
 
     restore.emulateSavedInstanceStateRestore()
@@ -292,8 +293,8 @@ class AppRootLaunchTest {
     val pairings = Pairings(core, scope)
     val restore = StateRestorationTester(compose)
     restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
-    compose.onNode(hasSetTextAction()).performTextInput(world.pairingLink)
-    compose.onNode(hasText("Pair")).performClick()
+    compose.onNode(hasContentDescription("Address")).performTextInput(world.pairingLink)
+    compose.onNode(hasText("Pair")).performScrollTo().performClick()
     compose.waitUntil(WAIT_MS) { shows("Pairing…") }
 
     restore.emulateSavedInstanceStateRestore()
@@ -309,7 +310,7 @@ class AppRootLaunchTest {
     runBlocking { withTimeout(WAIT_MS) { core.facts.first { facts -> facts.values.any { it.providers.isNotEmpty() } } } }
     val pairings = Pairings(core, scope)
     compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, shared = SHARED))) } }
-    compose.waitUntil(WAIT_MS) { shows("New thread") && shows(SHARED) }
+    compose.waitUntil(WAIT_MS) { shows("New thread") && shows(SHARED) && compose.onAllNodes(hasText("Start") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
 
     compose.onNode(hasText("Start")).performClick()
     compose.waitUntil(WAIT_MS) { !shows("New thread") && shows(SHARED) }
@@ -340,7 +341,7 @@ class AppRootLaunchTest {
     const val THREAD = "thread-3"
     const val SHARED = "Summarize the release notes I just shared"
     const val HOST_NOT_PAIRED = "Host not paired"
-    const val PAIR_PROMPT = "Paste a pairing link"
+    const val PAIR_PROMPT = "Paste the pairing link as the address, or type both."
     const val WAIT_MS = 15_000L
   }
 }

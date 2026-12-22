@@ -32,6 +32,8 @@ data class HttpRequest(
   val headers: List<Pair<String, String>> = emptyList(),
   val body: String? = null,
   val contentType: String? = null,
+  /** How long to try each address behind the host's name, or null for as long as the transport usually does. */
+  val connectTimeoutMs: Long? = null,
 ) {
   override fun toString() = "HttpRequest($method)"
 }

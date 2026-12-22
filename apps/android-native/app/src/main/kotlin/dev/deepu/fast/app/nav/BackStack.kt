@@ -26,6 +26,10 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
     return dropped
   }
 
+  fun putUnder(make: (id: String) -> Route) {
+    routes = listOf(make(newId())) + routes
+  }
+
   fun pop(): Boolean {
     if (routes.size <= 1) return false
     routes = routes.dropLast(1)
@@ -33,10 +37,14 @@ class BackStack(initial: List<Route>, private var nextId: Long) {
   }
 
   companion object {
-    val Saver: Saver<BackStack, List<String>> =
+    val Saver: Saver<BackStack, List<Any>> =
       Saver(
-        save = { stack -> listOf(stack.nextId.toString()) + stack.routes.map(Route::encode) },
-        restore = { saved -> BackStack(saved.drop(1).map(Route::decode), saved.first().toLong()) },
+        save = { stack -> listOf<Any>(stack.nextId) + stack.routes.map { ArrayList(Route.encode(it)) } },
+        restore = { saved ->
+          val nextId = saved.firstOrNull() as? Long
+          val routes = saved.drop(1).map { route -> (route as? List<*>)?.filterIsInstance<String>()?.let(Route::decode) }
+          if (nextId == null || routes.isEmpty() || null in routes) null else BackStack(routes.filterNotNull(), nextId)
+        },
       )
   }
 }
