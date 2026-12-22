@@ -70,10 +70,18 @@ export const listFrames = (lines: ReadonlyArray<LogLine>): ListFrame[] =>
       }),
   }));
 
-const NEWEST = 8;
+const LAST_TURN = 2;
 
-const standing = (messages: ReadonlyArray<HostMessage>) =>
-  messages.filter((message) => message.stands).slice(-NEWEST);
+/**
+ * What a frame owes: a chat opens with its newest turns only, so everything the host has from the
+ * oldest message on screen, and never less than the last prompt and its reply.
+ */
+function owed(frame: ThreadFrame, messages: ReadonlyArray<HostMessage>): HostMessage[] {
+  const standing = messages.filter((message) => message.stands);
+  const oldest = standing.findIndex((message) => frame.shown.has(markName(message.id)));
+  const from = Math.max(0, standing.length - LAST_TURN);
+  return standing.slice(oldest < 0 ? from : Math.min(oldest, from));
+}
 
 const has = (frame: ThreadFrame, message: HostMessage) =>
   (frame.shown.get(markName(message.id)) ?? -1) >= message.length;
@@ -94,14 +102,13 @@ export function threadTimeToCurrent(
   atStart: ReadonlyArray<HostMessage>,
   atEnd: ReadonlyArray<HostMessage>,
 ): TimeToCurrent {
-  const wanted = standing(atStart);
   const before = frames.findLast((frame) => frame.atUs < startUs);
   const after = [
     ...(before ? [{ ...before, atUs: startUs }] : []),
     ...frames.filter((frame) => frame.atUs >= startUs),
   ];
   const reached = after.find(
-    (frame) => frame.current && wanted.every((message) => has(frame, message)),
+    (frame) => frame.current && owed(frame, atStart).every((message) => has(frame, message)),
   );
   const claimed = after.find((frame) => frame.current);
   const wronglyCurrentMs =
@@ -109,7 +116,8 @@ export function threadTimeToCurrent(
   const result = { currentMs: reached ? ms(reached.atUs - startUs) : null, wronglyCurrentMs };
   if (!reached) {
     const last = after.at(-1);
-    const missing = last ? wanted.filter((message) => !has(last, message)).length : wanted.length;
+    const wanted = last ? owed(last, atStart) : [];
+    const missing = last ? wanted.filter((message) => !has(last, message)).length : "all";
     return {
       ...result,
       ok: false,
@@ -124,9 +132,9 @@ export function threadTimeToCurrent(
 function finalMistake(frame: ThreadFrame, host: ReadonlyArray<HostMessage>): string | null {
   if (!frame.current) return "the last screen was not current";
   const known = new Set(host.map((message) => markName(message.id)));
-  const strangers = [...frame.shown.keys()].slice(-NEWEST).filter((id) => !known.has(id));
+  const strangers = [...frame.shown.keys()].filter((id) => !known.has(id));
   if (strangers.length) return `${strangers.length} messages on screen that the host does not have`;
-  const wanted = standing(host);
+  const wanted = owed(frame, host);
   const wrong = wanted.filter(
     (message) => frame.shown.get(markName(message.id)) !== message.length,
   );

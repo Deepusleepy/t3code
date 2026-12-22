@@ -212,7 +212,7 @@ class Host {
     );
   }
 
-  messages(threadId: string, count = 120): HostMessage[] {
+  messages(threadId: string, count = 1_000): HostMessage[] {
     const rows = (
       this.db
         .prepare(

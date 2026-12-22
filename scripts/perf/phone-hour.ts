@@ -14,6 +14,7 @@ import { perfApp } from "./apps.ts";
 import {
   listFrames,
   listTimeToCurrent,
+  markName,
   threadFrames,
   threadTimeToCurrent,
   type ListTruth,
@@ -160,6 +161,17 @@ async function pairedWithLargeHost() {
   return info;
 }
 
+/** Some systems refuse the profile file; the app's own receiver then installs the one inside the APK. */
+function installedWith(profile: string) {
+  try {
+    phone.adb(["install-multiple", "-r", "-g", apk, profile], 300_000);
+    return true;
+  } catch (error) {
+    if (error instanceof CableGone) throw error;
+    return false;
+  }
+}
+
 function install(compile: boolean) {
   const installer = /installerPackageName=(\S+)/.exec(
     phone.shell(`dumpsys package ${app.pkg} | grep -m1 installerPackageName`),
@@ -168,8 +180,12 @@ function install(compile: boolean) {
     throw new Error(`${app.pkg} was installed by ${installer}; not replacing it`);
   if (phone.shell(`pm path ${app.pkg}`)) phone.adb(["uninstall", app.pkg]);
   const profile = compile ? buildDexMetadataForApk(apk, NodePath.join(out, "dm")) : null;
-  if (profile) phone.adb(["install-multiple", "-r", "-g", apk, profile], 300_000);
-  else phone.adb(["install", "-r", "-g", apk], 300_000);
+  const withProfile = profile !== null && installedWith(profile);
+  if (!withProfile) phone.adb(["install", "-r", "-g", apk], 300_000);
+  if (profile && !withProfile)
+    phone.shell(
+      `am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE ${app.pkg}/androidx.profileinstaller.ProfileInstallReceiver`,
+    );
   if (compile) phone.shell(`cmd package compile -m speed-profile -f ${app.pkg}`, 300_000);
   phone.findComponent();
   paired = false;
@@ -233,6 +249,7 @@ const wireSince = (from: number, startUs: number) => {
 };
 
 async function agentThreadOpen(info: HostInfo) {
+  phone.stop();
   const from = phone.lines.length;
   const id = info.threads.agent!;
   phone.open(threadLink(info, id));
@@ -393,7 +410,6 @@ async function hostToPhone(rep: number) {
     "GET",
   );
   const frames = threadFrames(phone.lines.slice(from), id);
-  const { markName } = await import("./current.ts");
   const first = new Map<string, { at: string; length: number }>();
   for (const event of events) first.set(event.id, first.get(event.id) ?? event);
   const delays: number[] = [];

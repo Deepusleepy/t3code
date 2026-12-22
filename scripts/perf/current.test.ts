@@ -95,6 +95,33 @@ NodeTest.test("a wrong or incomplete last screen fails however fast it was", () 
   NodeAssert.equal(judge(drew(120, 1, "Current", [["a", 5]])).ok, false, "never current");
 });
 
+NodeTest.test(
+  "a chat that opens with its newest turn owes no older ones, but nothing in between",
+  () => {
+    const host = ["a", "b", "c", "d", "e", "f"].map((id) => stands(id, 5));
+    const shown = (ids: string) =>
+      threadTimeToCurrent(
+        threadFrames(
+          drew(
+            120,
+            1,
+            "Current",
+            [...ids].map((id) => [id, 5]),
+          ),
+          "t",
+        ),
+        100_000,
+        host,
+        host,
+      ).ok;
+    NodeAssert.ok(shown("ef"));
+    NodeAssert.ok(shown("cdef"));
+    NodeAssert.equal(shown("cdf"), false);
+    NodeAssert.equal(shown("f"), false);
+    NodeAssert.equal(shown("abcd"), false);
+  },
+);
+
 NodeTest.test("a list is current once every changed thread is on top with its new title", () => {
   const list = (atMs: number, revision: number, rows: Array<[string, string]>) => [
     { atUs: atMs * 1000, text: `T3Perf: list_drawn revision=${revision} rows=3` },

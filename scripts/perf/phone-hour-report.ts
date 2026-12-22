@@ -72,7 +72,29 @@ const frameRows = (markdown: string) =>
         .map((part) => part.trim()),
     );
 
-function report(dir: string, earlier: string): string {
+function traceFacts(directory: string, traceProcessor: string): string | null {
+  if (!traceProcessor || !NodeFS.existsSync(directory)) return null;
+  const files = NodeFS.readdirSync(directory).filter((name) => name.endsWith(".pftrace"));
+  if (!files.length) return null;
+  const query = NodePath.join(import.meta.dirname, "trace-facts.sql");
+  const rows = files.flatMap((name) =>
+    NodeChildProcess.execFileSync(
+      traceProcessor,
+      ["query", "--no-agent", "-f", query, NodePath.join(directory, name)],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    )
+      .trim()
+      .split("\n")
+      .slice(1)
+      .map((line) => [
+        NodePath.basename(name, ".pftrace"),
+        ...line.split(",").map((cell) => cell.replaceAll('"', "").replace("[NULL]", "-")),
+      ]),
+  );
+  return table(["Trace", "What", "Name", "Count", "Worst ms", "Median ms", "Total ms"], rows);
+}
+
+function report(dir: string, earlier: string, traceProcessor: string): string {
   const results = NodeFS.readFileSync(NodePath.join(dir, "cases.jsonl"), "utf8")
     .split("\n")
     .filter(Boolean)
@@ -178,6 +200,12 @@ function report(dir: string, earlier: string): string {
       )}`,
     );
 
+  const traces = traceFacts(NodePath.join(dir, "traces"), traceProcessor);
+  if (traces)
+    parts.push(
+      `## Traces\n\nWhere the time went, from the system traces. \`item_*\` is one list row, \`screen_compose\` a whole screen. Frames are named by what made them late.\n\n${traces}`,
+    );
+
   const comparable = NodePath.join(dir, "comparable");
   if (NodeFS.existsSync(NodePath.join(comparable, "round-1/native/samples.jsonl"))) {
     NodeChildProcess.execFileSync("node", [
@@ -208,6 +236,6 @@ function report(dir: string, earlier: string): string {
 }
 
 const dir = NodePath.resolve(arg("dir"));
-const text = report(dir, arg("earlier", ""));
+const text = report(dir, arg("earlier", ""), arg("trace-processor", ""));
 NodeFS.writeFileSync(NodePath.join(dir, "report.md"), text);
 console.log(text);
