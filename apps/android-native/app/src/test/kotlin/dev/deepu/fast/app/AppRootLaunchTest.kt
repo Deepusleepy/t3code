@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
@@ -309,7 +310,7 @@ class AppRootLaunchTest {
     runBlocking { withTimeout(WAIT_MS) { core.facts.first { facts -> facts.values.any { it.providers.isNotEmpty() } } } }
     val pairings = Pairings(core, scope)
     compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1, shared = SHARED))) } }
-    compose.waitUntil(WAIT_MS) { shows("New thread") && shows(SHARED) }
+    compose.waitUntil(WAIT_MS) { shows("New thread") && shows(SHARED) && compose.onAllNodes(hasText("Start") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
 
     compose.onNode(hasText("Start")).performClick()
     compose.waitUntil(WAIT_MS) { !shows("New thread") && shows(SHARED) }
