@@ -19,12 +19,14 @@ import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.runtime.AppLifecycle
+import dev.deepu.fast.core.runtime.ChildAnswer
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.runtime.NetworkEvent
@@ -145,6 +147,8 @@ class WarmHandlesTest {
 
     override fun detach(id: String) = Unit
 
+    override fun retryImages() = Unit
+
     override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 
     override fun act(action: ThreadAction) = Unit
@@ -204,6 +208,15 @@ class WarmHandlesTest {
 
     override fun dismissAction(id: ActionId) = error("not called")
 
+    override val childAnswers: StateFlow<List<ChildAnswer>>
+      get() = error("not read")
+
+    override fun childRequests(parent: ThreadRef, child: AskingChild) = error("not called")
+
+    override fun retryAnswer(answer: ChildAnswer) = error("not called")
+
+    override fun dismissAnswer(answer: ChildAnswer) = error("not called")
+
     override fun archived(environment: EnvironmentId) = error("not called")
 
     override fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?> = error("not called")
@@ -214,11 +227,15 @@ class WarmHandlesTest {
 
     override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef) = error("not called")
 
+    override suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef) = error("not called")
+
     override fun rename(environment: EnvironmentId, nickname: String?) = error("not called")
 
     override fun prefetch(ref: ThreadRef) = Unit
 
     override fun cancelPrefetch(ref: ThreadRef) = Unit
+
+    override fun threadTitle(ref: ThreadRef) = error("not called")
 
     override fun thread(ref: ThreadRef): ThreadHandle = CountingHandle(ref).also { opened += it }
 

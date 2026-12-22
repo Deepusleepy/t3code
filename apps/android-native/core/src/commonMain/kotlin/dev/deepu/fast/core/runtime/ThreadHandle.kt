@@ -45,6 +45,9 @@ interface ThreadHandle {
 
   fun detach(id: String)
 
+  /** Tries again to read the composer's stored images after [images] said that failed. */
+  fun retryImages()
+
   /**
    * A new operation. [text] is exactly what the field shows at the tap and [images] what the composer showed; either may be
    * empty, not both. Images go only to a host that takes uploads, never while more are being made ready, and only while they fit

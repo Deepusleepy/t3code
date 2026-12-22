@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.present.derive
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ItemRef
@@ -19,6 +20,7 @@ import dev.deepu.fast.core.present.ErrorRow
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.FoldKind
+import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.PlanRow
@@ -240,6 +242,44 @@ class FeedDeriverTest {
     val reasoning = live.filterIsInstance<ReasoningRow>()
     assertEquals(listOf(FeedLabel.Said("Planning the fix")), reasoning.filter { it.key != FeedDeriver.LIVE_ACTIVITY_ROW_KEY }.map { it.summary }, live.describe())
     assertTrue(reasoning.first().streaming)
+  }
+
+  @Test
+  fun messagesSomeoneElseWroteSayWhoWroteThemAndAMovedThreadShowsWhereItPickedUp() {
+    val rows =
+      FeedDeriver()
+        .derive(
+          TypedFeed.inline(
+            """
+            {"runs": [{"id": "r1", "ordinal": 1, "status": "completed", "startedAt": 0, "completedAt": 20}],
+             "items": [
+              {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "thread:import:0a1b:continue", "text": "Pick up here", "createdBy": "agent", "creationSource": "server", "linkedSender": {"environmentId": "e2", "threadId": "t9", "title": "Old home"}},
+              {"id": "i2", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Mine"},
+              {"id": "i3", "runId": "r1", "type": "user_message", "messageId": "m2", "text": "Check the build", "createdBy": "agent", "creationSource": "mcp", "senderThreadId": "t5"},
+              {"id": "i4", "runId": "r1", "type": "user_message", "messageId": "m3", "text": "Linked ask", "createdBy": "agent", "creationSource": "mcp", "linkedSender": {"environmentId": "e2", "threadId": "t6", "title": "Planner"}},
+              {"id": "i5", "runId": "r1", "type": "user_message", "messageId": "m4", "text": "Run nightly", "createdBy": "agent", "creationSource": "server", "scheduledTaskId": "task1"},
+              {"id": "i6", "runId": "r1", "type": "user_message", "messageId": "scheduled-task-message:task2:1:scheduled", "text": "[Triggered by schedule task: Nightly]\n\nRun it"},
+              {"id": "i7", "runId": "r1", "type": "user_message", "messageId": "m5", "text": "Tidy up", "createdBy": "agent", "creationSource": "server"},
+              {"id": "i8", "runId": "r1", "type": "user_message", "messageId": "m6", "text": "Ana (guest): hi", "context": {"version": 1, "guest": {"guestMessageId": "g1", "name": "Ana", "text": "hi"}, "records": []}},
+              {"id": "i9", "runId": "r1", "type": "assistant_message", "messageId": "a1", "text": "Done"}
+             ]}
+            """,
+          ),
+        )
+    assertEquals(
+      listOf(
+        null to "Mine",
+        MessageAuthor.Agent(ThreadId("t5"), null, null) to "Check the build",
+        MessageAuthor.Agent(ThreadId("t6"), EnvironmentId("e2"), "Planner") to "Linked ask",
+        MessageAuthor.Automation to "Run nightly",
+        MessageAuthor.Automation to "Run it",
+        MessageAuthor.T3Code to "Tidy up",
+        MessageAuthor.Guest("Ana") to "hi",
+      ),
+      rows.filterIsInstance<UserMessageRow>().map { it.author to it.text },
+      rows.describe(),
+    )
+    assertEquals(listOf(DividerKind.Handoff to FeedLabel.Stock.ThreadMoved), rows.filterIsInstance<DividerRow>().map { it.kind to it.label })
   }
 
   @Test

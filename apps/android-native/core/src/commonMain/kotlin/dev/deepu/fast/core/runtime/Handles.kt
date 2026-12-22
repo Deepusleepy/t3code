@@ -23,7 +23,6 @@ import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.WorkEntry
-import dev.deepu.fast.core.present.derive.RequestCards
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
@@ -58,12 +57,18 @@ internal class LiveHandle(
 
   private val composer = ImageSlot.Composer(ref.environmentId, ref.threadId)
 
-  override val images: StateFlow<HeldImages> = pictures?.tray(composer) ?: NO_IMAGES
+  private val held = pictures?.open(composer)
+
+  override val images: StateFlow<HeldImages> = held?.images ?: NO_IMAGES
 
   override fun attach(images: List<ImageSource>): Deferred<Intake> = pictures?.take(images) { composer.takeIf { grant.isCurrent } } ?: notTaken(images)
 
   override fun detach(id: String) {
     pictures?.detach(composer, id, ::engineLive)
+  }
+
+  override fun retryImages() {
+    held?.retry()
   }
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
@@ -98,7 +103,7 @@ internal class LiveHandle(
     val intent =
       when (action) {
         is ThreadAction.Stop -> ThreadIntent.Stop(action.control.run, action.control.operation)
-        is ThreadAction.Respond -> ThreadIntent.Respond(action.choice.request, action.choice.shown, RequestCards.decisionOf(action.choice.kind), action.feedback, action.choice.holder)
+        is ThreadAction.Respond -> action.choice.intent(action.feedback)
         is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers, action.card.operation)
         is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown, action.card.operation)
         is ThreadAction.ResumeQueue -> ThreadIntent.ResumeQueue(action.queue.resume)
@@ -147,6 +152,7 @@ internal class LiveHandle(
     if (!open.exchange(false)) return
     lease.release()
     slot.unbind()
+    held?.close()
   }
 }
 
@@ -159,6 +165,8 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override fun attach(images: List<ImageSource>): Deferred<Intake> = notTaken(images)
 
   override fun detach(id: String) = Unit
+
+  override fun retryImages() = Unit
 
   override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
 

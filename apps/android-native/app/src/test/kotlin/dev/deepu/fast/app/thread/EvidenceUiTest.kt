@@ -1,5 +1,7 @@
 package dev.deepu.fast.app.thread
 
+import dev.deepu.fast.app.ui.AuthorLine
+import dev.deepu.fast.core.EnvironmentId
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
@@ -100,7 +102,7 @@ class EvidenceUiTest {
     val handle = Handle()
     var expanded by mutableStateOf(setOf("entry:c1"))
     var opened: Reading? = null
-    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, evidence = { handle }, onRead = { opened = it })
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }, evidence = { handle }, onRead = { opened = it })
     compose.setContent { FastThemeProvider { Transcript(listOf<FeedRow>(command), OlderHistory.None, expanded, actions, rememberTranscriptHandle(), Modifier) } }
     compose.waitForIdle()
     assertTrue(shows("Loading output"))
@@ -128,7 +130,7 @@ class EvidenceUiTest {
   fun sentMessagesAndRepliesCopyWhole() {
     val sent = UserMessageRow("u", null, MessageId("u"), "Run the checks", emptyList(), 0, Delivery.Sent)
     val reply = AssistantMessageRow("a", null, MessageId("a"), TextChunks.of("All **green**."), MarkdownParser.parse("All **green**."), false)
-    compose.setContent { FastThemeProvider { Transcript(listOf(sent, reply), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }), rememberTranscriptHandle(), Modifier) } }
+    compose.setContent { FastThemeProvider { Transcript(listOf(sent, reply), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }), rememberTranscriptHandle(), Modifier) } }
     val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
     val copied = (0..1).map {
       compose.onAllNodes(hasContentDescription("Copy message"))[it].performClick()
@@ -142,7 +144,7 @@ class EvidenceUiTest {
   fun aRunningCommandDrawsItsLastLinesAndOpensOrCopiesAllOfThemKeepingTheCopyOutOfThePreview() {
     val handle = Handle()
     var opened: Reading? = null
-    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, evidence = { handle }, onRead = { opened = it })
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }, evidence = { handle }, onRead = { opened = it })
     val all = List(900) { "line $it" }.joinToString("\n")
     handle.model.value = EvidenceModel(ItemBody(listOf(BodySection(SectionKind.Output, TextLines.of("line 898\nline 899"), Cut.None, count = 900, partial = true))), EvidenceState.Live)
     handle.whole = ItemBody(listOf(BodySection(SectionKind.Output, TextLines.of(all))))
@@ -165,7 +167,7 @@ class EvidenceUiTest {
     val entries = List(6) { entry.copy(itemId = ItemId("c$it")) }
     var covered by mutableStateOf(false)
     val actions =
-      TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, evidence = { opened ->
+      TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }, evidence = { opened ->
         Handle().also {
           it.model.value = EvidenceModel(ItemBody(listOf(BodySection(SectionKind.Output, TextLines.of("line\n".repeat(16))))), EvidenceState.Live)
           handles[opened.itemId] = it
@@ -193,7 +195,7 @@ class EvidenceUiTest {
   fun aReplyTooLongForOneHandOffIsSharedAsAFileAndAnyShareFitsInOne() {
     var text by mutableStateOf("x".repeat(100_000))
     compose.setContent {
-      FastThemeProvider { Transcript(listOf(AssistantMessageRow("a", null, MessageId("a"), TextChunks.of(text), null, false)), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }), rememberTranscriptHandle(), Modifier) }
+      FastThemeProvider { Transcript(listOf(AssistantMessageRow("a", null, MessageId("a"), TextChunks.of(text), null, false)), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }), rememberTranscriptHandle(), Modifier) }
     }
     fun share(): Intent {
       compose.onNode(hasContentDescription("Share response")).performClick()
@@ -236,7 +238,7 @@ class EvidenceUiTest {
     fun reply(streaming: Boolean) = AssistantMessageRow("a", null, MessageId("a"), TextChunks.of(text), MarkdownParser.parse(text), streaming)
     var rows by mutableStateOf<List<FeedRow>>(listOf(reply(true)))
     lateinit var handle: TranscriptHandle
-    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> })
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
     compose.setContent {
       FastThemeProvider {
         handle = rememberTranscriptHandle()
@@ -270,7 +272,7 @@ class EvidenceUiTest {
     compose.setContent {
       FastThemeProvider {
         handle = rememberTranscriptHandle()
-        Transcript(listOf<FeedRow>(row), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }), handle, Modifier.height(600.dp))
+        Transcript(listOf<FeedRow>(row), OlderHistory.None, emptySet(), TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) }), handle, Modifier.height(600.dp))
       }
     }
     compose.waitForIdle()
@@ -291,7 +293,7 @@ class EvidenceUiTest {
     fun reply(id: String, parsed: Boolean) = AssistantMessageRow(id, null, MessageId(id), TextChunks.of(text), if (parsed) MarkdownParser.parse(text) else null, false)
     var rows by mutableStateOf<List<FeedRow>>(listOf(reply("a", false), reply("b", false)))
     lateinit var handle: TranscriptHandle
-    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> })
+    val actions = TranscriptActions({}, {}, {}, {}, {}, { _, _ -> }, EnvironmentId("env"), { Modifier }, { AuthorLine("", null) })
     compose.setContent {
       FastThemeProvider {
         handle = rememberTranscriptHandle()

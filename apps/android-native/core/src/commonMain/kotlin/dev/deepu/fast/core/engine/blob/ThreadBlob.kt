@@ -5,8 +5,16 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.ApprovalOption
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.GuestAuthor
+import dev.deepu.fast.core.domain.LinkedSender
+import dev.deepu.fast.core.domain.MessageOrigin
+import dev.deepu.fast.core.domain.MessageSender
+import dev.deepu.fast.core.domain.PushHookCommand
+import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.AssistantPhase
 import dev.deepu.fast.core.domain.Attachment
 import dev.deepu.fast.core.domain.FileAction
@@ -23,6 +31,7 @@ import dev.deepu.fast.core.domain.ItemHeader
 import dev.deepu.fast.core.domain.ItemRef
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.Message
 import dev.deepu.fast.core.domain.MessageRole
@@ -86,6 +95,8 @@ internal object StoredCodes {
       ItemStatus.Interrupted, ItemStatus.Unknown,
     )
   val todoStepStatus = codes(TodoStepStatus.Pending, TodoStepStatus.Running, TodoStepStatus.Completed, TodoStepStatus.Unknown)
+  val lineageKind = codes(LineageKind.Listed, LineageKind.Subagent, LineageKind.SideChat, LineageKind.WorkflowStep)
+  val fullAccessOverride = codes(FullAccessOverride.AskRule, FullAccessOverride.ProviderCheck)
   val inputIntent = codes(InputIntent.TurnStart, InputIntent.Steer, InputIntent.QueuedTurn, InputIntent.PromotedQueuedToSteer, InputIntent.Unknown)
   val assistantPhase = codes(AssistantPhase.Commentary, AssistantPhase.PartialAnswer, AssistantPhase.FinalAnswer, AssistantPhase.Unknown)
   val noticeLevel = codes(NoticeLevel.Info, NoticeLevel.Warning, NoticeLevel.Error, NoticeLevel.Unknown)
@@ -228,10 +239,10 @@ internal object ThreadBlob {
   fun lineage(out: Out, lineage: Lineage) {
     out.optId(lineage.parent?.value)
     out.id(lineage.root.value)
-    out.bool(lineage.listed)
+    out.code(StoredCodes.lineageKind, lineage.kind)
   }
 
-  fun lineage(input: In): Lineage = Lineage(input.optId()?.let(::ThreadId), ThreadId(input.id()), input.bool())
+  fun lineage(input: In): Lineage = Lineage(input.optId()?.let(::ThreadId), ThreadId(input.id()), input.code(StoredCodes.lineageKind))
 
   fun settledOverride(out: Out, value: SettledOverride?) {
     out.bool(value != null)
@@ -262,9 +273,10 @@ internal object ThreadBlob {
     out.str(attachment.name)
     out.str(attachment.mimeType)
     out.bool(attachment.isImage)
+    out.long(attachment.sizeBytes)
   }
 
-  private fun attachment(input: In): Attachment = Attachment(input.str(), input.str(), input.str(), input.bool())
+  private fun attachment(input: In): Attachment = Attachment(input.str(), input.str(), input.str(), input.bool(), input.long())
 
   private fun message(out: Out, message: Message) {
     out.id(message.id.value)
@@ -275,6 +287,12 @@ internal object ThreadBlob {
     out.list(message.attachments) { attachment(out, it) }
     out.time(message.createdAt)
     out.time(message.updatedAt)
+    val origin = message.origin
+    out.bool(origin != null)
+    if (origin == null) return
+    out.id(origin.createdBy)
+    out.id(origin.creationSource)
+    sender(out, origin.sender)
   }
 
   private fun message(input: In): Message =
@@ -287,6 +305,7 @@ internal object ThreadBlob {
       input.list { attachment(input) },
       input.time(),
       input.time(),
+      if (input.bool()) MessageOrigin.of(MessageRole.User, input.id(), input.id(), sender(input)) else null,
     )
 
   fun shown(out: Out, shown: RequestShown) {
@@ -300,6 +319,7 @@ internal object ThreadBlob {
         out.opt(card.reason)
         out.opt(card.appName)
         approvalOptions(out, card.options)
+        approvalContext(out, card.pushHooks, card.fullAccessOverride)
       }
       is ShownCard.Input -> {
         out.int(INPUT_CARD)
@@ -315,12 +335,60 @@ internal object ThreadBlob {
     val card =
       when (val code = input.int()) {
         NO_CARD -> null
-        APPROVAL_CARD -> ShownCard.Approval(input.code(StoredCodes.requestKind), input.opt(), input.opt(), input.opt(), approvalOptions(input))
+        APPROVAL_CARD -> ShownCard.Approval(input.code(StoredCodes.requestKind), input.opt(), input.opt(), input.opt(), approvalOptions(input), pushHooks(input), fullAccessOverride(input))
         INPUT_CARD -> ShownCard.Input(input.list { question(input) }, input.bool(), input.opt()?.let(::RawJson))
         else -> throw BlobFormatException("unknown card $code")
       }
     return RequestShown(request, card)
   }
+
+  private fun sender(out: Out, sender: MessageSender?) {
+    out.bool(sender != null)
+    if (sender == null) return
+    out.optId(sender.thread?.value)
+    val linked = sender.linked
+    out.bool(linked != null)
+    if (linked != null) {
+      out.id(linked.environmentId.value)
+      out.id(linked.threadId.value)
+      out.str(linked.title)
+    }
+    out.optId(sender.scheduledTaskId)
+    val guest = sender.guest
+    out.bool(guest != null)
+    if (guest != null) {
+      out.str(guest.name)
+      out.str(guest.text)
+    }
+  }
+
+  private fun sender(input: In): MessageSender? {
+    if (!input.bool()) return null
+    val thread = input.optId()?.let(::ThreadId)
+    val linked = if (input.bool()) LinkedSender(EnvironmentId(input.id()), ThreadId(input.id()), input.str()) else null
+    val task = input.optId()
+    val guest = if (input.bool()) GuestAuthor(input.str(), input.str()) else null
+    return MessageSender(thread, linked, task, guest)
+  }
+
+  private fun approvalContext(out: Out, hooks: PushHooks?, override: FullAccessOverride?) {
+    out.bool(hooks != null)
+    if (hooks != null) {
+      out.str(hooks.branch)
+      out.list(hooks.files) { out.str(it) }
+      out.list(hooks.commands) {
+        out.str(it.name)
+        out.str(it.command)
+      }
+    }
+    out.bool(override != null)
+    if (override != null) out.code(StoredCodes.fullAccessOverride, override)
+  }
+
+  private fun pushHooks(input: In): PushHooks? =
+    if (!input.bool()) null else PushHooks(input.str(), input.list { input.str() }, input.list { PushHookCommand(input.str(), input.str()) })
+
+  private fun fullAccessOverride(input: In): FullAccessOverride? = if (input.bool()) input.code(StoredCodes.fullAccessOverride) else null
 
   private fun approvalOptions(out: Out, options: List<ApprovalOption>?) {
     out.bool(options != null)
@@ -492,6 +560,7 @@ internal object ThreadBlob {
         out.id(item.creationSource)
         out.bool(item.freshContext)
         out.opt(item.modelSwitchTo)
+        sender(out, item.sender)
       }
       is TurnItem.AssistantMessage -> {
         begin(out, ASSISTANT_MESSAGE, item)
@@ -567,6 +636,7 @@ internal object ThreadBlob {
         out.opt(item.reason)
         out.opt(item.appName)
         approvalOptions(out, item.options)
+        approvalContext(out, item.pushHooks, item.fullAccessOverride)
       }
       is TurnItem.Checkpoint -> {
         begin(out, CHECKPOINT, item)
@@ -686,6 +756,7 @@ internal object ThreadBlob {
           input.id(),
           input.bool(),
           input.opt(),
+          sender(input),
         )
       }
       ASSISTANT_MESSAGE -> {
@@ -725,6 +796,8 @@ internal object ThreadBlob {
           input.opt(),
           input.opt(),
           approvalOptions(input),
+          pushHooks(input),
+          fullAccessOverride(input),
         )
       CHECKPOINT -> TurnItem.Checkpoint(header, input.id(), files(input), totals(input), input.detail())
       RUN_INTERRUPT_REQUEST -> TurnItem.RunInterruptRequest(header, input.str(), input.time())

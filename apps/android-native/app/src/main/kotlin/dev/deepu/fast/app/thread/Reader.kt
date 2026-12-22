@@ -4,11 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
@@ -32,7 +29,7 @@ import dev.deepu.fast.app.ui.toned
 import dev.deepu.fast.core.domain.TextCuts
 import dev.deepu.fast.core.evidence.TextLines
 
-/** Text opened full screen to read whole, select from and copy. */
+/** Text opened over the transcript to read whole, select from and copy. */
 @Immutable
 class Reading(val title: String, val note: String?, val lines: TextLines, val mono: Boolean, val fromEnd: Boolean = false, val sensitive: Boolean = false)
 
@@ -44,7 +41,6 @@ fun Reader(reading: Reading, onClose: () -> Unit) {
   val style = if (reading.mono) theme.type.captionMono else theme.type.body
   val ends = remember(reading) { TextCuts.ends(reading.lines.text) }
   val list = rememberLazyListState(if (reading.fromEnd) ends.lastIndex.coerceAtLeast(0) else 0, if (reading.fromEnd) Int.MAX_VALUE / 2 else 0)
-  val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
   BackHandler(onBack = onClose)
   Column(Modifier.fillMaxSize().background(colors.screen).tap {}) {
     AppBar(reading.title, reading.note, onBack = onClose) {
@@ -54,7 +50,7 @@ fun Reader(reading: Reading, onClose: () -> Unit) {
       LazyColumn(
         Modifier.fillMaxSize(),
         list,
-        contentPadding = PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom + bottom),
+        contentPadding = PaddingValues(start = theme.space.gutter, end = theme.space.gutter, top = theme.space.feedTop, bottom = theme.space.feedBottom),
       ) {
         items(ends.size, key = { it }) { run ->
           val text = remember(reading, run, colors) { reading.lines.toned(if (run == 0) 0 else ends[run - 1], ends[run], colors) }

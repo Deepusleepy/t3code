@@ -6,6 +6,8 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.domain.ApprovalOption
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.Question
 import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.RequestKind
@@ -106,7 +108,15 @@ internal data class ControlKey(val thread: ThreadId, val on: On, val target: Str
 
 /** The part of a request's card the user reads and answers. Its header moves with every status tick and is left out. */
 sealed interface ShownCard {
-  data class Approval(val kind: RequestKind, val prompt: String?, val reason: String?, val appName: String?, val options: List<ApprovalOption>?) : ShownCard
+  data class Approval(
+    val kind: RequestKind,
+    val prompt: String?,
+    val reason: String?,
+    val appName: String?,
+    val options: List<ApprovalOption>?,
+    val pushHooks: PushHooks? = null,
+    val fullAccessOverride: FullAccessOverride? = null,
+  ) : ShownCard
 
   data class Input(val questions: List<Question>, val messageResponseMode: Boolean, val answer: RawJson?) : ShownCard
 }
@@ -139,7 +149,7 @@ data class RequestShown(val request: RuntimeRequest, val card: ShownCard?) {
       }
       val card =
         when (val item = source) {
-          is TurnItem.ApprovalRequest -> ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options)
+          is TurnItem.ApprovalRequest -> ShownCard.Approval(item.requestKind, item.prompt, item.reason, item.appName, item.options, item.pushHooks, item.fullAccessOverride)
           is TurnItem.UserInputRequest -> ShownCard.Input(item.questions, item.messageResponseMode, item.answer)
           else -> null
         }
@@ -375,7 +385,7 @@ object CommandWire {
         is SendMode.Steer -> SendTarget.Steer(mode.run)
         is SendMode.Restart -> SendTarget.Restart(mode.run)
       }
-    return MessageShown(MessageId(messageId), command.text, command.attachments.map { AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE) }, target, createdAtMs)
+    return MessageShown(MessageId(messageId), command.text, command.attachments.mapIndexed { index, it -> AttachmentChip(it.id, it.name, it.mimeType, it.type == IMAGE, it.sizeBytes, index) }, target, createdAtMs)
   }
 
   internal fun readMessage(payload: String, createdAtMs: Long): MessageShown? =
@@ -416,7 +426,7 @@ object CommandWire {
             if (!r.isArray()) return null
             val list = ArrayList<AttachmentChip>()
             r.beginArray()
-            while (r.nextElement()) list.add(readAttachmentChip(r) ?: return null)
+            while (r.nextElement()) list.add(readAttachmentChip(r, list.size) ?: return null)
             attachments = list
           }
           MessageWireKeys.dispatchMode -> {
@@ -469,13 +479,13 @@ object CommandWire {
     }
   }
 
-  private fun readAttachmentChip(r: JsonReader): AttachmentChip? {
+  private fun readAttachmentChip(r: JsonReader, at: Int): AttachmentChip? {
     if (!r.isObject()) return null
     var type: String? = null
     var id: String? = null
     var name: String? = null
     var mimeType: String? = null
-    var hasValidSize = false
+    var sizeBytes: Long? = null
     r.beginObject()
     while (true) {
       val key = r.nextKey(AttachmentKeys)
@@ -485,12 +495,12 @@ object CommandWire {
         AttachmentKeys.id -> id = if (r.isString()) r.readString() else null.also { r.skipValue() }
         AttachmentKeys.name -> name = if (r.isString()) r.readString() else null.also { r.skipValue() }
         AttachmentKeys.mimeType -> mimeType = if (r.isString()) r.readString() else null.also { r.skipValue() }
-        AttachmentKeys.sizeBytes -> hasValidSize = r.readWholeOrNull() != null
+        AttachmentKeys.sizeBytes -> sizeBytes = r.readWholeOrNull()
         else -> r.skipValue()
       }
     }
-    if (!hasValidSize || type == null || id == null || name == null || mimeType == null) return null
-    return AttachmentChip(id, name, mimeType, type == IMAGE)
+    if (sizeBytes == null || type == null || id == null || name == null || mimeType == null) return null
+    return AttachmentChip(id, name, mimeType, type == IMAGE, sizeBytes, at)
   }
 
   internal fun targetRun(payload: String): RunId? {
