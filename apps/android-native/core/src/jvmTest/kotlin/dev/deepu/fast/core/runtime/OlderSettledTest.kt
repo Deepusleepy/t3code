@@ -205,11 +205,11 @@ class OlderSettledTest {
   }
 
   @Test
-  fun changesReplayedBeforeTheHostSaysWhatItIsAreCounted() = runTest {
+  fun changesReplayedAheadOfTheMarkerAreCounted() = runTest {
     val (rig, host) = shown()
     rig.core.settledDemand(10)
     rig.pass(700)
-    rig.host.faults.delay(400) { frame -> frame.requestId in rig.host.requestsFor("subscribeServerConfig").map { it.id } }
+    rig.host.faults.delay(400) { "\"kind\":\"synchronized\"" in it.text }
     rig.host.killAll()
     host.remove("s-20")
     rig.pass(10_000)

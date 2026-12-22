@@ -114,7 +114,8 @@ internal class SettledHost(private val host: FakeHost, private val recent: Int =
     streams += stream
     val after = stream.request.payload.long("afterSequence")
     val values = if (after == null || forgetsHistory) listOf(snapshot(stream.request.payload.flag("omitOlderSettled"))) else log.filter { it.first > after }.map { it.second }
-    stream.emit(values + HostWire.shellSynchronized(sequence))
+    if (values.isNotEmpty()) stream.emit(values)
+    stream.emit(HostWire.shellSynchronized(sequence))
   }
 
   private fun settled(): List<JsonObject> = threads.values.filter { it["settledAt"] != JsonNull }.sortedByDescending { it.string("settledAt")!! }
