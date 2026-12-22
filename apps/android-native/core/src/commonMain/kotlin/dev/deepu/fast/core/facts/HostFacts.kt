@@ -88,6 +88,7 @@ data class HostAbilities(
   val worktreeWithoutBaseRef: Boolean,
   val attachments: Boolean,
   val renewableSessions: Boolean,
+  val commandOutputStreaming: Boolean,
 )
 
 internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Project>?, live: Boolean): HostFacts {
@@ -130,6 +131,7 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
         worktreeWithoutBaseRef = capabilities.worktreeLaunchWithoutBaseRef == true,
         attachments = capabilities.attachmentUploads == true,
         renewableSessions = capabilities.accessTokenRenewal == true,
+        commandOutputStreaming = capabilities.commandOutputStreaming == true,
       ),
     homeDirectory = homeDirectory,
     scratchRoot = scratchWorkspaceRoot,

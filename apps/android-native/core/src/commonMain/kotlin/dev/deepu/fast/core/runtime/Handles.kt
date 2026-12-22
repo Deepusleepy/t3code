@@ -11,6 +11,8 @@ import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
 import dev.deepu.fast.core.engine.ThreadLease
+import dev.deepu.fast.core.evidence.EvidenceHandle
+import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
@@ -20,6 +22,7 @@ import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.WorkEntry
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.coroutines.CompletableDeferred
@@ -37,6 +40,7 @@ internal class LiveHandle(
   private val newId: () -> String,
   private val pictures: ImageService? = null,
   private val takesImages: () -> Boolean = { false },
+  private val bodies: ItemBodies? = null,
 ) : ThreadHandle {
   private val open = AtomicBoolean(true)
   private val slot = bind.slot
@@ -136,6 +140,12 @@ internal class LiveHandle(
 
   override fun presented(model: ThreadModel) {
     if (open.load()) lease.presented(model)
+  }
+
+  override fun evidence(entry: WorkEntry): EvidenceHandle? {
+    val ref = entry.evidence ?: return null
+    if (!engineLive) return null
+    return bodies?.open(this.ref.threadId, entry.itemId, ref)
   }
 
   override fun close() {

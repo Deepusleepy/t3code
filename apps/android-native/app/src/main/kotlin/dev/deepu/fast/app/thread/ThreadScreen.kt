@@ -132,6 +132,7 @@ fun ThreadScreen(
     handle.send(autoSend, ready.composer)
     onAutoSendConsumed()
   }
+  var reading by remember(handle) { mutableStateOf<Reading?>(null) }
   val actions =
     remember(handle) {
       TranscriptActions(
@@ -144,6 +145,9 @@ fun ThreadScreen(
         environment = route.ref.environmentId,
         open = { ref -> Modifier.opensThread(ref, warm, onOpenThread) },
         author = { author -> authorLine(core, route.ref.environmentId, author) },
+        evidence = handle::evidence,
+        onRead = { reading = it },
+        covered = { reading != null },
       )
     }
   val theme = Fast.theme
@@ -153,26 +157,31 @@ fun ThreadScreen(
     ProvideTicker(if (model.stop == null) theme.motion.relativeTimeTickMs else theme.motion.timerTickMs) {
       Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(theme.colors.header)) {
-          AppBar(
-            title = model.header.title,
-            subtitle =
-              remember(model.status, model.header) {
-                Words.status(model.status) ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
-              },
-            subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
-            onBack = onBack,
-          ) {
-            IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
-            IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
-            IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
-          }
-          val hostLabel by remember(core, route.ref.environmentId) { core.environments.map { all -> all.firstOrNull { it.id == route.ref.environmentId }?.label }.distinctUntilChanged() }
-            .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
-          Place(model.header, hostLabel)
-          Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
-            if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
-            Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
-            ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+          Box(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxSize()) {
+              AppBar(
+                title = model.header.title,
+                subtitle =
+                  remember(model.status, model.header) {
+                    Words.status(model.status) ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
+                  },
+                subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
+                onBack = onBack,
+              ) {
+                IconButton(Glyphs.Folder, "Files", onClick = { onOpenUnsupported("Files") })
+                IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
+                IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
+              }
+              val hostLabel by remember(core, route.ref.environmentId) { core.environments.map { all -> all.firstOrNull { it.id == route.ref.environmentId }?.label }.distinctUntilChanged() }
+                .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
+              Place(model.header, hostLabel)
+              Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
+                if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
+                Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
+                ScrollToEndButton(transcript, Modifier.align(Alignment.BottomCenter))
+              }
+            }
+            reading?.let { Reader(it, onClose = { reading = null }) }
           }
           val env = route.ref.environmentId
           val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }

@@ -38,6 +38,7 @@ import dev.deepu.fast.core.engine.LinkState
 import dev.deepu.fast.core.engine.StreamFault
 import dev.deepu.fast.core.engine.StreamKey
 import dev.deepu.fast.core.engine.WireConnector
+import dev.deepu.fast.core.evidence.ItemBodies
 import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
@@ -94,6 +95,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+@OptIn(ExperimentalAtomicApi::class)
 internal class Host(
   val env: EnvironmentId,
   val label: String,
@@ -108,6 +110,15 @@ internal class Host(
   var feeding: Job? = null
   val port: HostPort? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { engine?.let { HostPort(it.sessions, it.link, it::hurry) } }
   @Volatile var savedNickname: String? = nickname.value
+  private val opened = AtomicReference<ItemBodies?>(null)
+  val bodies: ItemBodies?
+    get() = opened.load()
+
+  fun bodies(make: () -> ItemBodies): ItemBodies {
+    opened.load()?.let { return it }
+    val made = make()
+    return if (opened.compareAndSet(null, made)) made else opened.load()!!
+  }
 }
 
 /** A stream fault that means the host sent what this build cannot use, reported through [CorePlatform.onError]. */
@@ -247,7 +258,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         }
       if (next === now || latch.compareAndSet(now, next)) break
     }
-    for (host in hosts.value.byEnv.values) host.engine?.lifecycleChanged()
+    for (host in hosts.value.byEnv.values) {
+      host.engine?.lifecycleChanged()
+      host.bodies?.front(event == AppLifecycle.Foreground)
+    }
     if (event == AppLifecycle.Background) stores.load()?.let { held ->
       held.drafts.flushAll()
       held.launcherOrNull()?.flush()
@@ -260,7 +274,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   }
 
   override fun trimMemory(pressure: MemoryPressure) {
-    for (host in hosts.value.byEnv.values) host.engine?.trimMemory(pressure)
+    for (host in hosts.value.byEnv.values) {
+      host.engine?.trimMemory(pressure)
+      host.bodies?.forgetHeld()
+    }
   }
 
   override fun host(environment: EnvironmentId): HostHandle? = hosts.value.byEnv[environment]?.routes
@@ -296,7 +313,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       lease.release()
       return ended(ref, ThreadStatus.Unpaired)
     }
-    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images) { factsByEnv.value[ref.environmentId]?.abilities?.attachments == true }
+    val env = ref.environmentId
+    val bodies =
+      host.port?.let { port ->
+        host.bodies {
+          val streams = factsByEnv.map { it[env]?.takeIf(HostFacts::live)?.abilities?.commandOutputStreaming }
+          ItemBodies(port, scope, platform.dispatchers.engine.decode, streams)
+        }
+      }
+    return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images, { factsByEnv.value[env]?.abilities?.attachments == true }, bodies)
   }
 
   override val childAnswers: StateFlow<List<ChildAnswer>>
@@ -723,7 +748,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private suspend fun swap(byEnv: Map<EnvironmentId, Host>) {
     val before = hosts.value.byEnv
     val next = Hosts(hosts.value.generation + 1, byEnv)
-    for (old in before.values) if (byEnv[old.env] !== old) old.feeding?.cancelAndJoin()
+    for (old in before.values) {
+      if (byEnv[old.env] === old) continue
+      old.bodies?.close()
+      old.feeding?.cancelAndJoin()
+    }
     hosts.value = next
     if (before.isNotEmpty()) factsByEnv.update { all -> all.filterKeys { byEnv[it] === before[it] } }
     listNews.trySend(Unit)
