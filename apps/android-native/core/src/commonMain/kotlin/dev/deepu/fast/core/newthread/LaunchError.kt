@@ -21,7 +21,13 @@ internal class LaunchError private constructor(private val cause: String?, priva
       else -> cause in CHECKS
     }
 
+  /** Whether the host could not start a new worktree from the branch it was asked to. */
+  val refusesBase: Boolean
+    get() = cause == NO_SUCH_BASE || cause == NO_BASE
+
   companion object {
+    private const val NO_SUCH_BASE = "ThreadLaunchBaseRefError"
+    private const val NO_BASE = "ThreadLaunchBaseRefRequiredError"
     private const val CREATE = "create-thread"
     private const val REPEATED = "OrchestratorCommandPreviouslyRejectedError"
     private const val LAUNCH_ERROR = "ThreadLaunchError"
@@ -35,7 +41,7 @@ internal class LaunchError private constructor(private val cause: String?, priva
     private val BEFORE_CREATE = setOf("resolve-project", "read-receipt", "provision-worktree")
     private val CHECKS =
       setOf(
-        "ThreadManagementProviderInstanceDisabledError", "AttachmentClaimError", "TaskFolderError", "ThreadLaunchBaseRefError", "ThreadLaunchBaseRefRequiredError",
+        "ThreadManagementProviderInstanceDisabledError", "AttachmentClaimError", "TaskFolderError", NO_SUCH_BASE, NO_BASE,
         "ThreadLaunchBranchExistsError", "ThreadLaunchBranchConflictError", "ThreadLaunchNotRepositoryError", "ThreadLaunchRepositoryUnusableError",
       )
     private val OPERATION = Regex("failed during ([a-z-]+)\\.$")

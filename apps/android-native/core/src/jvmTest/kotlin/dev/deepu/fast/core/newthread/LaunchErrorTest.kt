@@ -46,4 +46,10 @@ class LaunchErrorTest {
     assertEquals("Project not found.", LaunchError.of(failedDuring("resolve-project", "\"Project not found.\"")).words)
     assertEquals("Say why", LaunchError.of(checked("AttachmentClaimError")).words)
   }
+
+  @Test
+  fun onlyAHostThatCouldNotUseTheBranchRefusesTheBase() {
+    val refusing = listOf("ThreadLaunchBaseRefError", "ThreadLaunchBaseRefRequiredError", "ThreadLaunchBranchExistsError", "ThreadLaunchNotRepositoryError").filter { LaunchError.of(checked(it)).refusesBase }
+    assertEquals(listOf("ThreadLaunchBaseRefError", "ThreadLaunchBaseRefRequiredError"), refusing)
+  }
 }

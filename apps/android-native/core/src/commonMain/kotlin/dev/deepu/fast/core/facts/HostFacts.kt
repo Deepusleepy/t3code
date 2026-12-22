@@ -58,8 +58,11 @@ data class ProviderFacts(
 
 data class ModelFacts(val slug: String, val label: String, val shortLabel: String?, val group: String?, val isDefault: Boolean, val isLegacy: Boolean, val isCustom: Boolean, val aliases: List<String> = emptyList())
 
-/** What a new thread starts with unless the user picks otherwise. Null where the host set nothing. */
-data class LaunchDefaults(val instanceId: String?, val model: String?, val runtimeMode: RuntimeMode?, val worktree: Boolean?)
+/**
+ * What a new thread starts with unless the user picks otherwise. Null where the host set nothing. [fromRemote] is whether a new
+ * worktree starts from the remote's newest state of its branch.
+ */
+data class LaunchDefaults(val instanceId: String?, val model: String?, val runtimeMode: RuntimeMode?, val worktree: Boolean?, val fromRemote: Boolean = true)
 
 /**
  * One project's own new-thread settings. A null field follows the host's. [setsModel] is true when the project names its
@@ -71,6 +74,7 @@ data class ProjectDefaults(
   val model: String?,
   val runtimeMode: RuntimeMode?,
   val worktree: Boolean?,
+  val fromRemote: Boolean?,
   val providers: Map<String, Boolean>,
 )
 
@@ -85,7 +89,6 @@ data class HostAbilities(
   val forceStop: Boolean,
   val snooze: Boolean,
   val settle: Boolean,
-  val worktreeWithoutBaseRef: Boolean,
   val attachments: Boolean,
   val renewableSessions: Boolean,
   val commandOutputStreaming: Boolean,
@@ -117,6 +120,7 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
         model = settings.defaultModelSelection?.model,
         runtimeMode = settings.defaultRuntimeMode?.let(::runtimeMode),
         worktree = settings.defaultThreadEnvMode?.let { it == "worktree" },
+        fromRemote = settings.newWorktreesStartFromOrigin != false,
       ),
     projectDefaults = projectDefaultsOf(settings.projectSettingsOverrides),
     maxRuntime = managedPolicy?.limits?.maxRuntimeMode?.let(::runtimeMode)?.takeIf { it != RuntimeMode.Unknown },
@@ -128,7 +132,6 @@ internal fun HostConfig.facts(environment: EnvironmentId, projects: RecordMap<Pr
         forceStop = capabilities.threadForceStop == true,
         snooze = capabilities.threadSnooze == true,
         settle = capabilities.threadSettlement == true,
-        worktreeWithoutBaseRef = capabilities.worktreeLaunchWithoutBaseRef == true,
         attachments = capabilities.attachmentUploads == true,
         renewableSessions = capabilities.accessTokenRenewal == true,
         commandOutputStreaming = capabilities.commandOutputStreaming == true,
@@ -153,6 +156,7 @@ private fun projectDefaultsOf(overrides: Map<String, ProjectOverrides>): Map<Pro
         model = model?.value?.model,
         runtimeMode = entry.defaultRuntimeMode?.let(::runtimeMode)?.takeIf { it != RuntimeMode.Unknown },
         worktree = entry.defaultThreadEnvMode?.let { it == "worktree" },
+        fromRemote = entry.newWorktreesStartFromOrigin,
         providers = providers,
       )
   }
