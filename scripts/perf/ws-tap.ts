@@ -26,6 +26,8 @@ export interface WsTapProxy {
   /** Open connections stay open and never carry another byte. */
   readonly silenceOpenConnections: () => void;
   readonly refuse: (refusing: boolean) => void;
+  /** Open connections the server has answered. */
+  readonly answered: () => number;
   readonly close: () => Promise<void>;
 }
 
@@ -295,7 +297,7 @@ export async function startWsTapProxy(
   let roundTripMs = 0;
   let handshakeRoundTrips = 1;
   let refusing = false;
-  const connections = new Set<{ silent: boolean }>();
+  const connections = new Set<{ silent: boolean; answered: boolean }>();
 
   const server = NodeNet.createServer((client) => {
     if (refusing) return void client.destroy();
@@ -304,9 +306,8 @@ export async function startWsTapProxy(
     upstream.setNoDelay(true);
     sockets.add(client);
     sockets.add(upstream);
-    const connection = { silent: false };
+    const connection = { silent: false, answered: false };
     connections.add(connection);
-    let answered = false;
 
     const tap = createWsClientTap(record);
     const cleanup = () => {
@@ -330,7 +331,7 @@ export async function startWsTapProxy(
       };
     };
     const outbound = wire(
-      () => roundTripMs / 2 + (answered ? 0 : roundTripMs * handshakeRoundTrips),
+      () => roundTripMs / 2 + (connection.answered ? 0 : roundTripMs * handshakeRoundTrips),
     );
     const inbound = wire(() => roundTripMs / 2);
 
@@ -348,7 +349,7 @@ export async function startWsTapProxy(
 
     upstream.on("data", (chunk: Buffer) => {
       inbound(() => {
-        answered = true;
+        connection.answered = true;
         if (!client.destroyed && !client.write(chunk)) upstream.pause();
         try {
           tap.onServerData(chunk);
@@ -390,6 +391,7 @@ export async function startWsTapProxy(
     refuse: (next) => {
       refusing = next;
     },
+    answered: () => [...connections].filter((each) => each.answered && !each.silent).length,
     close: () =>
       new Promise<void>((resolve) => {
         for (const socket of sockets) socket.destroy();

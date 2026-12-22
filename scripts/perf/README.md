@@ -70,21 +70,33 @@ Plug the phone in over USB and accept the debugging prompt. The script picks the
 ```sh
 export PERF_SERVER_REPO=/path/to/an/upstream/checkout
 node scripts/perf/large-host.ts create --base-dir /path/large
-node scripts/perf/phone-hour.ts --serial <serial> --out /path/out --large-dir /path/large --small-dir /path/small \
-  --apk native-bench.apk --user-apk native-user.apk --scrcpy-server /path/scrcpy-server
-node scripts/perf/phone-hour-report.ts --dir /path/out --earlier /path/to/an/earlier/results.md
+node scripts/perf/phone-hour.ts --serial <serial> --out /path/out --large-dir /path/large \
+  --apk native-bench.apk --user-apk native-user.apk
+node scripts/perf/phone-hour-report.ts --dir /path/out
 node scripts/perf/large-host.ts remove --base-dir /path/large
 ```
 
-About 30 unattended minutes for the native app, against a large host made of invented threads (`large-fixture.ts`, `large-host.ts`). `--rehearsal` shortens every wait and repetition for an emulator, `--only a,b` runs the cases whose names start with those words.
+Unattended cases for the native app on a phone someone uses, against a large host made of invented threads (`large-fixture.ts`, `large-host.ts`). `--rehearsal` shortens waits and repetitions for an emulator, `--only a,b` runs the cases whose names start with those words. The report exits with an error while a planned case is missing or failed.
 
-- **Time to current** runs from the tap or the return (the app's `touch_down` mark or the system's START line) to the first drawn frame that is marked current and holds everything the host's database held at that moment. The last screen is compared with the database again once the host is quiet; a missing, shortened, unknown or misplaced message fails the case whatever its time. It covers the prompts and final replies from the oldest one on screen to the newest. Folded tool steps are not compared here; the JVM bench compares every row.
-- **Host to screen** runs from the moment the server stored a step to the frame that drew it. Both clocks are compared over one open adb shell and the report says how far apart they can be.
-- **An hour or a day of work** is that much work, written while the app is away for seconds. Only `return_1min` and `return_5min` really wait.
-- The network is USB (`adb reverse`). `network_changed` turns Wi-Fi off and on, which the app sees, and kills the open connection.
+**What it may do**
+
+- It acts on `dev.deepu.fast` only. The device command that sends an input also checks that the app is in front (for a start, the app or the home screen) and that there is no call. Anything else ends the run, and the phone is put back.
+- It taps nodes it finds by name. A missing node ends that case.
+- It reads the app's own `T3Perf` marks, by the app's user id, and nothing else from the log. It keeps no screenshots, screen dumps, recordings or traces.
+- It replaces the app, wipes its data and leaves the build of `--user-apk` on the phone. An app that a store installed is not replaced.
+- It changes three settings: stay awake while charging, Do Not Disturb if it was off, and Wi-Fi during `network_changed`. Each is written to `settings-before.json` first and put back only if it still has the value the run gave it. If the Mac or the cable goes away, the phone does the same by itself after two minutes.
+- Done, failed, Ctrl-C and SIGTERM all end in the same clean-up. Ports that are in use on the Mac or the phone are refused. After a lost cable the log, ports, settings and clocks are set up again and the lost case is repeated.
+
+**What the numbers mean**
+
+- **Time to current** runs from the touch (`touch_down`) or the start of the app to the first frame that is marked current and holds exactly what the host's database holds: the same prompts and final replies, in order, with the same text, from the oldest one in the model to the newest. The last frame must pass the same check. Folded tool steps are not compared here; the JVM bench compares every row.
+- A start is timed from just before the launch command, so it includes the time Android needs to deliver it.
+- **Wrong but called current** adds up how long a wrong model on screen said it was current, also one left from before the app was hidden. It is "not measured" for lists and when a frame left no record.
+- **The list** must have the changed threads on top and the host's title in each of the rows a mark holds (40 at most).
+- **Host to model** runs from the moment the server stored a message. The clocks are matched over one open adb shell before the run and after every case; a case in which they moved more than 5 ms fails.
+- **An hour of work** is that much work, written while the app is away for seconds. Only `return_1min` waits a minute.
+- The network is USB (`adb reverse`), so no time contains a real network's delay. `network_changed` turns Wi-Fi off, which the app sees, after its connection was made to die, and names the network that came back.
 - The build needs the bench marks (`-PbenchBuild=true`). A shipping build has none, and only `as_installed` measures one.
-- **Settings** are written to `settings-before.json` before they change and put back at the end. If the Mac or the cable goes away, a watchdog on the phone puts them back after two minutes. When the phone returns the run goes on with the case it lost; the same command resumes a stopped run.
-- It replaces only `dev.deepu.fast`. No screen is recorded except in the `comparable` cases, which show invented threads with notifications silenced, and those videos are deleted.
 
 What a prompt can ask of `fake-fx.ts`:
 

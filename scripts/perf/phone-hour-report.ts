@@ -1,195 +1,170 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- host-side report: files in, markdown out.
-/** Turns a phone-hour folder into `report.md`: new cases first, then the ones an earlier run also has. */
-import * as NodeChildProcess from "node:child_process";
+/** Turns a phone-hour folder into `report.md`. It ends with an error while anything is missing or failed. */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { arg } from "./env.ts";
 
-type Result = Record<string, unknown> & {
+export interface Result {
   readonly case: string;
   readonly rep: number;
   readonly ok: boolean;
   readonly reason?: string;
-};
+  readonly [key: string]: unknown;
+}
+export interface Plan {
+  readonly cases: ReadonlyArray<{ readonly name: string; readonly reps: number }>;
+  readonly [key: string]: unknown;
+}
 
 const NAMES: Record<string, string> = {
   tap_changed_thread: "Tap a thread that changed",
   return_5s: "Back after 5 s",
-  return_5s_dead_socket: "Back after 5 s, connection died",
+  return_5s_dead_socket: "Back after 5 s, connection dead",
   return_15s: "Back after 15 s",
-  return_1min: "Back after 1 min",
-  return_5min: "Back after 5 min",
   return_15s_5min_of_work: "Back after 15 s, 5 min of work waiting",
   return_15s_1h_of_work: "Back after 15 s, 1 h of work waiting (10 threads)",
   return_to_list_10_changed: "Back to the list, 10 threads changed",
-  host_restarted: "Host restarted, 8 s down, from the moment it was back",
-  network_changed: "Wi-Fi off for 4 s and the connection dead, from Wi-Fi back",
-  cold_after_a_day_list: "Cold start after a day of work, list (100 threads changed)",
-  cold_after_a_day_thread: "Then opening the busiest thread",
+  host_restarted: "Host restarted, from the moment it was back",
+  network_changed: "Network changed, from the moment it was back",
+  return_1min: "Back after 1 min",
   return_with_a_slow_host: "Back after 15 s with a second, slow host",
 };
 
-const median = (values: number[]) => {
+const numbersIn = (results: ReadonlyArray<Result>, field: string) =>
+  results.flatMap((result) => (typeof result[field] === "number" ? [result[field]] : []));
+const whole = (value: number) => (Number.isFinite(value) ? String(Math.round(value)) : "-");
+
+/** Fewer than three samples have no median, so they are all shown. */
+export function spread(values: ReadonlyArray<number>): string {
+  if (!values.length) return "-";
   const sorted = [...values].sort((left, right) => left - right);
-  return sorted[Math.floor((sorted.length - 1) / 2)];
-};
-const whole = (value: unknown) => (typeof value === "number" ? String(Math.round(value)) : "-");
+  if (sorted.length < 3) return `${sorted.map(whole).join(" and ")} (n=${sorted.length})`;
+  const middle = (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
+  return `${whole(middle)}, worst ${whole(sorted.at(-1)!)} (n=${sorted.length})`;
+}
+
+export interface Verdict {
+  readonly complete: boolean;
+  readonly text: string;
+}
+
+/** "All correct" needs every planned case, each of them right. */
+export function verdict(plan: Plan, results: ReadonlyArray<Result>): Verdict {
+  const missing = plan.cases.flatMap(({ name, reps }) => {
+    const ran = new Set(results.filter((each) => each.case === name).map((each) => each.rep)).size;
+    return ran < reps ? [`- ${name}: ${reps - ran} of ${reps} did not run`] : [];
+  });
+  const failed = results
+    .filter((each) => !each.ok)
+    .map((each) => `- ${each.case} #${each.rep}: ${each.reason ?? "no reason given"}`);
+  if (!missing.length && !failed.length && results.length)
+    return {
+      complete: true,
+      text: `All ${results.length} planned results are there and all are correct.`,
+    };
+  return {
+    complete: false,
+    text: [
+      `**Not complete.** ${results.length - failed.length} right, ${failed.length} failed.`,
+      ...(failed.length ? [`Failed:\n\n${failed.join("\n")}`] : []),
+      ...(missing.length ? [`Missing:\n\n${missing.join("\n")}`] : []),
+    ].join("\n\n"),
+  };
+}
+
 const row = (cells: ReadonlyArray<unknown>) => `| ${cells.join(" | ")} |`;
 const table = (header: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<unknown>>) =>
-  [row(header), row(header.map((_, index) => (index ? "---:" : "---"))), ...rows.map(row)].join(
-    "\n",
-  );
+  [row(header), row(header.map(() => "---")), ...rows.map(row)].join("\n");
 
-/** First column to the cell under [column], for every table row of a results file. */
-function cellsUnder(markdown: string, column: string): Map<string, string> {
-  const cells = new Map<string, string>();
-  let at = -1;
-  for (const line of markdown.split("\n")) {
-    if (!line.startsWith("|")) at = -1;
-    else {
-      const parts = line
-        .split("|")
-        .slice(1, -1)
-        .map((part) => part.trim());
-      if (at < 0) at = parts.indexOf(column);
-      else if (at > 0 && !/^-+/.test(parts[0]!) && !cells.has(parts[0]!))
-        cells.set(parts[0]!, parts[at]!);
-    }
-  }
-  return cells;
-}
-
-const frameRows = (markdown: string) =>
-  markdown
-    .split("\n")
-    .filter((line) => /^\| \w+ \| native \|/.test(line))
-    .map((line) =>
-      line
-        .split("|")
-        .slice(1, -1)
-        .map((part) => part.trim()),
-    );
-
-function traceFacts(directory: string, traceProcessor: string): string | null {
-  if (!traceProcessor || !NodeFS.existsSync(directory)) return null;
-  const files = NodeFS.readdirSync(directory).filter((name) => name.endsWith(".pftrace"));
-  if (!files.length) return null;
-  const query = NodePath.join(import.meta.dirname, "trace-facts.sql");
-  const rows = files.flatMap((name) =>
-    NodeChildProcess.execFileSync(
-      traceProcessor,
-      ["query", "--no-agent", "-f", query, NodePath.join(directory, name)],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    )
-      .trim()
-      .split("\n")
-      .slice(1)
-      .map((line) => [
-        NodePath.basename(name, ".pftrace"),
-        ...line.match(/"[^"]*"|[^,]+/g)!.map((cell) =>
-          cell
-            .replaceAll('"', "")
-            .replace("[NULL]", "-")
-            .replace(/^-?\d+\.\d+$/, (number) => Number(number).toFixed(2)),
-        ),
-      ]),
-  );
-  return table(["Trace", "What", "Name", "Count", "Worst ms", "Median ms", "Total ms"], rows);
-}
-
-function report(dir: string, earlier: string, traceProcessor: string): string {
-  const results = NodeFS.readFileSync(NodePath.join(dir, "cases.jsonl"), "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Result);
+export function report(plan: Plan, results: ReadonlyArray<Result>): string {
   const named = (name: string) => results.filter((result) => result.case === name);
-  const one = (name: string) => named(name)[0];
+  const { cases, ...about } = plan;
+  const planned = new Map(cases.map(({ name, reps }) => [name, reps]));
   const parts = [
-    `# Phone hour\n\n\`\`\`json\n${NodeFS.readFileSync(NodePath.join(dir, "device.json"), "utf8").trim()}\n\`\`\``,
+    `# Phone hour\n\n${Object.entries(about)
+      .map(([name, value]) => `- ${name}: ${String(value)}`)
+      .join("\n")}`,
+    `## Result\n\n${verdict(plan, results).text}`,
   ];
 
-  const failed = results.filter((result) => !result.ok);
+  const conditions = (each: Result) =>
+    [
+      typeof each.awaySeconds === "number" && `away ${each.awaySeconds} s`,
+      each.socketClosedWhileAway === true && "connection closed while away",
+      typeof each.withoutNetworkMs === "number" &&
+        `Wi-Fi off, ${String(each.via)} after ${each.withoutNetworkMs} ms`,
+      typeof each.renamed === "string" && `renamed thread "${each.renamed}"`,
+    ].filter(Boolean);
   parts.push(
-    `## Failures\n\n${failed.length ? failed.map((each) => `- ${each.case} #${each.rep}: ${each.reason?.split("\n")[0]}`).join("\n") : "None. Every screen ended with exactly what the host has."}`,
-  );
-
-  parts.push(
-    `## Time to current\n\nFrom the tap or the return to the first drawn frame that holds everything the host had.\n\n${table(
+    `## Time to current\n\nFrom the touch, the start of the app or the moment named to the first frame whose model is exactly what the host has: the same messages, order and text. "Model drawn" is when the app handed the frame to the display, not when an eye could see it. Times are ms, the median and the worst of the right runs. The network is the USB cable, so nothing here holds a real network's delay.\n\n${table(
       [
         "Case",
+        "Model drawn",
+        "Wrong but called current",
         "Host events",
-        "Median ms",
-        "Worst ms",
-        "Said current too early, worst ms",
-        "Frozen",
-        "Connection lost while away",
-        "Right / tried",
+        "Checked",
+        "Frames without a record",
+        "Right / planned",
+        "Conditions",
       ],
       Object.entries(NAMES).flatMap(([name, title]) => {
-        const reps = named(name);
-        if (!reps.length) return [];
-        const times = reps.flatMap((rep) =>
-          rep.ok && typeof rep.currentMs === "number" ? [rep.currentMs] : [],
-        );
-        const count = (field: string) =>
-          field in reps[0]! ? `${reps.filter((rep) => rep[field]).length}/${reps.length}` : "-";
+        const all = named(name);
+        if (!all.length) return [];
+        const right = all.filter((each) => each.ok);
+        const wrongly = numbersIn(all, "wronglyCurrentMs");
+        const checked = numbersIn(right, "checked");
         return [
           [
             title,
-            whole(
-              median(reps.flatMap((rep) => (typeof rep.events === "number" ? [rep.events] : []))),
-            ),
-            whole(median(times)),
-            whole(times.length ? Math.max(...times) : undefined),
-            whole(Math.max(...reps.map((rep) => Number(rep.wronglyCurrentMs ?? 0)))),
-            count("frozen"),
-            count("socketClosedWhileAway"),
-            `${times.length}/${reps.length}`,
+            spread(numbersIn(right, "currentMs")),
+            wrongly.length === all.length ? whole(Math.max(...wrongly)) : "not measured",
+            [...new Set(numbersIn(all, "events"))].join(", "),
+            checked.length
+              ? `${Math.min(...checked)} ${name.includes("list") ? "rows" : "messages"}`
+              : "-",
+            whole(numbersIn(all, "skippedFrames").reduce((sum, each) => sum + each, 0)),
+            `${right.length}/${planned.get(name) ?? all.length}`,
+            [...new Set(all.flatMap(conditions))].join("; "),
           ],
         ];
       }),
+    )}\n\nIn the list every checked row must have the host's title and the changed threads must be on top. The order of the rows among themselves is not checked.`,
+  );
+
+  const taps = numbersIn(
+    named("tap_changed_thread").filter((each) => each.ok),
+    "firstModelMs",
+  );
+  const opens = named("open_and_back").filter((each) => each.ok);
+  const push = named("host_to_model").filter((each) => each.ok);
+  parts.push(
+    [
+      `- Tap to the first model of the chat, which may be old: ${spread(taps)}`,
+      `- Tap to the first model, open and Back in a row: ${spread(opens.flatMap((each) => each.firstMs as number[]))}`,
+      ...push.map((each) => {
+        const delays = each.delaysMs as number[];
+        return `- Host stored a message to model drawn, chat open: ${spread(delays)}. ${delays.length} of ${String(each.messages)} messages measured, the others were replaced before they were drawn. The clocks agree to ${Number(each.clockErrorMs).toFixed(1)} ms.`;
+      }),
+    ].join("\n"),
+  );
+
+  parts.push(
+    `## Cold start\n\n${table(
+      ["Build", "Compiled as", "System launch ms", "List drawn ms"],
+      ["as_installed", "cold_start_not_compiled", "cold_start_compiled"].flatMap((name) =>
+        named(name).map((each) => [
+          `${name.replaceAll("_", " ")}${each.ok ? "" : " (failed)"}`,
+          each.compiled ?? "-",
+          spread((each.systemMs as number[] | undefined) ?? []),
+          each.firstListMs ? spread(each.firstListMs as number[]) : "not measured",
+        ]),
+      ),
     )}`,
   );
-  const taps = named("tap_changed_thread").flatMap((rep) =>
-    typeof rep.firstPixelsMs === "number" ? [rep.firstPixelsMs] : [],
-  );
-  if (taps.length)
-    parts.push(
-      `The tapped thread drew what the phone already had after a median of ${whole(median(taps))} ms, before it was current.`,
-    );
-  const push = one("host_event_to_screen");
-  if (push)
-    parts.push(
-      `Host to screen with the thread open: median ${whole(push.medianMs)} ms, p90 ${whole(push.p90Ms)} ms, worst ${whole(push.worstMs)} ms over ${push.steps} steps. ${push.unseen} steps were replaced before they were drawn. The two clocks agree to ${Number(push.clockErrorMs).toFixed(1)} ms.`,
-    );
 
-  const starts = ["as_installed", "cold_start_not_compiled", "cold_start_compiled"].flatMap(
-    (name) => {
-      const each = one(name);
-      if (!each) return [];
-      const system = (each.startsMs ?? each.systemMs) as number[] | undefined;
-      return [
-        [
-          name.replaceAll("_", " "),
-          each.compiled ?? each.note,
-          whole(system && median(system)),
-          whole(each.firstListMs && median(each.firstListMs as number[])),
-        ],
-      ];
-    },
-  );
-  parts.push(
-    `## Cold start\n\n${table(["Build", "Compiled as", "System launch ms", "List drawn ms"], starts)}`,
-  );
-  const opens = one("open_and_back");
-  if (opens)
-    parts.push(
-      `Tap to first frame of a chat, open and Back in a row: median ${whole(opens.medianMs)} ms, p90 ${whole(opens.p90Ms)} ms, worst ${whole(opens.worstMs)} ms.`,
-    );
-
-  const flings = results.filter((result) => "totalP99" in result);
+  const flings = results.filter((result) => typeof result.totalP99 === "number");
   if (flings.length)
     parts.push(
       `## Frames\n\n${table(
@@ -202,56 +177,36 @@ function report(dir: string, earlier: string, traceProcessor: string): string {
           "Memory MB",
           "Battery °C",
         ],
-        flings.map((each) => [
-          each.case,
-          each.frames,
-          [each.totalP50, each.totalP90, each.totalP99]
-            .map((value) => Number(value).toFixed(1))
-            .join(" / "),
-          `${((100 * Number(each.over8_3ms)) / Number(each.frames)).toFixed(1)}%`,
-          `${((100 * Number(each.over16_7ms)) / Number(each.frames)).toFixed(1)}%`,
-          each.memoryMb ?? "-",
-          each.batteryC ?? "-",
-        ]),
-      )}`,
-    );
-
-  const traces = traceFacts(NodePath.join(dir, "traces"), traceProcessor);
-  if (traces)
-    parts.push(
-      `## Traces\n\nWhere the time went, from the system traces. \`item_*\` is one list row, \`screen_compose\` a whole screen. Frames are named by what made them late.\n\n${traces}`,
-    );
-
-  const comparable = NodePath.join(dir, "comparable");
-  if (NodeFS.existsSync(NodePath.join(comparable, "round-1/native/samples.jsonl"))) {
-    NodeChildProcess.execFileSync("node", [
-      NodePath.join(import.meta.dirname, "report.ts"),
-      "--dir",
-      comparable,
-      "--target",
-      "phone",
-    ]);
-    const now = NodeFS.readFileSync(NodePath.join(comparable, "results.md"), "utf8");
-    const before = earlier ? NodeFS.readFileSync(earlier, "utf8") : "";
-    const [was, is] = [cellsUnder(before, "native"), cellsUnder(now, "native")];
-    parts.push(
-      `## Against the earlier phone run\n\nThe same script, the same recordings, the same cases. Earlier: ${NodePath.basename(earlier)}.\n\n${table(
-        ["Case", "Earlier", "Now"],
-        [...is].flatMap(([name, cell]) => (was.has(name) ? [[name, was.get(name), cell]] : [])),
-      )}`,
-      `Frames, p50/p90/p99 ms:\n\n${table(
-        ["Case", "Earlier", "Now"],
-        frameRows(now).flatMap((cells) => {
-          const old = frameRows(before).find((each) => each[0] === cells[0]);
-          return old ? [[cells[0], old[3], cells[3]]] : [];
+        flings.map((each) => {
+          const share = (over: unknown) =>
+            `${((100 * Number(over)) / Number(each.frames)).toFixed(1)}%`;
+          return [
+            `${each.case}${each.ok ? "" : " (failed)"}`,
+            each.frames,
+            [each.totalP50, each.totalP90, each.totalP99]
+              .map((value) => Number(value).toFixed(1))
+              .join(" / "),
+            share(each.over8_3ms),
+            share(each.over16_7ms),
+            each.memoryMb,
+            each.batteryC,
+          ];
         }),
       )}`,
     );
-  }
   return `${parts.join("\n\n")}\n`;
 }
 
-const dir = NodePath.resolve(arg("dir"));
-const text = report(dir, arg("earlier", ""), arg("trace-processor", ""));
-NodeFS.writeFileSync(NodePath.join(dir, "report.md"), text);
-console.log(text);
+if (import.meta.main) {
+  const dir = NodePath.resolve(arg("dir"));
+  const read = (name: string) => NodeFS.readFileSync(NodePath.join(dir, name), "utf8");
+  const plan = JSON.parse(read("plan.json")) as Plan;
+  const results = (NodeFS.existsSync(NodePath.join(dir, "cases.jsonl")) ? read("cases.jsonl") : "")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Result);
+  const text = report(plan, results);
+  NodeFS.writeFileSync(NodePath.join(dir, "report.md"), text);
+  console.log(text);
+  process.exitCode = verdict(plan, results).complete ? 0 : 1;
+}

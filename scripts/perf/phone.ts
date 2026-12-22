@@ -1,341 +1,524 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/extends-native-error -- host-side device driver: adb child processes and files, no Effect runtime.
 /**
- * One Android device over adb for an unattended run: its log, its clock, its settings. A lost cable
- * throws `CableGone` from whatever was running. Settings are written down before they are changed,
- * and the device puts them back by itself when nobody has touched the heartbeat for two minutes.
+ * One Android device someone uses every day, driven over adb for one app only and only while that
+ * app is in front. The device puts its settings back itself once it was alone for two minutes.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 
 export class CableGone extends Error {}
+export class NotInFront extends Error {}
 
 export interface LogLine {
   readonly atUs: number;
   readonly text: string;
 }
 
-interface Setting {
-  readonly table: "system" | "global";
-  readonly name: string;
-  readonly wanted: string;
+export interface Box {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
 }
 
-const HEARTBEAT = "/data/local/tmp/perf-heartbeat";
-const RESTORE = "/data/local/tmp/perf-restore.sh";
-const WATCHDOG = "/data/local/tmp/perf-watchdog.sh";
-const ALONE_SECONDS = 120;
+const SETTINGS = {
+  awake: {
+    read: "settings get global stay_on_while_plugged_in",
+    valid: /^(null|\d+)$/,
+    write: (value: string) =>
+      value === "null"
+        ? "settings delete global stay_on_while_plugged_in"
+        : `settings put global stay_on_while_plugged_in ${value}`,
+  },
+  doNotDisturb: {
+    read: "settings get global zen_mode",
+    valid: /^[0-3]$/,
+    write: (value: string) =>
+      `cmd notification set_dnd ${["off", "priority", "none", "alarms"][Number(value)]}`,
+  },
+  wifi: {
+    read: "settings get global wifi_on",
+    valid: /^[0-3]$/,
+    write: (value: string) => `svc wifi ${value === "0" ? "disable" : "enable"}`,
+  },
+} as const;
+export type SettingName = keyof typeof SETTINGS;
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+export interface Changed {
+  readonly name: SettingName;
+  readonly before: string;
+  readonly wanted: string;
+}
+interface Journal {
+  readonly serial: string;
+  readonly run: string;
+  readonly changed: ReadonlyArray<Changed>;
+}
+
+/** Whether a setting found at [now] is still the one a run left, and may be put back. */
+export const isOurs = (now: string, change: Changed) => now === change.wanted;
+
+const ALONE_SECONDS = 120;
+const ADB_LIMIT_MS = 30_000;
+const LOST = /device .*(not found|offline)|no devices|error: closed|unauthorized/;
+
+/** Prints what has the focus, or nothing while it moves from one window to another. */
+const FRONT = `front() { for i in 1 2 3 4 5 6 7 8 9 10; do f=$(dumpsys window displays | grep mCurrentFocus | grep -v =null | head -1); [ -n "$f" ] && break; sleep 0.1; done; case "$(dumpsys telephony.registry | grep mCallState=)" in *mCallState=[12]*) f=call;; esac; }; front`;
 
 export class Phone {
   readonly serial: string;
   readonly pkg: string;
-  readonly out: string;
   readonly lines: LogLine[] = [];
   /** Device wall clock minus this Mac's, in microseconds, and how far off that can be. */
   clock = { offsetUs: 0, errorUs: Number.POSITIVE_INFINITY };
   component = "";
+  private launcher = "";
+  private changed: Changed[] = [];
   private logcat: NodeChildProcess.ChildProcess | null = null;
   private heartbeat: NodeJS.Timeout | null = null;
+  private watchdogPid = "";
   private readonly ports = new Set<number>();
-  private readonly journal: string;
+  private readonly out: string;
+  private readonly run: string;
+  private readonly say: (text: string) => void;
+  private readonly stop: AbortSignal;
+  private closing = false;
 
-  constructor(serial: string, pkg: string, out: string) {
-    this.serial = serial;
-    this.pkg = pkg;
-    this.out = out;
-    this.journal = NodePath.join(out, "settings-before.json");
+  constructor(options: {
+    readonly serial: string;
+    readonly pkg: string;
+    readonly out: string;
+    readonly run: string;
+    readonly say: (text: string) => void;
+    readonly stop: AbortSignal;
+  }) {
+    this.serial = options.serial;
+    this.pkg = options.pkg;
+    this.out = options.out;
+    this.run = options.run;
+    this.say = options.say;
+    this.stop = options.stop;
   }
 
-  adb(args: ReadonlyArray<string>, timeoutMs = 60_000): string {
-    const result = NodeChildProcess.spawnSync("adb", ["-s", this.serial, ...args], {
-      encoding: "utf8",
-      timeout: timeoutMs,
-      maxBuffer: 256 * 1024 * 1024,
+  private get journal() {
+    return NodePath.join(this.out, "settings-before.json");
+  }
+  private get onDevice() {
+    return `/data/local/tmp/perf-${this.run}`;
+  }
+
+  async adb(args: ReadonlyArray<string>, limitMs = ADB_LIMIT_MS): Promise<string> {
+    if (!this.closing) this.stop.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      NodeChildProcess.execFile(
+        "adb",
+        ["-s", this.serial, ...args],
+        {
+          encoding: "utf8",
+          timeout: limitMs,
+          maxBuffer: 64 * 1024 * 1024,
+          ...(this.closing ? {} : { signal: this.stop }),
+        },
+        (error, stdout, stderr) => {
+          if (LOST.test(stderr)) reject(new CableGone(stderr.trim()));
+          else if (!this.closing && this.stop.aborted) reject(this.stop.reason);
+          else if (error?.killed)
+            void this.connected().then((connected) =>
+              reject(
+                connected
+                  ? new Error(
+                      `no answer in ${limitMs / 1000} s: adb ${args.join(" ").slice(0, 80)}`,
+                    )
+                  : new CableGone("adb stopped answering"),
+              ),
+            );
+          else if (error?.signal) reject(new Error(`adb was ended by ${error.signal}`));
+          else if (error && args[0] !== "shell")
+            reject(new Error(`adb ${args[0]}: ${stderr}${stdout}`.trim()));
+          else resolve(stdout.trim());
+        },
+      );
     });
-    const problem = result.stderr ?? "";
-    if (/device .*(not found|offline)|no devices|error: closed|unauthorized/.test(problem))
-      throw new CableGone(problem.trim());
-    if (result.status !== 0 && args[0] !== "shell")
-      throw new Error(`adb ${args.join(" ")}: ${problem}${result.stdout}`);
-    return result.stdout ?? "";
   }
 
-  shell(command: string, timeoutMs?: number): string {
-    return this.adb(["shell", command], timeoutMs).trim();
+  shell(command: string, limitMs?: number): Promise<string> {
+    return this.adb(["shell", command], limitMs);
   }
 
-  connected(): boolean {
-    const state = NodeChildProcess.spawnSync("adb", ["-s", this.serial, "get-state"], {
-      encoding: "utf8",
-      timeout: 5_000,
+  connected(): Promise<boolean> {
+    return new Promise((resolve) => {
+      NodeChildProcess.execFile(
+        "adb",
+        ["-s", this.serial, "get-state"],
+        { encoding: "utf8", timeout: 5_000 },
+        (error, stdout) => resolve(!error && stdout.trim() === "device"),
+      );
     });
-    return state.stdout?.trim() === "device";
   }
 
-  /** Ready for a case: log, ports, settings and watchdog, whatever a lost cable took away. */
+  sleep(ms: number) {
+    return NodeTimersPromises.setTimeout(ms, undefined, { signal: this.stop });
+  }
+
+  /** Everything a lost cable takes away is set up here, at the start and again after each loss. */
   async attach(ports: ReadonlyArray<number>) {
+    const mapped = await this.adb(["reverse", "--list"]);
     for (const port of ports) {
+      if (this.ports.has(port)) continue;
+      if (new RegExp(`tcp:${port}\\b`).test(mapped))
+        throw new Error(
+          `port ${port} of the phone is already in use by someone else; if a killed run left it, remove it with: adb -s ${this.serial} reverse --remove tcp:${port}`,
+        );
+    }
+    for (const port of ports) {
+      await this.adb(["reverse", `tcp:${port}`, `tcp:${port}`]);
       this.ports.add(port);
-      this.adb(["reverse", `tcp:${port}`, `tcp:${port}`]);
     }
-    this.applySettings();
-    this.shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard");
-    this.followLog();
-    this.heartbeat ??= setInterval(() => {
-      NodeChildProcess.spawn("adb", ["-s", this.serial, "shell", `touch ${HEARTBEAT}`], {
-        stdio: "ignore",
-      });
-    }, 20_000);
-    await this.measureClock();
+    await this.settleLeftover();
+    for (const change of this.changed) await this.restore(change);
+    this.changed = [];
+    await this.watchOver();
+    await this.change("awake", "15");
+    if ((await this.read("doNotDisturb")) === "0") await this.change("doNotDisturb", "1");
+    if (this.logcat) await this.followLog();
+    await this.matchClocks();
   }
 
-  locked(): boolean {
-    return /mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true/.test(
-      this.shell("dumpsys window"),
-    );
-  }
-
-  async detach() {
-    if (this.heartbeat) clearInterval(this.heartbeat);
-    this.heartbeat = null;
-    this.logcat?.kill();
-    this.logcat = null;
-    this.shell(`am force-stop ${this.pkg}`);
-    this.restoreSettings();
-    for (const port of this.ports) this.adb(["reverse", "--remove", `tcp:${port}`]);
-  }
-
-  private settings(): Setting[] {
-    const rate = Math.max(
-      ...[...this.shell("dumpsys display").matchAll(/supportedRefreshRates \[([^\]]*)\]/g)].flatMap(
-        (match) => match[1]!.split(",").map(Number),
-      ),
-    );
-    const read = (table: string, name: string) => this.shell(`settings get ${table} ${name}`);
-    return [
-      { table: "system", name: "screen_off_timeout", wanted: "2147483647" },
-      { table: "global", name: "stay_on_while_plugged_in", wanted: "15" },
-      { table: "global", name: "hide_error_dialogs", wanted: "1" },
-      ...(Number.isFinite(rate)
-        ? ([
-            { table: "system", name: "peak_refresh_rate", wanted: String(rate) },
-            { table: "system", name: "min_refresh_rate", wanted: String(rate) },
-          ] as const)
-        : []),
-      ...(read("global", "zen_mode") === "0"
-        ? ([{ table: "global", name: "zen_mode", wanted: "priority" }] as const)
-        : []),
-    ];
-  }
-
-  private applySettings() {
-    if (!NodeFS.existsSync(this.journal)) {
-      const before = this.settings().map((setting) => ({
-        ...setting,
-        before: this.shell(`settings get ${setting.table} ${setting.name}`),
-      }));
-      NodeFS.writeFileSync(this.journal, JSON.stringify(before, null, 2));
+  /** Waits until the phone is unlocked and shows its home screen or the app. */
+  async ready(limitMs: number) {
+    this.launcher = (
+      await this.shell(
+        "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1",
+      )
+    ).split("/")[0]!;
+    if (!this.launcher.includes(".")) throw new Error("the home screen app is unknown");
+    const deadline = Date.now() + limitMs;
+    for (let told = false; !(await this.isFront(true)); told = true) {
+      if (!told) this.say("waiting: unlock the phone and go to its home screen");
+      if (Date.now() > deadline) throw new NotInFront("the phone was not on its home screen");
+      await this.sleep(2_000);
     }
-    const kept = this.settingsBefore();
-    const restore = [
-      ...kept.map(({ table, name, before }) =>
-        name === "zen_mode"
-          ? "cmd notification set_dnd off"
-          : before === "null"
-            ? `settings delete ${table} ${name}`
-            : `settings put ${table} ${name} '${before}'`,
-      ),
-      ...(this.shell("settings get global wifi_on") === "1" ? ["svc wifi enable"] : []),
-      `rm -f ${HEARTBEAT} ${WATCHDOG} ${RESTORE}`,
-    ].join("\n");
-    const watchdog = [
-      `while [ -f ${HEARTBEAT} ] && [ $(($(date +%s) - $(stat -c %Y ${HEARTBEAT}))) -lt ${ALONE_SECONDS} ]; do sleep 5; done`,
-      `[ -f ${HEARTBEAT} ] && sh ${RESTORE}`,
-    ].join("\n");
-    const running = this.shell(`pgrep -f '^sh ${WATCHDOG}'`) !== "";
-    this.shell(`cat > ${RESTORE} <<'END'\n${restore}\nEND`);
-    this.shell(`cat > ${WATCHDOG} <<'END'\n${watchdog}\nEND`);
-    this.shell(`touch ${HEARTBEAT}`);
-    if (!running) this.shell(`setsid nohup sh ${WATCHDOG} >/dev/null 2>&1 &`);
-    for (const { table, name, wanted } of kept)
-      this.shell(
-        name === "zen_mode"
-          ? `cmd notification set_dnd ${wanted}`
-          : `settings put ${table} ${name} ${wanted}`,
+  }
+
+  private isFrontIn(orHome: boolean) {
+    const allowed = [this.pkg, ...(orHome ? [this.launcher] : [])];
+    return `case "$f" in ${allowed.map((pkg) => `*" ${pkg}/"*`).join("|")})`;
+  }
+
+  async isFront(orHome = false) {
+    const seen = await this.shell(
+      `${FRONT}; ${this.isFrontIn(orHome)} echo yes;; *) echo no;; esac`,
+    );
+    return seen === "yes";
+  }
+
+  /** Runs [command] only if the app is in front, or [orHome] the home screen. The check and the command are one. */
+  private async inFront(command: string, orHome = false, limitMs?: number): Promise<string> {
+    const answer = await this.shell(
+      `${FRONT}; ${this.isFrontIn(orHome)} ${command}; echo; echo SENT;; *) echo AWAY;; esac`,
+      limitMs,
+    );
+    if (!answer.endsWith("SENT"))
+      throw new NotInFront("something else came to the front, so nothing was touched");
+    return answer.slice(0, -"SENT".length).trim();
+  }
+
+  async mustBeInFront() {
+    if (!(await this.isFront())) throw new NotInFront("the app is not in front any more");
+  }
+
+  private async read(name: SettingName): Promise<string> {
+    const value = await this.shell(SETTINGS[name].read);
+    if (!SETTINGS[name].valid.test(value))
+      throw new Error(`could not read the setting ${name}, so nothing was changed`);
+    return value;
+  }
+
+  private async write(name: SettingName, value: string) {
+    await this.shell(SETTINGS[name].write(value));
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if ((await this.read(name)) === value) return;
+      await NodeTimersPromises.setTimeout(100);
+    }
+    throw new Error(`the setting ${name} did not take`);
+  }
+
+  private async note(changed: Changed[]) {
+    this.changed = changed;
+    const journal: Journal = { serial: this.serial, run: this.run, changed };
+    if (changed.length) NodeFS.writeFileSync(this.journal, JSON.stringify(journal, null, 2));
+    else NodeFS.rmSync(this.journal, { force: true });
+    const restore = changed.map(
+      ({ name, before, wanted }) =>
+        `[ "$(${SETTINGS[name].read})" = "${wanted}" ] && ${SETTINGS[name].write(before)}`,
+    );
+    await this.shell(`cat > ${this.onDevice}.restore <<'END'\n${restore.join("\n")}\nEND`);
+  }
+
+  async change(name: SettingName, wanted: string) {
+    if (this.changed.some((change) => change.name === name)) return;
+    const before = await this.read(name);
+    if (before === wanted) return;
+    await this.note([...this.changed, { name, before, wanted }]);
+    await this.write(name, wanted);
+  }
+
+  /** Puts one setting back, unless someone has given it another value since. */
+  async putBack(name: SettingName) {
+    const change = this.changed.find((each) => each.name === name);
+    if (!change) return;
+    await this.restore(change);
+    await this.note(this.changed.filter((each) => each !== change));
+  }
+
+  private async restore(change: Changed) {
+    const now = await this.read(change.name);
+    if (now === change.before) return;
+    if (isOurs(now, change)) await this.write(change.name, change.before);
+    else
+      this.say(
+        `SETTING LEFT ALONE: ${change.name} is ${now}; it was ${change.before} before the run and ${change.wanted} during it`,
       );
   }
 
-  private settingsBefore() {
-    return JSON.parse(NodeFS.readFileSync(this.journal, "utf8")) as Array<
-      Setting & { readonly before: string }
-    >;
+  /** A run that was killed left its journal: what is still as that run set it goes back first. */
+  private async settleLeftover() {
+    if (this.changed.length || !NodeFS.existsSync(this.journal)) return;
+    const left = JSON.parse(NodeFS.readFileSync(this.journal, "utf8")) as Journal;
+    if (left.serial !== this.serial)
+      throw new Error(`${this.journal} belongs to another phone (${left.serial}); nothing done`);
+    for (const change of left.changed) await this.restore(change);
+    await this.shell(`rm -f /data/local/tmp/perf-${left.run}.*`);
+    NodeFS.rmSync(this.journal);
   }
 
-  /** Puts every setting back and says which ones did not take. */
-  restoreSettings(): string[] {
-    if (!NodeFS.existsSync(this.journal)) return [];
-    this.shell(`[ -f ${RESTORE} ] && sh ${RESTORE}`);
-    const wrong = this.settingsBefore().flatMap(({ table, name, before }) => {
-      if (this.shell(`settings get ${table} ${name}`) === before) return [];
-      if (name === "zen_mode") this.shell("cmd notification set_dnd off");
-      else if (before === "null") this.shell(`settings delete ${table} ${name}`);
-      else this.shell(`settings put ${table} ${name} '${before}'`);
-      const now = this.shell(`settings get ${table} ${name}`);
-      return now === before ? [] : [`${name} is ${now}, was ${before}`];
-    });
-    if (wrong.length === 0) NodeFS.renameSync(this.journal, `${this.journal}.restored`);
-    return wrong;
+  /** The device puts the settings back alone when nobody has touched the heartbeat for two minutes. */
+  private async watchOver() {
+    const { onDevice } = this;
+    await this.note(this.changed);
+    await this.shell(`touch ${onDevice}.alive`);
+    const alive = this.watchdogPid && (await this.shell(`kill -0 ${this.watchdogPid} && echo yes`));
+    if (alive !== "yes") {
+      const watch = [
+        `echo $$ > ${onDevice}.pid`,
+        `while [ -f ${onDevice}.alive ] && [ $(($(date +%s) - $(stat -c %Y ${onDevice}.alive))) -lt ${ALONE_SECONDS} ]; do sleep 5; done`,
+        `[ -f ${onDevice}.alive ] && sh ${onDevice}.restore`,
+        `rm -f ${onDevice}.*`,
+      ].join("\n");
+      await this.shell(`rm -f ${onDevice}.pid; cat > ${onDevice}.watch <<'END'\n${watch}\nEND`);
+      this.watchdogPid = await this.shell(
+        `setsid nohup sh ${onDevice}.watch >/dev/null 2>&1 & while [ ! -s ${onDevice}.pid ]; do sleep 0.1; done; cat ${onDevice}.pid`,
+      );
+    }
+    this.heartbeat ??= setInterval(() => {
+      void this.shell(`touch ${onDevice}.alive`).catch(() => {});
+    }, 15_000);
   }
 
-  private followLog() {
-    if (this.logcat && this.logcat.exitCode === null) return;
+  /** Follows the marks of the app as it is installed now; an app installed again has a new log owner. */
+  async followLog() {
+    this.logcat?.kill();
+    const uid = /uid:(\d+)/.exec(await this.shell(`pm list packages -U ${this.pkg}`))?.[1];
+    if (!uid) throw new Error(`${this.pkg} is not installed`);
     const logcat = NodeChildProcess.spawn(
       "adb",
-      [
-        "-s",
-        this.serial,
-        "logcat",
+      ["-s", this.serial, "logcat", "-b", "main", `--uid=${uid}`].concat([
         "-T",
         "1",
         "-v",
         "epoch",
         "-v",
         "usec",
-        "-b",
-        "main,system,events",
         "T3Perf:I",
-        "ActivityTaskManager:I",
-        "am_freeze:I",
-        "am_unfreeze:I",
-        "am_kill:I",
-        "am_proc_died:I",
-        "am_anr:I",
-        "am_crash:I",
-        "AndroidRuntime:E",
         "*:S",
-      ],
+      ]),
       { stdio: ["ignore", "pipe", "ignore"] },
     );
     this.logcat = logcat;
     let pending = "";
-    logcat.stdout!.on("data", (chunk: Buffer) => {
-      pending += chunk.toString("utf8");
-      const lines = pending.split("\n");
+    logcat.stdout.on("data", (chunk: Buffer) => {
+      const lines = (pending + chunk.toString("utf8")).split("\n");
       pending = lines.pop() ?? "";
-      const kept = lines.filter(
-        (line) =>
-          line.includes("T3Perf") || line.includes(this.pkg) || line.includes("AndroidRuntime"),
-      );
-      if (kept.length)
-        NodeFS.appendFileSync(NodePath.join(this.out, "log.txt"), `${kept.join("\n")}\n`);
-      for (const line of kept) {
+      const marks = lines.filter((line) => /\sT3Perf\s*:/.test(line));
+      if (marks.length)
+        NodeFS.appendFileSync(NodePath.join(this.out, "marks.txt"), `${marks.join("\n")}\n`);
+      for (const line of marks) {
         const match = /^\s*(\d+)\.(\d{6})\s+(.*)$/.exec(line);
         if (match)
           this.lines.push({ atUs: Number(match[1]) * 1e6 + Number(match[2]), text: match[3]! });
       }
     });
-    logcat.once("exit", () => {
-      if (this.logcat === logcat) this.logcat = null;
-    });
   }
 
-  async waitFor(pattern: RegExp, from: number, timeoutMs: number): Promise<LogLine | null> {
-    const deadline = Date.now() + timeoutMs;
+  /** The log ends with the cable, also when it was out for a moment only. */
+  mustHaveLog() {
+    if (this.logcat && (this.logcat.exitCode !== null || this.logcat.signalCode !== null))
+      throw new CableGone("the log stopped");
+  }
+
+  async waitFor(pattern: RegExp, from: number, limitMs: number): Promise<LogLine | null> {
+    const deadline = Date.now() + limitMs;
     let index = from;
     for (;;) {
       for (; index < this.lines.length; index++)
         if (pattern.test(this.lines[index]!.text)) return this.lines[index]!;
       if (Date.now() > deadline) return null;
-      if (!this.logcat && !this.connected()) throw new CableGone("the log stopped");
-      await sleep(20);
+      this.mustHaveLog();
+      await this.sleep(20);
     }
   }
 
   /** One shell answers every probe, so a probe costs a USB round trip and no process start. */
-  private async measureClock() {
+  async matchClocks() {
     const shell = NodeChildProcess.spawn(
       "adb",
       ["-s", this.serial, "shell", "while read line; do echo $EPOCHREALTIME; done"],
       { stdio: ["pipe", "pipe", "ignore"] },
     );
-    const now = () => (performance.timeOrigin + performance.now()) * 1000;
-    let best = { offsetUs: 0, errorUs: Number.POSITIVE_INFINITY };
-    for (let probe = 0; probe < 30; probe++) {
-      const sent = now();
-      const answer = await Promise.race([
-        new Promise<string>((resolve) => {
-          shell.stdout.once("data", (chunk: Buffer) => resolve(chunk.toString()));
-          shell.stdin.write("\n");
-        }),
-        sleep(3_000).then(() => ""),
-      ]);
-      const received = now();
-      const errorUs = (received - sent) / 2;
-      const device = Number(answer.trim()) * 1e6;
-      if (device > 0 && errorUs < best.errorUs)
-        best = { offsetUs: Math.round(device - (sent + errorUs)), errorUs: Math.round(errorUs) };
+    shell.stdin.on("error", () => {});
+    try {
+      const before = Date.now();
+      while (Date.now() === before) continue;
+      const wallUs = (Date.now() - performance.now()) * 1000;
+      const now = () => wallUs + performance.now() * 1000;
+      let best = { offsetUs: 0, errorUs: Number.POSITIVE_INFINITY };
+      for (let probe = 0; probe < 30; probe++) {
+        const sent = now();
+        const answer = await Promise.race([
+          new Promise<string>((resolve) => {
+            shell.stdout.once("data", (chunk: Buffer) => resolve(chunk.toString()));
+            shell.stdin.write("\n");
+          }),
+          this.sleep(3_000).then(() => ""),
+        ]);
+        const errorUs = (now() - sent) / 2;
+        const device = Number(answer.trim()) * 1e6;
+        if (!answer) break;
+        if (device > 0 && errorUs < best.errorUs)
+          best = { offsetUs: Math.round(device - (sent + errorUs)), errorUs: Math.round(errorUs) };
+      }
+      if (best.errorUs === Number.POSITIVE_INFINITY)
+        throw new CableGone("the phone never told its time");
+      const movedUs =
+        this.clock.errorUs === Number.POSITIVE_INFINITY ? 0 : best.offsetUs - this.clock.offsetUs;
+      this.clock = best;
+      return Math.abs(movedUs) / 1000;
+    } finally {
+      shell.kill();
     }
-    shell.kill();
-    if (best.errorUs === Number.POSITIVE_INFINITY)
-      throw new Error("the device never told its time");
-    this.clock = best;
   }
 
-  launch(): string {
-    return this.shell(`am start -W -n ${this.component}`);
+  /** This Mac's time as the phone would tell it. */
+  timeOf(epochMs: number) {
+    return epochMs * 1000 + this.clock.offsetUs;
   }
 
-  open(link: string): string {
-    return this.shell(
-      `am start -W -a android.intent.action.VIEW -d '${link.replaceAll("'", "%27")}' ${this.pkg}`,
+  /** Starts the app the way a tap on its icon does. The clock is read just before, so a time is never too short. */
+  async launch(intent = `-n ${this.component}`) {
+    const answer = await this.inFront(
+      `s=$EPOCHREALTIME; cmd activity start-activity -W ${intent}; echo "from=$s"`,
+      true,
+    );
+    const from = Number(/from=(\d+\.\d+)/.exec(answer)?.[1]) * 1e6;
+    if (!(from > 0) || /Error/.test(answer)) throw new Error("the app did not start");
+    return { startUs: from, totalMs: Number(/TotalTime:\s*(\d+)/.exec(answer)?.[1] ?? Number.NaN) };
+  }
+
+  open(link: string) {
+    return this.launch(
+      `-a android.intent.action.VIEW -d '${link.replaceAll("'", "%27")}' ${this.pkg}`,
     );
   }
 
-  stop() {
-    this.shell(`am force-stop ${this.pkg}`);
+  forceStop() {
+    return this.shell(`am force-stop ${this.pkg}`);
   }
 
-  home() {
-    this.shell("input keyevent KEYCODE_HOME");
+  async home() {
+    await this.inFront("input keyevent KEYCODE_HOME");
+    if (!(await this.isFront(true))) throw new NotInFront("Home led somewhere else");
   }
 
-  back() {
-    this.shell("input keyevent KEYCODE_BACK");
+  async back() {
+    await this.inFront("input keyevent KEYCODE_BACK");
+    await this.mustBeInFront();
   }
 
-  findComponent() {
-    this.component =
-      this.shell(
-        `cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${this.pkg}`,
+  async findComponent() {
+    const component = (
+      await this.shell(
+        `cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${this.pkg} | tail -1`,
       )
-        .split("\n")
-        .at(-1)
-        ?.trim() ?? "";
-    if (!this.component.includes("/")) throw new Error(`${this.pkg} is not installed`);
+    ).trim();
+    if (!component.startsWith(`${this.pkg}/`)) throw new Error(`${this.pkg} is not installed`);
+    this.component = component;
   }
 
-  /** Where [text] is on the screen, from the accessibility tree. */
-  find(text: string): { readonly x: number; readonly y: number } | null {
-    this.shell("uiautomator dump /data/local/tmp/perf-ui.xml >/dev/null 2>&1");
-    const tree = this.shell("cat /data/local/tmp/perf-ui.xml; rm -f /data/local/tmp/perf-ui.xml");
-    for (const [node] of tree.matchAll(/<node\s[^>]+>/g)) {
-      const named = [...node.matchAll(/(?:text|content-desc|hint)="([^"]*)"/g)].some((match) =>
-        match[1]!.includes(text),
-      );
+  /** What the app shows, from the accessibility tree. It is read into memory and never written down. */
+  async nodes(): Promise<
+    ReadonlyArray<{ readonly text: string; readonly scrolls: boolean; readonly box: Box }>
+  > {
+    const tree = await this.inFront("uiautomator dump /dev/stdout | cat");
+    return [...tree.matchAll(/<node\s[^>]+>/g)].flatMap(([node]) => {
       const box = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node)?.slice(1).map(Number);
-      if (named && box && box[2]! > box[0]! && box[3]! > box[1]!)
-        return {
-          x: Math.round((box[0]! + box[2]!) / 2),
-          y: Math.round((box[1]! + box[3]!) / 2),
-        };
-    }
-    return null;
+      if (!node.includes(`package="${this.pkg}"`) || !box) return [];
+      const [left, top, right, bottom] = box as [number, number, number, number];
+      if (right <= left || bottom <= top) return [];
+      return [
+        {
+          text: [...node.matchAll(/(?:text|content-desc)="([^"]*)"/g)]
+            .map((match) => match[1])
+            .join(" "),
+          scrolls: node.includes('scrollable="true"'),
+          box: { left, top, right, bottom },
+        },
+      ];
+    });
   }
 
-  size(): { readonly width: number; readonly height: number } {
-    const [, width, height] = /(\d+)x(\d+)\s*$/.exec(this.shell("wm size"))!;
-    return { width: Number(width), height: Number(height) };
+  /** Taps the node that says [text]. When there is none, nothing is tapped. */
+  async tapOn(text: string) {
+    const node = (await this.nodes()).find((each) => each.text.includes(text));
+    if (!node) throw new Error(`"${text}" is not on the screen`);
+    const { left, top, right, bottom } = node.box;
+    await this.inFront(
+      `input tap ${Math.round((left + right) / 2)} ${Math.round((top + bottom) / 2)}`,
+    );
+  }
+
+  async swipe(box: Box, from: number, to: number) {
+    const x = Math.round((box.left + box.right) / 2);
+    const y = (share: number) => Math.round(box.top + (box.bottom - box.top) * share);
+    await this.inFront(`input swipe ${x} ${y(from)} ${x} ${y(to)} 90`);
+  }
+
+  /** Undoes all this object did to the phone. Every step runs whatever the ones before it did. */
+  async release(last: () => Promise<void>): Promise<string[]> {
+    this.closing = true;
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.logcat?.kill();
+    if (!(await this.connected()))
+      return [
+        "the phone is gone. It puts its own settings back within two minutes, but the measuring build may still be on it; connect it and run the same command again",
+      ];
+    const problems: string[] = [];
+    const step = async (what: string, act: () => Promise<unknown>) => {
+      try {
+        await act();
+      } catch (error) {
+        problems.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    for (const { name } of this.changed) await step(name, () => this.putBack(name));
+    await step("the app", last);
+    for (const port of this.ports)
+      await step(`port ${port}`, () => this.adb(["reverse", "--remove", `tcp:${port}`]));
+    if (this.watchdogPid && !this.changed.length)
+      await step("watchdog", () =>
+        this.shell(`kill ${this.watchdogPid}; rm -f ${this.onDevice}.*`),
+      );
+    return problems;
   }
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-fetch -- host-side benchmark driver: adb, server subprocesses and files, no Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-fetch, effecttsgo/extends-native-error -- host-side benchmark driver: adb, server subprocesses and files, no Effect runtime.
 /**
- * The unattended half hour on a phone against the large invented host. Every case is written down
- * as it ends, so a run that lost its cable goes on where it was, and the same command resumes one
- * that was stopped. Usage and cases: scripts/perf/README.md.
+ * Unattended cases on a phone someone uses, against the large invented host. It acts on one app,
+ * only while that app is in front; anything else ends the run and puts the phone back. Every case is
+ * written down as it ends, and the same command goes on where a run stopped. Usage: README.md.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -13,132 +13,170 @@ import * as NodePath from "node:path";
 import { buildDexMetadataForApk } from "./apk-profile.ts";
 import { perfApp } from "./apps.ts";
 import {
-  listFrames,
   listTimeToCurrent,
-  markName,
+  skippedFrames,
   threadFrames,
   threadTimeToCurrent,
-  type ListTruth,
   type TimeToCurrent,
 } from "./current.ts";
 import { arg } from "./env.ts";
 import { RICH_REPLIES } from "./fixtures.ts";
-import { frameSummary, parseFramestats, parseGfxinfo, type FrameRow } from "./frames.ts";
+import { frameSummary, parseFramestats, type FrameRow } from "./frames.ts";
 import type { HostMessage } from "./large-host.ts";
-import { CableGone, Phone } from "./phone.ts";
+import { CableGone, NotInFront, Phone } from "./phone.ts";
 
 const HERE = import.meta.dirname;
 const out = NodePath.resolve(arg("out"));
-const serial = arg("serial");
 const apk = NodePath.resolve(arg("apk"));
-const userApk = arg("user-apk", "");
+const userApk = NodePath.resolve(arg("user-apk"));
 const largeDir = NodePath.resolve(arg("large-dir"));
-const smallDir = NodePath.resolve(arg("small-dir"));
-const scrcpyServer = arg("scrcpy-server", "");
 const rehearsal = process.argv.includes("--rehearsal");
 const only = arg("only", "").split(",").filter(Boolean);
 const PORT = Number(arg("port", "47731"));
-const SLOW_PORT = PORT + 2;
 const CONTROL_PORT = PORT + 1;
-const CABLE_PATIENCE_MS = (rehearsal ? 4 : 20) * 60_000;
-const COMPARABLE_LIMIT_MS = 15 * 60_000;
-const stopAfterMs = Number(arg("stop-after", "Infinity")) * 60_000;
+const SLOW_PORT = PORT + 2;
+const PORTS = [PORT, SLOW_PORT];
+const CABLE_PATIENCE_MS = (rehearsal ? 3 : 15) * 60_000;
+const CLOCK_MAY_MOVE_MS = 5;
+const stopAfterMs = Number(arg("stop-after", "40")) * 60_000;
 
-NodeFS.mkdirSync(NodePath.join(out, "traces"), { recursive: true });
-const app = perfApp("native");
-const phone = new Phone(serial, app.pkg, out);
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const run = NodeCrypto.randomBytes(4).toString("hex");
 const started = Date.now();
+NodeFS.mkdirSync(out, { recursive: true });
 const log = (text: string) => {
   const line = `[${((Date.now() - started) / 60_000).toFixed(1)} min] ${text}`;
   console.log(line);
   NodeFS.appendFileSync(NodePath.join(out, "run.log"), `${line}\n`);
 };
 
-const RESULTS = NodePath.join(out, "cases.jsonl");
-interface Result {
-  readonly case: string;
-  readonly rep: number;
+class Stopped extends Error {}
+const stop = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  process.on(signal, () => stop.abort(new Stopped(`stopped by ${signal}`)));
+
+const app = perfApp("native");
+const phone = new Phone({
+  serial: arg("serial"),
+  pkg: app.pkg,
+  out,
+  run,
+  say: log,
+  stop: stop.signal,
+});
+const sleep = (ms: number) => phone.sleep(ms);
+
+interface Outcome {
   readonly ok: boolean;
   readonly reason?: string;
   readonly [key: string]: unknown;
 }
+interface Result extends Outcome {
+  readonly case: string;
+  readonly rep: number;
+}
+const RESULTS = NodePath.join(out, "cases.jsonl");
 const results: Result[] = NodeFS.existsSync(RESULTS)
   ? NodeFS.readFileSync(RESULTS, "utf8")
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as Result)
   : [];
-const done = (name: string, rep: number) =>
+const isDone = (name: string, rep: number) =>
   results.some((result) => result.case === name && result.rep === rep);
 const keep = (result: Result) => {
   results.push(result);
   NodeFS.appendFileSync(RESULTS, `${JSON.stringify(result)}\n`);
   const { case: name, rep, ok, reason, ...rest } = result;
-  log(`${name} #${rep} ${ok ? "ok" : `FAILED: ${reason}`} ${JSON.stringify(rest).slice(0, 220)}`);
+  log(`${name} #${rep} ${ok ? "ok" : `FAILED: ${reason}`} ${JSON.stringify(rest).slice(0, 240)}`);
 };
 
-async function control<T>(path: string, method = "POST"): Promise<T> {
-  const response = await fetch(`http://127.0.0.1:${CONTROL_PORT}${path}`, { method });
+async function control<T>(path: string, method = "POST", limitMs = 180_000): Promise<T> {
+  const response = await fetch(`http://127.0.0.1:${CONTROL_PORT}${path}`, {
+    method,
+    signal: AbortSignal.any([stop.signal, AbortSignal.timeout(limitMs)]),
+  });
   if (!response.ok) throw new Error(`${path}: ${await response.text()}`);
   return (await response.json()) as T;
 }
 
 interface HostInfo {
-  readonly fixture: { readonly threads: number; readonly events: number; readonly bytes: number };
+  readonly run: string;
   readonly threads: Record<string, string>;
   readonly main: { readonly environmentId: string };
 }
-interface ThreadNow {
-  readonly sequence: number;
-  readonly messages: ReadonlyArray<HostMessage>;
+interface Work {
+  readonly events: number;
+  readonly threads: number;
+  readonly changed: ReadonlyArray<string>;
+  readonly renamed: { readonly id: string; readonly title: string };
 }
-type Work = ListTruth & { readonly events: number; readonly threads: number };
 
-const threadNow = (id: string) => control<ThreadNow>(`/thread?id=${encodeURIComponent(id)}`, "GET");
+const messagesOf = async (id: string) =>
+  (
+    await control<{ messages: ReadonlyArray<HostMessage> }>(
+      `/thread?id=${encodeURIComponent(id)}`,
+      "GET",
+    )
+  ).messages;
+const titles = async () => {
+  const { threads } = await control<{ threads: Array<{ id: string; title: string }> }>(
+    "/threads",
+    "GET",
+  );
+  return new Map(threads.map((thread) => [thread.id, thread.title]));
+};
 
-let host: { readonly stop: () => Promise<void>; readonly info: HostInfo } | null = null;
-async function startLargeHost() {
-  if (host) return host;
-  const server = NodeChildProcess.spawn(
+/** The invented host: its process, group and throwaway copies belong to this run from the first line. */
+let server: NodeChildProcess.ChildProcess | null = null;
+let info: HostInfo | null = null;
+async function largeHost(): Promise<HostInfo> {
+  if (info) return info;
+  const child = NodeChildProcess.spawn(
     "node",
-    [
-      NodePath.join(HERE, "large-host.ts"),
-      "run",
-      "--base-dir",
-      largeDir,
+    [NodePath.join(HERE, "large-host.ts"), "run", "--run", run, "--base-dir", largeDir].concat([
       "--port",
       String(PORT),
       "--slow-port",
       String(SLOW_PORT),
       "--control-port",
       String(CONTROL_PORT),
-    ],
-    { stdio: ["ignore", NodeFS.openSync(NodePath.join(out, "host.log"), "a"), "inherit"] },
+    ]),
+    {
+      detached: true,
+      stdio: ["pipe", NodeFS.openSync(NodePath.join(out, "host.log"), "a"), "inherit"],
+    },
   );
+  server = child;
   const deadline = Date.now() + 120_000;
-  for (;;) {
-    const info = await control<HostInfo>("/info", "GET").catch(() => null);
-    if (info) {
-      const stop = async () => {
-        await control("/quit").catch(() => server.kill("SIGTERM"));
-        host = null;
-      };
-      return (host = { info, stop });
-    }
-    if (server.exitCode !== null || Date.now() > deadline)
-      throw new Error(`the large host did not start; see ${out}/host.log`);
+  while (Date.now() < deadline && child.exitCode === null) {
+    const answer = await control<HostInfo>("/info", "GET", 5_000).catch(() => null);
+    if (answer && answer.run !== run)
+      throw new Error(`port ${CONTROL_PORT} belongs to another run; it was left alone`);
+    if (answer) return (info = answer);
     await sleep(500);
   }
+  throw new Error(`the invented host did not start; see ${out}/host.log`);
 }
 
-const startedPattern = new RegExp(
-  `ActivityTaskManager: START u0 .*${app.pkg.replaceAll(".", "\\.")}`,
-);
+/** The host quits when its input closes; its whole group is ended if it does not within the limit. */
+async function closeHost() {
+  const child = server;
+  if (!child) return;
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.stdin!.end();
+    const limit = setTimeout(() => process.kill(-child.pid!, "SIGKILL"), 30_000);
+    await exited;
+    clearTimeout(limit);
+  }
+  for (const copy of [largeDir, `${largeDir}-slow`])
+    NodeFS.rmSync(copy, { recursive: true, force: true });
+}
+
 const mark = (name: string) => new RegExp(`T3Perf\\s*: ${name}`);
 
-async function onScreen(name: string, from: number, timeoutMs = 20_000) {
-  const line = await phone.waitFor(mark(name), from, timeoutMs);
+async function marked(name: string, from: number, limitMs = 20_000) {
+  const line = await phone.waitFor(mark(name), from, limitMs);
   if (!line) throw new Error(`the app never logged ${name}`);
   return line;
 }
@@ -146,107 +184,129 @@ async function onScreen(name: string, from: number, timeoutMs = 20_000) {
 async function pair(which: "main" | "slow") {
   const from = phone.lines.length;
   const { url } = await control<{ url: string }>(`/pairing?host=${which}`);
-  phone.open(app.pairLink(url));
-  await onScreen("socket_open", from, 30_000);
-  await onScreen("list_rows .*threads=\\w", from, 60_000);
+  await phone.open(app.pairLink(url));
+  await marked("socket_open", from, 30_000);
+  await marked("list_rows .*threads=\\w", from, 60_000);
   await sleep(2_000);
 }
 
 let paired = false;
-async function pairedWithLargeHost() {
-  const { info } = await startLargeHost();
+let slowPaired = false;
+async function pairedWithLargeHost(): Promise<HostInfo> {
+  const host = await largeHost();
   if (!paired) {
-    if (!measuredBuildIsOn()) install(true);
-    phone.shell(`pm clear ${app.pkg}`);
-    phone.shell(`pm grant ${app.pkg} android.permission.POST_NOTIFICATIONS`);
+    if (!(await isOn(apk))) await installMeasured(true);
+    await phone.shell(`pm clear ${app.pkg}`);
+    await phone.shell(`pm grant ${app.pkg} android.permission.POST_NOTIFICATIONS`);
+    slowPaired = false;
     await pair("main");
     paired = true;
   }
-  return info;
+  return host;
 }
 
-/** Some systems refuse the profile file; the app's own receiver then installs the one inside the APK. */
-function installedWith(profile: string) {
-  try {
-    phone.adb(["install-multiple", "-r", "-g", apk, profile], 300_000);
-    return true;
-  } catch (error) {
-    if (error instanceof CableGone) throw error;
-    return false;
-  }
+const digestOf = (file: string) =>
+  NodeCrypto.createHash("md5").update(NodeFS.readFileSync(file)).digest("hex");
+
+async function isOn(file: string) {
+  const path = (await phone.shell(`pm path ${app.pkg}`)).split("\n")[0]!.replace("package:", "");
+  return path !== "" && (await phone.shell(`md5sum '${path}'`)).startsWith(digestOf(file));
 }
 
-function install(compile: boolean) {
+/** What the phone says about how the app is compiled. */
+const compiledAs = async () =>
+  /\[status=([^\]]+)\]/.exec(
+    await phone.shell(`dumpsys package dexopt | grep -A6 '\\[${app.pkg}\\]'`),
+  )?.[1] ?? "unknown";
+
+const INSTALL_LIMIT_MS = 180_000;
+
+/** Replaces the app and wipes its data. Some systems refuse the profile file; the app's own receiver then installs the one inside the APK. */
+async function install(file: string, compile: boolean) {
   const installer = /installerPackageName=(\S+)/.exec(
-    phone.shell(`dumpsys package ${app.pkg} | grep -m1 installerPackageName`),
+    await phone.shell(`dumpsys package ${app.pkg} | grep -m1 installerPackageName`),
   )?.[1];
   if (installer && !["null", "com.android.shell"].includes(installer))
     throw new Error(`${app.pkg} was installed by ${installer}; not replacing it`);
-  if (phone.shell(`pm path ${app.pkg}`)) phone.adb(["uninstall", app.pkg]);
-  const profile = compile ? buildDexMetadataForApk(apk, NodePath.join(out, "dm")) : null;
-  const withProfile = profile !== null && installedWith(profile);
-  if (!withProfile) phone.adb(["install", "-r", "-g", apk], 300_000);
-  if (profile && !withProfile)
-    phone.shell(
-      `am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE ${app.pkg}/androidx.profileinstaller.ProfileInstallReceiver`,
-    );
-  if (compile) phone.shell(`cmd package compile -m speed-profile -f ${app.pkg}`, 300_000);
-  phone.findComponent();
   paired = false;
-}
-
-/** A finished run leaves the normal build on the phone, and that one has no marks. */
-function measuredBuildIsOn() {
-  const path = phone.shell(`pm path ${app.pkg}`).split("\n")[0]!.replace("package:", "");
-  const here = NodeCrypto.createHash("md5").update(NodeFS.readFileSync(apk)).digest("hex");
-  return path !== "" && phone.shell(`md5sum '${path}'`).startsWith(here);
-}
-
-const compiledAs = () =>
-  /\[status=([^\]]+)\][^\n]*?(?:\[reason=([^\]]+)\])?/
-    .exec(phone.shell(`dumpsys package dexopt | grep -A6 '\\[${app.pkg}\\]'`))
-    ?.slice(1)
-    .filter(Boolean)
-    .join(", ") ?? "unknown";
-
-const totalTime = (text: string) => Number(/TotalTime:\s*(\d+)/.exec(text)?.[1] ?? Number.NaN);
-const threadLink = (info: HostInfo, id: string) => app.threadLink(info.main.environmentId, id);
-
-/** The row's place is read once; the thread the agent works in is always the newest one. */
-async function placeOf(title: string) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const place = phone.find(title);
-    if (place) return place;
-    await sleep(1_000);
+  const profile = compile ? buildDexMetadataForApk(file, NodePath.join(out, "dm")) : null;
+  const put = (files: ReadonlyArray<string>) =>
+    phone.adb(
+      [files.length > 1 ? "install-multiple" : "install", "-r", "-g", ...files],
+      INSTALL_LIMIT_MS,
+    );
+  const refused = (error: unknown) => {
+    if (error instanceof CableGone) throw error;
+    return false;
+  };
+  const withProfile = profile ? await put([file, profile]).then(() => true, refused) : false;
+  if (!withProfile) {
+    const plain = await put([file]).then(() => true, refused);
+    if (!plain) {
+      await phone.adb(["uninstall", app.pkg]).catch(refused);
+      await put([file]);
+    }
   }
-  throw new Error(`"${title}" is not on the screen`);
+  await phone.shell(`pm clear ${app.pkg}`);
+  if (profile && !withProfile)
+    await phone.shell(
+      `am broadcast --include-stopped-packages -a androidx.profileinstaller.action.INSTALL_PROFILE ${app.pkg}/androidx.profileinstaller.ProfileInstallReceiver`,
+    );
+  if (!compile) await phone.shell(`pm art clear-app-profiles ${app.pkg}`);
+  await phone.shell(
+    `cmd package compile -m ${compile ? "speed-profile" : "verify"} -f ${app.pkg}`,
+    INSTALL_LIMIT_MS,
+  );
+  await phone.findComponent();
 }
 
-async function waitUntilCurrent(
-  threadId: string,
-  from: number,
-  startUs: number,
-  atStart: ReadonlyArray<HostMessage>,
-): Promise<TimeToCurrent> {
-  const deadline = Date.now() + 25_000;
-  const judge = (atEnd: ReadonlyArray<HostMessage>) =>
-    threadTimeToCurrent(threadFrames(phone.lines.slice(from), threadId), startUs, atStart, atEnd);
-  while (judge(atStart).currentMs === null && Date.now() < deadline) await sleep(50);
-  await sleep(1_500);
-  await control(`/settled?id=${encodeURIComponent(threadId)}`);
-  return judge((await threadNow(threadId)).messages);
+async function installMeasured(compile: boolean) {
+  await install(apk, compile);
+  await phone.followLog();
 }
 
-async function waitUntilListed(from: number, startUs: number, truth: ListTruth) {
+const threadLink = (host: HostInfo, id: string) => app.threadLink(host.main.environmentId, id);
+
+/** Looks until [judge] has a time or the limit passes, then once more when all is quiet. */
+async function settledJudgement(judge: () => TimeToCurrent, quietMs: number) {
   const deadline = Date.now() + 25_000;
-  const judge = () => listTimeToCurrent(listFrames(phone.lines.slice(from)), startUs, truth);
-  while (judge().currentMs === null && Date.now() < deadline) await sleep(50);
-  await sleep(1_000);
+  while (judge().currentMs === null && Date.now() < deadline) {
+    phone.mustHaveLog();
+    await sleep(50);
+  }
+  await sleep(quietMs);
+  await phone.mustBeInFront();
   return judge();
 }
 
-const wireSince = (from: number, startUs: number) => {
-  const after = phone.lines.slice(from).filter((line) => line.atUs >= startUs);
+async function untilCurrent(
+  threadId: string,
+  begin: number,
+  run: { startUs: number; visibleUs?: number; atStart: ReadonlyArray<HostMessage> },
+) {
+  const judge = (atEnd: ReadonlyArray<HostMessage>) =>
+    threadTimeToCurrent(phone.lines.slice(begin), threadId, {
+      ...run,
+      endUs: phone.timeOf(Date.now()),
+      atEnd,
+    });
+  await settledJudgement(() => judge(run.atStart), 1_500);
+  await control(`/settled?id=${encodeURIComponent(threadId)}`);
+  return judge(await messagesOf(threadId));
+}
+
+async function untilListed(begin: number, startUs: number, work: Work) {
+  const truth = { ...work, titles: await titles() };
+  const time = await settledJudgement(
+    () => listTimeToCurrent(phone.lines.slice(begin), startUs, truth),
+    1_500,
+  );
+  return { ...time, renamed: work.renamed.title };
+}
+
+/** The first time each step on the wire was logged after the start. */
+const wireSince = (begin: number, startUs: number) => {
+  const after = phone.lines.slice(begin).filter((line) => line.atUs >= startUs);
   const at = (name: string) => {
     const line = after.find((each) => mark(name).test(each.text));
     return line ? Math.round((line.atUs - startUs) / 1000) : null;
@@ -259,14 +319,32 @@ const wireSince = (from: number, startUs: number) => {
   };
 };
 
-async function agentThreadOpen(info: HostInfo) {
-  phone.stop();
-  const from = phone.lines.length;
-  const id = info.threads.agent!;
-  phone.open(threadLink(info, id));
-  await onScreen(`thread_rows thread=${id} .*status=Current`, from, 30_000);
-  await sleep(500);
+/** Opens the thread the agent works in and waits until it is right, so that a case starts from a known screen. */
+async function agentThreadOpen(host: HostInfo) {
+  await phone.forceStop();
+  const begin = phone.lines.length;
+  const id = host.threads.agent!;
+  const atStart = await messagesOf(id);
+  const { startUs } = await phone.open(threadLink(host, id));
+  const time = await untilCurrent(id, begin, { startUs, atStart });
+  if (!time.ok) throw new Error(`the chat was not right before the case began: ${time.reason}`);
   return id;
+}
+
+async function away(seconds: number, meanwhile: () => Promise<Work>) {
+  const left = phone.lines.length;
+  await phone.home();
+  const hidden = await marked("app_hidden", left, 5_000);
+  const work = await meanwhile();
+  await sleep(Math.max(0, seconds * 1000 - (phone.timeOf(Date.now()) - hidden.atUs) / 1000));
+  return { work, hiddenUs: hidden.atUs };
+}
+
+async function backInFront() {
+  const from = phone.lines.length;
+  const { startUs } = await phone.launch();
+  const front = await marked("app_front", from, 10_000);
+  return { startUs, visibleUs: front.atUs, from };
 }
 
 interface Away {
@@ -274,569 +352,401 @@ interface Away {
   readonly events: number;
   readonly threads?: number;
   readonly before?: () => Promise<unknown>;
-  readonly whileAway?: () => Promise<unknown>;
 }
 
-async function returnToThread(name: string, rep: number, away: Away) {
-  const info = await pairedWithLargeHost();
-  const id = await agentThreadOpen(info);
-  await away.before?.();
-  phone.home();
-  const left = phone.lines.length;
-  await sleep(700);
-  const work = await control<Work>(`/work?events=${away.events}&threads=${away.threads ?? 1}`);
-  await away.whileAway?.();
-  await sleep(Math.max(0, away.seconds * 1000 - 700));
-  const atStart = (await threadNow(id)).messages;
-  const from = phone.lines.length;
-  phone.launch();
-  const start = await phone.waitFor(startedPattern, from, 5_000);
-  if (!start) throw new Error("no START line");
-  const time = await waitUntilCurrent(id, from, start.atUs, atStart);
-  const awayLines = phone.lines.slice(left, from);
-  keep({
-    case: name,
-    rep,
+async function returnToThread(options: Away): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  const begin = phone.lines.length;
+  const id = await agentThreadOpen(host);
+  await options.before?.();
+  const gone = await away(options.seconds, () =>
+    control<Work>(`/work?events=${options.events}&threads=${options.threads ?? 1}`),
+  );
+  const atStart = await messagesOf(id);
+  const back = await backInFront();
+  const time = await untilCurrent(id, begin, { ...back, atStart });
+  return {
     ...time,
-    events: work.events,
-    awaySeconds: away.seconds,
-    frozen: awayLines.some((line) => line.text.includes("am_freeze")),
-    socketClosedWhileAway: awayLines.some((line) => mark("socket_closed").test(line.text)),
-    ...wireSince(from, start.atUs),
-  });
+    events: gone.work.events,
+    awaySeconds: Math.round((back.startUs - gone.hiddenUs) / 1e5) / 10,
+    socketClosedWhileAway: phone.lines
+      .slice(begin, back.from)
+      .some((line) => line.atUs > gone.hiddenUs && mark("socket_closed").test(line.text)),
+    ...wireSince(back.from, back.startUs),
+  };
 }
 
-async function openChanged(rep: number) {
-  const info = await pairedWithLargeHost();
-  const id = info.threads.agent!;
-  phone.stop();
-  let from = phone.lines.length;
-  phone.launch();
-  await onScreen("marker_in list", from);
+async function returnToList(): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  await agentThreadOpen(host);
+  await phone.back();
+  await sleep(1_000);
+  const begin = phone.lines.length;
+  const gone = await away(15, () => control<Work>("/work?events=634&threads=10"));
+  const back = await backInFront();
+  const time = await untilListed(begin, back.startUs, gone.work);
+  return {
+    ...time,
+    events: gone.work.events,
+    awaySeconds: Math.round((back.startUs - gone.hiddenUs) / 1e5) / 10,
+  };
+}
+
+async function tapChanged(): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  const id = host.threads.agent!;
+  await phone.forceStop();
+  let begin = phone.lines.length;
+  const { startUs } = await phone.launch();
+  await marked("list_rows .*threads=\\w", begin);
   const work = await control<Work>("/work?events=52");
-  await onScreen("list_rows", from);
-  await sleep(1_000);
-  const place = await placeOf(work.renamed.title);
-  const atStart = (await threadNow(id)).messages;
-  from = phone.lines.length;
-  phone.shell(`input tap ${place.x} ${place.y}`);
-  const touch = await onScreen(`touch_down thread=${id}`, from, 5_000);
-  const time = await waitUntilCurrent(id, from, touch.atUs, atStart);
-  const first = threadFrames(phone.lines.slice(from), id)[0];
-  keep({
-    case: "tap_changed_thread",
-    rep,
+  const listed = await untilListed(begin, startUs, work);
+  if (!listed.ok) throw new Error(`the list was not right before the tap: ${listed.reason}`);
+  const atStart = await messagesOf(id);
+  begin = phone.lines.length;
+  await phone.tapOn(work.renamed.title);
+  const touch = await marked(`touch_down thread=${id}`, begin, 5_000);
+  const time = await untilCurrent(id, begin, { startUs: touch.atUs, atStart });
+  const first = threadFrames(phone.lines.slice(begin), id)[0];
+  return {
     ...time,
     events: work.events,
-    firstPixelsMs: first ? Math.round((first.atUs - touch.atUs) / 100) / 10 : null,
-    ...wireSince(from, touch.atUs),
-  });
+    firstModelMs: first ? Math.round((first.atUs - touch.atUs) / 100) / 10 : null,
+    ...wireSince(begin, touch.atUs),
+  };
 }
 
-async function afterADay(rep: number) {
-  const info = await pairedWithLargeHost();
-  phone.stop();
-  const work = await control<Work>("/work?events=2400&threads=100");
-  const from = phone.lines.length;
-  phone.launch();
-  const start = await phone.waitFor(startedPattern, from, 5_000);
-  if (!start) throw new Error("no START line");
-  const time = await waitUntilListed(from, start.atUs, work);
-  keep({ case: "cold_after_a_day_list", rep, ...time, events: work.events, threads: work.threads });
-  const atStart = (await threadNow(info.threads.agent!)).messages;
-  const tapped = phone.lines.length;
-  phone.open(threadLink(info, info.threads.agent!));
-  const opened = await phone.waitFor(startedPattern, tapped, 5_000);
-  keep({
-    case: "cold_after_a_day_thread",
-    rep,
-    ...(await waitUntilCurrent(info.threads.agent!, tapped, opened!.atUs, atStart)),
-  });
+async function openAndBack(): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  const id = await agentThreadOpen(host);
+  const title = (await titles()).get(id)!;
+  await phone.back();
+  const opens = rehearsal ? 5 : 12;
+  const firstMs: number[] = [];
+  const begin = phone.lines.length;
+  for (let index = 0; index < opens; index++) {
+    await sleep(600);
+    const from = phone.lines.length;
+    await phone.tapOn(title);
+    const touch = await marked(`touch_down thread=${id}`, from, 3_000);
+    const frame = await marked(`thread_drawn .*thread=${id}`, from, 3_000);
+    firstMs.push(Math.round((frame.atUs - touch.atUs) / 100) / 10);
+    await sleep(350);
+    await phone.back();
+  }
+  return { ok: true, firstMs, skippedFrames: skippedFrames(phone.lines.slice(begin)) };
 }
 
-async function returnToList(rep: number) {
-  const info = await pairedWithLargeHost();
-  await agentThreadOpen(info);
-  phone.back();
-  await sleep(1_000);
-  phone.home();
-  await sleep(700);
-  const work = await control<Work>("/work?events=634&threads=10");
-  await sleep(14_000);
-  const from = phone.lines.length;
-  phone.launch();
-  const start = await phone.waitFor(startedPattern, from, 5_000);
-  if (!start) throw new Error("no START line");
-  keep({
-    case: "return_to_list_10_changed",
-    rep,
-    ...(await waitUntilListed(from, start.atUs, work)),
+async function hostRestarted(): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  const begin = phone.lines.length;
+  const id = await agentThreadOpen(host);
+  const down = phone.lines.length;
+  const work = await control<Work & { backAtMs: number }>("/restart?down=8000&events=20");
+  const atStart = await messagesOf(id);
+  const startUs = phone.timeOf(work.backAtMs);
+  const time = await untilCurrent(id, begin, { startUs, atStart });
+  const lost = phone.lines.slice(down).some((line) => mark("socket_closed").test(line.text));
+  return {
+    ...time,
+    ...(lost ? {} : { ok: false, reason: "the app never lost its connection" }),
     events: work.events,
-  });
+    ...wireSince(down, startUs),
+  };
 }
 
-async function hostRestart(rep: number) {
-  const info = await pairedWithLargeHost();
-  const id = await agentThreadOpen(info);
-  const from = phone.lines.length;
-  await control("/restart?down=8000");
-  const backUs = Date.now() * 1000 + phone.clock.offsetUs;
-  await control<Work>("/work?events=20");
-  const atStart = (await threadNow(id)).messages;
-  keep({ case: "host_restarted", rep, ...(await waitUntilCurrent(id, from, backUs, atStart)) });
-}
-
-async function networkChanged(rep: number) {
-  const info = await pairedWithLargeHost();
-  const id = await agentThreadOpen(info);
-  phone.shell("setsid nohup sh -c 'svc wifi disable; sleep 4; svc wifi enable' >/dev/null 2>&1 &");
-  await sleep(1_500);
+/** The connection dies and work is waiting before the network goes, so what is timed is the network coming back. */
+async function networkChanged(): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  const begin = phone.lines.length;
+  const id = await agentThreadOpen(host);
   await control("/network?silence=1");
-  await control<Work>("/work?events=52");
+  const work = await control<Work>("/work?events=52");
+  const atStart = await messagesOf(id);
   const from = phone.lines.length;
-  const deadline = Date.now() + 20_000;
-  while (
-    !/Wi-Fi is connected|mWifiInfo.*COMPLETED/.test(
-      phone.shell("cmd wifi status; dumpsys wifi | grep -m1 mWifiInfo"),
-    ) &&
-    Date.now() < deadline
-  )
-    await sleep(250);
-  const backUs = Date.now() * 1000 + phone.clock.offsetUs;
-  const atStart = (await threadNow(id)).messages;
-  keep({ case: "network_changed", rep, ...(await waitUntilCurrent(id, from, backUs, atStart)) });
+  await phone.change("wifi", "0");
+  try {
+    const gone = await marked("network_(lost|back via=mobile)", from, 15_000);
+    const at = phone.lines.indexOf(gone);
+    if (!(await phone.waitFor(mark("network_back"), at, 4_000))) await phone.putBack("wifi");
+    const back = await marked("network_back", at, 30_000);
+    const time = await untilCurrent(id, begin, { startUs: back.atUs, atStart });
+    return {
+      ...time,
+      events: work.events,
+      withoutNetworkMs: Math.round((back.atUs - gone.atUs) / 1000),
+      via: /via=(\w+)/.exec(back.text)![1],
+      ...wireSince(from, back.atUs),
+    };
+  } finally {
+    await phone.putBack("wifi");
+  }
 }
 
 /** Each step of a working agent is a message the host stored at a known time. */
-async function hostToPhone(rep: number) {
-  const info = await pairedWithLargeHost();
-  const id = await agentThreadOpen(info);
-  const from = phone.lines.length;
+async function hostToModel(): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  const id = await agentThreadOpen(host);
+  const begin = phone.lines.length;
   const steps = rehearsal ? 12 : 40;
   const { sequence } = await control<{ sequence: number }>(`/agent?steps=${steps}&gap=350`);
   await sleep(steps * 370 + 500);
   await control(`/settled?id=${id}`);
   await sleep(1_500);
-  const events = await control<ReadonlyArray<{ at: string; id: string; length: number }>>(
+  await phone.mustBeInFront();
+  const events = await control<ReadonlyArray<{ at: string; id: string; digest: string }>>(
     `/message-events?id=${id}&after=${sequence}`,
     "GET",
   );
-  const frames = threadFrames(phone.lines.slice(from), id);
-  const first = new Map<string, { at: string; length: number }>();
-  for (const event of events) first.set(event.id, first.get(event.id) ?? event);
-  const delays: number[] = [];
-  let unseen = 0;
-  for (const [message, event] of first) {
-    const frame = frames.find((each) => (each.shown.get(markName(message)) ?? -1) >= event.length);
-    if (!frame) unseen++;
-    else delays.push((frame.atUs - (Date.parse(event.at) * 1000 + phone.clock.offsetUs)) / 1000);
+  const lines = phone.lines.slice(begin);
+  const frames = threadFrames(lines, id);
+  const written = Map.groupBy(events, (event) => event.id);
+  const delaysMs: number[] = [];
+  for (const versions of written.values()) {
+    const digests = new Set(versions.map((version) => version.digest));
+    const frame = frames.find((each) => each.shown.some((shown) => digests.has(shown.digest)));
+    if (frame) delaysMs.push((frame.atUs - phone.timeOf(Date.parse(versions[0]!.at))) / 1000);
   }
-  const final = threadTimeToCurrent(frames, 0, [], (await threadNow(id)).messages);
-  const sorted = delays.sort((left, right) => left - right);
-  const at = (share: number) =>
-    Math.round(sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))]!);
-  keep({
-    case: "host_event_to_screen",
-    rep,
-    ok: final.ok && sorted.length > 0,
-    ...(final.ok
-      ? sorted.length
-        ? {}
-        : { reason: "no step was ever seen" }
-      : { reason: final.reason! }),
-    steps: first.size,
-    unseen,
-    medianMs: sorted.length ? at(0.5) : null,
-    p90Ms: sorted.length ? at(0.9) : null,
-    worstMs: sorted.length ? at(1) : null,
-    clockErrorMs: phone.clock.errorUs / 1000,
-  });
-}
-
-const TRACE = "/data/misc/perfetto-traces/perf-hour.pftrace";
-const traceConfig = (seconds: number) => `
-buffers { size_kb: 131072 fill_policy: RING_BUFFER }
-data_sources { config { name: "linux.ftrace" ftrace_config {
-  ftrace_events: "sched/sched_switch" ftrace_events: "sched/sched_waking" ftrace_events: "power/cpu_frequency"
-  atrace_categories: "gfx" atrace_categories: "view" atrace_categories: "am" atrace_categories: "wm"
-  atrace_categories: "input" atrace_categories: "dalvik" atrace_apps: "${app.pkg}" } } }
-data_sources { config { name: "android.surfaceflinger.frametimeline" } }
-data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
-duration_ms: ${seconds * 1000}
-`;
-
-async function traced<T>(name: string, seconds: number, body: () => Promise<T>): Promise<T> {
-  const file = NodePath.join(out, "traces", `${name}.pftrace`);
-  const recorder = NodeChildProcess.spawn(
-    "adb",
-    ["-s", serial, "shell", `perfetto -c - --txt -o ${TRACE}`],
-    { stdio: ["pipe", "ignore", "pipe"] },
-  );
-  let problem = "";
-  recorder.stderr.on("data", (chunk: Buffer) => (problem += chunk.toString()));
-  const recorded = new Promise<void>((resolve) => recorder.once("exit", () => resolve()));
-  recorder.stdin.end(traceConfig(seconds));
-  await sleep(1_000);
-  const value = await body();
-  await recorded;
-  if (recorder.exitCode === 0) {
-    NodeFS.writeFileSync(
-      file,
-      NodeChildProcess.execFileSync("adb", ["-s", serial, "exec-out", "cat", TRACE], {
-        maxBuffer: 1024 * 1024 * 1024,
-      }),
-    );
-    phone.shell(`rm -f ${TRACE}`);
-  } else log(`no trace for ${name}: ${problem.trim().split("\n").at(-1)}`);
-  return value;
-}
-
-function fling(direction: "older" | "newer") {
-  const { width, height } = phone.size();
-  const [from, to] = direction === "older" ? [0.35, 0.8] : [0.8, 0.35];
-  phone.shell(
-    `input swipe ${Math.round(width / 2)} ${Math.round(height * from)} ${Math.round(width / 2)} ${Math.round(height * to)} 90`,
-  );
-}
-
-async function framesWhile(body: (read: () => void) => Promise<void>) {
-  const rows = new Map<number, FrameRow>();
-  const read = () => parseFramestats(phone.shell(`dumpsys gfxinfo ${app.pkg} framestats`), rows);
-  phone.shell(`dumpsys gfxinfo ${app.pkg} reset`);
-  await body(read);
-  await sleep(700);
-  read();
+  const atEnd = await messagesOf(id);
+  const end = threadTimeToCurrent(lines, id, { startUs: 0, endUs: 0, atStart: atEnd, atEnd });
+  const enough = delaysMs.length >= written.size / 2;
   return {
-    ...frameSummary([...rows.values()]),
-    aggregate: parseGfxinfo(phone.shell(`dumpsys gfxinfo ${app.pkg}`)),
+    ok: end.ok && enough,
+    ...(end.ok ? {} : { reason: end.reason! }),
+    ...(end.ok && !enough
+      ? { reason: `only ${delaysMs.length} of ${written.size} messages were ever drawn` }
+      : {}),
+    messages: written.size,
+    delaysMs: delaysMs.map((delay) => Math.round(delay * 10) / 10),
+    clockErrorMs: phone.clock.errorUs / 1000,
+    skippedFrames: end.skippedFrames,
   };
 }
 
-const warmth = () => ({
-  memoryMb: Math.round(
-    Number(/TOTAL PSS:\s+(\d+)/.exec(phone.shell(`dumpsys meminfo ${app.pkg}`))?.[1] ?? 0) / 1024,
-  ),
-  batteryC: Number(/temperature: (\d+)/.exec(phone.shell("dumpsys battery"))?.[1] ?? 0) / 10,
-  thermal: Number(/Thermal Status: (\d+)/.exec(phone.shell("dumpsys thermalservice"))?.[1] ?? 0),
-});
+const listArea = async () => {
+  const [largest] = (await phone.nodes())
+    .filter((node) => node.scrolls)
+    .map(({ box }) => box)
+    .sort((one, other) => other.bottom - other.top - (one.bottom - one.top));
+  if (!largest) throw new Error("nothing on the screen scrolls");
+  return largest;
+};
+const textOnScreen = async () =>
+  (await phone.nodes()).map((node) => `${node.text}@${node.box.top}`).join("|");
 
-async function flingReplies(kind: string) {
-  const info = await pairedWithLargeHost();
-  const id = info.threads[`rich-${kind}`]!;
-  const from = phone.lines.length;
-  phone.open(threadLink(info, id));
-  await onScreen(`thread_rows thread=${id} .*status=Current`, from);
+async function flings(id: string, whileMoving: () => Promise<unknown>, count: number) {
+  const host = await pairedWithLargeHost();
+  const begin = phone.lines.length;
+  const atStart = await messagesOf(id);
+  const { startUs } = await phone.open(threadLink(host, id));
+  const opened = await untilCurrent(id, begin, { startUs, atStart });
+  if (!opened.ok) throw new Error(`the chat was not right before the flings: ${opened.reason}`);
+  const area = await listArea();
+  const older = () => phone.swipe(area, 0.3, 0.8);
+  const newer = () => phone.swipe(area, 0.8, 0.3);
+  const still = await textOnScreen();
+  await older();
+  await sleep(1_000);
+  if ((await textOnScreen()) === still) throw new Error("the chat did not move under a fling");
+  const rows = new Map<number, FrameRow>();
+  const read = async () =>
+    parseFramestats(await phone.shell(`dumpsys gfxinfo ${app.pkg} framestats`), rows);
+  await phone.shell(`dumpsys gfxinfo ${app.pkg} reset`);
+  await whileMoving();
+  for (let index = 0; index < count; index++) {
+    await (index % 3 === 2 ? newer() : older());
+    await sleep(300);
+    await read();
+  }
   await sleep(700);
-  const frames = await traced(`fling-${kind}`, 11, () =>
-    framesWhile(async (read) => {
-      for (let index = 0; index < 12; index++) {
-        fling(index < 8 ? "older" : "newer");
-        await sleep(300);
-        read();
-      }
-    }),
-  );
-  keep({ case: `fling_${kind}`, rep: 1, ok: frames.frames > 0, ...frames, ...warmth() });
+  await read();
+  await phone.mustBeInFront();
+  const memory = await phone.shell(`dumpsys meminfo ${app.pkg}`);
+  const battery = await phone.shell("dumpsys battery");
+  return {
+    ok: rows.size >= count * 5,
+    ...(rows.size >= count * 5 ? {} : { reason: `only ${rows.size} frames were drawn` }),
+    ...frameSummary([...rows.values()]),
+    memoryMb: Math.round(Number(/TOTAL PSS:\s+(\d+)/.exec(memory)?.[1] ?? Number.NaN) / 1024),
+    batteryC: Number(/temperature: (\d+)/.exec(battery)?.[1] ?? Number.NaN) / 10,
+  };
 }
 
-async function flingWhileStreaming() {
-  const info = await pairedWithLargeHost();
-  const id = info.threads.opened!;
-  const from = phone.lines.length;
-  phone.open(threadLink(info, id));
-  await onScreen(`thread_rows thread=${id} .*status=Current`, from);
-  const frames = await traced("fling-streaming", 24, () =>
-    framesWhile(async (read) => {
-      await control("/stream?bytes=16000&ms=25&chunk=24");
-      for (let index = 0; index < 22; index++) {
-        fling(index % 2 === 0 ? "older" : "newer");
-        await sleep(400);
-        read();
-      }
-    }),
+const flingReply = async (kind: string): Promise<Outcome> => {
+  const host = await pairedWithLargeHost();
+  return flings(host.threads[`rich-${kind}`]!, async () => {}, 12);
+};
+
+async function flingWhileStreaming(): Promise<Outcome> {
+  const host = await pairedWithLargeHost();
+  const id = host.threads.opened!;
+  const begin = phone.lines.length;
+  const frames = await flings(
+    id,
+    () => control("/stream?bytes=16000&ms=25&chunk=24"),
+    rehearsal ? 12 : 22,
   );
   await control(`/settled?id=${id}`);
-  await sleep(1_500);
-  const end = threadTimeToCurrent(
-    threadFrames(phone.lines.slice(from), id),
-    0,
-    [],
-    (await threadNow(id)).messages,
-  );
-  keep({ case: "fling_streaming", rep: 1, ...end, ...frames, ...warmth() });
-}
-
-async function openAndBack() {
-  const info = await pairedWithLargeHost();
-  const id = await agentThreadOpen(info);
-  phone.back();
-  await sleep(1_500);
-  const newest = await control<{ threads: ReadonlyArray<{ id: string; title: string }> }>(
-    "/threads",
-    "GET",
-  );
-  const place = await placeOf(newest.threads.find((thread) => thread.id === id)!.title);
-  const opens = rehearsal ? 6 : 20;
-  const first: number[] = [];
-  await traced("open-and-back", Math.ceil(opens * 1.5) + 2, async () => {
-    for (let index = 0; index < opens; index++) {
-      const from = phone.lines.length;
-      phone.shell(`input tap ${place.x} ${place.y}`);
-      const touch = await phone.waitFor(mark(`touch_down thread=${id}`), from, 3_000);
-      const frame = await phone.waitFor(mark(`thread_drawn thread=${id}`), from, 3_000);
-      if (touch && frame) first.push((frame.atUs - touch.atUs) / 1000);
-      await sleep(350);
-      phone.back();
-      await sleep(550);
-    }
+  await sleep(2_000);
+  const atEnd = await messagesOf(id);
+  const end = threadTimeToCurrent(phone.lines.slice(begin), id, {
+    startUs: 0,
+    endUs: 0,
+    atStart: atEnd,
+    atEnd,
   });
-  const sorted = first.sort((left, right) => left - right);
-  keep({
-    case: "open_and_back",
-    rep: 1,
-    ok: sorted.length === opens,
-    ...(sorted.length === opens ? {} : { reason: `${opens - sorted.length} taps opened nothing` }),
-    medianMs: sorted[Math.floor(sorted.length / 2)] ?? null,
-    p90Ms: sorted[Math.floor(sorted.length * 0.9)] ?? null,
-    worstMs: sorted.at(-1) ?? null,
-  });
+  return end.ok ? frames : { ...frames, ok: false, reason: end.reason! };
 }
 
-async function typing() {
-  const info = await pairedWithLargeHost();
-  await agentThreadOpen(info);
-  const { width, height } = phone.size();
-  const field = phone.find("Message") ?? { x: Math.round(width / 2), y: Math.round(height * 0.93) };
-  phone.shell(`input tap ${field.x} ${field.y}`);
-  await sleep(1_000);
-  const chunk = "the%sagent%sreads%sthe%smodule%sand%swrites%sa%ssummary%s".repeat(12);
-  for (let index = 0; index < (rehearsal ? 3 : 18); index++) phone.shell(`input text '${chunk}'`);
-  const frames = await traced("typing", 14, () =>
-    framesWhile(async (read) => {
-      for (let index = 0; index < 5; index++) {
-        phone.shell("for key in t h e s e; do input text $key; done");
-        read();
-        phone.back();
-        await sleep(400);
-        phone.shell(`input tap ${field.x} ${field.y}`);
-        await sleep(500);
-        read();
-      }
-    }),
-  );
-  keep({ case: "typing_long_draft", rep: 1, ok: frames.frames > 0, ...frames });
-  phone.shell(`pm clear ${app.pkg}`);
-  paired = false;
-}
+const allTimed = (times: ReadonlyArray<number>) =>
+  times.every(Number.isFinite)
+    ? { ok: true }
+    : { ok: false, reason: "the phone gave no time for one of the starts" };
 
-/** His own install, as he has been using it: only how the system compiled it and how fast it starts. */
-async function asInstalled() {
-  if (!phone.shell(`pm path ${app.pkg}`))
-    return keep({ case: "as_installed", rep: 1, ok: true, note: "the app was not on the phone" });
-  phone.findComponent();
-  const version = /versionName=(\S+)/.exec(phone.shell(`dumpsys package ${app.pkg}`))?.[1];
-  const compiled = compiledAs();
-  const starts: number[] = [];
+/** The install someone has been using: only how the system compiled it and how fast it starts. */
+async function asInstalled(): Promise<Outcome> {
+  if (!(await phone.shell(`pm path ${app.pkg}`)))
+    return { ok: false, reason: "the app was not on the phone" };
+  await phone.findComponent();
+  const systemMs: number[] = [];
   for (let index = 0; index < 5; index++) {
-    phone.stop();
+    await phone.forceStop();
     await sleep(1_200);
-    starts.push(totalTime(phone.launch()));
+    systemMs.push((await phone.launch()).totalMs);
     await sleep(800);
   }
-  phone.stop();
-  keep({ case: "as_installed", rep: 1, ok: true, version, compiled, startsMs: starts });
+  await phone.forceStop();
+  return { ...allTimed(systemMs), compiled: await compiledAs(), systemMs };
 }
 
-async function coldStarts(compiled: boolean) {
-  install(compiled);
+async function coldStarts(compile: boolean): Promise<Outcome> {
+  await installMeasured(compile);
+  const compiled = await compiledAs();
+  if (compiled !== (compile ? "speed-profile" : "verify"))
+    return { ok: false, reason: `the phone says the app is compiled as ${compiled}`, compiled };
   await pairedWithLargeHost();
-  const status = compiledAs();
   const systemMs: number[] = [];
   const firstListMs: number[] = [];
-  const run = async () => {
-    for (let index = 0; index < (rehearsal ? 3 : 6); index++) {
-      phone.stop();
-      await sleep(1_000);
-      const from = phone.lines.length;
-      systemMs.push(totalTime(phone.launch()));
-      const start = await phone.waitFor(startedPattern, from, 3_000);
-      const list = await phone.waitFor(mark("list_drawn .*rows=[1-9]"), from, 5_000);
-      if (start && list) firstListMs.push(Math.round((list.atUs - start.atUs) / 1000));
-    }
-  };
-  if (compiled) await traced("cold-start", rehearsal ? 9 : 16, run);
-  else await run();
-  const name = compiled ? "cold_start_compiled" : "cold_start_not_compiled";
-  keep({
-    case: name,
-    rep: 1,
-    ok: firstListMs.length === systemMs.length,
-    ...(firstListMs.length === systemMs.length ? {} : { reason: "a start never drew the list" }),
-    compiled: status,
-    systemMs,
-    firstListMs,
-  });
+  for (let index = 0; index < (rehearsal ? 3 : 6); index++) {
+    await phone.forceStop();
+    await sleep(1_000);
+    const from = phone.lines.length;
+    const { startUs, totalMs } = await phone.launch();
+    const list = await marked("list_drawn .*rows=[1-9]", from, 8_000);
+    systemMs.push(totalMs);
+    firstListMs.push(Math.round((list.atUs - startUs) / 1000));
+    await sleep(500);
+  }
+  return { ...allTimed(systemMs), compiled, systemMs, firstListMs };
 }
 
-/** The cases of the last phone run, by the same script and the same recordings. */
-async function comparable() {
-  const dir = NodePath.join(out, "comparable/round-1/native");
-  await host?.stop();
-  NodeFS.rmSync(dir, { recursive: true, force: true });
-  NodeFS.mkdirSync(dir, { recursive: true });
-  const ports = ["--port", String(PORT), "--control-port", String(CONTROL_PORT)];
-  const server = NodeChildProcess.spawn(
-    "node",
-    [NodePath.join(HERE, "env.ts"), "--base-dir", smallDir, ...ports],
-    { stdio: ["ignore", NodeFS.openSync(NodePath.join(dir, "env.log"), "a"), "ignore"] },
-  );
+async function withASlowHost(): Promise<Outcome> {
+  await pairedWithLargeHost();
+  if (!slowPaired) {
+    await pair("slow");
+    slowPaired = true;
+  }
+  const answered = async () =>
+    (await control<{ answered: number }>("/connections?host=slow", "GET")).answered > 0;
+  await control("/network?host=slow&rtt=1500&handshakes=2");
   try {
-    const deadline = Date.now() + 120_000;
-    while (!(await control("/info", "GET").catch(() => null))) {
-      if (server.exitCode !== null || Date.now() > deadline) throw new Error("no small host");
-      await sleep(500);
-    }
-    const bench = NodeChildProcess.spawn(
-      "node",
-      [
-        NodePath.join(HERE, "bench.ts"),
-        "--app",
-        "native",
-        "--label",
-        "native",
-        "--round",
-        "1",
-        "--out",
-        dir,
-        "--serial",
-        serial,
-        "--apk",
-        apk,
-        "--server-port",
-        String(PORT),
-        "--control-port",
-        String(CONTROL_PORT),
-        "--only",
-        rehearsal ? "cold,fling" : "cold,live,cached,killed,fling,stream",
-        "--cold-reps",
-        rehearsal ? "2" : "10",
-        "--open-reps",
-        "3",
-        ...(scrcpyServer ? ["--recorder", "scrcpy", "--scrcpy-server", scrcpyServer] : []),
-      ],
-      { stdio: ["ignore", NodeFS.openSync(NodePath.join(dir, "bench.out"), "a"), "inherit"] },
-    );
-    const limit = setTimeout(() => bench.kill("SIGTERM"), COMPARABLE_LIMIT_MS);
-    await new Promise<void>((resolve) => bench.once("exit", () => resolve()));
-    clearTimeout(limit);
-    paired = false;
-    if (!phone.connected()) throw new CableGone("during the comparable cases");
-    const problem = NodePath.join(dir, "error.txt");
-    if (bench.exitCode !== 0 && !NodeFS.existsSync(problem))
-      NodeFS.writeFileSync(problem, "the comparison did not finish; see bench.out");
-    const ok = !NodeFS.existsSync(problem);
-    keep({
-      case: "comparable",
-      rep: 1,
-      ok,
-      ...(ok ? {} : { reason: NodeFS.readFileSync(problem, "utf8").split("\n")[0]! }),
-    });
+    const untilConnected = async () => {
+      const deadline = Date.now() + 30_000;
+      while (!(await answered())) {
+        if (Date.now() > deadline) throw new Error("the slow host was never connected");
+        await sleep(200);
+      }
+    };
+    const time = await returnToThread({ seconds: 15, events: 52, before: untilConnected });
+    await untilConnected();
+    return time;
   } finally {
-    await control("/quit").catch(() => server.kill("SIGTERM"));
-    NodeFS.rmSync(NodePath.join(dir, "video"), { recursive: true, force: true });
-    await phone.attach([PORT, SLOW_PORT]);
-    phone.findComponent();
+    await control("/network?host=slow&rtt=0");
   }
 }
 
-async function oneSlowHost(rep: number) {
-  await pairedWithLargeHost();
-  if (rep === 1) await pair("slow");
-  await control("/network?host=slow&rtt=1500&handshakes=2");
-  await returnToThread("return_with_a_slow_host", rep, { seconds: 15, events: 52 });
-  await control("/network?host=slow&rtt=0");
+interface Case {
+  readonly name: string;
+  readonly reps: number;
+  readonly run: () => Promise<Outcome>;
 }
-
-const wait = (seconds: number) => (rehearsal ? Math.min(seconds, 14) : seconds);
-
-type Case = readonly [name: string, reps: number, run: (rep: number) => Promise<unknown>];
+const back = (name: string, options: Away): Case => ({
+  name,
+  reps: rehearsal ? 1 : 3,
+  run: () => returnToThread(options),
+});
+const once = (name: string, run: () => Promise<Outcome>): Case => ({ name, reps: 1, run });
+const thrice = (name: string, run: () => Promise<Outcome>): Case => ({
+  name,
+  reps: rehearsal ? 1 : 3,
+  run,
+});
 const CASES: ReadonlyArray<Case> = [
-  ["as_installed", 1, asInstalled],
-  ["cold_start_not_compiled", 1, () => coldStarts(false)],
-  ["cold_start_compiled", 1, () => coldStarts(true)],
-  ["tap_changed_thread", rehearsal ? 2 : 6, openChanged],
-  ["host_event_to_screen", 1, hostToPhone],
-  ["open_and_back", 1, openAndBack],
-  ["return_5s", 3, (rep) => returnToThread("return_5s", rep, { seconds: 5, events: 8 })],
-  [
-    "return_5s_dead_socket",
-    2,
-    (rep) =>
-      returnToThread("return_5s_dead_socket", rep, {
-        seconds: 5,
-        events: 8,
-        before: () => control("/network?silence=1"),
-      }),
-  ],
-  ["return_15s", 3, (rep) => returnToThread("return_15s", rep, { seconds: 15, events: 14 })],
-  [
-    "return_1min",
-    2,
-    (rep) => returnToThread("return_1min", rep, { seconds: wait(60), events: 52 }),
-  ],
-  [
-    "return_15s_5min_of_work",
-    2,
-    (rep) => returnToThread("return_15s_5min_of_work", rep, { seconds: 15, events: 169 }),
-  ],
-  [
-    "return_15s_1h_of_work",
-    2,
-    (rep) =>
-      returnToThread("return_15s_1h_of_work", rep, { seconds: 15, events: 634, threads: 10 }),
-  ],
-  ["return_to_list_10_changed", 2, returnToList],
-  ["host_restarted", 2, hostRestart],
-  ["network_changed", 2, networkChanged],
-  ["cold_after_a_day_list", 2, afterADay],
-  ["return_with_a_slow_host", 2, oneSlowHost],
-  ...Object.keys(RICH_REPLIES).map(
-    (kind) => [`fling_${kind}`, 1, () => flingReplies(kind)] as const,
-  ),
-  ["fling_streaming", 1, flingWhileStreaming],
-  ["typing_long_draft", 1, typing],
-  ["comparable", 1, comparable],
-  [
-    "return_5min",
-    1,
-    (rep) => returnToThread("return_5min", rep, { seconds: wait(300), events: 169 }),
-  ],
+  once("as_installed", asInstalled),
+  once("cold_start_not_compiled", () => coldStarts(false)),
+  once("cold_start_compiled", () => coldStarts(true)),
+  { name: "tap_changed_thread", reps: rehearsal ? 2 : 5, run: tapChanged },
+  once("host_to_model", hostToModel),
+  once("open_and_back", openAndBack),
+  back("return_5s", { seconds: 5, events: 8 }),
+  back("return_5s_dead_socket", {
+    seconds: 5,
+    events: 8,
+    before: () => control("/network?silence=1"),
+  }),
+  back("return_15s", { seconds: 15, events: 14 }),
+  back("return_15s_5min_of_work", { seconds: 15, events: 169 }),
+  back("return_15s_1h_of_work", { seconds: 15, events: 634, threads: 10 }),
+  thrice("return_to_list_10_changed", returnToList),
+  thrice("host_restarted", hostRestarted),
+  thrice("network_changed", networkChanged),
+  back("return_1min", { seconds: rehearsal ? 20 : 60, events: 52 }),
+  thrice("return_with_a_slow_host", withASlowHost),
+  ...Object.keys(RICH_REPLIES).map((kind) => once(`fling_${kind}`, () => flingReply(kind))),
+  once("fling_streaming", flingWhileStreaming),
 ];
 
 async function cableBack() {
-  log("the cable is out; the phone puts its own settings back, and this waits for it");
+  log("the cable is out; waiting for it. The phone puts its own settings back after two minutes");
   const deadline = Date.now() + CABLE_PATIENCE_MS;
-  while (!phone.connected()) {
+  while (!(await phone.connected())) {
     if (Date.now() > deadline) throw new Error("the phone never came back");
     await sleep(1_000);
   }
   await sleep(2_000);
-  await phone.attach([PORT, SLOW_PORT]);
-  log("the phone is back; going on");
+  await phone.attach(PORTS);
+  await phone.ready(5 * 60_000);
+  log("the phone is back, with its log, ports, settings and clock; the lost case runs again");
 }
 
-async function attempt(name: string, rep: number, run: (rep: number) => Promise<unknown>) {
-  for (let tries = 1; ; tries++) {
+/** A case lost to the cable runs again; anything else in front ends the run; all else is a failed case. */
+async function attempt(each: Case, rep: number) {
+  for (let cables = 0; ;) {
     try {
-      return await run(rep);
-    } catch (error) {
-      if (error instanceof CableGone || !phone.connected()) {
-        await cableBack();
-        if (tries < 4) continue;
-      }
-      paired = false;
+      const outcome = await each.run();
+      phone.mustHaveLog();
+      const movedMs = await phone.matchClocks();
       return keep({
-        case: name,
+        case: each.name,
+        rep,
+        ...outcome,
+        ...(movedMs > CLOCK_MAY_MOVE_MS
+          ? { ok: false, reason: `the clocks moved ${movedMs.toFixed(1)} ms apart meanwhile` }
+          : {}),
+      });
+    } catch (error) {
+      stop.signal.throwIfAborted();
+      if (error instanceof NotInFront) throw error;
+      paired = false;
+      if (error instanceof CableGone || !(await phone.connected())) {
+        if (++cables > 3) throw error;
+        await cableBack();
+        continue;
+      }
+      if (!(await phone.isFront(true)))
+        throw new NotInFront("something else came to the front, so nothing more was touched");
+      return keep({
+        case: each.name,
         rep,
         ok: false,
         reason: error instanceof Error ? error.message : String(error),
@@ -845,68 +755,60 @@ async function attempt(name: string, rep: number, run: (rep: number) => Promise<
   }
 }
 
-async function finish() {
-  await host?.stop().catch(() => {});
-  if (!phone.connected()) return log("the phone is gone; its own watchdog restores its settings");
-  const wrong = await phone.detach().then(() => phone.restoreSettings());
-  log(
-    wrong.length ? `SETTINGS NOT RESTORED: ${wrong.join("; ")}` : "phone settings are as they were",
-  );
-}
-
-async function main() {
-  if (!phone.connected()) throw new Error(`no device ${serial}`);
-  await phone.attach([PORT, SLOW_PORT]);
-  while (phone.locked()) {
-    log("the phone is locked; unlock it and leave it unlocked");
-    await sleep(3_000);
-  }
+async function measure() {
+  if (!(await phone.connected())) throw new Error("the phone is not connected");
   NodeFS.writeFileSync(
-    NodePath.join(out, "device.json"),
+    NodePath.join(out, "plan.json"),
     JSON.stringify(
       {
-        model: phone.shell("getprop ro.product.model"),
-        android: phone.shell("getprop ro.build.version.release"),
+        phone: await phone.shell("getprop ro.product.model"),
+        android: await phone.shell("getprop ro.build.version.release"),
         apk: NodePath.basename(apk),
         startedAt: new Date(started).toISOString(),
-        clock: phone.clock,
         rehearsal,
+        cases: CASES.map(({ name, reps }) => ({ name, reps })),
       },
       null,
       2,
     ),
   );
-  log(`clock known to ${(phone.clock.errorUs / 1000).toFixed(2)} ms`);
-  if (phone.shell(`pm path ${app.pkg}`)) phone.findComponent();
-  for (const [name, reps, run] of CASES) {
-    if (only.length && !only.some((wanted) => name.startsWith(wanted))) continue;
-    for (let rep = 1; rep <= reps; rep++) {
-      if (done(name, rep)) continue;
-      if (Date.now() - started > stopAfterMs)
-        return log(`out of time before ${name} #${rep}; the same command goes on from here`);
-      await attempt(name, rep, run);
-    }
+  await phone.attach(PORTS);
+  await phone.ready(10 * 60_000);
+  log(`clocks matched to ${(phone.clock.errorUs / 1000).toFixed(2)} ms`);
+  if (await isOn(apk)) {
+    await phone.findComponent();
+    await phone.followLog();
   }
-  if (userApk) {
-    phone.adb(["uninstall", app.pkg]);
-    phone.adb(["install", "-r", NodePath.resolve(userApk)], 300_000);
-    phone.shell(`cmd package compile -m speed-profile -f ${app.pkg}`, 300_000);
-    log(`installed ${NodePath.basename(userApk)} for him to pair and use`);
+  for (const each of CASES) {
+    if (only.length && !only.some((wanted) => each.name.startsWith(wanted))) continue;
+    for (let rep = 1; rep <= each.reps; rep++) {
+      if (isDone(each.name, rep)) continue;
+      if (Date.now() - started > stopAfterMs)
+        return log(`out of time before ${each.name} #${rep}; the same command goes on from here`);
+      await attempt(each, rep);
+    }
   }
 }
 
-let stopping = false;
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-  process.on(signal, () => {
-    if (stopping) return;
-    stopping = true;
-    void finish().finally(() => process.exit(130));
+/** The one way out, whatever ended the run. */
+async function putBack() {
+  await closeHost().catch((error: unknown) => log(`the host did not close: ${String(error)}`));
+  const problems = await phone.release(async () => {
+    await phone.forceStop();
+    if (!(await isOn(apk))) return;
+    await install(userApk, true);
+    log(`the normal build is on the phone, compiled as ${await compiledAs()}`);
   });
+  for (const problem of problems) log(`NOT PUT BACK: ${problem}`);
+  if (!problems.length) log("the phone is as it was, with the normal build of the app");
+}
 
-main()
-  .catch((error) => {
-    log(`STOPPED: ${error instanceof Error ? error.stack : String(error)}`);
-    process.exitCode = 1;
-  })
-  .finally(() => finish())
-  .finally(() => process.exit());
+try {
+  await measure();
+} catch (error) {
+  const cause: unknown = stop.signal.aborted ? stop.signal.reason : error;
+  log(`STOPPED: ${cause instanceof Error ? cause.message : String(cause)}`);
+  process.exitCode = 1;
+}
+await putBack();
+process.exit();

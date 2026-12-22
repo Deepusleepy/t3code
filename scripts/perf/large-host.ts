@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 
+import { markName } from "./current.ts";
 import {
   arg,
   assertPortFree,
@@ -122,6 +123,7 @@ async function create(baseDir: string, scale: number) {
 export interface HostMessage {
   readonly id: string;
   readonly length: number;
+  readonly digest: string;
   /** A finished turn folds its steps away and leaves its prompt and its last reply. */
   readonly stands: boolean;
 }
@@ -143,13 +145,21 @@ class Host {
     this.proxy = proxy;
   }
 
-  static async start(template: string, baseDir: string, port: number, environmentId?: string) {
+  /** [hosts] owns the new one before anything of it runs, so a failed start is closed too. */
+  static async start(
+    hosts: Host[],
+    template: string,
+    baseDir: string,
+    port: number,
+    environmentId?: string,
+  ) {
     copyOnWrite(template, baseDir);
     if (environmentId)
       NodeFS.writeFileSync(NodePath.join(baseDir, "userdata/environment-id"), environmentId);
     writeSettings(baseDir);
     const internalPort = await findFreePort();
     const host = new Host(baseDir, port, internalPort, await startWsTapProxy(port, internalPort));
+    hosts.push(host);
     await host.serve();
     return host;
   }
@@ -176,13 +186,19 @@ class Host {
     if (this.server) await stopServer(this.server);
   }
 
-  async restart(downMs: number) {
+  /** Down for [downMs] at least. What [work] writes is there before a client can connect again. */
+  async restart<T>(downMs: number, work: () => Promise<T>) {
     this.proxy.refuse(true);
-    await this.stopServing();
-    const down = sleep(downMs);
-    await this.serve();
-    await down;
-    this.proxy.refuse(false);
+    try {
+      await this.stopServing();
+      const down = sleep(downMs);
+      await this.serve();
+      const done = await work();
+      await down;
+      return { ...done, backAtMs: Date.now() };
+    } finally {
+      this.proxy.refuse(false);
+    }
   }
 
   pairing() {
@@ -216,7 +232,7 @@ class Host {
     const rows = (
       this.db
         .prepare(
-          `SELECT message.message_id AS id, message.role, message.run_id AS runId, run.status AS runStatus, length(json_extract(message.payload_json, '$.text')) AS length
+          `SELECT message.message_id AS id, message.role, message.run_id AS runId, run.status AS runStatus, json_extract(message.payload_json, '$.text') AS text
            FROM orchestration_v2_projection_messages message LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = message.run_id
            WHERE message.thread_id = ? ORDER BY run.ordinal IS NULL DESC, run.ordinal DESC, message.created_at DESC, message.rowid DESC LIMIT ?`,
         )
@@ -225,7 +241,7 @@ class Host {
         role: string;
         runId: string | null;
         runStatus: string | null;
-        length: number;
+        text: string;
       }>
     ).toReversed();
     const lastReply = new Map(
@@ -233,7 +249,8 @@ class Host {
     );
     return rows.map((row) => ({
       id: row.id,
-      length: row.length,
+      length: row.text.length,
+      digest: markName(row.text),
       stands:
         row.role === "user" ||
         (row.runStatus === "completed" && lastReply.get(row.runId) === row.id),
@@ -249,11 +266,12 @@ class Host {
   }
 
   messageEvents(threadId: string, after: number) {
-    return this.db
+    const rows = this.db
       .prepare(
-        "SELECT sequence, occurred_at AS at, json_extract(payload_json, '$.id') AS id, length(json_extract(payload_json, '$.text')) AS length FROM orchestration_events WHERE stream_id = ? AND sequence > ? AND event_type = 'message.updated' ORDER BY sequence",
+        "SELECT sequence, occurred_at AS at, json_extract(payload_json, '$.id') AS id, json_extract(payload_json, '$.text') AS text FROM orchestration_events WHERE stream_id = ? AND sequence > ? AND event_type = 'message.updated' ORDER BY sequence",
       )
-      .all(threadId, after);
+      .all(threadId, after) as Array<{ sequence: number; at: string; id: string; text: string }>;
+    return rows.map(({ text, ...event }) => ({ ...event, digest: markName(text) }));
   }
 
   openRuns(threadId: string) {
@@ -296,15 +314,46 @@ class Host {
 
 const EVENTS_PER_STEP = 8;
 
-async function serve(baseDir: string, port: number, slowPort: number, controlPort: number) {
+/** Runs until `/quit`, a signal, or with [run] until the process that started it lets go of its input. */
+async function serve(
+  baseDir: string,
+  port: number,
+  slowPort: number,
+  controlPort: number,
+  run: string,
+) {
+  const hosts: Host[] = [];
+  let quitting: Promise<unknown> | null = null;
+  const quit = () => (quitting ??= Promise.allSettled(hosts.map((host) => host.close())));
+  const quitAndExit = (code: number) => void quit().then(() => process.exit(code));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(signal, () => quitAndExit(130));
+  if (run) process.stdin.on("close", () => quitAndExit(0)).resume();
+  try {
+    await answer(hosts, quit, baseDir, port, slowPort, controlPort, run);
+  } catch (error) {
+    await quit();
+    throw error;
+  }
+}
+
+async function answer(
+  hosts: Host[],
+  quit: () => Promise<unknown>,
+  baseDir: string,
+  port: number,
+  slowPort: number,
+  controlPort: number,
+  run: string,
+) {
   for (const wanted of [port, slowPort, controlPort]) {
     if (LIVE_PORTS.includes(wanted))
       throw new Error(`port ${wanted} belongs to the live T3 Code app`);
     await assertPortFree(wanted);
   }
   const slowDir = `${baseDir}-slow`;
-  const main = await Host.start(templateOf(baseDir), baseDir, port);
-  const slow = await Host.start(templateOf(baseDir), slowDir, slowPort, crypto.randomUUID());
+  const main = await Host.start(hosts, templateOf(baseDir), baseDir, port);
+  const slow = await Host.start(hosts, templateOf(baseDir), slowDir, slowPort, crypto.randomUUID());
   const fixture = fixtureOf(baseDir)!;
   let sent = 0;
   const say = async (threadId: string, marker = "") => {
@@ -338,12 +387,13 @@ async function serve(baseDir: string, port: number, slowPort: number, controlPor
   type Answer = (query: URLSearchParams) => unknown;
   const endpoints: Record<string, Answer> = {
     "GET /info": () => ({
+      run,
       fixture,
       threads: LARGE_THREADS,
       main: { port, environmentId: main.dispatch.environmentId },
       slow: { port: slowPort, environmentId: slow.dispatch.environmentId },
     }),
-    "GET /clock": () => ({ epochMs: performance.timeOrigin + performance.now() }),
+    "GET /connections": (query) => ({ answered: hostNamed(query.get("host")).proxy.answered() }),
     "GET /thread": (query) => {
       const id = query.get("id")!;
       return {
@@ -363,11 +413,12 @@ async function serve(baseDir: string, port: number, slowPort: number, controlPor
     "POST /work": (query) =>
       work(Number(query.get("events") ?? "52"), Number(query.get("threads") ?? "1")),
     "POST /agent": async (query) => {
+      const sequence = main.sequence();
       await say(
         query.get("id") ?? LARGE_THREADS.agent,
         ` [[eval:steps:${query.get("steps") ?? "40"}:4000:${query.get("gap") ?? "1000"}]]`,
       );
-      return { sequence: main.sequence() };
+      return { sequence };
     },
     "POST /stream": async (query) => {
       await say(
@@ -380,10 +431,10 @@ async function serve(baseDir: string, port: number, slowPort: number, controlPor
       await main.settled([query.get("id")!]);
       return { sequence: main.sequence() };
     },
-    "POST /restart": async (query) => {
-      await main.restart(Number(query.get("down") ?? "8000"));
-      return { ok: true };
-    },
+    "POST /restart": (query) =>
+      main.restart(Number(query.get("down") ?? "8000"), () =>
+        work(Number(query.get("events") ?? "20"), 1),
+      ),
     "POST /network": (query) => {
       const { proxy } = hostNamed(query.get("host"));
       if (query.has("rtt"))
@@ -391,10 +442,6 @@ async function serve(baseDir: string, port: number, slowPort: number, controlPor
       if (query.has("silence")) proxy.silenceOpenConnections();
       return { ok: true };
     },
-  };
-  const quit = async () => {
-    await main.close();
-    await slow.close();
   };
   const control = NodeHttp.createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -432,6 +479,7 @@ if (import.meta.main) {
         Number(arg("port", "47731")),
         Number(arg("slow-port", "47733")),
         Number(arg("control-port", "47732")),
+        arg("run", ""),
       );
     } else if (command === "remove") {
       for (const directory of [baseDir, `${baseDir}-slow`, templateOf(baseDir)])

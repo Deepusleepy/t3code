@@ -173,8 +173,6 @@ const stopAllAndExit = async () => {
   await Promise.all([...liveServers].map(stopServer));
   process.exit(0);
 };
-process.on("SIGTERM", stopAllAndExit);
-process.on("SIGINT", stopAllAndExit);
 
 export function startServer(baseDir: string, port: number) {
   const out = NodeFS.openSync(NodePath.join(baseDir, "server.log"), "a");
@@ -523,6 +521,8 @@ async function main() {
 }
 
 if (import.meta.main) {
+  process.on("SIGTERM", stopAllAndExit);
+  process.on("SIGINT", stopAllAndExit);
   main().catch((error) => {
     console.error(error);
     process.exit(1);
