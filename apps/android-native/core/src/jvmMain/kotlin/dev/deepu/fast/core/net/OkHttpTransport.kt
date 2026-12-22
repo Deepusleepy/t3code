@@ -60,7 +60,8 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
       request.body?.toRequestBody((request.contentType ?: "application/json").toMediaType())
         ?: if (request.method == "POST") ByteArray(0).toRequestBody(null) else null
     builder.method(request.method, body)
-    val call = client.newCall(builder.build())
+    val caller = request.connectTimeoutMs?.let { client.newBuilder().connectTimeout(it, TimeUnit.MILLISECONDS).build() } ?: client
+    val call = caller.newCall(builder.build())
     return suspendCancellableCoroutine { continuation ->
       continuation.invokeOnCancellation { call.cancel() }
       call.enqueue(

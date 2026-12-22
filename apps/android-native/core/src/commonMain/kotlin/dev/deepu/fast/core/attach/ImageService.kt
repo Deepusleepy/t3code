@@ -440,7 +440,7 @@ internal class ImageService(
     val own = if (ImageRules.isLocal(ref.attachmentId)) user.image(ref.attachmentId) else user.sentImage(env, ref)
     if (own != null && blobs.exists(own.path)) return ImageFile(own.path, own.thumbPath.takeIf { blobs.exists(it) })
     if (ImageRules.isLocal(ref.attachmentId)) return null
-    val name = cacheName(env, ref.attachmentId)
+    val name = nameOf(user, env, ref) ?: return null
     publishing.withLock { blobs.cached(name) }?.let { return ImageFile(it, null) }
     val key = FetchKey(name, pairing)
     val mine = CompletableDeferred<ImageFile?>()
@@ -483,8 +483,11 @@ internal class ImageService(
   suspend fun unreadable(env: EnvironmentId, ref: ImageRef) {
     if (ImageRules.isLocal(ref.attachmentId)) return
     locked { user -> user.dropSentImage(env, ref)?.let { drop(it.path, it.thumbPath) } }
-    publishing.withLock { blobs.cached(cacheName(env, ref.attachmentId))?.let { blobs.delete(it) } }
+    val name = store()?.let { nameOf(it, env, ref) } ?: return
+    publishing.withLock { blobs.cached(name)?.let { blobs.delete(it) } }
   }
+
+  private suspend fun nameOf(user: UserStore, env: EnvironmentId, ref: ImageRef): String? = user.registration(env)?.let { cacheName(env, it.addedAtMs, ref.attachmentId) }
 
   private suspend fun download(env: EnvironmentId, attachmentId: String): String? {
     val lane = port(env) ?: return null
@@ -587,7 +590,10 @@ internal class ImageService(
     private val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
     private val RETRIED_STATUSES = setOf(404, 408, 409, 425, 429, 500, 502, 503, 504)
 
-    fun cacheName(env: EnvironmentId, attachmentId: String): String = safe(env.value) + "_" + safe(attachmentId)
+    fun cacheName(env: EnvironmentId, addedAtMs: Long, attachmentId: String): String = fetchedPrefix(env, addedAtMs) + safe(attachmentId)
+
+    /** How the name of every download from [env] starts, until it is forgotten: added again, it starts anew and never shares a file with what was left. */
+    fun fetchedPrefix(env: EnvironmentId, addedAtMs: Long): String = safe(env.value) + "_" + addedAtMs + "_"
 
     private val ImageSlot.env: EnvironmentId?
       get() =

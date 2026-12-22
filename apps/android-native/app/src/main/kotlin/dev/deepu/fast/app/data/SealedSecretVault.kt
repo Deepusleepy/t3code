@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -83,18 +84,20 @@ class SealedSecretVault(
       throw UnusableSecrets(unreadable)
     }
 
-  private suspend fun persist(next: Map<String, String>) {
-    withContext(Dispatchers.IO) {
-      val sealed = sealer.seal(JsonWriter.encodeStringMap(next).encodeToByteArray())
-      val temp = temp()
-      FileOutputStream(temp).use {
-        it.write(sealed)
-        it.fd.sync()
+  /** Runs to its end once begun, so the file never holds a secret that [cache] does not know of. */
+  private suspend fun persist(next: Map<String, String>) =
+    withContext(NonCancellable) {
+      withContext(Dispatchers.IO) {
+        val sealed = sealer.seal(JsonWriter.encodeStringMap(next).encodeToByteArray())
+        val temp = temp()
+        FileOutputStream(temp).use {
+          it.write(sealed)
+          it.fd.sync()
+        }
+        if (!temp.renameTo(file)) throw IOException("Could not replace ${file.name}")
       }
-      if (!temp.renameTo(file)) throw IOException("Could not replace ${file.name}")
+      cache = next
     }
-    cache = next
-  }
 
   private fun temp() = File(file.parentFile, file.name + ".tmp")
 

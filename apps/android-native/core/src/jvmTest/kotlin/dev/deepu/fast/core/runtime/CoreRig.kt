@@ -129,16 +129,22 @@ internal class CoreRig(private val test: TestScope, val host: FakeHost = FakeHos
   fun screenOn(handle: ThreadHandle, editFirst: Boolean = true): ScreenScript =
     ScreenScript(handle, CoroutineScope(test.backgroundScope.coroutineContext + UnconfinedTestDispatcher(test.testScheduler)), editFirst = editFirst)
 
-  fun stored(ref: ThreadRef): Pair<Draft?, List<String?>> {
-    return runBlocking(Dispatchers.IO) {
+  private fun <T> onDisk(read: suspend (UserStore) -> T): T =
+    runBlocking(Dispatchers.IO) {
       val user = UserStore.open(CountingDriver(), temp.paths.user, Dispatchers.IO).first
       try {
-        user.draft(ref.environmentId, ref.threadId) to user.operations(ref.environmentId).filter { it.thread == ref.threadId }.map { (it.kind as? dev.deepu.fast.core.outbox.OperationKind.Message)?.text }
+        read(user)
       } finally {
         user.close()
       }
     }
-  }
+
+  fun stored(ref: ThreadRef): Pair<Draft?, List<String?>> =
+    onDisk { user ->
+      user.draft(ref.environmentId, ref.threadId) to user.operations(ref.environmentId).filter { it.thread == ref.threadId }.map { (it.kind as? dev.deepu.fast.core.outbox.OperationKind.Message)?.text }
+    }
+
+  fun addedAtMs(env: EnvironmentId): Long = onDisk { checkNotNull(it.registration(env)).addedAtMs }
 
   fun freezeAfterSubmit() {
     driver.afterCommit = { _, writes ->

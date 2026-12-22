@@ -116,13 +116,15 @@ class ImageServiceTest {
 
     override suspend fun exists(path: String): Boolean = path in files
 
-    override suspend fun delete(path: String) {
+    override suspend fun delete(path: String): Boolean {
       files -= path
+      return true
     }
 
-    override suspend fun purge(prefix: String) {
+    override suspend fun purge(prefix: String): Boolean {
       purging.await()
       files.removeAll { it.startsWith("cache/$prefix") }
+      return true
     }
 
     override suspend fun sweep(keep: Set<String>, olderThanMs: Long) {
@@ -285,7 +287,7 @@ class ImageServiceTest {
     rig.disk.fetched.complete(Unit)
     val files = asks.map { it.await() }
     assertEquals(1, rig.disk.gets.size)
-    assertEquals(setOf(ImageFile("cache/${ImageService.cacheName(env, "e1-other")}", null)), files.toSet())
+    assertEquals(setOf(ImageFile("cache/${ImageService.cacheName(env, 1_000, "e1-other")}", null)), files.toSet())
     assertNotNull(rig.images.file(env, theirs))
     assertEquals(1, rig.disk.gets.size)
 
@@ -337,7 +339,7 @@ class ImageServiceTest {
     assertIs<SubmitResult.Submitted>(outbox.send(OperationId("op"), "m1", MessageCommand(thread, "", refs, SendMode.Queue), 1).await())
     rig.images.upload(env, listOf(a.id, b.id))
     suspend fun shown(id: String, sentAs: Int? = null) = rig.images.file(env, ImageRef("m1", id, "image.jpg", "image/png", 100, sentAs))?.path
-    fun fetched(id: String) = "cache/${ImageService.cacheName(env, id)}"
+    fun fetched(id: String) = "cache/${ImageService.cacheName(env, 1_000, id)}"
 
     assertEquals(fetched("h-b"), shown("h-b"), "edited before this device saw it")
     rig.images.unreadable(env, ImageRef("m1", "h-a", "image.jpg", "image/png", 100, sentAs = 0))
