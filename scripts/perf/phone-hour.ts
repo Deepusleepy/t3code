@@ -41,6 +41,7 @@ const PORT = Number(arg("port", "47731"));
 const SLOW_PORT = PORT + 2;
 const CONTROL_PORT = PORT + 1;
 const CABLE_PATIENCE_MS = (rehearsal ? 4 : 20) * 60_000;
+const COMPARABLE_LIMIT_MS = 15 * 60_000;
 const stopAfterMs = Number(arg("stop-after", "Infinity")) * 60_000;
 
 NodeFS.mkdirSync(NodePath.join(out, "traces"), { recursive: true });
@@ -725,17 +726,20 @@ async function comparable() {
       ],
       { stdio: ["ignore", NodeFS.openSync(NodePath.join(dir, "bench.out"), "a"), "inherit"] },
     );
+    const limit = setTimeout(() => bench.kill("SIGTERM"), COMPARABLE_LIMIT_MS);
     await new Promise<void>((resolve) => bench.once("exit", () => resolve()));
+    clearTimeout(limit);
     paired = false;
     if (!phone.connected()) throw new CableGone("during the comparable cases");
-    const ok = !NodeFS.existsSync(NodePath.join(dir, "error.txt"));
+    const problem = NodePath.join(dir, "error.txt");
+    if (bench.exitCode !== 0 && !NodeFS.existsSync(problem))
+      NodeFS.writeFileSync(problem, "the comparison did not finish; see bench.out");
+    const ok = !NodeFS.existsSync(problem);
     keep({
       case: "comparable",
       rep: 1,
       ok,
-      ...(ok
-        ? {}
-        : { reason: NodeFS.readFileSync(NodePath.join(dir, "error.txt"), "utf8").split("\n")[0]! }),
+      ...(ok ? {} : { reason: NodeFS.readFileSync(problem, "utf8").split("\n")[0]! }),
     });
   } finally {
     await control("/quit").catch(() => server.kill("SIGTERM"));
@@ -758,7 +762,6 @@ const wait = (seconds: number) => (rehearsal ? Math.min(seconds, 14) : seconds);
 type Case = readonly [name: string, reps: number, run: (rep: number) => Promise<unknown>];
 const CASES: ReadonlyArray<Case> = [
   ["as_installed", 1, asInstalled],
-  ["comparable", 1, comparable],
   ["cold_start_not_compiled", 1, () => coldStarts(false)],
   ["cold_start_compiled", 1, () => coldStarts(true)],
   ["tap_changed_thread", rehearsal ? 2 : 6, openChanged],
@@ -802,6 +805,7 @@ const CASES: ReadonlyArray<Case> = [
   ),
   ["fling_streaming", 1, flingWhileStreaming],
   ["typing_long_draft", 1, typing],
+  ["comparable", 1, comparable],
   [
     "return_5min",
     1,
