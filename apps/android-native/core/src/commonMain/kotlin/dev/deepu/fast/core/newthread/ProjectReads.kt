@@ -21,13 +21,15 @@ internal data class ProjectRequest(val environment: EnvironmentId, val project: 
 
 /**
  * One thing each project's host is asked about it, at most once per visit and session. The last good answer stands until a
- * newer one comes. A host that takes longer than [SLOW_MS] counts as [failed] until it does answer.
+ * newer one comes, unless it is not one that [lasts]. A host that takes longer than [SLOW_MS] counts as [failed] until it does answer.
  */
 internal class ProjectReads<A>(
+  private val scope: CoroutineScope,
   private val port: (EnvironmentId) -> HostPort?,
   private val visits: StateFlow<Int>,
   private val reading: A,
   private val failed: A,
+  private val lasts: (A) -> Boolean = { true },
   private val ask: suspend HostPort.(SessionPort, root: String) -> A,
 ) {
   private val reads = MutableStateFlow<Map<EnvironmentId, Map<ProjectId, ProjectRead<A>>>>(emptyMap())
@@ -42,7 +44,7 @@ internal class ProjectReads<A>(
 
   private fun isGood(answer: A) = answer != reading && answer != failed
 
-  fun CoroutineScope.read(request: ProjectRequest) {
+  fun read(request: ProjectRequest) {
     val (environment, project, root, session, visit) = request
     val lane = port(environment) ?: return
     var mine: ProjectRead<A>
@@ -52,7 +54,7 @@ internal class ProjectReads<A>(
       val previous = held[project]?.takeIf { it.root == root }
       if (previous?.visit == visit && previous.sessionEnd === session.ended) return
       if (session.ended.isCompleted || lane.sessions.value !== session || visit != visits.value) return
-      mine = ProjectRead(root, visit, session.ended, previous?.answer?.takeIf(::isGood) ?: reading)
+      mine = ProjectRead(root, visit, session.ended, previous?.answer?.takeIf { isGood(it) && lasts(it) } ?: reading)
       if (reads.compareAndSet(all, all + (environment to (held + (project to mine))))) break
     }
     fun settle(answer: A) {
@@ -65,7 +67,7 @@ internal class ProjectReads<A>(
       }
       mine = next
     }
-    launch {
+    scope.launch {
       val answer = async { lane.ask(session, root) }
       if (withTimeoutOrNull(SLOW_MS) { answer.join() } == null) settle(failed)
       settle(answer.await())

@@ -108,14 +108,14 @@ internal class Launcher(
 
   /** What each project's t3.json asks for. */
   val files =
-    ProjectReads(port, visits, FileAnswer.Reading, FileAnswer.Failed) { session, root ->
+    ProjectReads(scope, port, visits, FileAnswer.Reading, FileAnswer.Failed) { session, root ->
       val read = callOn(session, PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
       if (read is Outcome.Ok) workspaceAskedBy(read.value) else FileAnswer.Failed
     }
 
   /** The branches of each project's repository. */
   val branches =
-    ProjectReads<BranchAnswer>(port, visits, BranchAnswer.Reading, BranchAnswer.Failed) { session, root ->
+    ProjectReads<BranchAnswer>(scope, port, visits, BranchAnswer.Reading, BranchAnswer.Failed, lasts = { it != BranchAnswer.NoRepository }) { session, root ->
       val read = callOn(session, PlainRpcs.listBranches, BranchQuery(cwd = root, limit = BRANCHES_SHOWN))
       if (read is Outcome.Ok) read.value.answer() else BranchAnswer.Failed
     }

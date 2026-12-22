@@ -190,8 +190,8 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
         else ProjectRequest(host.id, project.id, resolved.root, held.session, extra.visit, resolved.asksFile)
       }.distinctUntilChanged().collect { request ->
         if (request == null) return@collect
-        with(launcher.branches) { read(request) }
-        if (request.asksFile) with(launcher.files) { read(request) }
+        launcher.branches.read(request)
+        if (request.asksFile) launcher.files.read(request)
       }
     }
 

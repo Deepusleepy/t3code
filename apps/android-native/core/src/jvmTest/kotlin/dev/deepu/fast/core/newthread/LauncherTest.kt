@@ -1204,6 +1204,43 @@ class LauncherTest {
   }
 
   @Test
+  fun aFolderThatBecameARepositoryIsAskedAboutAgainBeforeAnythingStartsInIt() = runTest {
+    val unknown = repoShell.copy(projects = repoShell.projects.put(repo.value, repoShell.projects[repo.value]!!.copy(repositoryIdentity = null)))
+    val rig = worktreeRig(shell = unknown)
+    val port = rig.ports.getValue(a)
+    port.branches = { noRepository() }
+    val before = rig.launcher.open()
+    runCurrent()
+    assertEquals(WorkspaceMode.Local, before.model.value.workspace)
+    before.close()
+    val reply = CompletableDeferred<String>()
+    port.branches = { reply.await() }
+    val handle = rig.launcher.open()
+    handle.edit("Git was set up here since")
+    runCurrent()
+    assertEquals(setOf(StartBlocker.BranchesReading), handle.model.value.blockers)
+    reply.complete(branchList("main" to "current default"))
+    runCurrent()
+    assertEquals(WorkspaceMode.NewWorktree to "main", handle.model.value.let { it.workspace to it.base })
+  }
+
+  @Test
+  fun aDraftThatClosesDoesNotTakeTheBranchesFromAnotherOneOpenOnTheSameProject() = runTest {
+    val rig = worktreeRig()
+    val reply = CompletableDeferred<String>()
+    rig.ports.getValue(a).branches = { reply.await() }
+    val first = rig.launcher.open()
+    val second = rig.launcher.open()
+    second.edit("Still here")
+    runCurrent()
+    first.close()
+    runCurrent()
+    reply.complete(branchList("main" to "current default"))
+    runCurrent()
+    assertEquals("main" to emptySet<StartBlocker>(), second.model.value.let { it.base to it.blockers })
+  }
+
+  @Test
   fun aRepositoryTheProjectListDoesNotNameAsOneStillOffersAWorktree() = runTest {
     val unknown = repoShell.copy(projects = repoShell.projects.put(repo.value, repoShell.projects[repo.value]!!.copy(repositoryIdentity = null)))
     val rig = worktreeRig("""{"defaultThreadEnvMode":"local"}""", unknown)
