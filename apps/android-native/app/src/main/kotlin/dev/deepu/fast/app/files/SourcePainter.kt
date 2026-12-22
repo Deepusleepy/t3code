@@ -37,14 +37,8 @@ internal class SourcePainter(theme: FastTheme, density: Density) {
   fun row(canvas: Canvas, rows: SourceRows, row: Int, y: Float, fromCell: Int, toCell: Int, colors: SourceColors) {
     val text = rows.source.text
     val end = rows.end(row)
-    var index = rows.start(row)
-    var column = 0
-    while (index < end) {
-      val width = Cells.width(text[index], column)
-      if (column + width > fromCell) break
-      column += width
-      index++
-    }
+    var index = rows.offsetAt(row, fromCell)
+    var column = rows.cellOf(row, index)
     var run = colors.firstAfter(index)
     while (index < end && column < toCell) {
       while (run < colors.count && colors.end(run) <= index) run++

@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
@@ -30,6 +31,7 @@ import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.files.FileProblem
+import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.present.ChildAsk
@@ -95,27 +97,52 @@ internal fun Notice(text: String, modifier: Modifier = Modifier, action: String?
   }
 }
 
-/** Says that the thread, or a subagent of it, waits for an answer, and leads to it. A file can be read for a long time. */
+/** A line above files that are not quite what the host has. */
 @Composable
-internal fun WaitingLine(core: T3Core, thread: ThreadRef, onThread: () -> Unit, isLowest: Boolean = true) {
+internal fun TopNote(text: String) =
+  Txt(text, Fast.type.footnote, Fast.colors.foregroundMuted, Modifier.fillMaxWidth().background(Fast.colors.header).padding(horizontal = Fast.space.gutter, vertical = Fast.space.unit * 2))
+
+/**
+ * What changed about the thread while its files are read, which can take long: it works in another folder now, or it or a
+ * subagent of it waits for an answer. Each line leads to where that is dealt with.
+ */
+@Composable
+internal fun ThreadLines(core: T3Core, workspace: Workspace, onThread: () -> Unit, onMoved: (ThreadFolder) -> Unit, isLowest: Boolean = true) {
+  val thread = remember(workspace) { workspace.ref }
   val ask by remember(core, thread) { core.waitsFor(thread) }.collectAsState(null)
-  val waits = ask ?: return
+  val folder by remember(core, thread) { core.folderOf(thread) }.collectAsState(null)
+  val waits = ask
+  val colors = Fast.colors
+  folder?.takeIf { it.root != workspace.root }?.let { moved ->
+    ThreadLine(Glyphs.Folder, colors.warningForeground, "This thread works in another folder now. Open its files", isLowest = isLowest && waits == null) { onMoved(moved) }
+  }
+  when (waits) {
+    ChildAsk.Approval -> ThreadLine(Glyphs.Shield, colors.warningForeground, "This thread needs your approval", isLowest, onThread)
+    ChildAsk.Input -> ThreadLine(Glyphs.HelpCircle, colors.statusIndigo, "This thread needs your input", isLowest, onThread)
+    null -> Unit
+  }
+}
+
+internal val Workspace.ref: ThreadRef
+  get() = ThreadRef(environment, thread)
+
+@Composable
+private fun ThreadLine(glyph: Glyph, tint: Color, words: String, isLowest: Boolean, onClick: () -> Unit) {
   val theme = Fast.theme
-  val colors = theme.colors
   Row(
     Modifier
       .fillMaxWidth()
-      .background(colors.header)
-      .tap(onClick = onThread)
+      .background(theme.colors.header)
+      .tap(onClick = onClick)
       .then(if (isLowest) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
       .heightIn(min = theme.size.touch)
       .padding(horizontal = theme.space.gutter),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
-    if (waits == ChildAsk.Approval) Icon(Glyphs.Shield, colors.warningForeground, theme.size.iconSmall) else Icon(Glyphs.HelpCircle, colors.statusIndigo, theme.size.iconSmall)
-    Txt(if (waits == ChildAsk.Approval) "This thread needs your approval" else "This thread needs your input", theme.type.labelMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
-    Icon(Glyphs.ChevronRight, colors.iconMuted, theme.size.iconSmall)
+    Icon(glyph, tint, theme.size.iconSmall)
+    Txt(words, theme.type.labelMedium, theme.colors.foreground, Modifier.weight(1f), maxLines = 2)
+    Icon(Glyphs.ChevronRight, theme.colors.iconMuted, theme.size.iconSmall)
   }
 }
 

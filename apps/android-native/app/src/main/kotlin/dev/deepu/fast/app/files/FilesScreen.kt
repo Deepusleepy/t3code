@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,12 +35,17 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,20 +60,22 @@ import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.Txt
+import dev.deepu.fast.app.ui.WARM_AFTER_MS
 import dev.deepu.fast.app.ui.tap
-import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.files.FileEntry
 import dev.deepu.fast.core.files.SearchModel
+import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.files.TreeRow
 import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.files.treeRows
+import dev.deepu.fast.core.files.unreadProblem
 import dev.deepu.fast.core.runtime.T3Core
 
 private val INDENT = 16.dp
 
 /** One workspace's files as a tree, and by name once something is typed. */
 @Composable
-internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> Unit, onThread: () -> Unit, onBack: () -> Unit) {
+internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> Unit, onThread: () -> Unit, onMoved: (ThreadFolder) -> Unit, onBack: () -> Unit) {
   val files = rememberFiles(core, route.workspace)
   val open = remember(route.workspace) { OpenFolders.of(route.workspace) }
   val query = rememberTextFieldState()
@@ -96,7 +102,7 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
           }
         }
       }
-      WaitingLine(core, remember(route.workspace) { ThreadRef(route.workspace.environment, route.workspace.thread) }, onThread)
+      ThreadLines(core, route.workspace, onThread, onMoved)
     }
   }
 }
@@ -105,35 +111,39 @@ internal fun FilesScreen(core: T3Core, route: Route.Files, onOpen: (String) -> U
 private fun Tree(files: WorkspaceFiles, open: Set<String>, onToggle: (String) -> Unit, onOpen: (String) -> Unit) {
   val folders by files.folders.collectAsState()
   val rows = remember(folders, open) { treeRows(folders, open) }
-  LazyColumn(Modifier.fillMaxSize(), rememberLazyListState(), contentPadding = listPadding()) {
-    items(rows.size, key = { rows[it].key }, contentType = { rows[it] is TreeRow.Entry }) { index ->
-      when (val row = rows[index]) {
-        is TreeRow.Note -> TreeNote(row) { files.read(row.folder) }
-        is TreeRow.Entry -> {
-          val path = row.entry.path
-          var known by remember(path) { mutableStateOf(true) }
-          EntryRow(
-            row.entry,
-            depth = row.depth,
-            isOpen = row.isOpen,
-            onDown = {
-              if (row.entry.isFolder) {
-                known = path in folders
-                if (!known) files.read(path)
-              } else {
-                files.warm(path)
-              }
-            },
-            onCancel = { if (!row.entry.isFolder) files.cool(path) },
-            onTap = {
-              if (row.entry.isFolder) {
-                if (!row.isOpen && (known || path !in files.folders.value)) files.read(path)
-                onToggle(path)
-              } else {
-                onOpen(path)
-              }
-            },
-          )
+  val unread = remember(folders, open) { unreadProblem(folders, open) }
+  Column(Modifier.fillMaxSize()) {
+    if (unread != null) TopNote("${unread.words(folder = true)} These are the files as they were last seen.")
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), rememberLazyListState(), contentPadding = listPadding()) {
+      items(rows.size, key = { rows[it].key }, contentType = { rows[it] is TreeRow.Entry }) { index ->
+        when (val row = rows[index]) {
+          is TreeRow.Note -> TreeNote(row) { files.read(row.folder) }
+          is TreeRow.Entry -> {
+            val path = row.entry.path
+            var isReadByFinger by remember(path) { mutableStateOf(false) }
+            EntryRow(
+              row.entry,
+              depth = row.depth,
+              isOpen = row.isOpen,
+              onRest = {
+                if (!row.entry.isFolder) files.warm(path)
+                else if (path !in files.folders.value) {
+                  files.read(path)
+                  isReadByFinger = true
+                }
+              },
+              onCancel = { if (row.entry.isFolder) isReadByFinger = false else files.cool(path) },
+              onTap = {
+                if (row.entry.isFolder) {
+                  if (!row.isOpen && !isReadByFinger) files.read(path)
+                  isReadByFinger = false
+                  onToggle(path)
+                } else {
+                  onOpen(path)
+                }
+              },
+            )
+          }
         }
       }
     }
@@ -169,7 +179,7 @@ private fun Found(files: WorkspaceFiles, found: SearchModel, onOpen: (String) ->
         entry,
         depth = null,
         isOpen = false,
-        onDown = { if (!entry.isFolder) files.warm(entry.path) },
+        onRest = { if (!entry.isFolder) files.warm(entry.path) },
         onCancel = { if (!entry.isFolder) files.cool(entry.path) },
         onTap = { if (entry.isFolder) onOpenFolder(entry.path) else onOpen(entry.path) },
       )
@@ -182,19 +192,15 @@ private fun Found(files: WorkspaceFiles, found: SearchModel, onOpen: (String) ->
 
 /** One file or folder. With no [depth] it stands outside a tree and names the folder it is in. */
 @Composable
-private fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onDown: () -> Unit, onCancel: () -> Unit, onTap: () -> Unit) {
+private fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onRest: () -> Unit, onCancel: () -> Unit, onTap: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
+  val rested by rememberUpdatedState(onRest)
+  val cancelled by rememberUpdatedState(onCancel)
   Row(
     Modifier
       .fillMaxWidth()
-      .pointerInput(entry.path, isOpen) {
-        awaitEachGesture {
-          awaitFirstDown(requireUnconsumed = false)
-          onDown()
-          if (waitForUpOrCancellation() == null) onCancel()
-        }
-      }
+      .pointerInput(entry.path) { awaitEachGesture { awaitRest({ rested() }, { cancelled() }) } }
       .tap(onClick = onTap)
       .semantics { if (entry.isFolder) contentDescription = if (isOpen) "${entry.name}, open folder" else "${entry.name}, folder" }
       .heightIn(min = theme.size.touch)
@@ -210,6 +216,27 @@ private fun EntryRow(entry: FileEntry, depth: Int?, isOpen: Boolean, onDown: () 
       Txt(entry.name, theme.type.body, if (entry.ignored) colors.foregroundTertiary else colors.foreground, maxLines = 1)
       if (depth == null && '/' in entry.path) Txt(entry.path.substringBeforeLast('/'), theme.type.label, colors.foregroundMuted, maxLines = 1)
     }
+  }
+}
+
+/**
+ * Tells a finger that rests on a row from one that begins to scroll the list, so only the first starts a read. [onCancel]
+ * follows [onRest] when the finger then leaves without a tap.
+ */
+private suspend fun AwaitPointerEventScope.awaitRest(onRest: () -> Unit, onCancel: () -> Unit) {
+  val down = awaitFirstDown(pass = PointerEventPass.Initial)
+  if (withTimeoutOrNull(WARM_AFTER_MS) { awaitTap(down, within = viewConfiguration.touchSlop / 4) } != null) return
+  onRest()
+  if (!awaitTap(down, within = Float.POSITIVE_INFINITY)) onCancel()
+}
+
+/** Whether [down] lifts as a tap, having stayed [within] that distance and never been taken by a scroll. */
+private suspend fun AwaitPointerEventScope.awaitTap(down: PointerInputChange, within: Float): Boolean {
+  while (true) {
+    val change = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: return false
+    if (change.isOutOfBounds(size, extendedTouchPadding)) return false
+    if (!change.pressed) return true
+    if (change.previousPressed && change.isConsumed || (change.position - down.position).getDistance() > within) return false
   }
 }
 

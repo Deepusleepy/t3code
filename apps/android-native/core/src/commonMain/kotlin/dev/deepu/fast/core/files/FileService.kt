@@ -82,7 +82,11 @@ internal class FileService(
     class Not(val problem: FileProblem) : Answer<Nothing>
   }
 
-  private class Reading(val job: Deferred<Answer<FileContent>>, val holders: Int)
+  /** A read under way for [holders] screens and, while [finger], for one that rests on the file and may still open it. */
+  private class Reading(val job: Deferred<Answer<FileContent>>, val holders: Int, val finger: Boolean) {
+    val isWanted: Boolean
+      get() = holders > 0 || finger
+  }
 
   private val shelves = MutableStateFlow<Map<Place, Shelf>>(emptyMap())
   private val clock = AtomicLong(0)
@@ -140,7 +144,7 @@ internal class FileService(
         val all = shelf.folders.value
         val known = all[directory]
         if (known?.reading == true) return
-        if (shelf.folders.compareAndSet(all, all + (directory to Folder(known?.entries, reading = true)))) break
+        if (shelf.folders.compareAndSet(all, all + (directory to Folder(known?.entries, reading = true, known?.problem)))) break
       }
       scope.launch {
         var answer: Answer<List<FileEntry>> = Answer.Not(FileProblem.NoAnswer)
@@ -208,10 +212,10 @@ internal class FileService(
 
     override fun warm(path: String) {
       val last = shelf.files.value[path]
-      if (last == null || elapsedMs() - last.readAtMs >= JUST_READ_MS) hold(path)
+      if (last == null || elapsedMs() - last.readAtMs >= JUST_READ_MS) reading(path) { Reading(it.job, it.holders, finger = true) }
     }
 
-    override fun cool(path: String) = release(path)
+    override fun cool(path: String) = release(path) { Reading(it.job, it.holders, finger = false) }
 
     override fun close() {
       if (!isOpen.compareAndSet(expectedValue = true, newValue = false)) return
@@ -220,24 +224,25 @@ internal class FileService(
     }
 
     private suspend fun joined(path: String): Answer<FileContent> {
-      val job = hold(path)
+      val job = reading(path) { Reading(it.job, it.holders + 1, finger = false) }
       try {
         return job.await()
       } finally {
-        release(path)
+        release(path) { if (it.job === job) Reading(job, it.holders - 1, it.finger) else it }
       }
     }
 
-    private fun hold(path: String): Deferred<Answer<FileContent>> {
+    /** Joins the read of [path] under way, or starts one. */
+    private inline fun reading(path: String, hold: (Reading) -> Reading): Deferred<Answer<FileContent>> {
       while (true) {
         val all = shelf.readings.value
         val under = all[path]
         if (under != null) {
-          if (shelf.readings.compareAndSet(all, all + (path to Reading(under.job, under.holders + 1)))) return under.job
+          if (shelf.readings.compareAndSet(all, all + (path to hold(under)))) return under.job
           continue
         }
         val job = scope.async(start = CoroutineStart.LAZY) { fetch(path) }
-        if (shelf.readings.compareAndSet(all, all + (path to Reading(job, 1)))) {
+        if (shelf.readings.compareAndSet(all, all + (path to hold(Reading(job, 0, finger = false))))) {
           job.invokeOnCompletion { shelf.readings.update { now -> if (now[path]?.job === job) now - path else now } }
           job.start()
           return job
@@ -246,14 +251,14 @@ internal class FileService(
       }
     }
 
-    private fun release(path: String) {
+    /** Ends the read once nobody wants it. */
+    private inline fun release(path: String, letGo: (Reading) -> Reading) {
       while (true) {
         val all = shelf.readings.value
-        val under = all[path] ?: return
-        if (under.holders > 1) {
-          if (shelf.readings.compareAndSet(all, all + (path to Reading(under.job, under.holders - 1)))) return
-        } else if (shelf.readings.compareAndSet(all, all - path)) {
-          return under.job.cancel()
+        val left = letGo(all[path] ?: return)
+        if (shelf.readings.compareAndSet(all, if (left.isWanted) all + (path to left) else all - path)) {
+          if (!left.isWanted) left.job.cancel()
+          return
         }
       }
     }
@@ -266,11 +271,12 @@ internal class FileService(
 
     private suspend fun text(path: String): Answer<FileContent> {
       val held = shelf.files.value[path]?.content as? FileContent.Text
+      val isElsewhere = !FileLinks.isInside(path)
       return askFor({ call(PlainRpcs.readProjectFile, ReadProjectFile(workspace.root, path, allowMissing = true)) }) { file ->
         when {
           file.exists == false -> Answer.Not(FileProblem.Missing)
-          held != null && !held.partial && !file.truncated && held.source.text == file.contents -> Answer.Got(held)
-          else -> Answer.Got(FileContent.Text(SourceText(file.contents), file.byteLength, partial = file.truncated, outside = file.readOnly == true))
+          held != null && !held.partial && !file.truncated && held.outside == (isElsewhere || file.readOnly == true) && held.source.text == file.contents -> Answer.Got(held)
+          else -> Answer.Got(FileContent.Text(SourceText(file.contents), file.byteLength, partial = file.truncated, outside = isElsewhere || file.readOnly == true))
         }
       }
     }
@@ -278,7 +284,7 @@ internal class FileService(
     /** All of a file the plain read cut short, or null when it cannot be had. [held] is still right while its revision is. */
     private suspend fun whole(path: String, start: FileContent.Text, held: FileContent.Text?): FileContent.Text? {
       val asset = (assetUrl(path, ATTACHMENT) as? Answer.Got)?.value ?: return null
-      if (held != null && !held.partial && asset.fileRevision != null && held.revision == asset.fileRevision) return held
+      if (held != null && !held.partial && held.outside == start.outside && asset.fileRevision != null && held.revision == asset.fileRevision) return held
       val file = (download(asset, WHOLE_FILE_BYTES) as? Answer.Got)?.value ?: return null
       val bytes =
         try {

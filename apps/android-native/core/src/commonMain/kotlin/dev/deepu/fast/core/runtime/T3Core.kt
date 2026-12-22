@@ -17,6 +17,7 @@ import dev.deepu.fast.core.auth.ProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.facts.HostFacts
+import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.net.Blobs
@@ -135,6 +136,9 @@ interface T3Core {
 
   /** What [ref] or a child thread below it waits on the user for, or null while nothing does. */
   fun waitsFor(ref: ThreadRef): Flow<ChildAsk?>
+
+  /** The folder [ref] works in now, which can change while its files are open. Null while this device does not know it. */
+  fun folderOf(ref: ThreadRef): Flow<ThreadFolder?>
 
   /** How many rows the Settled shelf currently wants to show, or 0 while collapsed. */
   fun settledDemand(visibleCount: Int) = Unit

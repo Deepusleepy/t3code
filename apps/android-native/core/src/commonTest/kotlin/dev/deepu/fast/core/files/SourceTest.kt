@@ -52,6 +52,40 @@ class SourceTest {
   }
 
   @Test
+  fun aPlaceFarAlongALongLineIsWhereCountingUpToItSays() {
+    val unit = "\tif (完了) 😀e\u0301 = \"x\";"
+    val source = SourceText("first\n" + unit.repeat(400) + "\nlast")
+    val start = source.start(1)
+    for (offset in start..source.end(1) step 7) assertEquals(Cells.cellOf(source.text, start, offset), source.cellOf(1, offset))
+    for (cell in 0..source.widest + 3 step 5) assertEquals(Cells.offsetAt(source.text, start, source.end(1), cell), source.offsetAt(1, cell))
+    val even = SourceText("x".repeat(4_096))
+    assertEquals(listOf(4_096, 4_096), listOf(even.cellOf(0, 4_096), even.offsetAt(0, 9_000)))
+  }
+
+  @Test
+  fun onlyMatchesInViewAreMarkedAndWhereTheyStand() = runTest {
+    val unit = "\tcall(完了, name); "
+    val source = SourceText("name\n" + unit.repeat(1_000))
+    val matches = findIn(source.text, "name")
+    for (rows in listOf(SourceRows.unwrapped(source), SourceRows.wrapped(source, 30))) {
+      for (cells in listOf(0..60, 15_000..15_120)) {
+        for (row in 0 until minOf(rows.count, 40)) {
+          val expected = (0 until matches.count).mapNotNull { index ->
+            val from = maxOf(matches.start(index), rows.start(row))
+            val to = minOf(matches.end(index), rows.end(row))
+            if (from >= to) return@mapNotNull null
+            Triple(index, Cells.cellOf(source.text, rows.start(row), from), Cells.cellOf(source.text, rows.start(row), to)).takeIf { it.second <= cells.last && it.third > cells.first }
+          }
+          val marked = ArrayList<Triple<Int, Int, Int>>()
+          rows.eachMatch(matches, row, cells) { index, left, right -> marked += Triple(index, left, right) }
+          assertEquals(expected.map { it.first }, marked.map { it.first })
+          for ((whole, part) in expected.zip(marked)) assertTrue(part.second in whole.second..maxOf(whole.second, cells.first) && part.third in minOf(whole.third, cells.last)..whole.third)
+        }
+      }
+    }
+  }
+
+  @Test
   fun aWholeFilesColorsAreWhatTheHighlighterFindsAndTheFirstScreenDoesNotWaitForThem() = runTest {
     val text = buildString { repeat(3_000) { append("val line$it = call(\"text $it\", $it) // note\n") } }
     val seen = ArrayList<SourceColors>()

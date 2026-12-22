@@ -29,7 +29,7 @@ interface WorkspaceFiles {
   /** [path], first as it was last seen and then as the host has it now. An absolute path may lead outside the workspace. */
   fun open(path: String): Flow<FileView>
 
-  /** A finger is down on [path]: its read starts now, and [open] joins it. */
+  /** A finger rests on [path]: its read starts now, and [open] takes it over. */
   fun warm(path: String)
 
   /** The finger moved away without opening [path]. */
@@ -37,6 +37,9 @@ interface WorkspaceFiles {
 
   fun close()
 }
+
+/** The folder a thread works in now: its worktree, or its project's own folder. */
+data class ThreadFolder(val root: String, val project: String?, val branch: String?)
 
 data class FileEntry(val path: String, val isFolder: Boolean, val ignored: Boolean = false) {
   val name: String

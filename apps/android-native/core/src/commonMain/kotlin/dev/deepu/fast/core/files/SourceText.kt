@@ -5,6 +5,9 @@ import dev.deepu.fast.core.evidence.CellWidth
 /** A file's text and where its lines start. Lines count from 0 here and from 1 on screen. A newline at the end starts no line of its own. */
 class SourceText(val text: String) {
   private val starts: IntArray
+
+  /** The cell in its line where every [STRIDE]th character begins, so a place far along a long line is found without counting up to it. */
+  private val stops = IntArray(text.length / STRIDE + 1)
   val lineCount: Int
 
   /** The widest line, in cells. */
@@ -17,16 +20,18 @@ class SourceText(val text: String) {
     var column = 0
     for (index in text.indices) {
       val char = text[index]
+      if (index % STRIDE == 0) stops[index / STRIDE] = column
       if (char == '\n') {
         if (column > widestSoFar) widestSoFar = column
         column = 0
         if (index + 1 == text.length) break
         if (lines == found.size) found = found.copyOf(lines * 2)
         found[lines++] = index + 1
-      } else if (char != '\r') {
+      } else {
         column += Cells.width(char, column)
       }
     }
+    if (text.length % STRIDE == 0) stops[text.length / STRIDE] = column
     starts = if (found.size > lines * 2) found.copyOf(lines) else found
     lineCount = lines
     widest = maxOf(widestSoFar, column)
@@ -43,8 +48,29 @@ class SourceText(val text: String) {
 
   fun lineAt(offset: Int): Int = starts.lastAtOrBefore(offset, lineCount)
 
+  /** The cell where [offset] begins on [line]. */
+  fun cellOf(line: Int, offset: Int): Int {
+    val stop = offset / STRIDE
+    return if (stop * STRIDE > starts[line]) Cells.after(text, stop * STRIDE, offset, stops[stop]) else Cells.cellOf(text, starts[line], offset)
+  }
+
+  /** The offset on [line] of the character that covers [cell], or the line's end past the last one. */
+  fun offsetAt(line: Int, cell: Int): Int {
+    var low = starts[line] / STRIDE
+    var high = maxOf(low, end(line) / STRIDE)
+    while (low < high) {
+      val middle = (low + high + 1) ushr 1
+      if (stops[middle] <= cell) low = middle else high = middle - 1
+    }
+    return if (low * STRIDE > starts[line]) Cells.offsetAt(text, low * STRIDE, end(line), cell, stops[low]) else Cells.offsetAt(text, starts[line], end(line), cell)
+  }
+
   /** The text of lines [first] to [last], without the last line's break. */
   fun lines(first: Int, last: Int): String = text.substring(start(first), end(last))
+
+  private companion object {
+    const val STRIDE = 1_024
+  }
 }
 
 private fun IntArray.lastAtOrBefore(value: Int, size: Int): Int {
@@ -72,9 +98,9 @@ object Cells {
     }
   }
 
-  /** The offset in [start] until [end] of the character that covers [cell], or [end] past the last one. */
-  fun offsetAt(text: String, start: Int, end: Int, cell: Int): Int {
-    var column = 0
+  /** The offset in [start] until [end] of the character that covers [cell], or [end] past the last one. [start] is at cell [from]. */
+  fun offsetAt(text: String, start: Int, end: Int, cell: Int, from: Int = 0): Int {
+    var column = from
     var index = start
     while (index < end) {
       column += width(text[index], column)
@@ -85,8 +111,11 @@ object Cells {
   }
 
   /** The cell where [offset] begins on the row that starts at [start]. */
-  fun cellOf(text: String, start: Int, offset: Int): Int {
-    var column = 0
+  fun cellOf(text: String, start: Int, offset: Int): Int = after(text, start, offset, 0)
+
+  /** The cell where [offset] begins when [start], before it on the same row, begins at cell [from]. */
+  fun after(text: String, start: Int, offset: Int, from: Int): Int {
+    var column = from
     for (index in start until offset) column += width(text[index], column)
     return column
   }
@@ -108,6 +137,29 @@ class SourceRows private constructor(val source: SourceText, val columns: Int?, 
   fun row(line: Int): Int = if (starts == null) line else rowAt(source.start(line))
 
   fun rowAt(offset: Int): Int = starts?.lastAtOrBefore(offset, count) ?: source.lineAt(offset)
+
+  /** The cell where [offset] begins on [row]. */
+  fun cellOf(row: Int, offset: Int): Int = if (starts == null) source.cellOf(row, offset) else Cells.cellOf(source.text, starts[row], offset)
+
+  /** The offset on [row] of the character that covers [cell], or the row's end past the last one. */
+  fun offsetAt(row: Int, cell: Int): Int = if (starts == null) source.offsetAt(row, cell) else Cells.offsetAt(source.text, starts[row], end(row), cell)
+
+  /** Every part of [matches] that stands on [row] within [cells], as its index and the cells it covers. Matches out of view cost nothing. */
+  inline fun eachMatch(matches: Matches, row: Int, cells: IntRange, found: (index: Int, left: Int, right: Int) -> Unit) {
+    val from = offsetAt(row, cells.first)
+    val until = minOf(end(row), offsetAt(row, cells.last) + 1)
+    var index = matches.firstFrom(from - matches.query.length + 1)
+    var at = from
+    var cell = cellOf(row, from)
+    while (index < matches.count && matches.start(index) < until) {
+      val start = maxOf(from, matches.start(index))
+      val left = Cells.after(source.text, at, start, cell)
+      at = minOf(until, matches.end(index))
+      cell = Cells.after(source.text, start, at, left)
+      found(index, left, cell)
+      index++
+    }
+  }
 
   companion object {
     fun unwrapped(source: SourceText): SourceRows = SourceRows(source, null, null, source.lineCount)

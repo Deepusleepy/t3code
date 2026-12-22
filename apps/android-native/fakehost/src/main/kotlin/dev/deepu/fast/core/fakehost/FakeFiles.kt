@@ -14,7 +14,8 @@ import kotlinx.serialization.json.intOrNull
 /**
  * The host's disk as upstream's file methods show it: `projects.listEntries` one folder at a time and unsorted,
  * `projects.searchEntries` best match first and never inside ignored folders, `projects.readFile` cut at 1 MB with its typed
- * failures, and `assets.createUrl` for a file the host streams whole. Paths are absolute.
+ * failures, and `assets.createUrl` for a file the host streams whole. As there, only a relative path that a link leads out of the
+ * workspace is flagged `readOnly`; an absolute one is read in place and not flagged. Paths here are absolute.
  */
 class FakeFiles internal constructor(private val lock: Any, private val attachments: FakeAttachments) {
   private class Node(var bytes: ByteArray, var revision: Int)
@@ -23,6 +24,7 @@ class FakeFiles internal constructor(private val lock: Any, private val attachme
   private val roots = HashSet<String>()
   private val ignored = HashSet<String>()
   private val forbidden = HashSet<String>()
+  private val links = HashMap<String, String>()
   private var revisions = 0
 
   /** Whether the host answers the file methods at all. */
@@ -48,6 +50,9 @@ class FakeFiles internal constructor(private val lock: Any, private val attachme
 
   /** The host's own user may not read [path]. */
   fun forbid(path: String) = synchronized(lock) { forbidden += path }
+
+  /** Makes [path] a symbolic link to [target]. */
+  fun link(path: String, target: String) = synchronized(lock) { links[path] = target }
 
   internal fun register(host: FakeHost) {
     host.onCall(LIST) { answer(it, ::list) }
@@ -143,21 +148,26 @@ class FakeFiles internal constructor(private val lock: Any, private val attachme
           if (cause != null) put("cause", JsonObject(mapOf("name" to JsonPrimitive("WorkspaceFileSystemOperationError"), "message" to JsonPrimitive(""), "cause" to JsonObject(mapOf("name" to JsonPrimitive("Error"), "message" to JsonPrimitive(cause))))))
         })
       )
-    if (!rootExists(cwd)) return refused("operation_failed", "realpath-workspace-root", "ENOENT: no such file or directory, realpath '$cwd'")
-    val path = located(cwd, asked)
+    val allowMissing = (input["allowMissing"] as? JsonPrimitive)?.booleanOrNull == true
+    val absent = contents(asked, "", 0, truncated = false, "exists" to false)
+    val isAbsolute = asked.startsWith("/") || asked.startsWith("~/")
+    val written = if (asked.startsWith("~/")) HOME + asked.drop(1) else if (isAbsolute) asked else resolved("$cwd/$asked")
+    if (!isAbsolute && !written.startsWith("$cwd/")) return refused("workspace_path_outside_root")
+    if (!isAbsolute && !rootExists(cwd)) return if (allowMissing) absent else refused("operation_failed", "realpath-workspace-root", "ENOENT: no such file or directory, realpath '$cwd'")
+    val path = followed(written)
     val node = nodes[path]
     if (path in forbidden) return refused("operation_failed", "open", "EACCES: permission denied, open '$path'")
     if (node == null) {
       if (nodes.keys.any { it.startsWith("$path/") }) return refused("path_not_file")
-      if ((input["allowMissing"] as? JsonPrimitive)?.booleanOrNull == true) return contents(asked, "", 0, truncated = false, "exists" to false)
+      if (allowMissing) return absent
       return refused("operation_failed", "realpath-target", "ENOENT: no such file or directory, realpath '$path'")
     }
     val cut = node.bytes.size > READ_BYTES
     val head = if (cut) node.bytes.copyOf(READ_BYTES) else node.bytes
     val text = if (head.any { it == 0.toByte() }) null else decoded(head, cut)
     if (text == null) return refused("binary_file")
-    val outside = !path.startsWith("$cwd/")
-    return if (outside) contents(asked, text, node.bytes.size, cut, "readOnly" to true) else contents(asked, text, node.bytes.size, cut)
+    val leadsOutside = !isAbsolute && !path.startsWith("${followed(cwd)}/")
+    return if (leadsOutside) contents(asked, text, node.bytes.size, cut, "readOnly" to true) else contents(asked, text, node.bytes.size, cut)
   }
 
   private fun decoded(bytes: ByteArray, cut: Boolean): String? {
@@ -184,7 +194,7 @@ class FakeFiles internal constructor(private val lock: Any, private val attachme
   private fun asset(resource: JsonObject): Reply {
     val path = resource.string("path")!!
     val name = path.substringAfterLast('/')
-    val node = nodes[path] ?: return fail("AssetWorkspaceAssetNotFoundError", "The file was not found.")
+    val node = nodes[followed(path)] ?: return fail("AssetWorkspaceAssetNotFoundError", "The file was not found.")
     val type = TYPES[name.substringAfterLast('.', "").lowercase()]
     if (resource.string("disposition") != "attachment" && type == null) return fail("AssetPreviewTypeValidationError", "This file type cannot be previewed.")
     return Reply.Success(
@@ -198,11 +208,16 @@ class FakeFiles internal constructor(private val lock: Any, private val attachme
     )
   }
 
-  private fun located(cwd: String, asked: String): String {
-    val whole = if (asked.startsWith("/")) asked else if (asked.startsWith("~/")) HOME + asked.drop(1) else "$cwd/$asked"
-    val parts = ArrayList<String>()
-    for (part in whole.split('/')) if (part == "..") parts.removeLastOrNull() else if (part.isNotEmpty() && part != ".") parts += part
-    return parts.joinToString("/", prefix = "/")
+  /** As `path.resolve` does it, by the letters of [path] alone. */
+  private fun resolved(path: String): String = walked(path) { it }
+
+  /** As `realpath` does it: each link is followed before a `..` after it climbs. */
+  private fun followed(path: String): String = walked(path) { at -> links[at]?.let(::followed) ?: at }
+
+  private inline fun walked(path: String, step: (String) -> String): String {
+    var at = ""
+    for (part in path.split('/')) if (part == "..") at = at.substringBeforeLast('/', "") else if (part.isNotEmpty() && part != ".") at = step("$at/$part")
+    return at
   }
 
   private fun fail(tag: String, message: String, vararg fields: Pair<String, String>): Reply =

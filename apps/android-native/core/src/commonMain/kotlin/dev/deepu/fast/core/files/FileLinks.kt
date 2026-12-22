@@ -9,6 +9,9 @@ object FileLinks {
   private val SCHEME = Regex("""^[A-Za-z][A-Za-z0-9+.-]*:(.*)$""")
   private val POSITION_ONLY = Regex("""^\d+(?::\d+|-\d+)?$""")
   private val DRIVE = Regex("""^[A-Za-z]:[\\/].*""")
+
+  /** What nothing climbs above: a drive, a network share, or `/`. */
+  private val TOP = Regex("""^(?:[A-Za-z]:/|//[^/]+/[^/]+(?:/|$)|//?)""")
   private val EXTENSION = Regex("""\.[A-Za-z0-9_-]+$""")
   private val VERSION_END = Regex("""\d\.\d[^.]*$""")
   private val NUMBERS = Regex("""^\d+(?:\.\d+)+$""")
@@ -71,20 +74,25 @@ object FileLinks {
 
   /**
    * Where [path] lies for a workspace at [root]: relative to it when inside, and absolute, or under `~` when [home] is not
-   * known, when outside. Null when it climbs above every folder.
+   * known, when outside. Null when it climbs above every folder. On hosts where a link decides what `..` leads to, a path
+   * that needs one to leave the workspace keeps it for the host to follow.
    */
   fun placeIn(root: String, home: String?, path: String): String? {
-    val written = if (isWindows(root)) path.replace('\\', '/') else path
+    val windows = isWindows(root)
+    val written = if (windows) path.replace('\\', '/') else path
     val base = root.replace('\\', '/').trimEnd('/')
+    var isAbsolute = true
     val whole =
       when {
         written.startsWith("~/") -> "${(home ?: homeOf(base) ?: return written).replace('\\', '/').trimEnd('/')}/${written.substring(2)}"
         isRooted(written) && !written.startsWith("./") && !written.startsWith("../") -> written.replace('\\', '/')
-        else -> "$base/$written"
+        else -> "$base/$written".also { isAbsolute = false }
       }
+    val climbs = !windows && ".." in whole.split('/')
+    if (climbs && isAbsolute) return whole
     val clean = collapsed(whole) ?: return null
-    val ignoreCase = isWindows(root)
-    return if (clean.length > base.length + 1 && clean.startsWith(base, ignoreCase) && clean[base.length] == '/') clean.substring(base.length + 1) else clean
+    if (clean.length > base.length + 1 && clean.startsWith(base, ignoreCase = windows) && clean[base.length] == '/') return clean.substring(base.length + 1)
+    return if (climbs) whole else clean
   }
 
   /** Whether [path], as [placeIn] answers it, is inside the workspace. */
@@ -139,9 +147,9 @@ object FileLinks {
   }
 
   private fun collapsed(path: String): String? {
-    val lead = if (path.startsWith("//")) "//" else if (path.startsWith('/')) "/" else ""
+    val lead = TOP.find(path)?.value.orEmpty()
     val parts = ArrayList<String>()
-    for (part in path.split('/')) {
+    for (part in path.substring(lead.length).split('/')) {
       when (part) {
         "", "." -> Unit
         ".." -> if (parts.isEmpty()) return null else parts.removeAt(parts.lastIndex)

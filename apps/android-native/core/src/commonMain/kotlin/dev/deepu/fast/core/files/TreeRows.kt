@@ -37,6 +37,10 @@ fun treeRows(folders: Map<String, Folder>, open: Set<String>): List<TreeRow> {
   return rows
 }
 
+/** Why a folder that shows its entries could not be read again, so that old entries never pass for fresh ones. */
+fun unreadProblem(folders: Map<String, Folder>, open: Set<String>): FileProblem? =
+  (open + "").firstNotNullOfOrNull { path -> folders[path]?.takeIf { it.entries != null }?.problem }
+
 /** Folders first, then names as people count them: case aside, and `file2` before `file10`. */
 internal val FILE_ORDER: Comparator<FileEntry> =
   Comparator { a, b -> if (a.isFolder != b.isFolder) (if (a.isFolder) -1 else 1) else compareNames(a.path, b.path) }

@@ -43,6 +43,7 @@ import dev.deepu.fast.core.facts.FactsFeed
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.files.ClosedFiles
 import dev.deepu.fast.core.files.FileService
+import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.files.WorkspaceFiles
 import dev.deepu.fast.core.lane.HostPort
@@ -363,6 +364,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun waitsFor(ref: ThreadRef): Flow<ChildAsk?> =
     hosts.flatMapLatest { all -> all.byEnv[ref.environmentId]?.engine?.waitsFor(ref.threadId) ?: flowOf(null) }.distinctUntilChanged()
+
+  override fun folderOf(ref: ThreadRef): Flow<ThreadFolder?> =
+    hosts.flatMapLatest { all -> all.byEnv[ref.environmentId]?.engine?.folderOf(ref.threadId) ?: flowOf(null) }.distinctUntilChanged()
 
   override fun threadTitle(ref: ThreadRef): String? =
     hosts.value.byEnv[ref.environmentId]?.engine?.shell?.value?.state?.threads?.get(ref.threadId.value)?.let(ChildAsks::titleOf)

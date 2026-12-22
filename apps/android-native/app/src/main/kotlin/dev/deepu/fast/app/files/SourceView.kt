@@ -56,7 +56,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
-import dev.deepu.fast.core.files.Cells
 import dev.deepu.fast.core.files.Matches
 import dev.deepu.fast.core.files.SourceColors
 import dev.deepu.fast.core.files.SourceRows
@@ -160,16 +159,14 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
 
   fun offsetAt(at: Offset): Int {
     val row = rowAt(at.y)
-    return Cells.offsetAt(rows.source.text, rows.start(row), rows.end(row), maxOf(0, ((at.x - codeStart + sideways) / painter.cell).toInt()))
+    return rows.offsetAt(row, maxOf(0, ((at.x - codeStart + sideways) / painter.cell).toInt()))
   }
-
-  fun cellOf(row: Int, offset: Int): Int = Cells.cellOf(rows.source.text, rows.start(row), offset)
 
   /** Whether [at] is on the selection's start (true) or end (false), or on neither. */
   fun handleAt(at: Offset, reach: Float): Boolean? {
     val chosen = marks.selected as? Selected.Characters ?: return null
     fun near(row: Int, offset: Int): Boolean {
-      val x = codeStart - sideways + cellOf(row, offset) * painter.cell
+      val x = codeStart - sideways + rows.cellOf(row, offset) * painter.cell
       val y = (row + 1) * painter.rowHeight - top + reach / 3
       return at.x in x - reach..x + reach && at.y in y - reach * 2 / 3..y + reach
     }
@@ -187,6 +184,20 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
     return Selected.Characters(start, end)
   }
 
+  /** The offset past the character at [offset], or the text's end. */
+  fun after(offset: Int): Int {
+    val text = rows.source.text
+    return minOf(text.length, if (offset < text.length && text[offset].isHighSurrogate()) offset + 2 else offset + 1)
+  }
+
+  /** What stands between a handle that stays at [fixed] and one that is at [moving]: at least one character, and never past the text. */
+  fun between(fixed: Int, moving: Int): Selected.Characters {
+    if (moving < fixed) return Selected.Characters(moving, fixed)
+    val text = rows.source.text
+    if (fixed < text.length) return Selected.Characters(fixed, maxOf(moving, after(fixed)))
+    return Selected.Characters(if (text.length > 1 && text.last().isLowSurrogate()) text.length - 2 else text.length - 1, text.length)
+  }
+
   /** Brings [row] a third of the way down the screen. */
   fun show(row: Int) {
     val (page, offset) = placeOf(row, painter, height)
@@ -198,7 +209,7 @@ internal class SourceLayout(val marks: Marks, val rows: SourceRows, val painter:
     val row = rows.rowAt(start)
     val y = row * painter.rowHeight - top
     if (y < painter.rowHeight || y > height - painter.rowHeight * 3) show(row)
-    val left = cellOf(row, start) * painter.cell
+    val left = rows.cellOf(row, start) * painter.cell
     val right = left + (end - start) * painter.cell
     val room = width - codeStart - codePad
     if (left < sideways || right > sideways + room) slide(maxOf(0f, right - room * 2 / 3) - sideways)
@@ -286,7 +297,7 @@ internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntR
             down.consume()
             val chosen = marks.selected as Selected.Characters
             val fixed = if (handle) chosen.end else chosen.start
-            follow { at -> marks.selected = between(fixed, layout.offsetAt(at.copy(y = at.y - layout.painter.rowHeight))) }
+            follow { at -> marks.selected = layout.between(fixed, layout.offsetAt(at.copy(y = at.y - layout.painter.rowHeight))) }
             return@awaitEachGesture
           }
           if (down.position.x < layout.gutter) {
@@ -320,10 +331,9 @@ internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntR
                 follow { at -> marks.selected = Selected.Lines(line, layout.lineAt(at.y)) }
               } else {
                 marks.selected = word
-                val end = layout.rows.source.text.length
                 follow { at ->
                   val offset = layout.offsetAt(at)
-                  marks.selected = Selected.Characters(minOf(word.start, offset), maxOf(word.end, minOf(offset + 1, end)))
+                  marks.selected = Selected.Characters(minOf(word.start, offset), maxOf(word.end, layout.after(offset)))
                 }
               }
             }
@@ -336,9 +346,6 @@ internal fun SourceView(layout: SourceLayout, list: LazyListState, pointed: IntR
     }
   }
 }
-
-private fun between(fixed: Int, moving: Int): Selected.Characters =
-  if (moving < fixed) Selected.Characters(moving, fixed) else Selected.Characters(fixed, maxOf(moving, fixed + 1))
 
 private enum class Touch { Tap, Moved, Held }
 
@@ -406,26 +413,18 @@ private fun DrawScope.code(layout: SourceLayout, first: Int, last: Int, colors: 
   val painter = layout.painter
   val height = painter.rowHeight.toFloat()
   val cells = layout.cells
-  fun span(row: Int, start: Int, end: Int, color: Color) {
-    val left = layout.cellOf(row, start)
-    val right = layout.cellOf(row, end)
+  fun span(row: Int, left: Int, right: Int, color: Color) =
     drawRect(color, Offset(layout.codeStart + left * painter.cell, (row - first) * height), Size((right - left) * painter.cell, height))
-  }
   val matches = marks.matches
   if (matches.count > 0) {
-    var index = matches.firstFrom(rows.start(first) - matches.query.length + 1)
-    while (index < matches.count && matches.start(index) < rows.end(last)) {
-      val color = colors.statusAmber.copy(alpha = if (index == marks.match) 0.6f else 0.25f)
-      for (row in maxOf(first, rows.rowAt(matches.start(index)))..minOf(last, rows.rowAt(matches.end(index) - 1))) {
-        span(row, maxOf(rows.start(row), matches.start(index)), minOf(rows.end(row), matches.end(index)), color)
-      }
-      index++
-    }
+    val found = colors.statusAmber.copy(alpha = 0.25f)
+    val current = colors.statusAmber.copy(alpha = 0.6f)
+    for (row in first..last) rows.eachMatch(matches, row, cells) { index, left, right -> span(row, left, right, if (index == marks.match) current else found) }
   }
   val chosen = marks.selected as? Selected.Characters
   if (chosen != null) {
     for (row in maxOf(first, rows.rowAt(chosen.start))..minOf(last, rows.rowAt(chosen.end - 1))) {
-      span(row, maxOf(rows.start(row), chosen.start), maxOf(rows.start(row), minOf(rows.end(row), chosen.end)), colors.selection)
+      span(row, rows.cellOf(row, maxOf(rows.start(row), chosen.start)), rows.cellOf(row, maxOf(rows.start(row), minOf(rows.end(row), chosen.end))), colors.selection)
     }
   }
   drawIntoCanvas { canvas ->
@@ -445,7 +444,7 @@ private fun DrawScope.code(layout: SourceLayout, first: Int, last: Int, colors: 
 private fun DrawScope.handle(layout: SourceLayout, first: Int, last: Int, row: Int, offset: Int, isStart: Boolean, color: Color) {
   if (row !in first..last) return
   val radius = HANDLE.toPx()
-  val x = layout.codeStart + layout.cellOf(row, offset) * layout.painter.cell
+  val x = layout.codeStart + layout.rows.cellOf(row, offset) * layout.painter.cell
   val y = ((row - first + 1) * layout.painter.rowHeight).toFloat()
   drawCircle(color, radius, Offset(if (isStart) x - radius else x + radius, y + radius))
   drawRect(color, Offset(if (isStart) x - radius else x, y), Size(radius, radius))

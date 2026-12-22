@@ -8,6 +8,7 @@ import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
@@ -844,6 +845,14 @@ private constructor(
 
   /** What [thread] or a child below it waits on the user for. */
   fun waitsFor(thread: ThreadId): Flow<ChildAsk?> = shell.map { shellOwner.asks.at(it.state?.threads).within(thread) }
+
+  /** Where [thread] works now, or null while the thread list does not hold it. */
+  fun folderOf(thread: ThreadId): Flow<ThreadFolder?> =
+    shell.map { view ->
+      val summary = view.state?.threads?.get(thread.value) ?: return@map null
+      val project = view.state.projects[summary.projectId.value]
+      (summary.worktreePath ?: project?.workspaceRoot)?.let { ThreadFolder(it, project?.title, summary.branch) }
+    }
 
   private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.asks.at(shellOwner.view.value.state?.threads).family(config.owner.env, thread)
 

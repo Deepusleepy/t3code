@@ -121,14 +121,40 @@ class WorkspaceFilesTest {
     assertEquals(FileProblem.Missing, problem("gone.ts"))
     assertEquals(FileProblem.NotAFile, problem("src"))
     assertEquals(FileProblem.Missing, problem("gone.png"))
-    assertTrue(text(rig.opened("/etc/hosts").last()).outside)
-
     val moved = rig.core.core.files(rig.workspace.copy(root = "/work/removed"))
     moved.read("")
     rig.core.pass()
     assertEquals(FileProblem.WorkspaceMissing, moved.folders.value[""]?.problem)
-    assertEquals(FileProblem.WorkspaceMissing, rig.opened("a.ts", moved).last().problem)
+    assertEquals(FileProblem.Missing, rig.opened("a.ts", moved).last().problem)
     rig.core.assertQuiet()
+  }
+
+  @Test
+  fun aFileOutsideTheWorkspaceSaysSoHoweverItIsReached() = runTest {
+    val rig = rig {
+      write("$ROOT/a.ts", "")
+      write("/etc/hosts", "127.0.0.1 localhost\n")
+      write("/shared/sub/b.ts", "b")
+      write("/shared/config.ts", "shared")
+      write("$ROOT/config.ts", "mine")
+      link("$ROOT/link", "/shared/sub")
+    }
+    fun opened(link: String) = text(rig.opened(FileLinks.placeIn(ROOT, null, link)!!).last())
+    assertEquals(listOf(false, true, true, true), listOf("a.ts", "/etc/hosts", "../../etc/hosts", "link/b.ts").map { opened(it).outside })
+    val beside = opened("$ROOT/link/../config.ts")
+    assertEquals("shared" to true, beside.source.text to beside.outside)
+    rig.core.assertQuiet()
+  }
+
+  @Test
+  fun theFolderAThreadWorksInIsKnownAndFollowsAMove() = runTest {
+    val rig = rig()
+    val (seen, _) = rig.watch(rig.core.core.folderOf(rig.core.ref(0)))
+    rig.core.settle()
+    assertEquals(ROOT, seen.last()?.root)
+    rig.core.world.move(rig.core.ref(0).threadId.value, "/work/trees/a")
+    rig.core.pass()
+    assertEquals(listOf(ROOT, "/work/trees/a"), seen.map { it?.root })
   }
 
   @Test
@@ -182,6 +208,20 @@ class WorkspaceFilesTest {
     rig.core.pass(200)
     screen.close()
     assertEquals(2, rig.asked(FakeFiles.READ), "a finger gone before the request left asks nothing")
+  }
+
+  @Test
+  fun leavingAFileRightAfterItsTapEndsTheReadTheFingerStarted() = runTest {
+    val rig = rig { write("$ROOT/a.ts", "one\n") }
+    rig.core.host.latencyMs = 40
+    rig.files.warm("a.ts")
+    rig.core.pass(10)
+    val (_, screen) = rig.watch(rig.files.open("a.ts"))
+    rig.core.pass(10)
+    screen.cancel()
+    rig.core.pass(500)
+    assertNull(rig.opened("a.ts").first().content)
+    assertEquals(2, rig.asked(FakeFiles.READ))
   }
 
   @Test
