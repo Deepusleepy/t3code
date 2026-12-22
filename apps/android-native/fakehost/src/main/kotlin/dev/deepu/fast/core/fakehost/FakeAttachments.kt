@@ -34,7 +34,11 @@ class FakeAttachments internal constructor(private val lock: Any, private val no
   private val pending = HashMap<String, Pending>()
   private val claimed = LinkedHashMap<String, Stored>()
   private val assets = HashMap<String, String>()
+  private val served = HashMap<String, Stored>()
   private var minted = 0
+
+  /** Signs URLs for files on the host's disk. */
+  internal var hostFile: ((JsonObject) -> Reply)? = null
 
   /** Whether the host advertises uploads and answers the attachment methods. */
   @Volatile var enabled = true
@@ -84,8 +88,18 @@ class FakeAttachments internal constructor(private val lock: Any, private val no
       Reply.Success(JsonObject(linkedMapOf("attachmentId" to JsonPrimitive(upload.id), "relativeUrl" to JsonPrimitive("$UPLOAD_ROUTE/$token"), "expiresAt" to JsonPrimitive(upload.expiresAtMs))))
     }
 
+  /** A signed URL that answers [bytes] once asked. */
+  internal fun serve(name: String, mimeType: String, bytes: ByteArray): String =
+    synchronized(lock) {
+      val token = "file-${++minted}"
+      served[token] = Stored(token, name, mimeType, bytes)
+      "$ASSET_ROUTE/$token/$name"
+    }
+
   private fun asset(input: JsonObject): Reply =
     synchronized(lock) {
+      val resource = input["resource"] as? JsonObject
+      if (resource != null && resource.string("_tag") != "attachment") hostFile?.let { return@synchronized it(resource) }
       val id = (input["resource"] as? JsonObject)?.string("attachmentId")
       val stored = id?.let(claimed::get) ?: return@synchronized Reply.Fail(JsonObject(mapOf("_tag" to JsonPrimitive("AssetNotFoundError"), "message" to JsonPrimitive("No attachment $id."))))
       val token = "asset-${++minted}"
@@ -107,7 +121,8 @@ class FakeAttachments internal constructor(private val lock: Any, private val no
             Triple(status, ByteArray(0), null)
           }
           request.method == "GET" && path.startsWith("$ASSET_ROUTE/") -> {
-            val stored = assets[path.removePrefix("$ASSET_ROUTE/").substringBefore('/')]?.let(claimed::get)
+            val token = path.removePrefix("$ASSET_ROUTE/").substringBefore('/')
+            val stored = served[token] ?: assets[token]?.let(claimed::get)
             if (stored == null) Triple(404, ByteArray(0), null) else Triple(200, stored.bytes, stored.mimeType)
           }
           else -> Triple(404, ByteArray(0), null)

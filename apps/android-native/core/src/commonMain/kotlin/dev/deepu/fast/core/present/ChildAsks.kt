@@ -42,6 +42,13 @@ private constructor(private val threads: RecordMap<ThreadSummary>?, private val 
 
   fun of(thread: ThreadId): ChildAsk? = rolled[thread.value]?.ask
 
+  /** What [thread] itself or any child below it waits on the user for. */
+  fun within(thread: ThreadId): ChildAsk? {
+    val own = threads?.get(thread.value)?.let(::requestOf)?.ask
+    val below = askersBelow[thread.value]?.maxOfOrNull { it.request.ask }
+    return if (own == null || (below != null && below > own)) below else own
+  }
+
   fun family(environment: EnvironmentId, thread: ThreadId): ThreadFamily {
     val held = threads ?: return ThreadFamily.None
     val self = held[thread.value]

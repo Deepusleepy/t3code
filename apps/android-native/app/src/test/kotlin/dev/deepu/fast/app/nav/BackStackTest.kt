@@ -4,6 +4,7 @@ import androidx.compose.runtime.saveable.SaverScope
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.files.Workspace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -12,11 +13,12 @@ class BackStackTest {
   @Test
   fun everyRouteRestoresItsExactIdsWhateverCharactersTheyHold() {
     val odd = ThreadRef(EnvironmentId("env\u001F/a\u0000"), ThreadId("\u001Fthread/\n%2F\u001F"))
-    val routes = listOf(Route.Home("0"), Route.Thread("1", odd), Route.HostNotPaired("2", odd), Route.Host("3", odd.environmentId), Route.Unsupported("4", "a\u001Fb"), Route.Pair("5"), Route.Pair("6", odd))
-    val saved = with(BackStack.Saver) { SaverScope { true }.save(BackStack(routes, 7)) }
+    val folder = Workspace(odd.environmentId, odd.threadId, "/work/\u001Fapp")
+    val routes = listOf(Route.Home("0"), Route.Thread("1", odd), Route.HostNotPaired("2", odd), Route.Host("3", odd.environmentId), Route.Unsupported("4", "a\u001Fb"), Route.Pair("5"), Route.Pair("6", odd), Route.Files("7", folder, null, "main"), Route.File("8", folder, "a\u001Fb.kt", "app", line = 3))
+    val saved = with(BackStack.Saver) { SaverScope { true }.save(BackStack(routes, 9)) }
     val restored = checkNotNull(BackStack.Saver.restore(checkNotNull(saved)))
     assertEquals(routes, restored.routes)
-    assertEquals("7", restored.newId())
+    assertEquals("9", restored.newId())
   }
 
   @Test
