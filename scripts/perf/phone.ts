@@ -517,7 +517,9 @@ export class Phone {
       await step(`port ${port}`, () => this.adb(["reverse", "--remove", `tcp:${port}`]));
     if (this.watchdogPid && !this.changed.length)
       await step("watchdog", () =>
-        this.shell(`kill ${this.watchdogPid}; rm -f ${this.onDevice}.*`),
+        this.shell(
+          `rm -f ${this.onDevice}.*; kill ${this.watchdogPid}; while kill -0 ${this.watchdogPid} 2>/dev/null; do sleep 0.2; done`,
+        ),
       );
     return problems;
   }
