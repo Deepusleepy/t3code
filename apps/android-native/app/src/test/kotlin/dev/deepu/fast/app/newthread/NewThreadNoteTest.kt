@@ -51,7 +51,7 @@ class NewThreadNoteTest {
       projects = listOf(ProjectChoice(project, "App", "/app")), project = project, providers = emptyList(), model = null,
       runtimes = listOf(RuntimeMode.FullAccess), runtime = RuntimeMode.FullAccess, canPlan = false, plan = false,
       workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.NewWorktree, workspaceDefault = WorkspaceDefault.Settled, text = "Fix the bug", arrived = "", images = emptyList(), preparing = 0, takesImages = true, imagesUnread = false, unsaved = false,
-      locked = locked, phase = phase, blockers = blockers, factsLive = true,
+      locked = locked, phase = phase, blockers = blockers, factsLive = true, elsewhere = false,
     )
   }
 }

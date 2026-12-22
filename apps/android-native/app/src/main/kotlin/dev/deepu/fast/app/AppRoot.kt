@@ -1,5 +1,9 @@
 package dev.deepu.fast.app
 
+import dev.deepu.fast.app.newthread.ShareWindow
+import dev.deepu.fast.app.newthread.SHARE_STUCK
+import dev.deepu.fast.app.home.NoteBar
+import androidx.compose.runtime.SideEffect
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
@@ -77,7 +81,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
-fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntState, launches: StateFlow<LaunchRequest>, automation: Boolean = BuildConfig.LAUNCH_AUTOMATION) {
+fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntState, launches: StateFlow<LaunchRequest>, automation: Boolean = BuildConfig.LAUNCH_AUTOMATION, window: ShareWindow = remember { ShareWindow() }) {
   val startup by core.startup.collectAsState()
   ReportDrawnWhen { startup !is Startup.Loading }
   val scope = rememberCoroutineScope()
@@ -217,16 +221,20 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
       }
     }
   }
+  val onTop = (stack.top as? Route.NewThread)?.draft
+  SideEffect { window.writing = onTop }
+  val stuck by shares.isStuck.collectAsState(false)
   val arrived by shares.arrived.collectAsState()
-  arrived?.let { draft ->
-    LaunchedEffect(draft) {
+  arrived?.takeIf { it.window == window.id }?.let { arrival ->
+    LaunchedEffect(arrival) {
+      val draft = arrival.draft
       if (core.environments.value.isNotEmpty()) {
         write(draft, full = true)
       } else {
         draftAfterPair = draft
         if (stack.top !is Route.Pair) openPairing("")
       }
-      shares.shown(draft)
+      shares.shown(arrival)
     }
   }
   val pendingAwaited = awaited
@@ -318,6 +326,8 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
           NewThreadScreen(
             core,
             writing,
+            isLeft = { stack.routes.none { it.id == writing.id } },
+            onTryShareAgain = if (stuck) shares::tryAgain else null,
             onFull = { if (stack.top == writing) stack.change(writing.copy(full = true)) },
             onCovered = { covered = true },
             onDiscard = {
@@ -333,6 +343,10 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
     if (unsent.discarded != null) {
       Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = Fast.space.gutter).padding(bottom = Fast.size.navBar + Fast.size.fabHeight + Fast.space.gutter * 2), contentAlignment = Alignment.BottomCenter) {
         DiscardedNote(unsent)
+      }
+    } else if (stuck && (stack.top is Route.Pair || stack.top is Route.Home)) {
+      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = Fast.space.gutter).padding(bottom = if (stack.top is Route.Home) Fast.size.navBar + Fast.size.fabHeight + Fast.space.gutter * 2 else Fast.space.gutter), contentAlignment = Alignment.BottomCenter) {
+        NoteBar(SHARE_STUCK, "Try again", shares::tryAgain)
       }
     }
   }

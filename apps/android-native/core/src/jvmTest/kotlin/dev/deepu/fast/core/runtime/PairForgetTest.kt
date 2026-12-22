@@ -352,7 +352,7 @@ class PairForgetTest {
       mapOf<String, suspend Rig.(NewThreadHandle, CompletableDeferred<Unit>) -> Unit>(
         "a photo" to { draft, _ -> draft.attach(listOf(photo())) },
         "a photo still preparing" to { draft, ready -> draft.attach(listOf(photo(ready))) },
-        "shared text" to { _, _ -> core.core.share("shared", "Shared", emptyList()) },
+        "shared text" to { draft, _ -> core.core.share("shared", "Shared", emptyList(), into = draft.draft) },
         "typed text" to { draft, _ -> draft.edit("Typed") },
       )
     val moved = ArrayList<String>()
@@ -384,6 +384,21 @@ class PairForgetTest {
       again.close()
     }
     assertEquals(emptyList(), moved)
+  }
+
+  @Test
+  fun aNewThreadStartsOnAComputerThatIsThereAfterTheLastUsedOneWasForgotten() = runTest {
+    val rig = paired(both = true)
+    rig.core.core.newThread().run {
+      pickHost(home)
+      leave()
+    }
+    rig.core.pass(1_000)
+    rig.core.restart()
+    rig.core.pass(1_000)
+    assertEquals(ForgetResult.Forgotten, rig.core.core.forget(home))
+    rig.core.pass(1_000)
+    assertEquals(away, rig.core.core.newThread().model.value.host)
   }
 
   @Test

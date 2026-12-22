@@ -9,6 +9,7 @@ import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.SharedImage
 import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.routesPairedAt
 import dev.deepu.fast.core.outbox.CommandWire
@@ -89,6 +90,9 @@ data class StoredLaunchDraft(
 
 /** Where the last new thread was made or placed, and the model last picked. The next one starts there. */
 data class StoredLaunchLast(val environment: String?, val project: String?, val scratch: Boolean, val instanceId: String?, val model: String?)
+
+/** What this device stored of one share from another app: its text in [draft], and the images at the places [images] of it. */
+data class StoredShare(val draft: String, val images: Set<Int>)
 
 /** Files a forgotten host left: the one at [name], or with [fetched] every download whose name starts with it. */
 internal data class ForgottenFiles(val name: String, val fetched: Boolean)
@@ -255,6 +259,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       val blank = "trim(text, ' ' || char(9, 10, 13)) = ''"
       return listOf(
         "CREATE TABLE launch_drafts(id TEXT PRIMARY KEY, env TEXT, project TEXT, scratch INTEGER NOT NULL, instance TEXT, model TEXT, runtime TEXT, plan INTEGER, workspace TEXT, text TEXT NOT NULL, thread TEXT NOT NULL, command TEXT NOT NULL, message TEXT NOT NULL, sent TEXT, needs_host INTEGER NOT NULL, tried INTEGER NOT NULL, thrown INTEGER NOT NULL, touched_at INTEGER NOT NULL) WITHOUT ROWID",
+        "CREATE TABLE launch_shares(share TEXT NOT NULL, part INTEGER NOT NULL, draft TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(share, part)) WITHOUT ROWID",
         "CREATE TABLE launch_last(slot INTEGER PRIMARY KEY CHECK (slot = 1), env TEXT, project TEXT, scratch INTEGER NOT NULL, instance TEXT, model TEXT)",
         "INSERT OR IGNORE INTO launch_draft(slot, revision, scratch, text, thread, command, message, needs_host) SELECT 1, 0, 0, '', $newId, $newId, $newId, 0 WHERE EXISTS (SELECT 1 FROM images WHERE kind = 1)",
         "INSERT INTO launch_last(slot, env, project, scratch, instance, model) SELECT 1, env, project, scratch, last_instance, last_model FROM launch_draft",
@@ -386,7 +391,28 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   internal suspend fun launchDrafts(): List<StoredLaunchDraft> = onStore { launchDrafts() }
 
-  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft) = onStore { storeLaunchDraft(draft) }
+  /** Stores [draft], and in the same commit that the text of each of [shares] is in it. */
+  internal suspend fun saveLaunchDraft(draft: StoredLaunchDraft, shares: Set<String> = emptySet()) =
+    onStore {
+      if (shares.isEmpty()) storeLaunchDraft(draft)
+      else transaction {
+        storeLaunchDraft(draft)
+        for (share in shares) storeShare(share, SHARED_TEXT, draft.id, draft.touchedAtMs)
+      }
+    }
+
+  /** What is stored of the share [id]. It is known for a while after its draft is gone, since the system may hand the share over again. */
+  internal suspend fun shared(id: String): StoredShare? =
+    onStore {
+      val parts = query("SELECT part, draft FROM launch_shares WHERE share = ?", id) { it.getLong(0).toInt() to it.getText(1) }
+      val home = parts.firstOrNull { it.first == SHARED_TEXT } ?: return@onStore null
+      StoredShare(home.second, parts.mapNotNullTo(HashSet()) { (part) -> part.takeIf { it != SHARED_TEXT } })
+    }
+
+  private fun Sql.storeShare(share: String, part: Int, draft: String, atMs: Long) {
+    exec("DELETE FROM launch_shares WHERE at < ?", atMs - SHARES_KNOWN_MS)
+    exec("INSERT OR IGNORE INTO launch_shares(share, part, draft, at) VALUES (?, ?, ?, ?)", share, part, draft, atMs)
+  }
 
   internal suspend fun saveLaunchLast(last: StoredLaunchLast) =
     onStore { exec("INSERT OR REPLACE INTO launch_last(slot, env, project, scratch, instance, model) VALUES (1, ?, ?, ?, ?, ?)", last.environment, last.project, last.scratch, last.instanceId, last.model) }
@@ -645,8 +671,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
   suspend fun images(slot: ImageSlot): List<LocalImage> =
     onStore { val (kind, env, key) = slot.columns(); query("SELECT $IMAGE_COLUMNS FROM images WHERE kind = ? AND env IS ? AND key = ? ORDER BY ord", kind, env, key, row = ::image) }
 
-  /** Adds [image] at the end of [slot]. False when the slot is full, its host is not paired, or its new-thread draft is gone. */
-  internal suspend fun addImage(slot: ImageSlot, image: LocalImage, nowMs: Long): Boolean =
+  /** Adds [image], which is [shared] when another app shared it, at the end of [slot]. False when the slot is full, its host is not paired, or its new-thread draft is gone. */
+  internal suspend fun addImage(slot: ImageSlot, image: LocalImage, nowMs: Long, shared: SharedImage? = null): Boolean =
     onStore {
       transaction {
         val (kind, env, key) = slot.columns()
@@ -659,6 +685,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
           "INSERT INTO images(id, kind, env, key, ord, name, mime, size, width, height, path, thumb, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           image.id, kind, env, key, ord, image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath, nowMs,
         )
+        if (shared != null) storeShare(shared.share, shared.index, key, nowMs)
         true
       }
     }
@@ -853,6 +880,9 @@ private fun ImageSlot.columns(): Triple<Int, String?, String> =
 
 private fun image(row: SQLiteStatement) =
   LocalImage(row.getText(0), row.getText(1), row.getText(2), row.getLong(3), row.getLong(4).toInt(), row.getLong(5).toInt(), row.getText(6), row.getText(7))
+
+private const val SHARED_TEXT = -1
+private const val SHARES_KNOWN_MS = 30L * 24 * 3_600_000
 
 private const val PENDING = "Pending"
 private const val FAILED = "Failed"

@@ -61,21 +61,24 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   /** One tap of Start, bound to the host it launches on and the draft images the screen showed. Only its own replies may settle the draft. */
   class Attempt(val environment: EnvironmentId, val images: List<String>)
 
-  /** A tap of Start on [screen] while the draft's images were still being read, with the model and text it showed. */
+  /** A tap of Start on [screen], with the model and text it showed. */
   class Tap(val screen: Any, val seen: NewThreadModel, val text: String)
 
   /**
    * [attempt] is set exactly while [phase] is Starting. [tap] is carried out or answered once the draft's images are read, and
-   * any change to the draft before that drops it. [arrived] is shared text the open field does not show yet. [screens] counts
-   * who has the draft open. [thrown] can be taken back until the draft is [gone].
+   * any change to the draft before that drops it. [asked] is the tap that began the last attempt, for a Retry that shows no more
+   * than the draft's row; it goes with any change too. [arrived] is shared text the open field does not show yet. [screen] is the
+   * one place the draft is open in. [shares] are the shares it took. [thrown] can be taken back until the draft is [gone].
    */
   class State(
     val draft: Draft,
     val phase: LaunchPhase,
     val attempt: Attempt? = null,
     val tap: Tap? = null,
+    val asked: Tap? = null,
     val arrived: String = "",
-    val screens: Int = 0,
+    val screen: Any? = null,
+    val shares: Set<String> = emptySet(),
     val thrown: Boolean = false,
     val gone: Boolean = false,
   ) {
@@ -90,13 +93,13 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       phase: LaunchPhase = this.phase,
       attempt: Attempt? = null,
       tap: Tap? = null,
+      asked: Tap? = this.asked,
       arrived: String = this.arrived,
-      screens: Int = this.screens,
+      screen: Any? = this.screen,
+      shares: Set<String> = this.shares,
       thrown: Boolean = this.thrown,
       gone: Boolean = this.gone,
-    ) = State(draft, phase, attempt, tap, arrived, screens, thrown, gone)
-
-    fun screens(count: Int) = to(attempt = attempt, tap = tap, screens = count)
+    ) = State(draft, phase, attempt, tap, asked, arrived, screen, shares, thrown, gone)
 
     fun savesAs(other: State): Boolean = draft === other.draft && arrived == other.arrived && thrown == other.thrown && gone == other.gone && (phase is LaunchPhase.Started) == (other.phase is LaunchPhase.Started)
   }
@@ -113,8 +116,6 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   /** Picks and shares of images on their way in, counted from the moment they were handed over. */
   private val taking = AtomicInt(0)
 
-  /** What the last tap of Start showed, for a Retry that shows no more than the draft's row. */
-  @Volatile private var asked: Tap? = null
   @Volatile private var removing: Job? = null
 
   private val images: LaunchImages by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { launcher.imagesOf(id).also { shownImages.value = it } }
@@ -124,10 +125,10 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   private val imageCounts: Flow<Int> = shownImages.flatMapLatest { shown -> shown?.tray?.map(::countOf) ?: flowOf(storedImages) }.distinctUntilChanged()
 
   /** What the draft's row says, or null while a screen shows the draft itself, it is empty, or it was thrown away. */
-  val listing: Flow<Listing?> = combine(states, imageCounts) { now, count -> listed(now, count) }.distinctUntilChanged()
+  val listing: Flow<Listing?> = combine(states, imageCounts, saveFailed, ::listed).distinctUntilChanged()
 
   val listedNow: Listing?
-    get() = listed(states.value, imageCount)
+    get() = listed(states.value, imageCount, saveFailed.value)
 
   init {
     scope.launch {
@@ -153,14 +154,18 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
 
   private fun holdsWork(now: State = states.value): Boolean = now.draft.sent != null || now.draft.unread != null || now.text.isNotBlank() || imageCount > 0 || taking.load() > 0
 
-  private fun listed(now: State, count: Int): Listing? {
+  /** Whether the store keeps the draft: what it holds, and what the user chose for it before writing anything. */
+  private fun isKept(now: State): Boolean = !now.gone && now.phase !is LaunchPhase.Started && (holdsWork(now) || now.draft.hasPicks)
+
+  private fun listed(now: State, count: Int, unsaved: Boolean): Listing? {
     val draft = now.draft
-    if (now.gone || now.thrown || (now.screens > 0 && !now.phase.holdsDraft)) return null
+    if (now.gone || now.thrown || (now.screen != null && !now.phase.holdsDraft)) return null
     if (draft.sent == null && draft.unread == null && now.text.isBlank() && count == 0) return null
-    return Listing(id, NewThreadPresenter.lineOf(now.text), count, draft.environment, draft.project, now.phase, draft.sent != null, draft.unread?.let { now.text }, draft.touchedAtMs)
+    return Listing(id, NewThreadPresenter.lineOf(now.text), count, draft.environment, draft.project, now.phase, draft.sent != null, draft.unread?.let { now.text }, unsaved, draft.touchedAtMs)
   }
 
-  fun follow(target: MutableStateFlow<NewThreadModel>): Job =
+  /** Keeps [target] what [screen] shows. */
+  fun follow(target: MutableStateFlow<NewThreadModel>, screen: Any): Job =
     scope.launch {
       val hosts = launcher.hosts
       val selected = combine(states.distinctUntilChangedBy { it.draft.environment to it.draft.needsHost }, hosts) { now, all ->
@@ -176,7 +181,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
         if (host?.id != held.environment || states.value !== now) return@combine null
         val hostFacts = host?.let { known[it.id] }
         val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, launcher.indexOf(held.state), host?.let { extra.files[it.id] }.orEmpty())
-        val model = NewThreadPresenter.show(now, all, hostFacts, resolved, extra.tray, extra.unsaved)
+        val model = NewThreadPresenter.show(now, all, hostFacts, resolved, extra.tray, extra.unsaved, screen)
         if (states.value !== now) return@combine null
         target.value = model
         val project = resolved.project as? ProjectPick.Existing
@@ -198,34 +203,37 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
 
   private fun factsOf(host: EnvironmentId?): HostFacts? = host?.let { launcher.facts.value[it] }
 
-  /** The model of [now], from memory only. */
-  fun present(now: State = states.value): NewThreadModel {
+  /** The model of [now] on [screen], from memory only. */
+  fun present(now: State = states.value, screen: Any? = now.screen): NewThreadModel {
     val resolved = resolve(now.draft)
-    return NewThreadPresenter.show(now, launcher.hosts.value, factsOf(resolved.host?.id), resolved, images.tray.value, saveFailed.value)
+    return NewThreadPresenter.show(now, launcher.hosts.value, factsOf(resolved.host?.id), resolved, images.tray.value, saveFailed.value, screen)
   }
 
-  /** A screen opened the draft. False when it is gone and that screen needs another. */
-  fun opened(): Boolean {
-    move { now -> if (now.gone) null else now.to(attempt = now.attempt, tap = now.tap, screens = now.screens + 1, thrown = false) } ?: return false
+  /** [screen] opened the draft, which leaves any other screen that had it. False when it is gone and that screen needs another. */
+  fun opened(screen: Any): Boolean {
+    move { now -> if (now.gone) null else now.to(attempt = now.attempt, tap = now.tap?.takeIf { it.screen === this }, screen = screen, thrown = false) } ?: return false
     images.retry()
     return true
   }
 
-  /** [screen] closed. A tap it was waiting on goes with it, and shared text its field never took is the draft's now. */
-  fun closed(screen: Any) {
+  /**
+   * [screen] closed. A tap it was waiting on goes with it, and shared text its field never took is the draft's now. [left] says
+   * the user left it there, so what they only chose for a thread they never wrote goes too.
+   */
+  fun closed(screen: Any, left: Boolean) {
     move { now ->
-      val folded = if (now.screens == 1 && now.arrived.isNotEmpty()) now.to(now.draft.copy(text = now.text), attempt = now.attempt, tap = now.tap, arrived = "") else now
-      folded.to(attempt = folded.attempt, tap = folded.tap?.takeIf { it.screen !== screen }, screens = folded.screens - 1)
+      if (now.screen !== screen) return
+      now.to(if (now.arrived.isEmpty()) now.draft else now.draft.copy(text = now.text), attempt = now.attempt, arrived = "", screen = null)
     }
-    launcher.scope.launch {
-      persist()
-      leaveIfEmpty()
-    }
+    launcher.scope.launch { if (!endIfEmpty(left)) persist() }
   }
 
-  private fun leaveIfEmpty() {
-    move { now -> if (now.gone || now.screens > 0 || now.phase.holdsDraft || holdsWork(now)) null else now.to(gone = true) } ?: return
+  /** Ends a draft no screen shows that holds nothing, and with [picksToo] one that holds only picks. */
+  suspend fun endIfEmpty(picksToo: Boolean): Boolean {
+    move { now -> if (now.gone || now.screen != null || now.phase.holdsDraft || holdsWork(now) || (now.draft.hasPicks && !picksToo)) null else now.to(gone = true) } ?: return false
+    persist()
     over()
+    return true
   }
 
   private fun over() {
@@ -249,7 +257,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       if (!now.isOpen) return
       val next = block(now.draft)
       if (next == now.draft) return
-      now.to(touched(next), edited(now))
+      now.to(touched(next), edited(now), asked = null)
     }
     launcher.dirty()
   }
@@ -260,12 +268,13 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   /** The phase of an open draft that just changed. A tap still waiting to start it as it was starts nothing. */
   private fun edited(now: State): LaunchPhase = if (now.tap == null) LaunchPhase.Editing else LaunchPhase.Failed(LaunchFailure.Changed, null)
 
-  /** Adds [shared] after the draft's text. False when the draft can take nothing now. */
-  fun receive(shared: String): Boolean {
+  /** Adds the text [shared] by the share [id] after the draft's own. False when the draft can take nothing now. */
+  fun receive(id: String, shared: String): Boolean {
     move { now ->
       if (!now.isOpen) return false
       val draft = placed(touched(now.draft))
-      if (now.screens > 0) now.to(draft, edited(now), arrived = joinWritten(now.arrived, shared)) else now.to(draft.copy(text = joinWritten(draft.text, shared)), edited(now))
+      if (now.screen != null) now.to(draft, edited(now), asked = null, arrived = joinWritten(now.arrived, shared), shares = now.shares + id)
+      else now.to(draft.copy(text = joinWritten(draft.text, shared)), edited(now), asked = null, shares = now.shares + id)
     }
     launcher.dirty()
     return true
@@ -282,19 +291,21 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     return arrived
   }
 
-  /** How many more images the draft takes now. */
-  val room: Int
-    get() = if (states.value.isOpen) images.tray.value.room else 0
+  /** How many more images the draft takes, once those it holds are read. None when they cannot be. */
+  suspend fun room(): Int {
+    if (!states.value.isOpen) return 0
+    val held = images.tray.first { it.stored != StoredRead.Reading }
+    return if (held.stored == StoredRead.Done && states.value.isOpen) held.room else 0
+  }
 
   fun take(sources: List<ImageSource>): Deferred<Intake> {
     taking.incrementAndFetch()
-    move { now -> if (now.isOpen) now.to(placed(touched(now.draft)), edited(now)) else null }
+    move { now -> if (now.isOpen) now.to(placed(touched(now.draft)), edited(now), asked = null) else null }
     val taken = images.take(sources, { !states.value.gone }) { persist() }
     launcher.scope.launch {
       taken.join()
       taking.decrementAndFetch()
-      persist()
-      leaveIfEmpty()
+      if (!endIfEmpty(picksToo = false)) persist()
     }
     return taken
   }
@@ -342,17 +353,16 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       val changed = LaunchPhase.Failed(LaunchFailure.Changed, null)
       val next =
         when {
-          lostSinceTap || (locked == null && now.arrived.isNotEmpty()) -> now.to(draft, changed)
-          !startable -> now.to(draft, if (waited == null) now.phase else changed)
-          locked == null && !NewThreadPresenter.shows(seen, resolved) -> now.to(draft, changed)
-          locked == null && held.stored == StoredRead.Reading -> now.to(draft, LaunchPhase.Editing, tap = Tap(screen, seen, text))
-          else -> now.to(draft, LaunchPhase.Starting, Attempt(host!!, if (locked == null) shown.map { it.id } else emptyList()))
+          lostSinceTap || (locked == null && now.arrived.isNotEmpty()) -> now.to(draft, changed, asked = null)
+          !startable -> now.to(draft, if (waited == null) now.phase else changed, asked = null)
+          locked == null && !NewThreadPresenter.shows(seen, resolved) -> now.to(draft, changed, asked = null)
+          locked == null && held.stored == StoredRead.Reading -> now.to(draft, LaunchPhase.Editing, tap = Tap(screen, seen, text), asked = null)
+          else -> now.to(draft, LaunchPhase.Starting, Attempt(host!!, if (locked == null) shown.map { it.id } else emptyList()), asked = Tap(screen, seen, text))
         }
       if (next.draft === now.draft && next.phase == now.phase && next.tap === now.tap) return
       if (!states.compareAndSet(now, next)) continue
       if (next.draft !== now.draft) launcher.dirty()
       val attempt = next.attempt ?: return
-      asked = Tap(screen, seen, text)
       launcher.list()
       launcher.startsAt(attempt.environment, resolved.project)
       scope.launch { launch(attempt, draft, resolved) }
@@ -360,11 +370,12 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     }
   }
 
-  /** Starts again what the last Start asked for. False when that cannot be done from here and the draft has to be looked at. */
+  /** Starts the draft as it is now where the last Start asked for. False when that cannot be done from here and the draft has to be looked at. */
   fun startAgain(): Boolean {
     val now = states.value
     if (now.phase !is LaunchPhase.Failed) return false
-    if (now.draft.sent != null) start(this, present(now), now.text) else asked?.let { start(this, it.seen, it.text) }
+    val seen = if (now.draft.sent != null) present(now) else now.asked?.seen ?: return false
+    start(this, seen, now.text)
     return states.value.phase == LaunchPhase.Starting
   }
 
@@ -402,7 +413,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
 
   /** Removes a thrown draft from this device. One the store cannot remove stays thrown and goes at the next start. */
   suspend fun remove() {
-    move { now -> if (now.thrown && now.screens == 0) now.to(gone = true) else return }
+    move { now -> if (now.thrown && now.screen == null) now.to(gone = true) else return }
     persist()
     over()
   }
@@ -418,8 +429,9 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   }
 
   /**
-   * A forgotten host takes every pick made on it, any launch locked to it and any attempt starting on it. Text and images
-   * stay as an editable draft that waits for the user to pick another host. [leaving] is what was stored with the removal.
+   * A forgotten host takes its project, model and workspace, any launch locked to it and any attempt starting on it. Text,
+   * images, access and Plan first stay as an editable draft that waits for the user to pick another host. [leaving] is what was
+   * stored with the removal.
    */
   fun hostGone(environment: EnvironmentId, leaving: Leaving?) {
     val now = states.value
@@ -434,7 +446,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   private fun without(now: State, environment: EnvironmentId): State? {
     val draft = now.draft
     if (now.gone || draft.unread != null || now.phase is LaunchPhase.Started || (draft.environment != environment && now.attempt?.environment != environment)) return null
-    val next = draft.copy(environment = null, project = null, model = null, lastModel = null, runtime = null, plan = null, workspace = null, sent = null, needsHost = holdsWork(now))
+    val next = draft.copy(environment = null, project = null, model = null, lastModel = null, workspace = null, sent = null, needsHost = holdsWork(now))
     return now.to(if (now.attempt != null || draft.sent != null || draft.tried) launcher.fresh(next) else next, LaunchPhase.Editing)
   }
 
@@ -445,14 +457,14 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
         val now = states.value
         val before = saved
         val started = now.phase is LaunchPhase.Started
-        val keeps = !now.gone && !started && holdsWork(now)
+        val keeps = isKept(now)
         if (handedOver || (if (before == null) !keeps && !started else keeps && now.savesAs(before))) return@withLock true
         try {
           when {
             started -> handOver(now.draft)
             !keeps -> images.dropping { launcher.store.drop(id) }
             now.draft.unread != null -> launcher.store.markThrown(id, now.thrown)
-            else -> launcher.store.save(launcher.storedAs(id, now))
+            else -> launcher.store.save(launcher.storedAs(id, now), now.shares)
           }
           saved = now.takeIf { keeps }
           saveFailed.value = false
@@ -496,7 +508,6 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
         reply.unreadable?.let(launcher.onError)
         started(attempt, reply.threadId)
       }
-      is Outcome.Refused -> if (outcome.threadIdTaken) started(attempt, draft.threadId) else finish(attempt, outcome, sentBefore)
       else -> finish(attempt, outcome, sentBefore)
     }
   }
@@ -519,7 +530,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
         null -> return null.also { stop(attempt, LaunchPhase.Editing) }
       }
     val attachments =
-      when (val uploaded = images.upload(attempt.environment, attempt.images)) {
+      when (val uploaded = uploaded(attempt)) {
         is UploadOutcome.Uploaded -> uploaded.refs.values.toList()
         UploadOutcome.Later -> return null.also { stop(attempt, LaunchPhase.Failed(LaunchFailure.ImagesNotUploaded, null)) }
         is UploadOutcome.Refused -> return null.also { stop(attempt, LaunchPhase.Failed(LaunchFailure.ImageRefused, uploaded.reason)) }
@@ -537,6 +548,16 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
     return null
   }
 
+  private suspend fun uploaded(attempt: Attempt): UploadOutcome =
+    try {
+      images.upload(attempt.environment, attempt.images)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      launcher.onError(failure)
+      UploadOutcome.Later
+    }
+
   /** Ends [attempt], which sent nothing, with [phase]. */
   private suspend fun stop(attempt: Attempt, phase: LaunchPhase) {
     end(attempt) { now -> now.to(phase = phase) } ?: return
@@ -544,16 +565,19 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   }
 
   /**
-   * Ends [attempt] the host did not accept. A launch that may have left stays locked, so only the same one goes again. One the
-   * host refused opens again: the host answers a repeat of its command id with the same no forever, so the next try gets a new
-   * one. It keeps the thread id, which the host takes once, so no try can make a second thread.
+   * Ends [attempt], which has no thread to show. A launch the host may have accepted stays locked, so only the same one goes
+   * again. One it proved it did not accept opens again: the host answers a repeat of its command id with the same no forever, so
+   * the next try gets a new one. It keeps the thread id, which the host takes once, so no try can make a second thread.
    */
   private suspend fun finish(attempt: Attempt, outcome: Outcome<*>, sentBefore: Boolean) {
     val phase = failed(outcome)
+    val error = (outcome as? Outcome.Refused)?.let { LaunchError.of(it.error) }
     end(attempt) { now ->
       when {
         now.draft.sent == null -> now.to(phase = phase)
-        outcome is Outcome.Refused -> now.to(now.draft.copy(sent = null, commandId = launcher.newId(), tried = true), phase)
+        error != null && error.provesNothingStarted(sentBefore, now.draft.tried) ->
+          now.to(now.draft.copy(sent = null, commandId = launcher.newId(), tried = true), LaunchPhase.Failed(LaunchFailure.Refused, error.words))
+        error != null -> now.to(phase = LaunchPhase.Failed(LaunchFailure.Unconfirmed, error.words.orEmpty()))
         !sentBefore && (outcome is Outcome.Offline || outcome is Outcome.NotPermitted) -> now.to(now.draft.copy(sent = null), phase)
         else -> now.to(phase = phase)
       }
@@ -619,5 +643,6 @@ internal data class Listing(
   val phase: LaunchPhase,
   val locked: Boolean,
   val unreadable: String?,
+  val unsaved: Boolean,
   val touchedAtMs: Long,
 )

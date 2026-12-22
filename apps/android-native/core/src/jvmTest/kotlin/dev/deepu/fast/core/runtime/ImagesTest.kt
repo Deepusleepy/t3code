@@ -701,4 +701,77 @@ class ImagesTest {
     const val ASSET = "assets.createUrl"
     const val READ_TRAY = "SELECT id, name, mime, size, width, height, path, thumb FROM images WHERE kind = ?"
   }
+
+  /** Every draft's text and images after the store settled. */
+  private fun CoreRig.everything(): List<Pair<String, List<String>>> =
+    core.unsent.value.map { row ->
+      val handle = core.newThread(row.draft)
+      pass(1_000)
+      handle.holds().also { handle.close(); pass() }
+    }
+
+  @Test
+  fun aShareOfElevenPhotosCutOffAnywhereEndsInExactlyOneOfEach() = runTest {
+    val names = List(11) { "p$it.png" }
+    for (stuck in listOf(0, 4, 9, 10)) {
+      val rig = rig()
+      val core = rig.core
+      fun shared(gate: CompletableDeferred<Unit>?) = names.mapIndexed { index, name -> rig.prepared("${System.nanoTime()}-$name").copy(name = name).let { image -> ImageSource { if (index == stuck) gate?.await(); image } } }
+      assertNotNull(core.core.share("share-1", "Look", shared(CompletableDeferred())))
+      core.pass(1_000)
+      core.kill()
+      core.start()
+      core.pass(1_000)
+      assertNotNull(core.core.share("share-1", "Look", shared(null)))
+      core.pass(2_000)
+      val held = core.everything()
+      assertEquals(listOf("Look"), held.map { it.first }.filter { it.isNotEmpty() }, "stuck at $stuck")
+      assertEquals(names.sorted(), held.flatMap { it.second }.sorted(), "stuck at $stuck")
+    }
+  }
+
+  @Test
+  fun aSharedPhotoThatFailedIsTheOneTriedAgainAndNoOther() = runTest {
+    val rig = rig()
+    val core = rig.core
+    fun source(name: String) = rig.prepared("${System.nanoTime()}-$name").copy(name = name).let { ImageSource { it } }
+    val first = assertNotNull(core.core.share("share-1", "", listOf(ImageSource { throw IOException("no space left") }, source("second.png"))))
+    core.pass(1_000)
+    assertEquals(listOf(Intake(added = 1, noRoom = 0, notKept = 1, unusable = 0)), first.images.map { it.await() })
+    core.restart()
+    core.pass()
+    assertNotNull(core.core.share("share-1", "", listOf(source("first.png"), source("second.png"))))
+    core.pass(1_000)
+    assertEquals(listOf("" to listOf("first.png", "second.png")), core.everything().map { it.first to it.second.sorted() })
+  }
+
+  @Test
+  fun aPhotoSharedWhileTheDiskIsFullIsStoredOnceThereIsRoom() = runTest {
+    val rig = rig()
+    val core = rig.core
+    fun photo() = rig.picked(rig.prepared())
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("INSERT") } }
+    val lost = assertNotNull(core.core.share("share-1", "", photo()))
+    core.pass(1_000)
+    assertEquals(listOf(1), lost.images.map { it.await().notKept })
+    core.driver.failEvery = null
+    assertNotNull(core.core.share("share-1", "", photo()))
+    core.pass(1_000)
+    assertEquals(listOf(1), core.everything().map { it.second.size })
+  }
+
+  @Test
+  fun aSharedPhotoIsNotBroughtBackByAShareTheUserThrewAway() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val slow = CompletableDeferred<Unit>()
+    val shared = assertNotNull(core.core.share("share-1", "Not this", listOf(ImageSource { slow.await(); null })))
+    core.pass()
+    assertTrue(core.core.throwAway(shared.draft))
+    core.pass(20_000)
+    slow.complete(Unit)
+    assertNotNull(core.core.share("share-1", "Not this", rig.picked(rig.prepared())))
+    core.pass(1_000)
+    assertEquals(emptyList(), core.core.unsent.value)
+  }
 }

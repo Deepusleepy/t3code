@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -25,10 +26,13 @@ import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.newthread.Shared
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
@@ -61,6 +65,7 @@ class NewThreadFlowTest {
   private val world = FakeWorld(host, socketThread)
   private lateinit var core: T3Core
   private lateinit var shares: Shares
+  private val window = ShareWindow("window")
 
   @After
   fun close() {
@@ -152,8 +157,8 @@ class NewThreadFlowTest {
   @Test
   fun aShareWithNoHostPairedWaitsThroughPairingAndARecreatedScreen() {
     val restore = show(paired = false)
-    compose.runOnUiThread { shares.offer(Share("one", "Shared early", emptyList())) }
-    compose.waitUntil(WAIT_MS) { core.unsent.value.isNotEmpty() && shares.arrived.value == null }
+    compose.runOnUiThread { shares.offer(Share("one", "Shared early", emptyList(), window.id)) }
+    until { core.unsent.value.isNotEmpty() && shares.arrived.value == null }
     restore.emulateSavedInstanceStateRestore()
     pair()
     await(FIELD)
@@ -164,7 +169,8 @@ class NewThreadFlowTest {
   fun aShareHandedBackAfterItWasStoredIsNotAddedAgain() {
     show()
     compose.onNode(NEW_THREAD).performClick()
-    val share = Share("one", "Once", emptyList())
+    compose.waitForIdle()
+    val share = Share("one", "Once", emptyList(), window.id, into = window.writing)
     compose.runOnUiThread { shares.offer(share) }
     await(FIELD and hasText("Once"))
     compose.waitUntil(WAIT_MS) { shares.unstored.isEmpty() }
@@ -179,7 +185,7 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput("About this:")
     compose.waitForIdle()
-    compose.runOnUiThread { shares.offer(Share("one", "https://example.com", emptyList())) }
+    compose.runOnUiThread { shares.offer(Share("one", "https://example.com", emptyList(), window.id, into = window.writing)) }
     await(hasText("About this:\n\nhttps://example.com"))
     compose.onNode(FIELD).performTextReplacement("Done")
     compose.waitForIdle()
@@ -198,6 +204,87 @@ class NewThreadFlowTest {
     compose.onNode(FIELD).assert(hasText("Pull"))
   }
 
+  @Test
+  fun theSheetSaysWhatStartWillDoAndAccessPickedOnThePageSurvivesARebuiltScreen() {
+    val restore = show()
+    compose.onNode(NEW_THREAD).performClick()
+    await(hasText("Full access"))
+    compose.onNode(hasText("Full access")).performClick()
+    await(hasText("Access"))
+    compose.onNode(hasText("Ask first")).performScrollTo().performClick()
+    compose.waitForIdle()
+    restore.emulateSavedInstanceStateRestore()
+    await(FIELD)
+    val draft = checkNotNull(window.writing)
+    compose.waitForIdle()
+    val taken = core.newThread(draft)
+    assertEquals("Ask first", Words.access(taken.model.value.runtime))
+    taken.close()
+  }
+
+  @Test
+  fun aDraftOpenedInAnotherWindowLeavesThisOne() {
+    show()
+    compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(FIELD).performTextInput("Written here")
+    compose.waitForIdle()
+    val other = core.newThread(checkNotNull(window.writing))
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(FIELD).fetchSemanticsNodes().isEmpty() }
+    assertEquals("Written here", other.model.value.text)
+    other.close()
+  }
+
+  @Test
+  fun aShareThatCameToAnotherWindowNeitherOpensHereNorJoinsWhatIsWrittenHere() {
+    show()
+    compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(FIELD).performTextInput("Written here")
+    compose.runOnUiThread { shares.offer(Share("one", "Shared there", emptyList(), "other")) }
+    until { core.unsent.value.any { it.line == "Shared there" } }
+    compose.waitForIdle()
+    compose.onNode(FIELD).assert(hasText("Written here"))
+  }
+
+  @Test
+  fun aLaunchThatMayHaveStartedIsGivenUpOnlyWithASecondTap() {
+    world.launchFailsAfterMaking = true
+    host.faults.drop { it.tag == "Chunk" && "\"kind\":\"thread.updated\"" in it.text }
+    show()
+    compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(FIELD).performTextInput("Run once")
+    await(START)
+    compose.onNode(START).performClick()
+    await(hasText("May have started", substring = true))
+    compose.onNode(hasText("Run once")).performClick()
+    await(hasText("Edit"))
+    compose.onNode(FIELD).assertDoesNotExist()
+    compose.onNode(hasText("Edit")).performClick()
+    await(hasText("may already be running", substring = true))
+    compose.onNode(FIELD).assertDoesNotExist()
+    compose.onNode(hasText("Edit anyway")).performClick()
+    await(FIELD)
+    compose.onNode(FIELD).assert(hasText("Run once"))
+  }
+
+  @Test
+  fun aShareThisPhoneCannotStoreSaysSoUntilItCan() {
+    var full = true
+    show { core ->
+      object : T3Core by core {
+        override suspend fun share(id: String, text: String, images: List<ImageSource>, into: String?): Shared? =
+          core.share(id, text, images, into)?.let { if (full) Shared(it.draft, saved = false, it.images) else it }
+      }
+    }
+    compose.runOnUiThread { shares.offer(Share("one", "Keep me", emptyList(), "other")) }
+    await(hasText(SHARE_STUCK))
+    assertEquals(listOf("one"), shares.unstored.map { it.id })
+    full = false
+    compose.onNode(hasText("Try again")).performClick()
+    until { shares.unstored.isEmpty() }
+    await(hasText("Keep me"))
+    compose.onNode(hasText(SHARE_STUCK)).assertDoesNotExist()
+  }
+
   private fun write(text: String) {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput(text)
@@ -212,7 +299,7 @@ class NewThreadFlowTest {
     return core.unsent.value.map { it.line } + fields
   }
 
-  private fun show(paired: Boolean = true): StateRestorationTester {
+  private fun show(paired: Boolean = true, sharing: (T3Core) -> T3Core = { it }): StateRestorationTester {
     val dir = File(compose.activity.filesDir, "new-thread").apply { deleteRecursively() }
     core = T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, { "test" }))
     core.start()
@@ -222,10 +309,10 @@ class NewThreadFlowTest {
       pair()
       runBlocking { withTimeout(WAIT_MS) { core.facts.first { facts -> facts.values.any { it.providers.isNotEmpty() } } } }
     }
-    shares = Shares(core, { null }, CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate))
+    shares = Shares(sharing(core), { null }, CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate))
     val pairings = Pairings(core, scope)
     val restore = StateRestorationTester(compose)
-    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, shares, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    restore.setContent { FastThemeProvider { FastAppRoot(core, pairings, shares, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1)), window = window) } }
     compose.waitForIdle()
     return restore
   }
@@ -233,6 +320,13 @@ class NewThreadFlowTest {
   private fun pair() = runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
 
   private fun await(matcher: SemanticsMatcher) = compose.waitUntil(WAIT_MS) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+
+  /** Waits for [condition], which work on the main thread makes true without anything on screen. */
+  private fun until(condition: () -> Boolean) =
+    compose.waitUntil(WAIT_MS) {
+      compose.waitForIdle()
+      condition()
+    }
 
   private companion object {
     val NEW_THREAD = hasText("New thread")

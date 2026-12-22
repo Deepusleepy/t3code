@@ -88,10 +88,11 @@ interface T3Core {
   val unsent: StateFlow<List<UnsentThread>>
 
   /**
-   * Puts what another app shared into the new thread the user is writing, or into a draft of its own named [id]. Answers once
-   * the text is stored. Handing over the same share again adds only what is missing. Null before Ready.
+   * Puts what another app shared into the draft [into], the one open in the window it came to, when that can take all of it, or
+   * else into a draft of its own named [id]. Answers once the text is stored. Handing over the same share again adds only what is
+   * missing. Null before Ready.
    */
-  suspend fun share(id: String, text: String, images: List<ImageSource>): Shared?
+  suspend fun share(id: String, text: String, images: List<ImageSource>, into: String? = null): Shared?
 
   /** Starts a draft whose start failed again, as it was asked for. False when the draft has to be opened for that. */
   fun startAgain(draft: String): Boolean

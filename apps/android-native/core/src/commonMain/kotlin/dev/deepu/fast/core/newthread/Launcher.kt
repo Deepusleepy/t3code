@@ -8,6 +8,9 @@ import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LaunchImages
+import dev.deepu.fast.core.attach.SharedImage
+import dev.deepu.fast.core.domain.Project
+import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadState
@@ -15,9 +18,11 @@ import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.wire.LaunchThread
+import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.persist.StoredLaunchLast
+import dev.deepu.fast.core.persist.StoredShare
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.wire.JsonReader
 import dev.deepu.fast.core.wire.KeyTable
@@ -42,7 +47,11 @@ import kotlinx.coroutines.launch
 
 /** What the store does for the new threads of this device. Each call is one commit; one that throws changed nothing. */
 internal interface LaunchStore {
-  suspend fun save(draft: StoredLaunchDraft)
+  /** Stores [draft], and with it that it took [shares]. */
+  suspend fun save(draft: StoredLaunchDraft, shares: Set<String>)
+
+  /** What is known to be stored of the share [id], or null when nothing is. */
+  suspend fun shared(id: String): StoredShare?
 
   suspend fun saveLast(last: StoredLaunchLast)
 
@@ -82,7 +91,9 @@ internal class Launcher(
   private val drafts = MutableStateFlow<List<LaunchDraft>>(emptyList())
   private val changes = Channel<Unit>(Channel.CONFLATED)
   @Volatile private var cachedIndex: Pair<ShellState, ShellIndex>? = null
-  @Volatile private var onScreen: LaunchDraft? = null
+
+  /** Shares whose draft was started or thrown away in this run. What was still missing of them is not wanted any more. */
+  private val over = MutableStateFlow<Set<String>>(emptySet())
 
   val files = ProjectFiles(port)
 
@@ -100,6 +111,7 @@ internal class Launcher(
     scope.launch { listed().collect { list() } }
     val thrown = held.filter { it.state.value.thrown }
     if (thrown.isNotEmpty()) scope.launch { for (draft in thrown) draft.remove() }
+    if (held.isNotEmpty()) scope.launch { for (draft in held) draft.endIfEmpty(picksToo = nowMs() - draft.state.value.draft.touchedAtMs > PICKS_KEPT_MS) }
   }
 
   fun indexOf(state: ShellState?): ShellIndex? {
@@ -127,27 +139,32 @@ internal class Launcher(
       val all = hosts.value
       drafts.value.mapNotNull { it.listedNow }.sortedByDescending { it.touchedAtMs }.map { row ->
         val projects = row.environment?.let { shellOf(it)?.value?.state?.projects }
+        val project = (row.project as? ProjectPick.Existing)?.let { projects?.get(it.id.value) }?.takeIf { !it.archivedAt.isPresent }
         UnsentThread(
           draft = row.draft,
           line = row.line,
           images = row.images,
           environment = row.environment,
           host = all.firstOrNull { it.id == row.environment }?.label,
-          project = when (val pick = row.project) {
-            is ProjectPick.Existing -> projects?.get(pick.id.value)?.takeIf { !it.archivedAt.isPresent }?.title
-            ProjectPick.Scratch -> SCRATCH
-            null -> null
-          },
+          project = if (row.project == ProjectPick.Scratch) SCRATCH else project?.title,
+          folder = project?.let { folderAmong(it, projects!!) },
           state = when (val phase = row.phase) {
             LaunchPhase.Starting -> UnsentState.Starting
             is LaunchPhase.Started -> UnsentState.Started(phase.ref)
             is LaunchPhase.Failed -> if (row.unreadable != null) UnsentState.Unreadable(row.unreadable) else UnsentState.Failed(phase.reason, phase.message)
             LaunchPhase.Editing -> UnsentState.Draft
           },
+          unsaved = row.unsaved,
           touchedAtMs = row.touchedAtMs,
         )
       }
     }
+  }
+
+  private fun folderAmong(project: Project, all: RecordMap<Project>): String? {
+    val alike = ArrayList<String>()
+    all.forEach { if (it.title == project.title && !it.archivedAt.isPresent) alike += it.workspaceRoot }
+    return if (alike.size > 1) folderOf(project.workspaceRoot, alike) else null
   }
 
   private fun find(id: String): LaunchDraft? = drafts.value.firstOrNull { it.id == id }
@@ -167,44 +184,64 @@ internal class Launcher(
   }
 
   fun remove(draft: LaunchDraft) {
+    val now = draft.state.value
+    if (now.thrown || now.phase is LaunchPhase.Started) over.update { it + now.shares }
     drafts.update { it - draft }
-    if (onScreen === draft) onScreen = null
   }
 
-  /** Opens the draft [id], or an empty one in the place the last thread was made when there is no such draft. */
+  /** Opens the draft [id], taking it from wherever else it is open, or an empty one in the place the last thread was made when there is no such draft. */
   fun open(id: String? = null): NewThreadHandle {
     files.visit()
     val wanted = id ?: newId()
     while (true) {
       val draft = find(wanted) ?: add(blank(wanted))
-      if (!draft.opened()) {
+      val screen = Any()
+      if (!draft.opened(screen)) {
         remove(draft)
         continue
       }
-      onScreen = draft
-      return LiveNewThread(this, draft)
+      return LiveNewThread(this, draft, screen)
     }
   }
 
-  fun closed(draft: LaunchDraft, screen: Any) {
-    if (draft.state.value.screens <= 1 && onScreen === draft) onScreen = null
-    draft.closed(screen)
+  /**
+   * Puts a share into the draft [into] when that can take all of it, or else into one of its own named [id], and answers once
+   * its text is stored. What one message has no room for goes into more drafts. The store knows which text and which images of
+   * the share it has, so handing it over again, also after a restart, adds exactly what is missing.
+   */
+  suspend fun share(id: String, text: String, images: List<ImageSource>, into: String?): Shared {
+    val held = drafts.value.firstOrNull { id in it.state.value.shares }
+    if (held?.state?.value?.thrown == true || (held == null && id in over.value)) return Shared(held?.id ?: id, saved = true, emptyList())
+    val stored = known(id)
+    val home = held ?: stored?.let { find(it.draft) } ?: takenBy(id, if (stored == null) text else "", images.size, into)
+    val saved = home.persist()
+    val taken = ArrayList<Deferred<Intake>>()
+    var left = images.mapIndexedNotNull { index, source -> if (stored != null && index in stored.images) null else SharedImage(id, index, source) }
+    var draft = home
+    var more = 0
+    while (left.isNotEmpty()) {
+      val room = draft.room()
+      if (room > 0) taken += draft.take(left.take(room))
+      left = left.drop(room)
+      if (left.isNotEmpty()) draft = "$id+${++more}".let { find(it) ?: add(blank(it)) }
+    }
+    return Shared(home.id, saved, taken)
   }
 
-  /**
-   * Puts a share where the user is writing a new thread, or else into a draft of its own named [id], and answers once its text
-   * is stored. Handing over the same share again adds only what is missing. Images past what one message takes, or past the
-   * room the open draft has, go into drafts of their own.
-   */
-  suspend fun share(id: String, text: String, images: List<ImageSource>): Shared {
-    val known = find(id)
-    val open = onScreen?.takeIf { it.state.value.isOpen && it.room >= minOf(images.size, ImageRules.MAX_PER_MESSAGE) }
-    var target = known ?: open ?: add(blank(id))
-    if (known == null && text.isNotEmpty() && !target.receive(text)) target = add(blank(id)).also { it.receive(text) }
-    val saved = target.persist()
-    val groups = images.drop(known?.imageCount ?: 0).chunked(ImageRules.MAX_PER_MESSAGE)
-    val taken = groups.mapIndexed { index, group -> (if (index == 0 && target.state.value.isOpen) target else add(blank(newId()))).take(group) }
-    return Shared(target.id, saved, taken)
+  private suspend fun known(id: String): StoredShare? =
+    try {
+      store.shared(id)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      onError(failure)
+      null
+    }
+
+  private suspend fun takenBy(id: String, text: String, images: Int, into: String?): LaunchDraft {
+    into?.let(::find)?.let { open -> if (open.room() >= minOf(images, ImageRules.MAX_PER_MESSAGE) && open.receive(id, text)) return open }
+    val own = add(blank(id))
+    return if (own.receive(id, text)) own else add(blank(newId())).also { it.receive(id, text) }
   }
 
   fun startAgain(id: String): Boolean = find(id)?.startAgain() == true
@@ -292,7 +329,7 @@ internal class Launcher(
     val sent =
       stored.sent?.let { text ->
         try {
-          LaunchThread.read(JsonReader(text))
+          LaunchThread.read(JsonReader(text)).also { launch -> verify(launch, stored) }
         } catch (unreadable: RuntimeException) {
           failure = unreadable
           onError(unreadable)
@@ -306,7 +343,7 @@ internal class Launcher(
         project = pickOf(stored.scratch, stored.project),
         model = modelOf(stored.instanceId, stored.model),
         lastModel = lasts.value.model,
-        runtime = stored.runtime?.let { name -> RuntimeMode.entries.firstOrNull { it.name == name } },
+        runtime = stored.runtime?.let { name -> RuntimeMode.entries.firstOrNull { it.name == name } ?: RuntimeMode.Unknown },
         plan = stored.plan,
         workspace = stored.workspace?.let { name -> WorkspaceMode.entries.firstOrNull { it.name == name } },
         text = stored.text.ifBlank { sent?.initialMessage?.text ?: unread?.let(::writtenIn) ?: stored.text },
@@ -326,8 +363,15 @@ internal class Launcher(
         else -> LaunchPhase.Editing
       }
     val lost = unread == null && draft.environment != null && registered != null && draft.environment !in registered
-    val kept = if (lost) fresh(draft).copy(environment = null, project = null, model = null, lastModel = null, runtime = null, plan = null, workspace = null, sent = null, needsHost = true) else draft
+    val kept = if (lost) fresh(draft).copy(environment = null, project = null, model = null, lastModel = null, workspace = null, sent = null, needsHost = true) else draft
     return LaunchDraft.State(kept, if (lost) LaunchPhase.Editing else phase, thrown = stored.thrown)
+  }
+
+  /** Throws unless [launch] can be shown and sent again as the launch of [stored]. */
+  private fun verify(launch: LaunchThread, stored: StoredLaunchDraft) {
+    val first = checkNotNull(launch.initialMessage) { "no first message" }
+    check(launch.commandId == stored.commandId && launch.threadId?.value == stored.threadId && first.messageId?.value == stored.messageId) { "another draft's launch" }
+    CommandWire.attachmentList(first.attachments)
   }
 
   fun storedAs(id: String, now: LaunchDraft.State): StoredLaunchDraft = storedAs(id, now.draft, now.text, now.thrown)
@@ -383,5 +427,8 @@ internal class Launcher(
 
   private companion object {
     const val SCRATCH = "Scratch"
+
+    /** How long picks without a word written wait for the screen they were made on. */
+    const val PICKS_KEPT_MS = 24 * 3_600_000L
   }
 }

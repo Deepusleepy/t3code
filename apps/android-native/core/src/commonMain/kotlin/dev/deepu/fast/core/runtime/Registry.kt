@@ -59,6 +59,7 @@ import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.persist.StoredLaunchLast
+import dev.deepu.fast.core.persist.StoredShare
 import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.persist.Storage
@@ -363,7 +364,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun newThread(draft: String?): NewThreadHandle = launcher()?.open(draft) ?: EndedNewThread(draft.orEmpty())
 
-  override suspend fun share(id: String, text: String, images: List<ImageSource>): Shared? = launcher()?.share(id, text, images)
+  override suspend fun share(id: String, text: String, images: List<ImageSource>, into: String?): Shared? = launcher()?.share(id, text, images, into)
 
   override fun startAgain(draft: String): Boolean = launcher()?.startAgain(draft) == true
 
@@ -515,7 +516,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     stores.store(
       Stores(storage, drafts, feed, storesJob, images, { FileService(::port, ::originOf, { storage.user.registration(it)?.addedAtMs }, platform.blobs, CoroutineScope(storesScope.coroutineContext + platform.dispatchers.files), platform.dispatchers.files, platform.elapsedMs) }) {
         Launcher(
-          storesScope, storage.launchDraftsAtOpen, storage.launchLastAtOpen, read?.mapTo(HashSet()) { it.owner.env }, launchStore(storage.user), ::port, environments, facts,
+          storesScope, storage.launchDraftsAtOpen, storage.launchLastAtOpen, read?.let { hosts.value.byEnv.keys }, launchStore(storage.user), ::port, environments, facts,
           { env -> hosts.value.byEnv[env]?.engine?.shell }, platform.newId, platform.nowMs, platform.bounds.draftSaveMs, platform.onError, unsentThreads, images::launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
@@ -793,7 +794,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private fun launchStore(user: UserStore): LaunchStore =
     object : LaunchStore {
-      override suspend fun save(draft: StoredLaunchDraft) = user.saveLaunchDraft(draft)
+      override suspend fun save(draft: StoredLaunchDraft, shares: Set<String>) = user.saveLaunchDraft(draft, shares)
+
+      override suspend fun shared(id: String): StoredShare? = user.shared(id)
 
       override suspend fun saveLast(last: StoredLaunchLast) = user.saveLaunchLast(last)
 

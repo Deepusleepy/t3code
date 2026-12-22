@@ -53,7 +53,23 @@ internal data class Draft(
   /** A stored launch this build cannot read, exactly as it was found. */
   val unread: String? = null,
   val touchedAtMs: Long = 0,
-)
+) {
+  /** Whether the user chose how it runs. Where it runs and its model are remembered for the next draft instead. */
+  val hasPicks: Boolean
+    get() = runtime != null || plan != null || workspace != null
+}
+
+/** The shortest end of [path] no other of [paths] ends in, or all of it. */
+internal fun folderOf(path: String, paths: List<String>): String {
+  fun parts(each: String) = each.split('/', '\\').filter { it.isNotEmpty() }
+  val own = parts(path)
+  val others = paths.filter { it != path }.map(::parts)
+  for (count in 1..own.size) {
+    val end = own.takeLast(count)
+    if (others.none { it.takeLast(count) == end }) return end.joinToString("/")
+  }
+  return path
+}
 
 /** One host's projects ordered by their latest thread, read once per shell. */
 internal class ShellIndex(
@@ -74,12 +90,13 @@ internal class ShellIndex(
 
   private fun choicesOf(scratchRoot: String?): List<ProjectChoice> {
     val out = ArrayList<ProjectChoice>(projects.size + 1)
+    val alike = projects.groupBy { it.title }.filterValues { it.size > 1 }
     val scratch = scratchRoot?.let(::pathKey)?.takeIf { it.isNotEmpty() }
     var hasScratch = false
     for (project in projects) {
       val isScratch = scratch != null && pathKey(project.workspaceRoot) == scratch
       hasScratch = hasScratch || isScratch
-      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot, isScratch)
+      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot, isScratch, alike[project.title]?.let { folderOf(project.workspaceRoot, it.map(Project::workspaceRoot)) })
     }
     if (!hasScratch && scratch != null) out += ProjectChoice(ProjectPick.Scratch, "Scratch", null, isScratch = true)
     return out
@@ -239,9 +256,9 @@ internal object NewThreadPresenter {
     index: ShellIndex?,
     images: HeldImages,
     files: Map<ProjectId, FileRead> = emptyMap(),
-  ): NewThreadModel = show(LaunchDraft.State(draft, phase), hosts, facts, resolve(draft, hosts, facts, index, files), images, unsaved = false)
+  ): NewThreadModel = show(LaunchDraft.State(draft, phase), hosts, facts, resolve(draft, hosts, facts, index, files), images, unsaved = false, screen = null)
 
-  fun show(now: LaunchDraft.State, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved, images: HeldImages, unsaved: Boolean): NewThreadModel {
+  fun show(now: LaunchDraft.State, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved, images: HeldImages, unsaved: Boolean, screen: Any?): NewThreadModel {
     val draft = now.draft
     return NewThreadModel(
       hosts = hosts,
@@ -268,6 +285,7 @@ internal object NewThreadPresenter {
       phase = now.phase,
       blockers = blockersOf(draft, resolved, images, facts),
       factsLive = facts?.live == true,
+      elsewhere = now.screen !== screen,
     )
   }
 
@@ -333,7 +351,7 @@ internal object NewThreadPresenter {
     val model = modelOf(draft.model, draft.lastModel, providers, own, facts?.defaults)
     val provider = if (model != null) providers.firstOrNull { it.instanceId == model.instanceId } else null
     val runtimes = runtimesOf(provider, ceiling)
-    val runtime = draft.runtime?.takeIf { allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, offeredRuntimes(provider))
+    val runtime = draft.runtime?.takeIf { it == RuntimeMode.Unknown || allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, offeredRuntimes(provider))
     val workspaces = workspacesOf(project, facts, index)
     val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
     val followsDefaults = draft.workspace == null && worktreeOffered && chosen?.isScratch == false

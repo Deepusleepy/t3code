@@ -229,7 +229,7 @@ class WarmHandlesTest {
 
     override fun newThread(draft: String?) = error("not called")
 
-    override suspend fun share(id: String, text: String, images: List<ImageSource>) = error("not called")
+    override suspend fun share(id: String, text: String, images: List<ImageSource>, into: String?) = error("not called")
 
     override fun startAgain(draft: String) = error("not called")
 

@@ -80,7 +80,7 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads) {
   val space = theme.space
   val context = LocalContext.current
   val state = row.state
-  val failed = state is UnsentState.Failed || state is UnsentState.Unreadable
+  val failed = row.unsaved || state is UnsentState.Failed || state is UnsentState.Unreadable
   val underWay = state == UnsentState.Starting || state is UnsentState.Started
   Row(
     Modifier
@@ -95,8 +95,8 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads) {
   ) {
     Column(Modifier.weight(1f).padding(vertical = space.unit * 2), verticalArrangement = Arrangement.spacedBy(space.unit / 2)) {
       Txt(titleOf(row), theme.type.body, colors.foreground, maxLines = 1)
-      val place = listOfNotNull(row.project, row.host?.takeIf { LocalManyHosts.current })
-      Txt((listOf(stateWords(state)) + place).joinToString(" · "), theme.type.label, if (failed) colors.dangerForeground else colors.foregroundMuted, maxLines = if (failed) 3 else 1)
+      val place = listOfNotNull(row.project, row.folder, row.host?.takeIf { LocalManyHosts.current })
+      Txt((listOf(if (row.unsaved && state == UnsentState.Draft) "Draft not saved on this phone" else stateWords(state)) + place).joinToString(" · "), theme.type.label, if (failed) colors.dangerForeground else colors.foregroundMuted, maxLines = if (failed) 3 else 1)
     }
     when {
       state is UnsentState.Unreadable -> RowButton("Copy") { copyToClipboard(context, state.text) }
@@ -110,13 +110,19 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads) {
 @Composable
 fun DiscardedNote(unsent: UnsentThreads, modifier: Modifier = Modifier) {
   val draft = unsent.discarded ?: return
-  val theme = Fast.theme
-  val colors = theme.colors
   val accessibility = LocalAccessibilityManager.current
   LaunchedEffect(draft) {
     delay(accessibility?.calculateRecommendedTimeoutMillis(SHOWN_MS, containsText = true, containsControls = true)?.coerceAtMost(SHOWN_AT_MOST_MS) ?: SHOWN_MS)
     unsent.leave(draft)
   }
+  NoteBar("Draft discarded", "Undo", unsent::takeBack, modifier)
+}
+
+/** One line over the screen with one thing to do about it. */
+@Composable
+fun NoteBar(text: String, action: String, onAction: () -> Unit, modifier: Modifier = Modifier) {
+  val theme = Fast.theme
+  val colors = theme.colors
   Row(
     modifier
       .widthIn(max = theme.size.readableMaxWidth)
@@ -128,8 +134,8 @@ fun DiscardedNote(unsent: UnsentThreads, modifier: Modifier = Modifier) {
       .padding(horizontal = theme.space.cardPad),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Txt("Draft discarded", theme.type.footnote, colors.foreground, Modifier.weight(1f), maxLines = 1)
-    RowButton("Undo", unsent::takeBack)
+    Txt(text, theme.type.footnote, colors.foreground, Modifier.weight(1f).padding(vertical = theme.space.unit * 2), maxLines = 3)
+    RowButton(action, onAction)
   }
 }
 
@@ -157,7 +163,7 @@ internal fun stateWords(state: UnsentState): String =
         LaunchFailure.ImagesUnread -> "Its images could not be read"
         LaunchFailure.NotPermitted -> "This phone may not start threads here"
         LaunchFailure.Refused -> state.message ?: "The host said no"
-        LaunchFailure.Unconfirmed -> "No answer. Retry never starts it twice"
+        LaunchFailure.Unconfirmed -> if (state.message != null) "May have started. Retry never starts it twice" else "No answer. Retry never starts it twice"
         LaunchFailure.Unreadable -> "The host's answer could not be read"
         LaunchFailure.ImageRefused -> "The host did not take an image"
         LaunchFailure.ImagesNotUploaded -> "Images could not be uploaded"

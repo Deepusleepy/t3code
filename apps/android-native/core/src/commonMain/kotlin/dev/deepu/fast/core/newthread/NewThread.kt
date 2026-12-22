@@ -17,6 +17,9 @@ import kotlinx.coroutines.flow.StateFlow
  * built from this device's record of the host list and threads; the host's models and defaults join it once they load, and
  * Start waits for them.
  *
+ * A draft is open in one place. Opening it again somewhere else ends this handle: [NewThreadModel.elsewhere] says so and every
+ * method is a no-op from then on.
+ *
  * Once the draft holds text or an image, the host and project the screen shows are held: another host coming online or
  * projects reordering never moves it, and a host or project that goes away leaves it waiting for a pick. Model, access, Plan
  * first and workspace are the user's picks or else the host's current defaults. A pick the host stops offering is never
@@ -24,8 +27,9 @@ import kotlinx.coroutines.flow.StateFlow
  * moved after that, nothing is sent and the phase says so.
  *
  * [start] launches the thread with ids the draft minted once, and goes on after this handle closes. From the moment a launch
- * may have left the device until the host answers, the draft is [NewThreadModel.locked]: picks and [edit] change nothing, and
- * [start] sends the same launch again to the same host, which recognizes it, so a lost reply never makes two threads.
+ * may have left the device until the host proves it made nothing, the draft is [NewThreadModel.locked]: picks and [edit] change
+ * nothing, and [start] sends the same launch again to the same host, which recognizes it, so a lost reply or an error after the
+ * thread was made never makes two threads.
  * [editAgain] unlocks it with new ids for a different launch. The launch is stored on this device before it is sent; when that
  * fails nothing is sent.
  */
@@ -75,8 +79,11 @@ interface NewThreadHandle {
   /** Leaves a locked launch behind: new ids, the same text and picks, editable again. A thread the earlier launch made on the host stays there. */
   fun editAgain()
 
-  /** Idempotent. After it every method is a no-op. */
+  /** The screen is gone and may come back, as when the system rebuilds it: the draft stays exactly as it is. Idempotent. After it every method is a no-op. */
   fun close()
+
+  /** [close], once the user left the draft: one that never got text or an image goes, with what was picked for it. */
+  fun leave()
 }
 
 /** Two pieces of text the user wrote or shared, one after the other, as a new-thread draft holds them. */
@@ -124,6 +131,8 @@ data class NewThreadModel(
   val blockers: Set<StartBlocker>,
   /** False while the providers are this device's record and the host has not confirmed them in this run. */
   val factsLive: Boolean,
+  /** The draft was opened in another place, and this one shows nothing of it any more. */
+  val elsewhere: Boolean,
 ) {
   val canStart: Boolean
     get() = blockers.isEmpty() && !phase.holdsDraft
@@ -133,7 +142,8 @@ data class NewThreadModel(
     get() = workspace.takeIf { workspaceDefault == WorkspaceDefault.Settled }
 }
 
-data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false)
+/** [folder] is the end of [path] that tells it from the other projects with the same title, when there are any. */
+data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false, val folder: String? = null)
 
 sealed interface ProjectPick {
   data class Existing(val id: ProjectId) : ProjectPick
@@ -214,10 +224,13 @@ enum class LaunchFailure {
   /** This device's grant may not start threads. */
   NotPermitted,
 
-  /** The host answered no. The draft is open again, and trying it again never makes a second thread. */
+  /** The host answered no and proved it made nothing. The draft is open again, and trying it again never makes a second thread. */
   Refused,
 
-  /** It left and no answer came, or the app stopped while it was out. Trying again sends the same launch. */
+  /**
+   * It left and no answer came, or the app stopped while it was out, or the host answered with an error that does not prove it
+   * made nothing; then the phase's message is not null. Trying again sends the same launch.
+   */
   Unconfirmed,
 
   /** The host answered with something this build cannot read. It may have made the thread. */

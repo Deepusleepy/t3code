@@ -169,16 +169,17 @@ internal class ImageService(
         begin()
         for (source in sources.subList(0, taking)) {
           if (!current() || batch.state.value.retired) break
-          val image = prepared(source)
+          var failed = false
+          val image = prepared(source) { failed = true }
           left--
           if (image != null && ImageRules.accepts(image)) {
-            if (keep(image, batch, current, slotOf)) {
+            if (keep(image, source as? SharedImage, batch, current, slotOf)) {
               added++
               continue
             }
             notKept++
           } else {
-            unusable++
+            if (failed) notKept++ else unusable++
             change(batch) { it.prepared(1, current) }
           }
           if (image != null) drop(image.path, image.thumbPath)
@@ -194,7 +195,7 @@ internal class ImageService(
   private fun TrayState.prepared(count: Int, current: () -> Boolean): TrayState = if (current()) copy(preparing = (preparing - count).coerceAtLeast(0)) else this
 
   /** Puts [image] in the draft it is for now and stores it, so a clear or forget at any point also takes it. False when it is not kept. */
-  private suspend fun keep(image: PreparedImage, batch: Tray, current: () -> Boolean, slotOf: () -> ImageSlot?): Boolean {
+  private suspend fun keep(image: PreparedImage, shared: SharedImage?, batch: Tray, current: () -> Boolean, slotOf: () -> ImageSlot?): Boolean {
     val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
     var waiting = true
     var stored = false
@@ -209,7 +210,7 @@ internal class ImageService(
       if (!shown) return@locked
       if (tray === batch) waiting = false
       try {
-        stored = user.addImage(slot, local, nowMs())
+        stored = user.addImage(slot, local, nowMs(), shared)
       } finally {
         if (!stored) change(tray) { it.copy(loaded = it.loaded?.minus(local)) }
       }
@@ -218,13 +219,14 @@ internal class ImageService(
     return stored
   }
 
-  private suspend fun prepared(source: ImageSource): PreparedImage? =
+  private suspend inline fun prepared(source: ImageSource, onFailed: () -> Unit): PreparedImage? =
     try {
       source.prepare()
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (failure: Exception) {
       onError(failure)
+      onFailed()
       null
     }
 

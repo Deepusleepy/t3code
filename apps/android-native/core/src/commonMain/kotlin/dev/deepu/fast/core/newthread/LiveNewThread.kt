@@ -12,33 +12,38 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** [held] as one screen writes it, until that screen closes or another one opens the draft. [screen] is the name the draft knows this one by. */
 @OptIn(ExperimentalAtomicApi::class)
-internal class LiveNewThread(private val launcher: Launcher, private val held: LaunchDraft) : NewThreadHandle {
+internal class LiveNewThread(private val launcher: Launcher, private val held: LaunchDraft, private val screen: Any) : NewThreadHandle {
   private val open = AtomicBoolean(true)
-  private val models = MutableStateFlow(held.present())
-  private val following = held.follow(models)
+
+  private val writes: Boolean
+    get() = open.load() && held.state.value.screen === screen
+
+  private val models = MutableStateFlow(held.present(screen = screen))
+  private val following = held.follow(models, screen)
 
   override val draft: String
     get() = held.id
 
   override val model: StateFlow<NewThreadModel> = models.asStateFlow()
 
-  override fun attach(images: List<ImageSource>): Deferred<Intake> = if (open.load()) held.take(images) else CompletableDeferred(Intake.nowhere(images.size))
+  override fun attach(images: List<ImageSource>): Deferred<Intake> = if (writes) held.take(images) else CompletableDeferred(Intake.nowhere(images.size))
 
   override fun detach(id: String) {
-    if (open.load()) held.detach(id)
+    if (writes) held.detach(id)
   }
 
   override fun retryImages() {
-    if (open.load()) held.retryImages()
+    if (writes) held.retryImages()
   }
 
   override fun saveAgain() {
-    if (open.load()) held.saveAgain()
+    if (writes) held.saveAgain()
   }
 
   override fun pickHost(environment: EnvironmentId) {
-    if (!open.load() || !held.state.value.isOpen) return
+    if (!writes || !held.state.value.isOpen) return
     change { if (it.environment == environment) it else held.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null, needsHost = false)) }
     launcher.startsAt(environment, held.state.value.draft.project)
   }
@@ -46,14 +51,14 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
   override fun pickProject(pick: ProjectPick) {
     val host = models.value.host
     change { it.copy(environment = host, project = pick) }
-    if (!open.load() || !held.state.value.isOpen) return
+    if (!writes || !held.state.value.isOpen) return
     launcher.startsAt(host, pick)
     launcher.files.readAgain(host, pick)
   }
 
   override fun pickModel(pick: ModelPick) {
     change { it.copy(environment = models.value.host, model = pick, lastModel = pick) }
-    if (open.load() && held.state.value.isOpen) launcher.runsOn(pick)
+    if (writes && held.state.value.isOpen) launcher.runsOn(pick)
   }
 
   override fun pickRuntime(mode: RuntimeMode) = change { it.copy(environment = it.environment ?: models.value.host, runtime = mode) }
@@ -65,30 +70,34 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
   override fun edit(text: String) = change { NewThreadPresenter.edited(it, models.value, text) }
 
   override fun takeArrived(): String {
-    if (!open.load()) return ""
+    if (!writes) return ""
     return held.takeArrived().also { sync() }
   }
 
   override fun start(seen: NewThreadModel, text: String) {
-    if (!open.load()) return
-    held.start(this, seen, text)
+    if (!writes) return
+    held.start(screen, seen, text)
     sync()
   }
 
   override fun editAgain() {
-    if (!open.load()) return
+    if (!writes) return
     held.editAgain()
     sync()
   }
 
-  override fun close() {
+  override fun close() = close(left = false)
+
+  override fun leave() = close(left = true)
+
+  private fun close(left: Boolean) {
     if (!open.exchange(false)) return
     following.cancel()
-    launcher.closed(held, this)
+    held.closed(screen, left)
   }
 
   private fun change(block: (Draft) -> Draft) {
-    if (!open.load()) return
+    if (!writes) return
     held.change(block)
     sync()
   }
@@ -98,7 +107,7 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
     while (true) {
       val shown = models.value
       val now = held.state.value
-      val model = held.present(now)
+      val model = held.present(now, screen)
       if (held.state.value === now && models.compareAndSet(shown, model)) return
     }
   }
@@ -110,7 +119,7 @@ internal class EndedNewThread(override val draft: String) : NewThreadHandle {
       NewThreadModel(
         hosts = emptyList(), host = null, projects = emptyList(), project = null, providers = emptyList(), model = null, runtimes = emptyList(), runtime = RuntimeMode.FullAccess,
         canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, workspaceDefault = WorkspaceDefault.Settled, text = "", arrived = "", images = emptyList(), preparing = 0,
-        takesImages = false, imagesUnread = false, unsaved = false, locked = false, phase = LaunchPhase.Editing, blockers = setOf(StartBlocker.NoHost), factsLive = false,
+        takesImages = false, imagesUnread = false, unsaved = false, locked = false, phase = LaunchPhase.Editing, blockers = setOf(StartBlocker.NoHost), factsLive = false, elsewhere = false,
       )
     ).asStateFlow()
 
@@ -143,4 +152,6 @@ internal class EndedNewThread(override val draft: String) : NewThreadHandle {
   override fun editAgain() = Unit
 
   override fun close() = Unit
+
+  override fun leave() = Unit
 }

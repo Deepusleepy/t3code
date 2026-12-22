@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.util.Size
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.attach.PreparedImage
@@ -35,6 +37,9 @@ class ImagePrep(
 
     /** The image could not be read or is past what a host takes. */
     data object Unusable : Result
+
+    /** This phone has no space left to write it. */
+    data object NoSpace : Result
   }
 
   suspend fun prepare(uri: Uri): Result =
@@ -59,7 +64,7 @@ class ImagePrep(
       } catch (failure: IOException) {
         out.delete()
         thumb.delete()
-        Result.Unusable
+        if (generateSequence<Throwable>(failure) { it.cause }.any { it is ErrnoException && it.errno == OsConstants.ENOSPC }) Result.NoSpace else Result.Unusable
       } catch (failure: RuntimeException) {
         out.delete()
         thumb.delete()

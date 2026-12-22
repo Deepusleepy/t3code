@@ -5,6 +5,7 @@ import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.net.Blobs
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -227,7 +228,9 @@ private constructor(
   /** The launch drafts as user.db held them at open. */
   internal val launchDraftsAtOpen: List<StoredLaunchDraft> = startupLaunchDrafts
 
-  internal val launchLastAtOpen: StoredLaunchLast? = startupLaunchLast
+  /** Where the last new thread was made as user.db held it at open, until that host is forgotten. */
+  @Volatile internal var launchLastAtOpen: StoredLaunchLast? = startupLaunchLast
+    private set
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at
@@ -323,6 +326,7 @@ private constructor(
     lifecycle.withLock {
       revoke(env)
       val belowGen = user.forget(env, launches, fetched)
+      if (launchLastAtOpen?.environment == env.value) launchLastAtOpen = null
       forgottenRows[env] = ForgottenRows(belowGen, cache.retire(env, belowGen))
     }
 

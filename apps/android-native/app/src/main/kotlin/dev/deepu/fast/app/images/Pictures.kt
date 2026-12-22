@@ -86,14 +86,24 @@ class Pictures(
     if (uris.isNotEmpty()) report(into(sources(uris)))
   }
 
-  fun sources(uris: List<Uri>): List<ImageSource> = uris.map { uri -> ImageSource { (prep?.prepare(uri) as? ImagePrep.Result.Ready)?.image } }
+  fun sources(uris: List<Uri>): List<ImageSource> =
+    uris.map { uri ->
+      ImageSource {
+        when (val result = prep?.prepare(uri)) {
+          is ImagePrep.Result.Ready -> result.image
+          ImagePrep.Result.NoSpace -> throw IOException("no space left for an image")
+          ImagePrep.Result.Unusable, null -> null
+        }
+      }
+    }
 
   /** Tells the user what did not make it, once [intake] is done. */
   fun report(intake: Deferred<Intake>) {
-    telling.launch {
-      val done = intake.await()
-      intakeWords(done)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
-    }
+    telling.launch { tell(intake.await()) }
+  }
+
+  fun tell(intake: Intake) {
+    intakeWords(intake)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
   }
 
   fun trim() {

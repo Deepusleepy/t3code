@@ -24,10 +24,9 @@ internal sealed interface Outcome<out R> {
   data class Ok<R>(val value: R) : Outcome<R>
 
   /**
-   * The host answered no. For a command it proved it committed nothing. [message] is the host's own words. [threadIdTaken]
-   * says a launch asked for a thread the host already has.
+   * The host answered no. For a command it proved it committed nothing. [message] is the host's own words.
    */
-  data class Refused(val tag: String, val message: String?, val threadIdTaken: Boolean = false) : Outcome<Nothing> {
+  data class Refused(val tag: String, val message: String?) : Outcome<Nothing> {
     /** The whole error as the host sent it, for a caller that tells its fields apart. */
     var error: String? = null
       private set
@@ -138,25 +137,22 @@ internal class HostPort(
 
   private fun refusalOf(tag: String, raw: String): Outcome.Refused {
     var message: String? = null
-    var taken = false
     try {
       val r = JsonReader(raw)
       if (r.isObject()) r.readMembers(ErrorKeys) { key ->
         when {
           key == ErrorKeys.message && r.isString() -> message = r.readString()
-          key == ErrorKeys.threadIdTaken && r.isBoolean() -> taken = r.readBoolean()
           else -> r.skipValue()
         }
       }
     } catch (fault: WireFault) {
       return Outcome.Refused(tag, null)
     }
-    return Outcome.Refused(tag, message, taken)
+    return Outcome.Refused(tag, message)
   }
 
   private object ErrorKeys : KeyTable("error") {
     val message = key("message")
-    val threadIdTaken = key("threadIdTaken")
   }
 
   private companion object {

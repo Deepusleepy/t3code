@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.core.os.BundleCompat
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.newthread.Share
+import dev.deepu.fast.app.newthread.ShareWindow
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadId
@@ -85,19 +86,21 @@ private fun imagesOf(intent: Intent): List<Uri> {
 
 class MainActivity : ComponentActivity() {
   private val launches = MutableStateFlow(LaunchRequest(0))
+  private lateinit var shareWindow: ShareWindow
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setOnExitAnimationListener { splash -> splash.remove() }
     val app = application as FastApp
+    shareWindow = ShareWindow(savedInstanceState?.getString(STATE_WINDOW) ?: UUID.randomUUID().toString())
     if (savedInstanceState == null) {
       take(LaunchRequest.from(intent, 1))
     } else {
       launches.value = LaunchRequest(savedInstanceState.getLong(STATE_LAUNCH_SEQ))
       BundleCompat.getParcelableArrayList(savedInstanceState, STATE_SHARES, Bundle::class.java)?.forEach { Share.from(it)?.let(app.shares::offer) }
     }
-    setContent { FastThemeProvider { CompositionLocalProvider(LocalPictures provides app.pictures) { FastAppRoot(app.core, app.pairings, app.shares, app.activities.fronts, launches) } } }
+    setContent { FastThemeProvider { CompositionLocalProvider(LocalPictures provides app.pictures) { FastAppRoot(app.core, app.pairings, app.shares, app.activities.fronts, launches, window = shareWindow) } } }
   }
 
   private fun take(request: LaunchRequest) {
@@ -107,7 +110,7 @@ class MainActivity : ComponentActivity() {
       return
     }
     if (request.shareCut) Toast.makeText(this, "Only the first ${"%,d".format(LaunchRequest.SHARE_LIMIT)} characters of the shared text were kept.", Toast.LENGTH_LONG).show()
-    (application as FastApp).shares.offer(share)
+    (application as FastApp).shares.offer(Share(share.id, share.text, share.images, shareWindow.id, shareWindow.writing))
   }
 
   override fun reportFullyDrawn() {
@@ -118,6 +121,7 @@ class MainActivity : ComponentActivity() {
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     outState.putLong(STATE_LAUNCH_SEQ, launches.value.seq)
+    outState.putString(STATE_WINDOW, shareWindow.id)
     val unstored = (application as FastApp).shares.unstored
     if (unstored.isNotEmpty()) outState.putParcelableArrayList(STATE_SHARES, unstored.mapTo(ArrayList(), Share::toBundle))
   }
@@ -130,3 +134,4 @@ class MainActivity : ComponentActivity() {
 
 private const val STATE_LAUNCH_SEQ = "launch_seq"
 private const val STATE_SHARES = "shares"
+private const val STATE_WINDOW = "window"

@@ -71,9 +71,20 @@ class FakeWorld(
   /** Answers `orchestration.launchThread` in place of the host when it returns a reply. */
   @Volatile var launchScript: ((ClientRequest) -> Reply?)? = null
 
-  /** Why the host turns a launch down, as its orchestrator does: a command id it refused once is refused for good. */
+  /** Why the host's orchestrator turns a launch down. A command id it refused once is refused for good. */
   @Volatile var launchRefusal: String? = null
   private val refusedLaunches = HashMap<String, String>()
+
+  /** Whether the host makes the thread and then fails to read it back, so it answers a launch it accepted with an error. */
+  @Volatile var launchFailsAfterMaking = false
+  private val deletedThreads = HashSet<String>()
+
+  /** Another device deletes [threadId]. Its id stays taken, and a repeat of the launch that made it is an error. */
+  fun deleteThread(threadId: String) =
+    synchronized(this) {
+      threads.remove(threadId)
+      deletedThreads += threadId
+    }
 
   /** The name discovery gives the host. A pairing after a change stores the new one. */
   @Volatile var label: String = LABEL
@@ -111,15 +122,18 @@ class FakeWorld(
   private fun launchThread(input: JsonObject): Reply =
     synchronized(this) {
       val commandId = input.string("commandId")!!
-      launches[commandId]?.let { return@synchronized launchReply(it, resumed = true) }
-      refusedLaunches[commandId]?.let { return@synchronized launchError(input, "Command $commandId was previously rejected: $it") }
+      launches[commandId]?.let { made ->
+        return@synchronized if (made in deletedThreads) launchError(input, "resolve-project", str("Project identity changed.")) else launchReply(made, resumed = true)
+      }
+      refusedLaunches[commandId]?.let { why -> return@synchronized launchError(input, "create-thread", cause("OrchestratorCommandPreviouslyRejectedError", why)) }
       launchRefusal?.let { why ->
         refusedLaunches[commandId] = why
-        return@synchronized launchError(input, why)
+        return@synchronized launchError(input, "create-thread", cause("OrchestratorCommandRejectedError", why))
       }
       val threadId = input.string("threadId") ?: "thread-${threads.size + 1}"
-      if (threadId in threads) {
-        return@synchronized launchError(input, "Thread $threadId already exists.", "threadIdTaken" to JsonPrimitive(true))
+      if (threadId in threads || threadId in deletedThreads) {
+        refusedLaunches[commandId] = "Thread $threadId already exists."
+        return@synchronized launchError(input, "create-thread", cause("OrchestratorThreadAlreadyExistsError", "Thread $threadId already exists."), "threadIdTaken" to JsonPrimitive(true))
       }
       val world = World(threadId, input.string("projectId")!!, input.string("title")!!)
       world.sequence = ++sequence
@@ -129,13 +143,18 @@ class FakeWorld(
       launches[commandId] = threadId
       val message = input["initialMessage"] as? JsonObject
       if (message != null) reply(world, message.string("messageId") ?: "$threadId-um-1", message.string("text").orEmpty(), attachments.claim(threadId, message["attachments"])) else shellChanged(world)
-      launchReply(threadId, resumed = false)
+      if (launchFailsAfterMaking) launchError(input, "create-thread", cause("OrchestratorProjectionError", "Could not read the thread.")) else launchReply(threadId, resumed = false)
     }
 
-  private fun launchError(input: JsonObject, message: String, vararg more: Pair<String, JsonPrimitive>): Reply =
-    Reply.Fail(
-      obj("_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(input.string("commandId")!!), "projectId" to str(input.string("projectId")!!), "message" to str(message), *more)
+  private fun launchError(input: JsonObject, operation: String, why: JsonElement, vararg more: Pair<String, JsonPrimitive>): Reply {
+    val commandId = input.string("commandId")!!
+    val failed = JsonObject(cause("ThreadLaunchError", "Thread launch $commandId failed during $operation.") + ("cause" to why))
+    return Reply.Fail(
+      obj("_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(commandId), "projectId" to str(input.string("projectId")!!), "message" to str("Failed to launch thread"), "cause" to failed, *more)
     )
+  }
+
+  private fun cause(name: String, message: String): JsonObject = obj("name" to str(name), "message" to str(message))
 
   private fun launchReply(threadId: String, resumed: Boolean): Reply =
     Reply.Success(

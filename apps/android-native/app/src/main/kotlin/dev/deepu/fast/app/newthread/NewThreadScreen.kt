@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.newthread
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -95,12 +96,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** An open new-thread draft and its field, whose last text goes to the draft before the handle closes. */
-class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState) : RememberObserver {
+class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState, private val isLeft: () -> Boolean) : RememberObserver {
   override fun onRemembered() = Unit
 
   override fun onForgotten() {
     handle.edit(field.text.toString())
-    handle.close()
+    if (isLeft()) handle.leave() else handle.close()
   }
 
   override fun onAbandoned() = handle.close()
@@ -109,11 +110,12 @@ class OpenNewThread(val handle: NewThreadHandle, val field: TextFieldState) : Re
 /**
  * Writes one new thread: a sheet over the screen below, or the whole screen once [Route.NewThread.full]. The sheet grows into the
  * page around the same field, so the text, the caret and the keyboard stay. [onCovered] says the page hides everything below it.
- * Start hands the draft to its row and leaves.
+ * Start hands the draft to its row and leaves, and so does opening the draft in another window. [isLeft] tells the user leaving
+ * from the system rebuilding the screen. [onTryShareAgain] is set while this phone could not store all of a share.
  */
 @Composable
-fun NewThreadScreen(core: T3Core, route: Route.NewThread, onFull: () -> Unit, onCovered: () -> Unit, onDiscard: () -> Unit, onBack: () -> Unit) {
-  val open = remember(route.id) { core.newThread(route.draft).let { OpenNewThread(it, TextFieldState(it.model.value.run { joinWritten(text, it.takeArrived()) })) } }
+fun NewThreadScreen(core: T3Core, route: Route.NewThread, isLeft: () -> Boolean, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onCovered: () -> Unit, onDiscard: () -> Unit, onBack: () -> Unit) {
+  val open = remember(route.id) { core.newThread(route.draft).let { OpenNewThread(it, TextFieldState(it.model.value.run { joinWritten(text, it.takeArrived()) }), isLeft) } }
   val handle = open.handle
   val field = open.field
   val model by handle.model.collectAsStateWithLifecycle()
@@ -128,7 +130,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, onFull: () -> Unit, on
     }
   }
   LaunchedEffect(handle) {
-    handle.model.first { it.phase.holdsDraft }
+    handle.model.first { it.phase.holdsDraft || it.elsewhere }
     currentBack()
   }
   val growth = remember(route.id) { Growth(route.full) }
@@ -141,7 +143,7 @@ fun NewThreadScreen(core: T3Core, route: Route.NewThread, onFull: () -> Unit, on
       currentCovered()
     }
   }
-  NewThreadContent(model, field, handle, route.full, growth, focus, onFull, onDiscard, onBack)
+  NewThreadContent(model, field, handle, route.full, growth, focus, onTryShareAgain, onFull, onDiscard, onBack)
 }
 
 @Stable
@@ -185,6 +187,7 @@ private fun NewThreadContent(
   full: Boolean,
   growth: Growth,
   focus: FocusRequester,
+  onTryShareAgain: (() -> Unit)?,
   onFull: () -> Unit,
   onDiscard: () -> Unit,
   onBack: () -> Unit,
@@ -224,13 +227,13 @@ private fun NewThreadContent(
           modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
         )
       }
-      NewThreadComposer(model, field, handle, full, enabled, focus, onDiscard)
+      NewThreadComposer(model, field, handle, full, enabled, focus, onTryShareAgain, onFull, onDiscard)
     }
   }
 }
 
 @Composable
-private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onDiscard: () -> Unit) {
+private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, handle: NewThreadHandle, full: Boolean, enabled: Boolean, focus: FocusRequester, onTryShareAgain: (() -> Unit)?, onFull: () -> Unit, onDiscard: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val images = model.images
@@ -240,16 +243,23 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
   val pick = rememberImagePicker(room) { uris -> pictures?.take(uris, handle::attach) }
   val shape = theme.radius.fieldShape
   val holds = field.text.isNotBlank() || images.isNotEmpty()
+  var givingUp by remember(model.phase) { mutableStateOf(false) }
   Column(
     Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.composerPanel).padding(horizontal = theme.space.gutter).padding(top = if (full) theme.space.gutter else theme.space.unit, bottom = theme.space.gutter),
     verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2),
   ) {
-    noteOf(model)?.takeIf { full || it.failed || holds }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
+    (if (givingUp) GIVING_UP else noteOf(model))?.takeIf { full || it.failed || holds }?.let { Txt(it.text, theme.type.footnote, if (it.failed) colors.dangerForeground else colors.foregroundMuted) }
     if (model.unsaved) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
         Txt("This phone could not save this draft. It is gone if the app closes.", theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
         TextButton("Save again", handle::saveAgain)
         TextButton("Copy") { copyToClipboard(context, field.text.toString()) }
+      }
+    }
+    if (onTryShareAgain != null && !model.unsaved) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 4)) {
+        Txt(SHARE_STUCK, theme.type.footnote, colors.dangerForeground, Modifier.weight(1f))
+        TextButton("Try again", onTryShareAgain)
       }
     }
     if (model.imagesUnread && !model.locked) UnreadImages(handle::retryImages)
@@ -279,10 +289,11 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
         },
       )
     }
+    if (!full) StartLine(model, onFull)
     Row(horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
       val unreadable = (model.phase as? LaunchPhase.Failed)?.reason == LaunchFailure.DraftUnreadable
       if (full && model.phase != LaunchPhase.Starting && (holds || model.locked)) FastButton("Discard", ButtonTone.Secondary, onClick = onDiscard)
-      if (model.locked && !unreadable && !model.phase.holdsDraft) FastButton("Edit", ButtonTone.Secondary, onClick = handle::editAgain)
+      if (model.locked && !unreadable && !model.phase.holdsDraft) FastButton(if (givingUp) "Edit anyway" else "Edit", ButtonTone.Secondary, onClick = { if (givingUp) handle.editAgain() else givingUp = true })
       pick?.let { FastButton("Image", ButtonTone.Secondary, onClick = it) }
       if (unreadable) {
         FastButton("Copy", ButtonTone.Primary, onClick = { copyToClipboard(context, model.text) }, modifier = Modifier.weight(1f))
@@ -300,6 +311,23 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
         )
       }
     }
+  }
+}
+
+/** What Start will do, in one line. The access comes last and is never cut, and Full access stands out. */
+@Composable
+private fun StartLine(model: NewThreadModel, onFull: () -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  val pick = model.model ?: return
+  val host = model.hosts.firstOrNull { it.id == model.host }?.label ?: return
+  val runs = model.providers.firstOrNull { it.instanceId == pick.instanceId }?.modelFor(pick.model)?.let { it.shortLabel ?: it.label } ?: pick.model
+  val how = listOfNotNull(host, runs, "Plan first".takeIf { model.plan }, "New worktree".takeIf { model.settledWorkspace == WorkspaceMode.NewWorktree })
+  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, onClickLabel = "Change", role = Role.Button, onClick = onFull).padding(vertical = theme.space.unit)) {
+    Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+    Txt(" · ", theme.type.footnote, colors.foregroundMuted, maxLines = 1)
+    val isFull = model.runtime == RuntimeMode.FullAccess
+    Txt(if (model.runtime == RuntimeMode.Unknown) "Unknown access" else Words.access(model.runtime), if (isFull) theme.type.footnoteBold else theme.type.footnote, if (isFull) colors.foreground else colors.foregroundMuted, maxLines = 1)
   }
 }
 
@@ -336,9 +364,10 @@ private fun SheetTop(model: NewThreadModel, handle: NewThreadHandle, enabled: Bo
     ) {
       Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
         if (model.hosts.size > 1 || model.host == null) {
-          PlaceChip(model.hosts.firstOrNull { it.id == model.host }?.label ?: "Pick a host", picking == Place.Host, enabled) { picking = if (picking == Place.Host) null else Place.Host }
+          PlaceChip(model.hosts.firstOrNull { it.id == model.host }?.label ?: "Pick a host", null, picking == Place.Host, enabled) { picking = if (picking == Place.Host) null else Place.Host }
         }
-        PlaceChip(model.projects.firstOrNull { it.pick == model.project }?.title ?: "Pick a project", picking == Place.Project, enabled) { picking = if (picking == Place.Project) null else Place.Project }
+        val project = model.projects.firstOrNull { it.pick == model.project }
+        PlaceChip(project?.title ?: "Pick a project", project?.folder, picking == Place.Project, enabled) { picking = if (picking == Place.Project) null else Place.Project }
       }
       IconButton(Glyphs.ChevronUp, "Open the whole page", onClick = onFull, tint = theme.colors.foregroundMuted)
       IconButton(Glyphs.Close, "Close and keep the draft", onClick = onBack, tint = theme.colors.foregroundMuted)
@@ -369,7 +398,7 @@ private fun SheetTop(model: NewThreadModel, handle: NewThreadHandle, enabled: Bo
 }
 
 @Composable
-private fun PlaceChip(label: String, open: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun PlaceChip(label: String, folder: String?, open: Boolean, enabled: Boolean, onClick: () -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   Row(
@@ -381,6 +410,7 @@ private fun PlaceChip(label: String, open: Boolean, enabled: Boolean, onClick: (
   ) {
     Row(Modifier.background(colors.card, theme.radius.buttonShape).border(theme.size.hairline, colors.border, theme.radius.buttonShape).padding(horizontal = theme.space.unit * 3, vertical = theme.space.unit * 1.5f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit)) {
       Txt(label, theme.type.footnoteMedium, colors.foreground, Modifier.widthIn(max = CHIP_MAX_WIDTH), maxLines = 1)
+      folder?.let { Txt(it, theme.type.footnote, colors.foregroundMuted, Modifier.widthIn(max = CHIP_MAX_WIDTH), maxLines = 1, overflow = TextOverflow.StartEllipsis) }
       Icon(if (open) Glyphs.ChevronUp else Glyphs.ChevronDown, colors.foregroundMuted, theme.size.iconSmall)
     }
   }
@@ -509,6 +539,10 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
   }
 }
 
+private val GIVING_UP = Note("The thread may already be running. If you edit this, Start makes another one.", failed = true)
+
+internal const val SHARE_STUCK = "This phone could not save all you shared. Free up space."
+
 internal data class Note(val text: String, val failed: Boolean)
 
 internal fun noteOf(model: NewThreadModel): Note? {
@@ -537,7 +571,9 @@ private fun failureText(failure: LaunchPhase.Failed): String =
     LaunchFailure.ImagesUnread -> "This draft's images could not be read, so nothing was sent. Tap Start again to send only your text."
     LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
     LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Change it, or tap Start to try again."
-    LaunchFailure.Unconfirmed -> "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
+    LaunchFailure.Unconfirmed ->
+      if (failure.message != null) "The host answered with an error, but the thread may already be running. Try again sends the same request, so it never runs twice."
+      else "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
     LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
     LaunchFailure.ImageRefused -> "The host did not take an image (${failure.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
     LaunchFailure.DraftUnreadable -> "Another version of this app wrote this draft and this one cannot read all of it. It is kept as it is. Copy it, or discard it."

@@ -47,6 +47,7 @@ import dev.deepu.fast.core.outbox.UploadOutcome
 import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.StoredLaunchDraft
 import dev.deepu.fast.core.persist.StoredLaunchLast
+import dev.deepu.fast.core.persist.StoredShare
 import dev.deepu.fast.core.runtime.EnvironmentModel
 import dev.deepu.fast.core.runtime.LinkStatus
 import dev.deepu.fast.core.testing.Golden
@@ -126,11 +127,16 @@ class LauncherTest {
       if (failing) throw IOException("disk full")
     }
 
-    override suspend fun save(draft: StoredLaunchDraft) {
+    val shares = HashMap<String, StoredShare>()
+
+    override suspend fun save(draft: StoredLaunchDraft, shares: Set<String>) {
       commit()
       drafts[draft.id] = draft
       saved += draft
+      for (share in shares) this.shares.getOrPut(share) { StoredShare(draft.id, emptySet()) }
     }
+
+    override suspend fun shared(id: String): StoredShare? = shares[id]
 
     override suspend fun saveLast(last: StoredLaunchLast) {
       commit()
@@ -159,6 +165,7 @@ class LauncherTest {
     var outcome: UploadOutcome = UploadOutcome.Uploaded(mapOf(IMAGE.id to AttachmentRef("image", "pending-1", IMAGE.name, IMAGE.mimeType, IMAGE.sizeBytes)))
     val uploads = ArrayList<Pair<EnvironmentId, List<String>>>()
     var reopened = 0
+    var fault: Exception? = null
 
     override val tray = MutableStateFlow(HeldImages.NONE)
 
@@ -166,7 +173,10 @@ class LauncherTest {
 
     override fun detach(id: String, allowed: () -> Boolean) = Unit
 
-    override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome = outcome.also { uploads += env to ids }
+    override suspend fun upload(env: EnvironmentId, ids: List<String>): UploadOutcome {
+      fault?.let { throw it }
+      return outcome.also { uploads += env to ids }
+    }
 
     override fun reopened() {
       reopened++
@@ -274,7 +284,7 @@ class LauncherTest {
   @Test
   fun sharesWithNoComputerPairedAreDraftsOfTheirOwnThatOpenOnTheFirstOnePaired() = runTest {
     val rig = Rig(this, emptyMap())
-    val shares = listOf("One", "Two").map { rig.launcher.share("share-$it", it, emptyList()) }
+    val shares = listOf("One", "Two").map { rig.launcher.share("share-$it", it, emptyList(), null) }
     assertTrue(shares.all { it.saved })
     assertEquals(listOf("One", "Two"), rig.disk.drafts.values.map { it.text })
     rig.pass()
@@ -288,7 +298,7 @@ class LauncherTest {
   @Test
   fun handingOverTheSameShareAgainAddsNothing() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online))
-    repeat(2) { assertEquals("share-1", rig.launcher.share("share-1", "Read this", emptyList()).draft) }
+    repeat(2) { assertEquals("share-1", rig.launcher.share("share-1", "Read this", emptyList(), null).draft) }
     assertEquals(listOf("Read this"), rig.disk.drafts.values.map { it.text })
   }
 
@@ -297,7 +307,7 @@ class LauncherTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online))
     val handle = rig.launcher.open()
     handle.edit("Look at this:")
-    assertEquals(handle.draft, rig.launcher.share("share-1", "https://example.com", emptyList()).draft)
+    assertEquals(handle.draft, rig.launcher.share("share-1", "https://example.com", emptyList(), into = handle.draft).draft)
     assertEquals("Look at this:\n\nhttps://example.com", rig.disk.drafts.values.single().text)
     rig.pass()
     assertEquals("Look at this:" to "https://example.com", handle.model.value.let { it.text to it.arrived })
@@ -358,7 +368,7 @@ class LauncherTest {
     handle.edit("Not saved yet")
     rig.pass(1_000)
     assertTrue(handle.model.value.unsaved)
-    assertFalse(rig.launcher.share("share-1", "Shared", emptyList()).saved)
+    assertFalse(rig.launcher.share("share-1", "Shared", emptyList(), into = handle.draft).saved)
     rig.disk.failing = false
     handle.saveAgain()
     rig.pass()
@@ -367,17 +377,19 @@ class LauncherTest {
   }
 
   @Test
-  fun aHostThatAlreadyHasTheThreadEndsTheDraftInsteadOfRefusingIt() = runTest {
+  fun aHostThatSaysTheThreadIsTakenKeepsTheDraftLockedSinceItMayBeThatThread() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online))
-    rig.ports.getValue(a).launched = {
-      throw RpcFailed("orchestration.launchThread", ExitResult.Failure(listOf(FailureCause.Fail("OrchestrationV2ThreadLaunchError", null, """{"_tag":"OrchestrationV2ThreadLaunchError","message":"Exists.","threadIdTaken":true}"""))))
-    }
+    rig.ports.getValue(a).launched = { failure("""{"name":"ThreadLaunchError","message":"Thread launch c failed during create-thread.","cause":{"name":"OrchestratorThreadAlreadyExistsError","message":"Exists."}}""", ""","threadIdTaken":true""") }
     val handle = rig.launcher.open()
     handle.edit("Once")
     handle.start()
     rig.pass()
-    assertEquals(rig.ports.getValue(a).launches().single().threadId, assertIs<LaunchPhase.Started>(handle.model.value.phase).ref.threadId)
-    assertEquals(emptyMap(), rig.disk.drafts)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, "Exists."), handle.model.value.phase)
+    assertTrue(handle.model.value.locked)
+    handle.edit("Twice")
+    rig.pass(1_000)
+    assertEquals("Once", handle.model.value.text)
+    assertNotNull(rig.disk.stored?.sent)
   }
 
   @Test
@@ -415,7 +427,7 @@ class LauncherTest {
   @Test
   fun typingInAnOpenDraftNeverChangesTheList() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online))
-    rig.launcher.share("share-1", "Waiting", emptyList())
+    rig.launcher.share("share-1", "Waiting", emptyList(), null)
     val handle = rig.launcher.open()
     rig.pass()
     val before = rig.unsent.value
@@ -454,7 +466,13 @@ class LauncherTest {
   private fun NewThreadHandle.start() = start(model.value, model.value.text)
 
   private fun refusal(): Nothing =
-    throw RpcFailed("orchestration.launchThread", ExitResult.Failure(listOf(FailureCause.Fail("OrchestrationV2ThreadLaunchError", null, """{"_tag":"OrchestrationV2ThreadLaunchError","message":"No."}"""))))
+    failure("""{"name":"ThreadLaunchError","message":"Thread launch c failed during create-thread.","cause":{"name":"OrchestratorCommandRejectedError","message":"No."}}""")
+
+  private fun failure(cause: String, more: String = ""): Nothing =
+    throw RpcFailed(
+      "orchestration.launchThread",
+      ExitResult.Failure(listOf(FailureCause.Fail("OrchestrationV2ThreadLaunchError", null, """{"_tag":"OrchestrationV2ThreadLaunchError","message":"Failed to launch thread","cause":$cause$more}"""))),
+    )
 
   @Test
   fun theLaunchedThreadIsPaintedBeforeTheDraftSaysStartedSoTheScreenCanOpenItAtOnce() = runTest {
@@ -635,7 +653,7 @@ class LauncherTest {
   fun startLaunchesWhereTheScreenDrewItAndNothingWhenThePicksMovedAfterTheDraw() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Offline, b to LinkStatus.Online))
     val handle = rig.launcher.open()
-    rig.launcher.share("share-1", "Shared from another app", emptyList())
+    rig.launcher.share("share-1", "Shared from another app", emptyList(), into = handle.draft)
     assertEquals("Shared from another app", handle.takeArrived())
     val seen = handle.model.value
     assertEquals(b, seen.host)
@@ -650,7 +668,7 @@ class LauncherTest {
     rig.pass()
     val drawn = next.model.value
     assertEquals(b, drawn.host)
-    rig.launcher.open(next.draft).pickHost(a)
+    next.pickHost(a)
     startAsShown(next, drawn, "Second thread")
     rig.pass()
     assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), next.model.value.phase)
@@ -753,7 +771,7 @@ class LauncherTest {
     val leaving = rig.launcher.leaving(a)
     assertTrue(handle.model.value.locked, "nothing changes until the host is forgotten on disk")
     val stored = leaving.single().stored
-    rig.disk.save(stored)
+    rig.disk.save(stored, emptySet())
     rig.launcher.hostGone(a, leaving)
     assertNull(stored.sent)
     assertNull(stored.environment)
@@ -777,7 +795,7 @@ class LauncherTest {
     handle.start()
     rig.pass()
     assertTrue(handle.model.value.locked)
-    val shared = rig.launcher.share("share-1", "Shared later", emptyList())
+    val shared = rig.launcher.share("share-1", "Shared later", emptyList(), into = handle.draft)
     assertTrue(shared.saved)
     assertEquals("Shared later", rig.disk.drafts.getValue("share-1").text)
     assertEquals("First thread", handle.model.value.text)
@@ -1256,7 +1274,7 @@ class LauncherTest {
   }
 
   @Test
-  fun workLeftByAForgottenHostWaitsForAPickAndCarriesNoneOfItsChoicesAcrossARestart() = runTest {
+  fun workLeftByAForgottenHostWaitsForAPickAndCarriesOnlyItsAccessAndPlanAcrossARestart() = runTest {
     val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
     val handle = rig.launcher.open()
     handle.pickHost(a)
@@ -1269,7 +1287,7 @@ class LauncherTest {
     assertEquals(null, handle.model.value.host)
 
     val stored = assertNotNull(rig.disk.stored)
-    assertEquals(listOf(null, null, null, null), listOf(stored.runtime, stored.plan, stored.model, stored.environment))
+    assertEquals(listOf("ApprovalRequired", true, null, null), listOf(stored.runtime, stored.plan, stored.model, stored.environment))
     val later = Rig(this, mapOf(b to LinkStatus.Online), stored = listOf(stored))
     val again = later.launcher.open(stored.id)
     later.pass()
@@ -1400,5 +1418,172 @@ class LauncherTest {
     rig.pass()
     assertIs<LaunchPhase.Started>(handle.model.value.phase)
     assertEquals(1, port.launches().map { it.commandId }.toSet().size)
+  }
+
+  private fun row(id: String, sent: String? = null, runtime: String? = null, text: String = "Words") =
+    StoredLaunchDraft(id, a.value, "p1", false, null, null, runtime, null, null, text, "t-1", "c-1", "m-1", sent, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
+
+  @Test
+  fun aStoredLaunchWithDamagedImagesOrAnotherDraftsIdsOpensAsUnreadableAndIsNeverSent() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    rig.ports.getValue(a).launched = { throw ReplyTimeout("orchestration.launchThread") }
+    val lost = rig.launcher.open()
+    lost.edit("Precious words")
+    lost.start()
+    rig.pass()
+    val good = rig.disk.drafts.getValue(lost.draft)
+    val sent = WireJson.parseToJsonElement(good.sent!!).jsonObject
+    val first = sent.getValue("initialMessage").jsonObject
+    val damaged =
+      mapOf(
+        "images that are no list" to JsonObject(sent + ("initialMessage" to JsonObject(first + ("attachments" to JsonObject(emptyMap()))))),
+        "another command" to JsonObject(sent + ("commandId" to JsonPrimitive("other"))),
+        "another thread" to JsonObject(sent + ("threadId" to JsonPrimitive("other"))),
+      )
+    for ((what, launch) in damaged) {
+      val held = good.copy(sent = launch.toString())
+      val again = Rig(this, mapOf(a to LinkStatus.Online), stored = listOf(held))
+      again.pass(1_000)
+      assertEquals(UnsentState.Unreadable("Precious words"), again.unsent.value.single().state, what)
+      val handle = again.launcher.open(held.id)
+      again.pass(1_000)
+      assertEquals(LaunchPhase.Failed(LaunchFailure.DraftUnreadable, null) to "Precious words", handle.model.value.let { it.phase to it.text }, what)
+      handle.start()
+      again.launcher.startAgain(held.id)
+      again.pass(1_000)
+      assertEquals(emptyList(), again.ports.getValue(a).launches(), what)
+      assertEquals(held, again.disk.drafts.getValue(held.id), what)
+    }
+  }
+
+  @Test
+  fun retryOnTheRowSendsTheTextTheDraftHasNowAndNeverAnOlderOne() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val normal = rig.ports.getValue(a).launched
+    rig.ports.getValue(a).launched = { refusal() }
+    val handle = rig.launcher.open()
+    handle.edit("Older text")
+    handle.start()
+    rig.pass()
+    val drawn = handle.model.value
+    handle.pickRuntime(RuntimeMode.ApprovalRequired)
+    startAsShown(handle, drawn, "Newer text")
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), handle.model.value.phase)
+    handle.close()
+    rig.pass()
+    rig.ports.getValue(a).launched = normal
+    rig.launcher.startAgain(handle.draft)
+    rig.pass()
+    assertEquals(listOf("Older text"), rig.ports.getValue(a).launches().map { it.initialMessage?.text })
+    assertEquals("Newer text", rig.launcher.open(handle.draft).model.value.text)
+  }
+
+  @Test
+  fun anUploadThisDeviceCannotRecordEndsInAFailureThatCanBeTriedAgain() = runTest {
+    val rig = Rig(this, mapOf(b to LinkStatus.Online))
+    rig.pictures.tray.value = HeldImages(listOf(IMAGE), 0)
+    rig.pictures.fault = IOException("disk full")
+    val handle = rig.launcher.open()
+    handle.edit("Look at this")
+    rig.pass()
+    handle.start()
+    rig.pass()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.ImagesNotUploaded, null), handle.model.value.phase)
+    handle.close()
+    rig.pass()
+    rig.pictures.fault = null
+    assertTrue(rig.launcher.startAgain(handle.draft))
+    rig.pass()
+    assertEquals(listOf("Look at this"), rig.ports.getValue(b).launches().map { it.initialMessage?.text })
+  }
+
+  @Test
+  fun openingADraftAgainTakesItFromTheOtherScreenWhichCanNoLongerWriteOverIt() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val first = rig.launcher.open()
+    first.edit("About this:")
+    val second = rig.launcher.open(first.draft)
+    rig.pass()
+    assertTrue(first.model.value.elsewhere)
+    assertFalse(second.model.value.elsewhere)
+    second.edit("About this: summarize it")
+    first.edit("About this:")
+    first.pickRuntime(RuntimeMode.FullAccess)
+    first.leave()
+    rig.pass(1_000)
+    assertEquals("About this: summarize it", second.model.value.text)
+    assertEquals(emptyList(), rig.unsent.value, "it is still open in the second")
+    second.close()
+    rig.pass(1_000)
+    assertEquals("About this: summarize it", rig.disk.drafts.values.single().text)
+  }
+
+  @Test
+  fun aShareJoinsNoDraftThatIsOpenInAnotherWindow() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    val open = rig.launcher.open()
+    open.edit("About this:")
+    val shared = rig.launcher.share("share-1", "https://example.com", emptyList(), into = null)
+    rig.pass()
+    assertEquals("share-1", shared.draft)
+    assertEquals("About this:" to "", open.model.value.let { it.text to it.arrived })
+  }
+
+  @Test
+  fun anAccessThisBuildDoesNotKnowBlocksStartInsteadOfBecomingTheDefault() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), stored = listOf(row("d1", runtime = "Supervised")), shell = repoShell)
+    val handle = rig.launcher.open("d1")
+    handle.pickProject(ProjectPick.Existing(repo))
+    rig.pass()
+    assertTrue(StartBlocker.RuntimeUnsupported in handle.model.value.blockers)
+    handle.start()
+    rig.pass()
+    assertEquals(emptyList(), rig.ports.getValue(a).launches())
+  }
+
+  @Test
+  fun forgettingTheComputerKeepsTheAccessThatWasPicked() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online, b to LinkStatus.Online))
+    val handle = rig.launcher.open()
+    handle.pickHost(a)
+    handle.edit("Careful")
+    handle.pickRuntime(RuntimeMode.ApprovalRequired)
+    rig.pass()
+    rig.hosts.value = rig.hosts.value.filter { it.id != a }
+    rig.launcher.hostGone(a, rig.launcher.leaving(a))
+    handle.pickHost(b)
+    rig.pass()
+    assertEquals(RuntimeMode.ApprovalRequired, handle.model.value.runtime)
+  }
+
+  @Test
+  fun projectsWithOneNameAreToldApartWhereTheyArePickedAndOnTheList() = runTest {
+    val twin = ProjectId("p-twin")
+    val site = ProjectId("p-site")
+    val shell =
+      repoAt("/work/client/app").let { it.copy(projects = it.projects.put(twin.value, Project(twin, "App", "/home/me/app", null, Timestamp(2), Timestamp(2))).put(site.value, Project(site, "Site", "/work/site", null, Timestamp(3), Timestamp(3)))) }
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = shell)
+    val handle = rig.launcher.open()
+    rig.pass()
+    assertEquals(mapOf(repo to "client/app", twin to "me/app", site to null), handle.model.value.projects.mapNotNull { each -> (each.pick as? ProjectPick.Existing)?.let { it.id to each.folder } }.toMap())
+    handle.pickProject(ProjectPick.Existing(twin))
+    handle.edit("Which one")
+    handle.close()
+    rig.pass()
+    assertEquals("App" to "me/app", rig.unsent.value.single().let { it.project to it.folder })
+  }
+
+  @Test
+  fun aWaitingDraftThisDeviceCouldNotStoreSaysSoOnTheList() = runTest {
+    val rig = Rig(this, mapOf(a to LinkStatus.Online))
+    rig.disk.failing = true
+    rig.launcher.share("share-1", "Shared", emptyList(), null)
+    rig.pass()
+    assertTrue(rig.unsent.value.single().unsaved)
+    rig.disk.failing = false
+    assertTrue(rig.launcher.share("share-1", "Shared", emptyList(), null).saved)
+    rig.pass()
+    assertEquals("Shared" to false, rig.unsent.value.single().let { it.line to it.unsaved })
   }
 }

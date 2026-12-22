@@ -9,6 +9,8 @@ import dev.deepu.fast.core.outbox.OverReason
 import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.attach.ImageSlot
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.SharedImage
 import kotlinx.coroutines.test.TestScope
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -292,6 +294,23 @@ class UserStoreTest {
     assertEquals(listOf("i1", "i2"), fromOneDraft(null, "" to "i1", "kept" to "i2").images.values.single())
     val homeless = fromOneDraft("NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, 'No home', 't-1', 'c-1', 'm-1', NULL, NULL, NULL, 1").drafts.single()
     assertEquals(Triple("No home", null, true), Triple(homeless.text, homeless.environment, homeless.needsHost))
+  }
+
+  @Test
+  fun aShareIsKnownByItsTextAndEachImageUntilAMonthAfterItWasStored() = runTest {
+    val temp = TempStorage()
+    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 11 }).close()
+    val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, StandardTestDispatcher(testScheduler)).first
+    fun draft(id: String, atMs: Long) = StoredLaunchDraft(id, null, null, false, null, null, null, null, null, "Text", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = atMs)
+    fun image(id: String) = LocalImage(id, "$id.png", "image/png", 1, 1, 1, "own/$id", "own/$id.thumb")
+    assertNull(user.shared("s1"))
+    user.saveLaunchDraft(draft("d1", 5), setOf("s1"))
+    assertTrue(user.addImage(ImageSlot.Launch("d1"), image("i3"), 6, SharedImage("s1", 3) { null }))
+    assertEquals(StoredShare("d1", setOf(3)), user.shared("s1"))
+    user.saveLaunchDraft(draft("d2", 40L * 24 * 3_600_000), setOf("s2"))
+    assertNull(user.shared("s1"))
+    assertEquals(StoredShare("d2", emptySet()), user.shared("s2"))
+    user.close()
   }
 
   @Test

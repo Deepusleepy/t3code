@@ -344,4 +344,96 @@ class NewThreadTest {
     rig.pass()
     assertEquals("Keep this text", rig.core.newThread(handle.draft).model.value.text)
   }
+
+  /** The host's list says nothing of new threads, as before it caught up. */
+  private fun CoreRig.keepNewsOfThreads() = host.faults.drop { it.tag == "Chunk" && "\"kind\":\"thread.updated\"" in it.text }
+
+  @Test
+  fun anErrorAfterTheHostMadeTheThreadKeepsTheDraftLockedAndRetryFindsThatThread() = runTest {
+    val rig = paired()
+    rig.keepNewsOfThreads()
+    rig.world.launchFailsAfterMaking = true
+    val handle = rig.core.newThread()
+    handle.edit("Run this once")
+    handle.start()
+    val failed = rig.until(handle) { it.phase is LaunchPhase.Failed }
+    assertEquals(1, rig.world.launched.size)
+    assertTrue(failed.locked)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Unconfirmed, "Could not read the thread."), failed.phase)
+    handle.edit("Run this once, please")
+    handle.close()
+    rig.restart()
+    rig.pass()
+    rig.world.launchFailsAfterMaking = false
+    assertTrue(rig.core.startAgain(handle.draft))
+    rig.pass(1_000)
+    assertEquals(1, rig.world.launched.size)
+    val sent = rig.launches().map { it.payload }
+    assertEquals(2, sent.size)
+    assertEquals(sent[0], sent[1])
+  }
+
+  @Test
+  fun aThreadDeletedElsewhereBeforeItsAnswerCameNeverUnlocksOrRunsAgainByItself() = runTest {
+    val rig = paired()
+    rig.keepNewsOfThreads()
+    rig.world.launchFailsAfterMaking = true
+    val handle = rig.core.newThread()
+    handle.edit("Run this once")
+    handle.start()
+    rig.until(handle) { it.phase is LaunchPhase.Failed }
+    val made = rig.world.launched.values.single()
+    rig.world.deleteThread(made)
+    repeat(2) {
+      handle.start()
+      rig.pass(1_000)
+      assertTrue(handle.model.value.locked)
+      assertEquals(LaunchFailure.Unconfirmed, assertIs<LaunchPhase.Failed>(handle.model.value.phase).reason)
+    }
+    assertEquals(1, rig.world.launched.size)
+    rig.world.launchFailsAfterMaking = false
+    handle.editAgain()
+    handle.start()
+    assertIs<LaunchPhase.Started>(rig.until(handle) { it.phase is LaunchPhase.Started }.phase)
+    assertEquals(2, rig.world.launched.values.toSet().size)
+  }
+
+  @Test
+  fun whatWasPickedBeforeTheFirstLetterSurvivesAKillAndARebuiltScreenAndGoesOnceTheUserLeaves() = runTest {
+    val rig = paired()
+    val first = rig.core.newThread()
+    first.pickRuntime(RuntimeMode.ApprovalRequired)
+    first.pickPlan(true)
+    first.close()
+    val rebuilt = rig.core.newThread(first.draft)
+    assertEquals(RuntimeMode.ApprovalRequired to true, rebuilt.model.value.let { it.runtime to it.plan })
+    rig.pass(1_000)
+    rig.restart()
+    rig.pass()
+    assertEquals(emptyList(), rig.core.unsent.value)
+    val again = rig.core.newThread(first.draft)
+    rig.pass()
+    assertEquals(RuntimeMode.ApprovalRequired to true, again.model.value.let { it.runtime to it.plan })
+    again.leave()
+    rig.pass(1_000)
+    rig.restart()
+    rig.pass()
+    assertEquals(RuntimeMode.FullAccess to false, rig.core.newThread(first.draft).model.value.let { it.runtime to it.plan })
+  }
+
+  @Test
+  fun aShareTheDiskHadNoRoomForIsStoredOnceWhenItIsHandedOverAgain() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pass()
+    rig.driver.failEvery = { sql -> java.io.IOException("disk full").takeIf { "launch_drafts" in sql && sql.startsWith("INSERT") } }
+    repeat(2) { assertFalse(checkNotNull(rig.core.share("share-1", "Keep me", emptyList())).saved) }
+    rig.driver.failEvery = null
+    assertTrue(checkNotNull(rig.core.share("share-1", "Keep me", emptyList())).saved)
+    rig.restart()
+    rig.pass()
+    assertTrue(checkNotNull(rig.core.share("share-1", "Keep me", emptyList())).saved)
+    rig.pass()
+    assertEquals(listOf("Keep me"), rig.core.unsent.value.map { it.line })
+  }
 }
