@@ -200,7 +200,7 @@ class FilesFlowTest {
   }
 
   @Test
-  fun aTouchReadsItsFileOnceAndAScrollThatStartsOnARowReadsNothing() {
+  fun aScrollThatStartsOnARowReadsNothing() {
     openFiles()
     val row = compose.onNode(hasScrollToNodeAction())
     row.performScrollToNode(hasText("package.json"))
@@ -214,7 +214,17 @@ class FilesFlowTest {
       compose.waitForIdle()
       row.performScrollToNode(hasText("package.json"))
     }
-    assertEquals(0, host.requestsFor(FakeFiles.READ).size)
+    host.latencyMs = 1
+    openFile("README.md")
+    page("Demo project")
+    assertEquals(listOf("README.md"), host.requestsFor(FakeFiles.READ).map { (it.payload["relativePath"] as JsonPrimitive).content })
+  }
+
+  @Test
+  fun aTapKeepsTheReadItsFingerStarted() {
+    openFiles()
+    compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("package.json"))
+    host.latencyMs = 300
     val file = compose.onAllNodes(hasText("package.json"))[0]
     file.performTouchInput { down(center); advanceEventTime(100); move() }
     compose.waitUntil(WAIT_MS) { host.requestsFor(FakeFiles.READ).size == 1 }
