@@ -25,6 +25,9 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
 
   var scanning by mutableStateOf(false)
 
+  /** The user chose to write the address and code. */
+  var typing by mutableStateOf(false)
+
   var source by mutableStateOf<Source?>(null)
     private set
 
@@ -52,6 +55,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     if (attempt != null) return
     clear()
     address.setTextAndPlaceCursorAtEnd(knownAddress)
+    typing = knownAddress.isNotEmpty()
   }
 
   /** Fills the form from [link] and pairs nothing. */
@@ -121,6 +125,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     address.clearText()
     code.clearText()
     scanning = false
+    typing = false
     source = null
     error = null
   }
