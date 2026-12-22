@@ -121,7 +121,7 @@ internal fun FileScreen(core: T3Core, route: Route.File, onThread: () -> Unit, o
   val share: (String) -> Unit = { shared -> scope.launch(Dispatchers.Main.immediate) { shareText(context, shared, name) } }
   if (text == null) LaunchedEffect(tools) { tools.stopFinding() }
   Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
+    Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
       AppBar(title = name, subtitle = remember(route) { listOfNotNull(route.project, route.path.substringBeforeLast('/', "").ifEmpty { null }).joinToString(" · ") }, onBack = onBack) {
         if (text != null) IconButton(Glyphs.Search, "Find", onClick = { if (tools.isFinding) tools.stopFinding() else tools.isFinding = true })
         IconButton(FileGlyphs.More, "More", onClick = { isMenuOpen = true })
@@ -293,7 +293,7 @@ private fun SelectionBar(core: T3Core, workspace: Workspace, path: String, marks
   val clear = { marks.selected = null }
   BackHandler(onBack = clear)
   Row(
-    Modifier.fillMaxWidth().background(theme.colors.header).windowInsetsPadding(WindowInsets.navigationBars).padding(start = theme.space.gutter, end = theme.space.unit),
+    Modifier.fillMaxWidth().background(theme.colors.screen).windowInsetsPadding(WindowInsets.navigationBars).padding(start = theme.space.gutter, end = theme.space.unit),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Txt(if (selected is Selected.Lines) lineWords.replaceFirstChar(Char::uppercaseChar) else "", theme.type.footnote, theme.colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)

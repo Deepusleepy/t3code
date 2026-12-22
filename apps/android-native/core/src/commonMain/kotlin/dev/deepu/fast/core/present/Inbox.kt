@@ -34,19 +34,28 @@ internal class HostThreads(
   val frontier: String?
     get() = older?.takeIf { live && it.load !is LoadState.Failed }?.next?.let { ThreadListPresenter.settledKey(it.settledAt.epochMs, it.threadId?.value ?: AFTER_EVERY_ID) }
 
+  /** The key of the topmost pinned thread that has one, with the user's own changes in. */
+  fun firstPinKey(): String? {
+    var first: String? = null
+    fun take(thread: ThreadSummary?) {
+      val key = thread?.takeIf { it.pinnedAt.isPresent && ThreadListPresenter.isListed(it) }?.pinOrderKey ?: return
+      if (first.let { it == null || key < it }) first = key
+    }
+    state?.threads?.forEach { if (it.id.value !in patches) take(it) }
+    for ((id, mine) in patches) take(mine.over(state?.threads?.get(id)))
+    return first
+  }
+
   fun childAsks(): ChildAsks = asks.at(state?.threads)
 
   fun row(id: String, held: ThreadSummary?, asks: ChildAsks, nowMs: Long): ThreadListRow? {
     val mine = patches[id]
-    val hidden = mine != null && mine.any { it.effect === RowEffect.Hide }
     val listed = held?.takeIf(ThreadListPresenter::isListed)
-    val summary = if (hidden) null else listed ?: mine?.firstNotNullOfOrNull { (it.effect as? RowEffect.Show)?.summary }
+    val summary = if (mine == null) listed else mine.over(listed)
     if (summary == null) return if (id in unsent) presenter.unsentOnly(ThreadId(id)) else null
     val project = state?.projects?.get(summary.projectId.value)?.title.orEmpty()
     val row = presenter.row(summary, project, listed != null && id in unsent, nowMs, asks.of(summary.id))
-    if (mine == null) return row
-    val title = mine.lastOrNull { it.effect is RowEffect.Title }?.let { (it.effect as RowEffect.Title).title } ?: row.title
-    return row.copy(title = title, pending = mine.any { !it.accepted })
+    return if (mine != null && mine.any { it.marked && !it.accepted }) row.copy(pending = true) else row
   }
 
   /** The threads whose row may differ from [before], or null when any may. */

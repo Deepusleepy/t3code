@@ -213,7 +213,7 @@ private fun SendButton(slot: SendSlot, blocked: Boolean, onSend: () -> Unit, onS
       SendSlot.Queue -> Glyphs.Queue
       SendSlot.Stop, SendSlot.Stopping -> Glyphs.Stop
     }
-  PressFade(
+  Pressable(
     onClick = {
       when (slot) {
         SendSlot.Stop -> onStop()

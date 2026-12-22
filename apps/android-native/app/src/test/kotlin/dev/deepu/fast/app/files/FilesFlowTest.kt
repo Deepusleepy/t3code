@@ -84,6 +84,7 @@ class FilesFlowTest {
   private val host = FakeHost(socketThread).apply { keepsFrames = false }
   private val world = FakeWorld(host, socketThread).apply { files.writeDemo() }
 
+  private val launches = MutableStateFlow(LaunchRequest(0))
   private lateinit var core: T3Core
   @Volatile private var aheadMs = 0L
 
@@ -196,7 +197,7 @@ class FilesFlowTest {
     waitFor("only-here.ts")
     assertEquals(false, shows(moved))
     back()
-    waitFor("Files", description = true)
+    waitFor("Thread actions", description = true)
     assertEquals(false, shows("package.json:2", substring = true))
   }
 
@@ -391,15 +392,82 @@ class FilesFlowTest {
 
   private fun openFiles() {
     core = pairedCore()
-    val request = LaunchRequest(1, thread = core.threads.value.rows.first().ref)
+    launches.value = LaunchRequest(1, thread = core.threads.value.rows.first().ref)
     val pairings = Pairings(core, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(request)) } }
-    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Files")).fetchSemanticsNodes().isNotEmpty() }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches) } }
+    browse()
+  }
+
+  /** Until the host said where the thread works, Files only says so. */
+  private fun browse() {
+    waitFor("Thread actions", description = true)
     compose.waitUntil(WAIT_MS) {
-      compose.onAllNodes(hasContentDescription("Files"))[0].performClick()
-      shows("Files")
+      compose.onNode(hasContentDescription("Thread actions")).performClick()
+      tap("Files")
+      compose.onAllNodes(hasContentDescription("Refresh")).fetchSemanticsNodes().isNotEmpty()
     }
     waitFor("src")
+  }
+
+  private fun settle() {
+    compose.onNode(hasContentDescription("Thread actions")).performClick()
+    tap("Settle")
+  }
+
+  @Test
+  fun settlingAThreadGoesToTheListPastItsFilesHoweverItWasOpened() {
+    openFiles()
+    back()
+    waitFor("Thread actions", description = true)
+    settle()
+    waitFor("New thread", description = true)
+    tap("Undo")
+    compose.waitUntil(WAIT_MS) { core.actions.value.let { it.actions.isEmpty() && it.done == null } }
+
+    val ref = launches.value.thread!!
+    launches.value = LaunchRequest(2, thread = ref)
+    browse()
+    openFile("package.json")
+    page("\"demo\"")
+    launches.value = LaunchRequest(3, thread = ref)
+    waitFor("Thread actions", description = true)
+    settle()
+    waitFor("New thread", description = true)
+  }
+
+  @Test
+  fun filesStayOpenWhenTheirThreadIsArchivedElsewhereAndLeadBackToIt() {
+    openFiles()
+    openFile("package.json")
+    page("\"demo\"")
+    val ref = launches.value.thread!!
+    world.elsewhere(ref.threadId.value, "thread.archive")
+    compose.waitUntil(WAIT_MS) { core.threads.value.rows.none { it.ref == ref } }
+    compose.waitForIdle()
+    page("\"demo\"")
+    back()
+    waitFor("package.json")
+    back()
+    waitFor("Thread actions", description = true)
+    back()
+    waitFor("New thread", description = true)
+  }
+
+  @Test
+  fun aSubagentsMenuHoldsItsFilesAndNothingElse() {
+    core = pairedCore()
+    val (parent, child) = core.threads.value.rows.map { it.ref }
+    world.nest(child.threadId.value, parent.threadId.value)
+    launches.value = LaunchRequest(1, thread = child)
+    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), mutableIntStateOf(0), launches) } }
+    compose.waitUntil(WAIT_MS) { core.threads.value.rows.none { it.ref == child } }
+    waitFor("Thread actions", description = true)
+    compose.waitForIdle()
+    compose.onNode(hasContentDescription("Thread actions")).performClick()
+    waitFor("Files")
+    assertEquals(listOf(false, false, false), listOf("Settle", "Rename", "Delete…").map { shows(it) })
+    tap("Files")
+    waitFor("Refresh", description = true)
   }
 
   private fun pairedCore(): T3Core {

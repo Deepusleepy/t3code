@@ -47,7 +47,7 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
-import dev.deepu.fast.app.ui.PressFade
+import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.core.ThreadRef
@@ -134,10 +134,10 @@ private fun NewThreadContent(model: NewThreadModel, field: TextFieldState, handl
   val pictures = LocalPictures.current
   val room = if (enabled && model.takesImages) (ImageRules.MAX_PER_MESSAGE - images.size - model.preparing).coerceAtLeast(0) else 0
   val pick = rememberImagePicker(room) { uris -> pictures?.take(uris, handle::attach) }
-  Column(Modifier.fillMaxSize().background(colors.header)) {
+  Column(Modifier.fillMaxSize().background(colors.screen)) {
     AppBar(title = "New thread", subtitle = host?.label, onBack = onBack)
     Box(
-      Modifier.weight(1f).fillMaxWidth().background(colors.screen).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+      Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
       contentAlignment = Alignment.TopCenter,
     ) {
       Column(Modifier.widthIn(max = theme.size.readableMaxWidth).fillMaxWidth()) {
@@ -291,7 +291,7 @@ private fun ProjectRow(choice: ProjectChoice, selected: Boolean, enabled: Boolea
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.buttonShape
-  PressFade(
+  Pressable(
     onClick = onClick,
     enabled = enabled,
     label = listOfNotNull(choice.title, choice.path).joinToString(", "),
@@ -315,7 +315,7 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.buttonShape
-  PressFade(
+  Pressable(
     onClick = onClick,
     enabled = enabled,
     label = label,

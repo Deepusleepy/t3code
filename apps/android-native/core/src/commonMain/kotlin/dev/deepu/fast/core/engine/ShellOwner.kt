@@ -72,18 +72,22 @@ internal class OlderAsk(val gen: Long, val session: SessionPort) {
 internal val Receipt.isUnsent: Boolean
   get() = kind is OperationKind.Message && status != ReceiptStatus.Echoed && status != ReceiptStatus.Accepted
 
-internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
+internal class ShellOwner(parts: EngineParts, label: String?, private var patches: List<RowPatch> = emptyList()) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
 
   val asks = AskFollower()
   private val presenter = ThreadListPresenter(parts.owner.env, label)
   @Volatile
-  var threads = HostThreads(presenter, null, emptySet(), emptyList(), live = false, asks = asks)
+  var threads = HostThreads(presenter, null, emptySet(), patches, live = false, asks = asks)
+    private set
+
+  /** When the host archived each thread that left the list since the last snapshot. */
+  @Volatile
+  var archivedAt: Map<String, Timestamp> = emptyMap()
     private set
 
   private var unsent: Set<String> = emptySet()
-  private var patches: List<RowPatch> = emptyList()
   private var olderAsk: OlderAsk? = null
   private val paged = HashSet<String>()
   private val touched = HashMap<String, ThreadSummary?>()
@@ -228,6 +232,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   override fun received(values: List<ShellStreamValue>, chars: Int) {
+    for (value in values) noteArchived(value)
     val held = subscription.state ?: stored?.state
     ListMoves.of(values, held?.cursor ?: Seq.None)?.let { parts.toEngine(EngineMessage.Listed(it)) }
     val older = held?.takeIf { it.olderSettled != null } ?: return
@@ -239,6 +244,20 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
         else -> Unit
       }
     }
+  }
+
+  private fun noteArchived(value: ShellStreamValue) {
+    when (value) {
+      is ShellStreamValue.Snapshot -> archivedAt = emptyMap()
+      is ShellStreamValue.ThreadUpdated -> noteArchived(value.thread.id.value, value.thread.archivedAt.takeIf { value.location != ShellLocation.Active })
+      is ShellStreamValue.ThreadPatched -> noteArchived(value.threadId.value, if (value.location == ShellLocation.Active) null else subscription.state?.threads?.get(value.threadId.value)?.let { value.patch.applyTo(it).archivedAt })
+      is ShellStreamValue.ThreadRemoved -> noteArchived(value.threadId.value, null)
+      else -> Unit
+    }
+  }
+
+  private fun noteArchived(id: String, at: Timestamp?) {
+    if (at != null && at.isPresent) archivedAt += id to at else if (id in archivedAt) archivedAt -= id
   }
 
   private fun touch(held: ShellState, at: Seq, id: String, gone: Boolean) {

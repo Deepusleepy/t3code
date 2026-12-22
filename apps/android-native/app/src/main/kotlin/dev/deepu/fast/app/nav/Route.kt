@@ -8,6 +8,16 @@ import dev.deepu.fast.core.files.Workspace
 sealed interface Route {
   val id: String
 
+  /** The thread this screen is, or shows something of. */
+  val within: ThreadRef?
+    get() =
+      when (this) {
+        is Thread -> ref
+        is Files -> ThreadRef(workspace.environment, workspace.thread)
+        is File -> ThreadRef(workspace.environment, workspace.thread)
+        else -> null
+      }
+
   /** The pairing form. [thread] is the link it was opened for, waiting right below it. */
   data class Pair(override val id: String, val thread: ThreadRef? = null) : Route
 

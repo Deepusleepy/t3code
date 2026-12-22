@@ -31,7 +31,6 @@ import dev.deepu.fast.core.markdown.CodeToken
 class FastColors(
   val isDark: Boolean,
   val screen: Color,
-  val header: Color,
   val headerForeground: Color,
   val card: Color,
   val cardAlt: Color,
@@ -81,7 +80,8 @@ class FastColors(
   val sendDisabledFill = foreground.copy(alpha = 0.12f)
   val sendDisabledIcon = foreground.copy(alpha = 0.38f)
   val failedIcon = dangerForeground.copy(alpha = 0.4f)
-  val navContainer = headerForeground.copy(alpha = 0.05f).compositeOver(header)
+  val navContainer = headerForeground.copy(alpha = 0.05f).compositeOver(screen)
+  val navSelected = headerForeground.copy(alpha = 0.08f).compositeOver(navContainer)
   val busyForeground = foreground.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundMuted = foregroundMuted.copy(alpha = BUSY_ROW_ALPHA)
   val busyForegroundTertiary = foregroundTertiary.copy(alpha = BUSY_ROW_ALPHA)
@@ -246,7 +246,6 @@ class FastRadius(
   val button: Dp,
   val optionGroup: Dp,
   val small: Dp,
-  val fab: Dp,
   val field: Dp,
 ) {
   private class ExtraShapes(
@@ -280,7 +279,6 @@ class FastRadius(
   val buttonShape: RoundedCornerShape get() = extras.buttonShape
   val optionGroupShape: RoundedCornerShape get() = extras.optionGroupShape
   val smallShape: RoundedCornerShape get() = extras.smallShape
-  val fabShape = RoundedCornerShape(fab)
   val fieldShape: RoundedCornerShape get() = extras.fieldShape
 }
 
@@ -304,10 +302,10 @@ class FastSizes(
   val sendCircle: Dp,
   val buttonMinHeight: Dp,
   val optionMinHeight: Dp,
-  val fabHeight: Dp,
   val navBar: Dp,
-  val navIndicatorWidth: Dp,
-  val navIndicatorHeight: Dp,
+  val navBarShrunk: Dp,
+  val navTab: Dp,
+  val navTabShrunk: Dp,
   val scrollButton: Dp,
   val readableMaxWidth: Dp,
   val userBubbleMaxFraction: Float,
@@ -334,7 +332,6 @@ class FastMotion(
   val timerTickMs: Long,
   val relativeTimeTickMs: Long,
   val copiedFlashMs: Long,
-  val pressedAlpha: Float,
   val disabledAlpha: Float,
 )
 
@@ -450,7 +447,6 @@ private fun makeLightColors() =
   FastColors(
     isDark = false,
     screen = Color(0xFFFCFCFC),
-    header = Color(0xFFF4F4F5),
     headerForeground = Color(0xFF27272A),
     card = Color(0xFFFFFFFF),
     cardAlt = Color(0xFFFCFCFC),
@@ -502,7 +498,6 @@ private fun makeDarkColors() =
   FastColors(
     isDark = true,
     screen = Color(0xFF0A0A0A),
-    header = Color(0xFF141414),
     headerForeground = Color(0xFFF1F3F7),
     card = Color(0xFF111111),
     cardAlt = Color(0xFF111111),
@@ -657,7 +652,6 @@ private val radius =
     button = 24.dp,
     optionGroup = 28.dp,
     small = 7.dp,
-    fab = 16.dp,
     field = 14.dp,
   )
 
@@ -681,10 +675,10 @@ private val sizes =
     sendCircle = 30.dp,
     buttonMinHeight = 48.dp,
     optionMinHeight = 49.dp,
-    fabHeight = 56.dp,
-    navBar = 80.dp,
-    navIndicatorWidth = 64.dp,
-    navIndicatorHeight = 32.dp,
+    navBar = 58.dp,
+    navBarShrunk = 48.dp,
+    navTab = 68.dp,
+    navTabShrunk = 56.dp,
     scrollButton = 44.dp,
     readableMaxWidth = 640.dp,
     userBubbleMaxFraction = 0.85f,
@@ -711,7 +705,6 @@ private val motion =
     timerTickMs = 1_000,
     relativeTimeTickMs = 30_000,
     copiedFlashMs = 1_200,
-    pressedAlpha = 0.6f,
     disabledAlpha = 0.5f,
   )
 

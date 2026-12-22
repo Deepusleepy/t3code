@@ -18,13 +18,12 @@ import dev.deepu.fast.app.ui.EmptyState
 @Composable
 fun UnsupportedScreen(title: String, onBack: () -> Unit) {
   val theme = Fast.theme
-  Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+  Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
     AppBar(title = title, subtitle = null, onBack = onBack)
     Box(
       Modifier
         .weight(1f)
         .fillMaxWidth()
-        .background(theme.colors.screen)
         .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
       EmptyState("Not in this app yet", "$title is not in this app yet. Use T3 Code on the host.", Modifier.align(Alignment.Center))

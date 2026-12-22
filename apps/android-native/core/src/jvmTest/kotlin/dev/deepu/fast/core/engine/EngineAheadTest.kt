@@ -1,10 +1,13 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.fakehost.HostWire
 import dev.deepu.fast.core.net.long
 import dev.deepu.fast.core.net.obj
 import dev.deepu.fast.core.persist.manifest
+import dev.deepu.fast.core.present.RowEffect
+import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.runtime.MemoryPressure
 import dev.deepu.fast.core.testing.Golden
 import dev.deepu.fast.core.testing.assertSameThread
@@ -532,6 +535,33 @@ class EngineAheadTest {
     rig.pass(100)
     assertEquals(62, rig.newestShown(lease))
     assertEquals(Freshness.Current, lease.view.value.freshness)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aThreadTheUserPutAwayOrBroughtBackCountsAsSuchBeforeTheHostKnows() = runTest {
+    val rig = rig()
+    rig.thread(lifecycle, 60)
+    val settled = rig.listed("settled", minute = 5)
+    val hidden = rig.listed("hidden", minute = 4)
+    val back = rig.listed("back", minute = 3, settled = true)
+    rig.start()
+    rig.pass(10_000)
+    assertEquals(setOf("t1", "settled", "hidden"), rig.asked().toSet())
+    fun override(to: SettledOverride) = RowEffect.Change { it.copy(settledOverride = to) }
+    val mine =
+      listOf(
+        RowPatch(settled.id, override(SettledOverride.Settled), sequence = null),
+        RowPatch(hidden.id, RowEffect.Hide, sequence = null),
+        RowPatch(back.id, override(SettledOverride.Active), sequence = null),
+      )
+    rig.engine.rowPatches { mine }
+    rig.pass(100)
+    for (thread in rig.threads.values) thread.asks.clear()
+    settled.moves(rig, 61, minute = 6)
+    hidden.moves(rig, 62, minute = 7)
+    rig.pass(10_000)
+    assertEquals(listOf("back"), rig.asked())
     rig.assertQuiet()
   }
 }

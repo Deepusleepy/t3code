@@ -8,8 +8,10 @@ import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.present.ChildAsks
+import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListPresenter
+import dev.deepu.fast.core.present.over
 import kotlinx.coroutines.Job
 
 /**
@@ -20,6 +22,9 @@ import kotlinx.coroutines.Job
 internal class ReadAhead(private val engine: Owner, private val lane: AheadLane, private val positions: ListPositions, private val port: Port) {
   interface Port {
     val list: ShellView
+
+    /** The user's own changes the host does not have yet, by thread. */
+    val patches: Map<String, List<RowPatch>>
 
     /** What the hidden children in [list] ask of the user. */
     val asks: ChildAsks
@@ -185,17 +190,21 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
     val wanted = lane.threads
     val first = ArrayList<Likely>(wanted + 1)
     val now = port.nowMs
-    state.threads.forEach { summary ->
-      if (!ThreadListPresenter.isListed(summary) || port.isHeld(summary.id)) return@forEach
+    val patches = port.patches
+    fun consider(held: ThreadSummary?, mine: List<RowPatch>) {
+      val summary = mine.over(held?.takeIf(ThreadListPresenter::isListed)) ?: return
+      if (port.isHeld(summary.id)) return
       val status = ThreadListPresenter.status(summary, now, asking.of(summary.id))
       val waits = status in WAITS_FOR_USER
-      if (!waits && isPutAway(summary, now)) return@forEach
+      if (!waits && isPutAway(summary, now)) return
       val candidate = Likely(summary.id, waits, isAtWork(summary), summary.updatedAt.epochMs)
       val at = first.indexOfFirst(candidate::isBefore).let { if (it < 0) first.size else it }
-      if (at >= wanted) return@forEach
+      if (at >= wanted) return
       first.add(at, candidate)
       if (first.size > wanted) first.removeAt(wanted)
     }
+    state.threads.forEach { consider(it, patches[it.id.value].orEmpty()) }
+    for ((id, mine) in patches) if (state.threads[id] == null) consider(null, mine)
     return first
   }
 

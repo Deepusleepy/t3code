@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -32,7 +31,6 @@ fun AppBar(
   Row(
     modifier
       .fillMaxWidth()
-      .background(colors.header)
       .padding(top = maxOf(statusTop, theme.size.appBarMinTopPad), bottom = theme.size.appBarBottomPad, end = theme.space.unit)
       .height(theme.size.appBarHeight),
     verticalAlignment = Alignment.CenterVertically,

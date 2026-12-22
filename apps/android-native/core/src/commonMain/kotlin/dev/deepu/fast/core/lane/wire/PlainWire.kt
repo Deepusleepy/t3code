@@ -27,6 +27,24 @@ internal object PlainRpcs {
   private object DeleteThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", DeleteThread::write, Dispatched::read) }
   val renameThread get() = RenameThreadRpc.rpc
   private object RenameThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", RenameThread::write, Dispatched::read) }
+  val settleThread get() = SettleThreadRpc.rpc
+  private object SettleThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SettleThread::write, Dispatched::read) }
+  val unsettleThread get() = UnsettleThreadRpc.rpc
+  private object UnsettleThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnsettleThread::write, Dispatched::read) }
+  val snoozeThread get() = SnoozeThreadRpc.rpc
+  private object SnoozeThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", SnoozeThread::write, Dispatched::read) }
+  val unsnoozeThread get() = UnsnoozeThreadRpc.rpc
+  private object UnsnoozeThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnsnoozeThread::write, Dispatched::read) }
+  val pinThread get() = PinThreadRpc.rpc
+  private object PinThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", PinThread::write, Dispatched::read) }
+  val unpinThread get() = UnpinThreadRpc.rpc
+  private object UnpinThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", UnpinThread::write, Dispatched::read) }
+  val reorderActiveThread get() = ReorderActiveThreadRpc.rpc
+  private object ReorderActiveThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", ReorderActiveThread::write, Dispatched::read) }
+  val markThreadUnread get() = MarkThreadUnreadRpc.rpc
+  private object MarkThreadUnreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", MarkThreadUnread::write, Dispatched::read) }
+  val visitThread get() = VisitThreadRpc.rpc
+  private object VisitThreadRpc { val rpc = CommandRpc("orchestration.dispatchCommand", VisitThread::write, Dispatched::read) }
   val worktreeSetup get() = WorktreeSetupRpc.rpc
   private object WorktreeSetupRpc { val rpc = Rpc("subscribeWorktreeSetup", WorktreeSetupQuery::write, WorktreeSetup::read) }
   val retryPreparedRun get() = RetryPreparedRunRpc.rpc
@@ -246,6 +264,393 @@ internal data class RenameThread(
       key("threadId")
       key("title")
       key("regenerateTitle")
+    }
+  }
+}
+internal data class SettleThread(
+  val commandId: String,
+  val threadId: ThreadId,
+  val expectedLatestRunId: String? = null,
+  val settledAt: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.settle")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    if (expectedLatestRunId != null) { out.key("expectedLatestRunId"); JsonWriter.quote(out, expectedLatestRunId) }
+    if (settledAt != null) { out.key("settledAt"); JsonWriter.quote(out, settledAt) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): SettleThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var expectedLatestRunId: String? = null
+      var settledAt: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> expectedLatestRunId = if (r.readNull()) null else r.readString()
+          3 -> settledAt = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return SettleThread(
+        commandId = commandId ?: r.fail("missing SettleThread.commandId"),
+        threadId = threadId ?: r.fail("missing SettleThread.threadId"),
+        expectedLatestRunId = expectedLatestRunId,
+        settledAt = settledAt,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("SettleThread") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("expectedLatestRunId")
+      key("settledAt")
+    }
+  }
+}
+internal data class UnsettleThread(
+  val commandId: String,
+  val threadId: ThreadId,
+  val reason: TriageReason,
+  val restoreUnsettledAt: Present<String>? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.unsettle")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("reason"); JsonWriter.quote(out, reason.wire)
+    if (restoreUnsettledAt != null) { out.key("restoreUnsettledAt"); val held = restoreUnsettledAt.value; if (held == null) out.append("null") else JsonWriter.quote(out, held) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): UnsettleThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var reason: TriageReason? = null
+      var restoreUnsettledAt: Present<String>? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> reason = TriageReason.read(r)
+          3 -> restoreUnsettledAt = Present(if (r.readNull()) null else r.readString())
+          else -> r.skipValue()
+        }
+      }
+      return UnsettleThread(
+        commandId = commandId ?: r.fail("missing UnsettleThread.commandId"),
+        threadId = threadId ?: r.fail("missing UnsettleThread.threadId"),
+        reason = reason ?: r.fail("missing UnsettleThread.reason"),
+        restoreUnsettledAt = restoreUnsettledAt,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UnsettleThread") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("reason")
+      key("restoreUnsettledAt")
+    }
+  }
+}
+internal data class SnoozeThread(
+  val commandId: String,
+  val threadId: ThreadId,
+  val snoozedUntil: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.snooze")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("snoozedUntil"); JsonWriter.quote(out, snoozedUntil)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): SnoozeThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var snoozedUntil: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> snoozedUntil = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return SnoozeThread(
+        commandId = commandId ?: r.fail("missing SnoozeThread.commandId"),
+        threadId = threadId ?: r.fail("missing SnoozeThread.threadId"),
+        snoozedUntil = snoozedUntil ?: r.fail("missing SnoozeThread.snoozedUntil"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("SnoozeThread") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("snoozedUntil")
+    }
+  }
+}
+internal data class UnsnoozeThread(
+  val commandId: String,
+  val threadId: ThreadId,
+  val reason: TriageReason,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.unsnooze")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("reason"); JsonWriter.quote(out, reason.wire)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): UnsnoozeThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var reason: TriageReason? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> reason = TriageReason.read(r)
+          else -> r.skipValue()
+        }
+      }
+      return UnsnoozeThread(
+        commandId = commandId ?: r.fail("missing UnsnoozeThread.commandId"),
+        threadId = threadId ?: r.fail("missing UnsnoozeThread.threadId"),
+        reason = reason ?: r.fail("missing UnsnoozeThread.reason"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UnsnoozeThread") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("reason")
+    }
+  }
+}
+internal data class PinThread(
+  val commandId: String,
+  val threadId: ThreadId,
+  val orderKey: String? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.pin")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    if (orderKey != null) { out.key("orderKey"); JsonWriter.quote(out, orderKey) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): PinThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var orderKey: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> orderKey = if (r.readNull()) null else r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return PinThread(
+        commandId = commandId ?: r.fail("missing PinThread.commandId"),
+        threadId = threadId ?: r.fail("missing PinThread.threadId"),
+        orderKey = orderKey,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("PinThread") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("orderKey")
+    }
+  }
+}
+internal data class UnpinThread(
+  val commandId: String,
+  val threadId: ThreadId,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.unpin")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): UnpinThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          else -> r.skipValue()
+        }
+      }
+      return UnpinThread(
+        commandId = commandId ?: r.fail("missing UnpinThread.commandId"),
+        threadId = threadId ?: r.fail("missing UnpinThread.threadId"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("UnpinThread") {
+    init {
+      key("commandId")
+      key("threadId")
+    }
+  }
+}
+internal data class ReorderActiveThread(
+  val commandId: String,
+  val threadId: ThreadId,
+  val orderKey: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.active.reorder")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("orderKey"); JsonWriter.quote(out, orderKey)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): ReorderActiveThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var orderKey: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> orderKey = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return ReorderActiveThread(
+        commandId = commandId ?: r.fail("missing ReorderActiveThread.commandId"),
+        threadId = threadId ?: r.fail("missing ReorderActiveThread.threadId"),
+        orderKey = orderKey ?: r.fail("missing ReorderActiveThread.orderKey"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("ReorderActiveThread") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("orderKey")
+    }
+  }
+}
+internal data class MarkThreadUnread(
+  val commandId: String,
+  val threadId: ThreadId,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.mark-unread")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): MarkThreadUnread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          else -> r.skipValue()
+        }
+      }
+      return MarkThreadUnread(
+        commandId = commandId ?: r.fail("missing MarkThreadUnread.commandId"),
+        threadId = threadId ?: r.fail("missing MarkThreadUnread.threadId"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("MarkThreadUnread") {
+    init {
+      key("commandId")
+      key("threadId")
+    }
+  }
+}
+internal data class VisitThread(
+  val commandId: String,
+  val threadId: ThreadId,
+  val visitedAt: String,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("type"); JsonWriter.quote(out, "thread.visit")
+    out.key("commandId"); JsonWriter.quote(out, commandId)
+    out.key("threadId"); JsonWriter.quote(out, threadId.value)
+    out.key("visitedAt"); JsonWriter.quote(out, visitedAt)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): VisitThread {
+      var commandId: String? = null
+      var threadId: ThreadId? = null
+      var visitedAt: String? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> commandId = r.readString()
+          1 -> threadId = ThreadId(r.readString())
+          2 -> visitedAt = r.readString()
+          else -> r.skipValue()
+        }
+      }
+      return VisitThread(
+        commandId = commandId ?: r.fail("missing VisitThread.commandId"),
+        threadId = threadId ?: r.fail("missing VisitThread.threadId"),
+        visitedAt = visitedAt ?: r.fail("missing VisitThread.visitedAt"),
+      )
+    }
+  }
+
+  private object Keys : KeyTable("VisitThread") {
+    init {
+      key("commandId")
+      key("threadId")
+      key("visitedAt")
     }
   }
 }
@@ -2234,6 +2639,24 @@ internal data class CommandOutputFrame(
       key("text")
       key("truncated")
       key("running")
+    }
+  }
+}
+
+internal enum class TriageReason(val wire: String) {
+  User("user"),
+  Unknown("");
+
+  companion object {
+    fun read(r: JsonReader): TriageReason {
+      val index = r.readToken(Tokens)
+      return if (index < 0) Unknown else entries[index]
+    }
+  }
+
+  private object Tokens : KeyTable("TriageReason") {
+    init {
+      key("user")
     }
   }
 }

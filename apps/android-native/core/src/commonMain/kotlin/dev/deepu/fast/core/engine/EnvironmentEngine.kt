@@ -6,18 +6,19 @@ import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.Seq
 import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ThreadState
+import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.outbox.CommandWire
-import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
+import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.GateAnswer
 import dev.deepu.fast.core.outbox.Outbox
-import dev.deepu.fast.core.outbox.Seen
-import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.outbox.Receipt
 import dev.deepu.fast.core.outbox.Reopened
+import dev.deepu.fast.core.outbox.Seen
+import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.CacheEvent
@@ -25,6 +26,9 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.persist.Storage
+import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.persist.ThreadManifest
 import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.HostThreads
@@ -33,9 +37,6 @@ import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadFamily
-import dev.deepu.fast.core.persist.Storage
-import dev.deepu.fast.core.persist.StoredOperation
-import dev.deepu.fast.core.persist.ThreadManifest
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.runtime.Front
@@ -44,8 +45,8 @@ import dev.deepu.fast.core.runtime.Residents
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
-import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -103,6 +104,8 @@ class EngineConfig internal constructor(
   internal val ahead: AheadLane? = null,
   /** Called on any thread after [EnvironmentEngine.hostThreads] changed. */
   internal val threadsChanged: () -> Unit = {},
+  /** The user's changes to threads that the host does not have yet, for the first list this engine shows. */
+  internal val patches: List<RowPatch> = emptyList(),
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -302,7 +305,7 @@ private constructor(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
       config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills, config.grant, config.threadsChanged,
     ) { message -> mailbox.post(Call.FromOwner(message)) }
-  private val shellOwner = ShellOwner(parts, config.label)
+  private val shellOwner = ShellOwner(parts, config.label, config.patches)
   private val wire =
     Link(
       config.connector, bounds, config.elapsedMs, scope, config.network(),
@@ -374,6 +377,17 @@ private constructor(
   internal fun recountOlderSettled() = shellOwner.recount()
 
   internal fun rowPatches(read: () -> List<RowPatch>) = shellOwner.rowPatches(read)
+
+  /** Keeps an open screen of [thread] from marking it read again. The next open does. */
+  internal fun leaveUnread(thread: ThreadId) {
+    threads.load()?.get(thread)?.leaveUnread()
+  }
+
+  /** When the host archived [thread], or null when this session has not heard of it. */
+  internal fun archivedAt(thread: ThreadId): Timestamp? = shellOwner.archivedAt[thread.value]
+
+  /** When the guest link into [thread] ends. Only a thread this device has read says so. */
+  internal fun guestLinkUntil(thread: ThreadId): Timestamp = threads.load()?.get(thread)?.view?.value?.state?.meta?.guestLinkUntil ?: Timestamp.None
 
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>
@@ -945,6 +959,9 @@ private constructor(
   private inner class AheadPort : ReadAhead.Port {
     override val list: ShellView
       get() = shellOwner.view.value
+
+    override val patches: Map<String, List<RowPatch>>
+      get() = shellOwner.threads.patches
 
     override val asks: ChildAsks
       get() = shellOwner.asks.at(list.state?.threads)
