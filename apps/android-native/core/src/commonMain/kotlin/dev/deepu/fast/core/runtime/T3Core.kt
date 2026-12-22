@@ -10,6 +10,7 @@ import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
+import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.auth.PairFailure
 import dev.deepu.fast.core.auth.PairingLinks
 import dev.deepu.fast.core.auth.PairingParse
@@ -25,6 +26,8 @@ import dev.deepu.fast.core.net.Blobs
 import dev.deepu.fast.core.net.HttpTransport
 import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.newthread.NewThreadHandle
+import dev.deepu.fast.core.newthread.Shared
+import dev.deepu.fast.core.newthread.UnsentThread
 import dev.deepu.fast.core.persist.DatabaseFiles
 import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StorageDispatchers
@@ -82,8 +85,30 @@ interface T3Core {
   /** Main-safe. Reads [environment]'s archived threads from the host once; [ArchivedHandle.close] it when the screen goes. */
   fun archived(environment: EnvironmentId): ArchivedHandle
 
-  /** The app's one new-thread draft. Main-safe and never suspends. Its model updates as host facts arrive. Before Ready it is an ended handle. */
-  fun newThread(): NewThreadHandle
+  /**
+   * Opens the new-thread draft [draft], or an empty one when there is none by that name or none is named. Main-safe and never
+   * suspends. Its model updates as host facts arrive. Before Ready it is an ended handle. A draft nobody has open that holds
+   * neither text nor images is not kept.
+   */
+  fun newThread(draft: String? = null): NewThreadHandle
+
+  /** The new threads this device holds that no screen shows and no host lists yet, latest first. */
+  val unsent: StateFlow<List<UnsentThread>>
+
+  /**
+   * Puts what another app shared into the draft [into], the one open in the window it came to, when that can take all of it, or
+   * else into a draft of its own named [id]. Answers once the text is stored. Handing over the same share again adds only what is
+   * missing. Null before Ready.
+   */
+  suspend fun share(id: String, text: String, images: List<ImageSource>, into: String? = null): Shared?
+
+  /** Starts a draft whose start failed again, as it was asked for. False when the draft has to be opened for that. */
+  fun startAgain(draft: String): Boolean
+
+  /** Hides a draft at once and removes it a little later, unless [bringBack] comes first. False when it is starting or gone. */
+  fun throwAway(draft: String): Boolean
+
+  fun bringBack(draft: String)
 
   /** Returns at once. The first call starts the core. Stored host facts wait for [firstFrame] when supplied. */
   fun start(firstFrame: Deferred<Unit>? = null)

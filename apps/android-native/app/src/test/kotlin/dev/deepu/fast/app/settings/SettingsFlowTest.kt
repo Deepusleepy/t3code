@@ -17,6 +17,7 @@ import dev.deepu.fast.app.LaunchRequest
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.fakeSocketThread
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.EnvironmentId
@@ -163,7 +164,7 @@ class SettingsFlowTest {
 
   private fun show(core: T3Core) {
     val pairings = Pairings(core, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
     compose.waitForIdle()
   }
 

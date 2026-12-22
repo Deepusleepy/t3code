@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.test.ext.junit.rules.ActivityScenarioRule
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.core.ThreadRef
@@ -57,7 +58,7 @@ class AppRig(private val compose: AndroidComposeTestRule<ActivityScenarioRule<Co
   fun refOf(title: String): ThreadRef = core.threads.value.rows.first { it.title == title }.ref
 
   fun show(dark: Boolean = false) {
-    compose.setContent { FastThemeProvider(dark) { FastAppRoot(core, Pairings(core, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
+    compose.setContent { FastThemeProvider(dark) { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), MutableStateFlow(LaunchRequest(1))) } }
   }
 
   fun shows(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()

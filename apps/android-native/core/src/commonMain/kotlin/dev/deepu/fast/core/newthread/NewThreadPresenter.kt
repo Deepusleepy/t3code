@@ -34,7 +34,6 @@ import kotlin.concurrent.Volatile
  * device, the default when neither the project nor its host names one. [sent] is the launch as it may have left this device.
  */
 internal data class Draft(
-  val revision: Long,
   val environment: EnvironmentId?,
   val project: ProjectPick?,
   val model: ModelPick?,
@@ -49,7 +48,28 @@ internal data class Draft(
   val sent: LaunchThread?,
   /** The draft lost its host while it held work. It follows no other until the user picks one. */
   val needsHost: Boolean = false,
-)
+  /** A host refused a launch of [threadId], so it may still have made that thread. */
+  val tried: Boolean = false,
+  /** A stored launch this build cannot read, exactly as it was found. */
+  val unread: String? = null,
+  val touchedAtMs: Long = 0,
+) {
+  /** Whether the user chose how it runs. Where it runs and its model are remembered for the next draft instead. */
+  val hasPicks: Boolean
+    get() = runtime != null || plan != null || workspace != null
+}
+
+/** The shortest end of [path] no other of [paths] ends in, or all of it. */
+internal fun folderOf(path: String, paths: List<String>): String {
+  fun parts(each: String) = each.split('/', '\\').filter { it.isNotEmpty() }
+  val own = parts(path)
+  val others = paths.filter { it != path }.map(::parts)
+  for (count in 1..own.size) {
+    val end = own.takeLast(count)
+    if (others.none { it.takeLast(count) == end }) return end.joinToString("/")
+  }
+  return path
+}
 
 /** One host's projects ordered by their latest thread, read once per shell. */
 internal class ShellIndex(
@@ -70,12 +90,13 @@ internal class ShellIndex(
 
   private fun choicesOf(scratchRoot: String?): List<ProjectChoice> {
     val out = ArrayList<ProjectChoice>(projects.size + 1)
+    val alike = projects.groupBy { it.title }.filterValues { it.size > 1 }
     val scratch = scratchRoot?.let(::pathKey)?.takeIf { it.isNotEmpty() }
     var hasScratch = false
     for (project in projects) {
       val isScratch = scratch != null && pathKey(project.workspaceRoot) == scratch
       hasScratch = hasScratch || isScratch
-      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot, isScratch)
+      out += ProjectChoice(ProjectPick.Existing(project.id), project.title, project.workspaceRoot, isScratch, alike[project.title]?.let { folderOf(project.workspaceRoot, it.map(Project::workspaceRoot)) })
     }
     if (!hasScratch && scratch != null) out += ProjectChoice(ProjectPick.Scratch, "Scratch", null, isScratch = true)
     return out
@@ -198,6 +219,7 @@ internal object NewThreadPresenter {
   private val EMPTY_MESSAGE_ONLY = setOf(StartBlocker.EmptyMessage)
   private val NO_IMAGE_BLOCKERS = emptySet<StartBlocker>()
   private const val TITLE_LIMIT = 50
+  private const val LINE_LIMIT = 160
   private const val ANTIGRAVITY = "antigravity"
 
   /** The draft's host. A held host that is gone is no host; only a draft that holds none, and lost none, follows the first online host. */
@@ -229,18 +251,15 @@ internal object NewThreadPresenter {
   fun present(
     draft: Draft,
     phase: LaunchPhase,
-    incoming: String,
     hosts: List<EnvironmentModel>,
     facts: HostFacts?,
     index: ShellIndex?,
     images: HeldImages,
-    kept: HeldImages,
     files: Map<ProjectId, FileRead> = emptyMap(),
-  ): NewThreadModel = show(draft, phase, incoming, hosts, facts, resolve(draft, hosts, facts, index, files), images, kept)
+  ): NewThreadModel = show(LaunchDraft.State(draft, phase), hosts, facts, resolve(draft, hosts, facts, index, files), images, unsaved = false, screen = null)
 
-  fun show(draft: Draft, phase: LaunchPhase, incoming: String, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved, images: HeldImages, kept: HeldImages): NewThreadModel {
-    val sent = draft.sent
-    val text = sent?.initialMessage?.text ?: draft.text
+  fun show(now: LaunchDraft.State, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved, images: HeldImages, unsaved: Boolean, screen: Any?): NewThreadModel {
+    val draft = now.draft
     return NewThreadModel(
       hosts = hosts,
       host = resolved.host?.id,
@@ -255,25 +274,26 @@ internal object NewThreadPresenter {
       workspaces = resolved.workspaces,
       workspace = resolved.workspace,
       workspaceDefault = resolved.workspaceDefault,
-      text = text,
+      text = draft.text,
+      arrived = now.arrived,
       images = images.images,
-      preparing = images.preparing + kept.preparing,
+      preparing = images.preparing,
       takesImages = facts?.abilities?.attachments == true,
-      imagesUnread = images.stored == StoredRead.Failed || kept.stored == StoredRead.Failed,
-      kept = if (sent != null) joinWritten(draft.text, incoming) else incoming,
-      keptImages = kept.images.size,
-      locked = sent != null,
-      phase = phase,
-      blockers = blockersOf(draft, resolved, images, kept, facts),
+      imagesUnread = images.stored == StoredRead.Failed,
+      unsaved = unsaved,
+      locked = draft.sent != null || draft.unread != null,
+      phase = now.phase,
+      blockers = blockersOf(draft, resolved, images, facts),
       factsLive = facts?.live == true,
+      elsewhere = now.screen !== screen,
     )
   }
 
-  fun canStart(draft: Draft, resolved: Resolved, images: HeldImages, kept: HeldImages, facts: HostFacts?, phase: LaunchPhase): Boolean =
-    !phase.holdsDraft && blockersOf(draft, resolved, images, kept, facts).isEmpty()
+  fun canStart(draft: Draft, resolved: Resolved, images: HeldImages, facts: HostFacts?, phase: LaunchPhase): Boolean =
+    !phase.holdsDraft && blockersOf(draft, resolved, images, facts).isEmpty()
 
   /** Why a launch of [draft] with [images] could not go to [resolved] now. A locked launch is judged by what it carries. */
-  private fun blockersOf(draft: Draft, resolved: Resolved, held: HeldImages, kept: HeldImages, facts: HostFacts?): Set<StartBlocker> {
+  private fun blockersOf(draft: Draft, resolved: Resolved, held: HeldImages, facts: HostFacts?): Set<StartBlocker> {
     val sent = draft.sent
     if (sent != null) {
       val first = sent.initialMessage
@@ -283,8 +303,8 @@ internal object NewThreadPresenter {
     val imageBlockers =
       buildSet {
         if (images.isNotEmpty() && facts != null && !facts.abilities.attachments) add(StartBlocker.ImagesUnsupported)
-        if (held.preparing + kept.preparing > 0) add(StartBlocker.ImagesPreparing)
-        if (held.stored == StoredRead.Reading || kept.stored == StoredRead.Reading) add(StartBlocker.ImagesLoading)
+        if (held.preparing > 0) add(StartBlocker.ImagesPreparing)
+        if (held.stored == StoredRead.Reading) add(StartBlocker.ImagesLoading)
         if (images.size > ImageRules.MAX_PER_MESSAGE) add(StartBlocker.TooManyImages)
         if (!ImageRules.fitsOneMessage(images)) add(StartBlocker.ImagesTooLarge)
       }
@@ -331,7 +351,7 @@ internal object NewThreadPresenter {
     val model = modelOf(draft.model, draft.lastModel, providers, own, facts?.defaults)
     val provider = if (model != null) providers.firstOrNull { it.instanceId == model.instanceId } else null
     val runtimes = runtimesOf(provider, ceiling)
-    val runtime = draft.runtime?.takeIf { allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, offeredRuntimes(provider))
+    val runtime = draft.runtime?.takeIf { it == RuntimeMode.Unknown || allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, offeredRuntimes(provider))
     val workspaces = workspacesOf(project, facts, index)
     val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
     val followsDefaults = draft.workspace == null && worktreeOffered && chosen?.isScratch == false
@@ -377,6 +397,9 @@ internal object NewThreadPresenter {
       initialMessage = LaunchMessage(text = text, attachments = CommandWire.attachments(attachments), messageId = draft.messageId),
     )
   }
+
+  /** The first written line of [text], short enough for a row. */
+  fun lineOf(text: String): String = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(LINE_LIMIT).orEmpty()
 
   fun titleOf(text: String): String {
     val line = text.trim().split(WHITESPACE).joinToString(" ")

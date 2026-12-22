@@ -60,8 +60,8 @@ class NewThreadBenchTest {
     val hosts = listOf(EnvironmentModel(env, "Bench", "http://bench.local:3773", LinkStatus.Online))
     val facts = busyFacts(env)
     val shell = busyShell(projects = 300, threads = 5_000)
-    val draft = Draft(0, null, null, null, null, null, null, null, "Fix the flaky test in the list", ThreadId("t-new"), "c-new", MessageId("m-new"), null)
-    val first = NewThreadPresenter.present(draft, LaunchPhase.Editing, "", hosts, facts, ShellIndex.of(shell), HeldImages.NONE, HeldImages.NONE)
+    val draft = Draft(null, null, null, null, null, null, null, "Fix the flaky test in the list", ThreadId("t-new"), "c-new", MessageId("m-new"), null)
+    val first = NewThreadPresenter.present(draft, LaunchPhase.Editing, hosts, facts, ShellIndex.of(shell), HeldImages.NONE)
     assertEquals(301, first.projects.size)
     assertEquals(ProjectPick.Scratch, first.projects.last().pick)
     assertNotNull(first.model)
@@ -70,8 +70,8 @@ class NewThreadBenchTest {
     report("newthread-1 shell index, once per shell change", samples(200, 300) { ShellIndex.of(shell).projects.size.toLong() })
     val index = ShellIndex.of(shell)
     var typed = 0
-    report("newthread-2 model per keystroke, index held", samples(2_000, 2_000) { NewThreadPresenter.present(draft.copy(revision = (++typed).toLong(), text = draft.text + typed), LaunchPhase.Editing, "", hosts, facts, index, HeldImages.NONE, HeldImages.NONE).projects.size.toLong() })
-    report("newthread-3 first model, cold: index + model", samples(200, 300) { NewThreadPresenter.present(draft, LaunchPhase.Editing, "", hosts, facts, ShellIndex.of(shell), HeldImages.NONE, HeldImages.NONE).projects.size.toLong() })
+    report("newthread-2 model per keystroke, index held", samples(2_000, 2_000) { NewThreadPresenter.present(draft.copy(text = draft.text + ++typed), LaunchPhase.Editing, hosts, facts, index, HeldImages.NONE).projects.size.toLong() })
+    report("newthread-3 first model, cold: index + model", samples(200, 300) { NewThreadPresenter.present(draft, LaunchPhase.Editing, hosts, facts, ShellIndex.of(shell), HeldImages.NONE).projects.size.toLong() })
   }
 
   private fun busyFacts(env: EnvironmentId): HostFacts {

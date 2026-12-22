@@ -32,6 +32,7 @@ import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.nav.Route
+import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.theme.LightTheme
@@ -394,7 +395,7 @@ class FilesFlowTest {
     core = pairedCore()
     launches.value = LaunchRequest(1, thread = core.threads.value.rows.first().ref)
     val pairings = Pairings(core, scope)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, mutableIntStateOf(0), launches) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, pairings, Shares(core, { null }, scope), mutableIntStateOf(0), launches) } }
     browse()
   }
 
@@ -459,7 +460,7 @@ class FilesFlowTest {
     val (parent, child) = core.threads.value.rows.map { it.ref }
     world.nest(child.threadId.value, parent.threadId.value)
     launches.value = LaunchRequest(1, thread = child)
-    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), mutableIntStateOf(0), launches) } }
+    compose.setContent { FastThemeProvider { FastAppRoot(core, Pairings(core, scope), Shares(core, { null }, scope), mutableIntStateOf(0), launches) } }
     compose.waitUntil(WAIT_MS) { core.threads.value.rows.none { it.ref == child } }
     waitFor("Thread actions", description = true)
     compose.waitForIdle()

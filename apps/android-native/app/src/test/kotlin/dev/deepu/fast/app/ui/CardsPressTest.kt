@@ -1,5 +1,6 @@
 package dev.deepu.fast.app.ui
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableFloatStateOf
@@ -38,7 +39,6 @@ import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
-import dev.deepu.fast.app.newthread.SharedText
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.core.EnvironmentId
@@ -65,10 +65,8 @@ import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
-import java.io.IOException
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -109,6 +107,7 @@ class CardsPressTest {
   private val restoration = StateRestorationTester(compose)
   private var away = false
   private var newThread = false
+  private var draft = ""
   private val store = GatedStore()
   private val vault = InMemoryVault()
   private var process: Job? = null
@@ -127,7 +126,7 @@ class CardsPressTest {
       val shownOn = core
       FastThemeProvider {
         CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
-          if (newThread) NewThreadScreen(shownOn, WarmHandles(shownOn), Route.NewThread("2"), SharedText(), {}, {})
+          if (newThread) NewThreadScreen(shownOn, Route.NewThread("2", draft, full = true), { away }, null, {}, {}, {}, { away = true })
           else ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it }, {})
         }
       }
@@ -150,11 +149,9 @@ class CardsPressTest {
     return core
   }
 
-  /** The device's own database, whose reads of a composer's images can be held, and which can refuse to delete any. */
+  /** The device's own database, whose reads of a composer's images can be held. */
   private class GatedStore(private val real: SQLiteDriver = AndroidSQLiteDriver()) : SQLiteDriver {
     @Volatile var held: CountDownLatch? = null
-    @Volatile var refusesDeletes = false
-    val draftSaves = AtomicInteger()
 
     override fun open(fileName: String): SQLiteConnection {
       val connection = real.open(fileName)
@@ -164,8 +161,7 @@ class CardsPressTest {
           return object : SQLiteStatement by statement {
             override fun step(): Boolean {
               if (sql.startsWith("SELECT") && "FROM images WHERE kind = ?" in sql) held?.await()
-              if (refusesDeletes && sql.startsWith("DELETE FROM images")) throw IOException("disk full")
-              return statement.step().also { if (sql.startsWith("INSERT INTO launch_draft")) draftSaves.incrementAndGet() }
+              return statement.step()
             }
           }
         }
@@ -177,14 +173,13 @@ class CardsPressTest {
   private fun coldNewThread(text: String, photo: Boolean) {
     leaveTheScreen()
     core.newThread().apply {
+      this@CardsPressTest.draft = draft
       edit(text)
       if (photo) runBlocking { withTimeout(WAIT_MS) { check(attach(listOf(ImageSource { PreparedImage("photo", "thumb", "old.png", "image/png", 10, 4, 4) })).await().added == 1) } }
       runBlocking { withTimeout(WAIT_MS) { model.first { it.canStart && it.images.isNotEmpty() == photo } } }
       close()
     }
-    val saves = store.draftSaves.get()
-    core.lifecycle(AppLifecycle.Background)
-    compose.waitUntil(WAIT_MS) { store.draftSaves.get() > saves }
+    compose.waitUntil(WAIT_MS) { storedText(draft) == text }
     runBlocking { process!!.cancelAndJoin() }
     store.held = CountDownLatch(1)
     core = startedCore("cards-press")
@@ -192,6 +187,11 @@ class CardsPressTest {
     showTheScreen()
     awaitNode(hasText("Start") and isEnabled())
   }
+
+  private fun storedText(draft: String): String? =
+    SQLiteDatabase.openDatabase(File(compose.activity.filesDir, "cards-press/user.db").path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+      db.rawQuery("SELECT text FROM launch_drafts WHERE id = ?", arrayOf(draft)).use { if (it.moveToFirst()) it.getString(0) else null }
+    }
 
   private fun read() {
     store.held!!.countDown()
@@ -406,29 +406,10 @@ class CardsPressTest {
     leaveTheScreen()
     read()
     showTheScreen()
-    runBlocking { withTimeout(WAIT_MS) { core.newThread().model.first { it.canStart } } }
+    runBlocking { withTimeout(WAIT_MS) { core.newThread(draft).model.first { it.canStart } } }
     compose.waitForIdle()
     compose.onNode(hasSetTextAction()).assert(hasText("only words"))
     assertEquals(0, launches())
-  }
-
-  @Test
-  fun clearOnAColdStartEmptiesTheDraftOrKeepsAllOfItAndSaysSo() {
-    coldNewThread("old words", photo = true)
-    store.refusesDeletes = true
-    compose.onNode(hasText("Clear")).performClick()
-    read()
-    awaitNode(hasText("This phone could not clear the draft", substring = true))
-    awaitNode(hasContentDescription("Remove old.png"))
-    compose.onNode(hasSetTextAction()).assert(hasText("old words"))
-
-    store.refusesDeletes = false
-    compose.onNode(hasText("Clear")).performClick()
-    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Remove old.png") or hasText("old words")).fetchSemanticsNodes().isEmpty() }
-    compose.onNode(hasSetTextAction()).performTextInput("new words")
-    reopenTheScreen()
-    compose.onNode(hasSetTextAction()).assert(hasText("new words"))
-    compose.onNode(hasContentDescription("Remove old.png")).assertDoesNotExist()
   }
 
   private fun showImages(held: HeldImages) = compose.runOnIdle { (screen as LateImages).images.value = held }

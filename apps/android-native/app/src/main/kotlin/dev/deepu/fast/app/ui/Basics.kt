@@ -3,6 +3,7 @@ package dev.deepu.fast.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -69,12 +70,17 @@ fun Pressable(
   enabled: Boolean = true,
   fadeWhenDisabled: Boolean = true,
   label: String? = null,
+  onLongClick: (() -> Unit)? = null,
+  longClickLabel: String? = null,
   content: @Composable () -> Unit,
 ) {
   Box(
     modifier
       .then(if (!enabled && fadeWhenDisabled) Modifier.alpha(Fast.motion.disabledAlpha) else Modifier)
-      .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+      .then(
+        if (onLongClick == null) Modifier.clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        else Modifier.combinedClickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onLongClickLabel = longClickLabel, onLongClick = onLongClick, onClick = onClick)
+      )
       .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
     contentAlignment = Alignment.Center,
   ) {
