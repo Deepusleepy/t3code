@@ -24,9 +24,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarksList
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.actions.ActionBar
 import dev.deepu.fast.app.actions.ActionNotes
 import dev.deepu.fast.app.actions.RowMenu
