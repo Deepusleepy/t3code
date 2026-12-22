@@ -1,10 +1,12 @@
 package dev.deepu.fast.app.thread
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -26,8 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import dev.deepu.fast.app.PerfMarksItem
 import dev.deepu.fast.app.theme.Fast
-import dev.deepu.fast.app.ui.AssistantBlock
 import dev.deepu.fast.app.ui.AssistantMessage
+import dev.deepu.fast.app.ui.AssistantPiece
 import dev.deepu.fast.app.ui.AuthorLine
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.ContextDivider
@@ -43,6 +45,7 @@ import dev.deepu.fast.app.ui.UserBubble
 import dev.deepu.fast.app.ui.WorkGroup
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.markdown.MdCode
 import dev.deepu.fast.core.markdown.MdHeading
 import dev.deepu.fast.core.markdown.MdImage
@@ -61,76 +64,94 @@ import dev.deepu.fast.core.present.OlderHistory
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.PlanRow
 import dev.deepu.fast.core.present.ReasoningRow
+import dev.deepu.fast.core.present.ReplyPiece
+import dev.deepu.fast.core.present.ReplyPieces
 import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.SubagentRow
 import dev.deepu.fast.core.present.UnsupportedRow
 import dev.deepu.fast.core.present.UserMessageRow
+import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
+import kotlin.math.abs
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 
 /**
- * The list items of [rows]: one per row, except the row keyed [splitKey], which renders one item
- * per markdown block while it has more than one. Every item knows the row that owns it.
+ * The list items of [rows]: one per row, except a long finished reply, which is one item per
+ * [ReplyPiece], and the row keyed [splitKey], which is one item per markdown block while it has more
+ * than one. Every item knows the row that owns it.
  */
 @Immutable
 class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
-  private val split: Int
-  private val blocks: Int
+  private val pieces: Array<List<ReplyPiece>?>?
+  private val starts: IntArray?
 
   init {
-    var at = -1
-    var size = 1
-    if (splitKey != null) {
-      for (index in rows.indices.reversed()) {
-        if (rows[index].key == splitKey) {
-          at = index
-          break
-        }
-      }
-      val parts = (rows.getOrNull(at) as? AssistantMessageRow)?.blocks?.size ?: 0
-      if (parts > 1) size = parts else at = -1
+    val splitRow = if (splitKey == null) -1 else rows.indexOfLast { it.key == splitKey }
+    var split: Array<List<ReplyPiece>?>? = null
+    for (index in rows.indices) {
+      val row = rows[index] as? AssistantMessageRow ?: continue
+      val planned = row.pieces ?: (if (index == splitRow) ReplyPieces.ofBlocks(row.blocks) else null) ?: continue
+      val held = split ?: arrayOfNulls<List<ReplyPiece>>(rows.size).also { split = it }
+      held[index] = planned
     }
-    split = at
-    blocks = size
+    pieces = split
+    starts =
+      split?.let { held ->
+        IntArray(rows.size + 1).also { for (index in rows.indices) it[index + 1] = it[index] + (held[index]?.size ?: 1) }
+      }
   }
 
-  val count: Int = rows.size + blocks - 1
+  val count: Int = starts?.last() ?: rows.size
 
-  fun rowIndexOf(item: Int): Int =
-    when {
-      split < 0 || item <= split -> item
-      item < split + blocks -> split
-      else -> item - blocks + 1
-    }
+  fun rowIndexOf(item: Int): Int {
+    val starts = starts ?: return item
+    val at = starts.binarySearch(item)
+    return if (at >= 0) at else -at - 2
+  }
 
-  fun blockOf(item: Int): Int = if (split >= 0 && item >= split && item < split + blocks) item - split else WHOLE_ROW
+  /** The pieces of the reply [item] is part of, or null when the item is a whole row. */
+  fun piecesOf(item: Int): List<ReplyPiece>? = pieces?.get(rowIndexOf(item))
+
+  fun pieceIndexOf(item: Int): Int = starts?.let { item - it[rowIndexOf(item)] } ?: 0
 
   fun rowKeyOf(item: Int): String = rows[rowIndexOf(item)].key
 
   fun keyOf(item: Int): String {
-    val block = blockOf(item)
     val key = rowKeyOf(item)
-    return if (block <= 0) key else "$BLOCK_PREFIX$block:$key"
+    val piece = pieceIndexOf(item)
+    return if (piece == 0) key else "${piecesOf(item)!![piece].designator}:$key"
   }
 
+  private fun startOf(row: Int): Int = starts?.get(row) ?: row
+
   fun indexOfKey(key: String): Int {
-    if (split >= 0) {
-      val cut = blockNumberEnd(key, rows[split].key)
-      val block = if (cut > 0) key.substring(BLOCK_PREFIX.length, cut).toIntOrNull() ?: 0 else 0
-      if (block > 0) return split + block.coerceAtMost(blocks - 1)
-    }
-    for (index in rows.indices.reversed()) {
-      if (rows[index].key == key) return if (split in 0 until index) index + blocks - 1 else index
-    }
-    return -1
+    val row = rows.indexOfLast { it.key == key }
+    if (row >= 0) return startOf(row)
+    val owner = ownerOf(key)
+    val piece = pieces?.getOrNull(owner)?.let { ReplyPieces.indexOf(it, key.substring(0, ReplyPiece.designatorEnd(key))) } ?: -1
+    return if (piece < 0) -1 else startOf(owner) + piece
+  }
+
+  private fun ownerOf(key: String): Int = if (ReplyPiece.designatorEnd(key) < 0) -1 else rows.indexOfLast { it is AssistantMessageRow && isItemOf(key, it.key) }
+
+  /** Where a reader who was at [key] in [before] reads on here: the same item, or the same spot of a reply laid out differently since. -1 when its row is gone. */
+  fun indexOfSpot(before: TranscriptItems?, key: String): Int {
+    val exact = indexOfKey(key)
+    if (exact >= 0) return exact
+    val owner = ownerOf(key)
+    val was = before?.indexOfKey(key) ?: -1
+    if (owner < 0 || was < 0) return -1
+    if (pieces?.get(owner) == null) return startOf(owner)
+    val old = before!!.rows[before.rowIndexOf(was)] as? AssistantMessageRow ?: return -1
+    return startOf(owner) + ReplyPieces.sameSpot(old, before.pieceIndexOf(was), rows[owner] as AssistantMessageRow)
   }
 
   fun contentTypeOf(item: Int): Int {
     val row = rows[rowIndexOf(item)]
-    val block = blockOf(item)
-    if (block >= 0 && row is AssistantMessageRow) {
-      return when (row.blocks?.get(block)) {
+    val piece = piecesOf(item)?.get(pieceIndexOf(item))
+    if (piece != null && row is AssistantMessageRow) {
+      return when (row.blocks?.getOrNull(piece.block)) {
         is MdParagraph -> TYPE_BLOCK_PARAGRAPH
         is MdHeading -> TYPE_BLOCK_HEADING
         is MdCode -> TYPE_BLOCK_CODE
@@ -139,7 +160,7 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
         is MdTable -> TYPE_BLOCK_TABLE
         is MdRule -> TYPE_BLOCK_RULE
         is MdImage -> TYPE_BLOCK_IMAGE
-        null -> TYPE_ASSISTANT
+        null -> TYPE_TEXT_PIECE
       }
     }
     return when (row) {
@@ -158,7 +179,6 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
   }
 
   companion object {
-    private const val BLOCK_PREFIX = "block:"
     internal const val TYPE_HISTORY = 0
     private const val TYPE_USER = 1
     private const val TYPE_ASSISTANT = 2
@@ -179,17 +199,12 @@ class TranscriptItems(val rows: List<FeedRow>, splitKey: String?) {
     private const val TYPE_BLOCK_TABLE = 105
     private const val TYPE_BLOCK_RULE = 106
     private const val TYPE_BLOCK_IMAGE = 107
+    private const val TYPE_TEXT_PIECE = 108
 
-    const val WHOLE_ROW = -1
-
-    fun isItemOf(itemKey: String, rowKey: String): Boolean = itemKey == rowKey || blockNumberEnd(itemKey, rowKey) > 0
-
-    private fun blockNumberEnd(itemKey: String, rowKey: String): Int {
-      val end = itemKey.length - rowKey.length - 1
-      val isBlockOfRow =
-        end > BLOCK_PREFIX.length && itemKey.startsWith(BLOCK_PREFIX) && itemKey.indexOf(':', BLOCK_PREFIX.length) == end &&
-          itemKey.regionMatches(end + 1, rowKey, 0, rowKey.length)
-      return if (isBlockOfRow) end else -1
+    fun isItemOf(itemKey: String, rowKey: String): Boolean {
+      if (itemKey == rowKey) return true
+      val end = ReplyPiece.designatorEnd(itemKey)
+      return end > 0 && itemKey.length - end - 1 == rowKey.length && itemKey.endsWith(rowKey)
     }
 
     fun streamingSplitKey(rows: List<FeedRow>): String? {
@@ -213,6 +228,10 @@ class TranscriptActions(
   val environment: EnvironmentId,
   val open: (ThreadRef) -> Modifier,
   val author: @Composable (MessageAuthor) -> AuthorLine,
+  val evidence: (WorkEntry) -> EvidenceHandle? = { null },
+  val onRead: (Reading) -> Unit = {},
+  /** Whether something is drawn over the transcript, so nothing in it can be seen. */
+  val covered: () -> Boolean = { false },
 )
 
 private const val END_OFFSET = 1_000_000
@@ -225,6 +244,7 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   private var items: TranscriptItems? = null
   private var headerCount = 0
   private var followedRow: FeedRow? = null
+  private val sideways = HashMap<String, ScrollState>()
   internal var lastHeight = -1
   internal var lastIndex = -1
 
@@ -235,6 +255,9 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     if (lastIndex >= 0) list.requestScrollToItem(lastIndex, END_OFFSET)
   }
 
+  /** The pieces of one cut code block or table scroll sideways together. */
+  internal fun sidewaysOf(row: String, block: Int): ScrollState = sideways.getOrPut("$block:$row") { ScrollState(0) }
+
   fun followNextAppend() {
     following = true
   }
@@ -242,7 +265,8 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
   internal fun update(next: TranscriptItems, nextHeaderCount: Int) {
     val previousHeaderCount = headerCount
     val previousLastIndex = lastIndex
-    val changed = next !== items || nextHeaderCount != previousHeaderCount
+    val previous = items
+    val changed = next !== previous || nextHeaderCount != previousHeaderCount
     items = next
     headerCount = nextHeaderCount
     lastIndex = next.count - 1 + nextHeaderCount
@@ -252,17 +276,32 @@ class TranscriptHandle internal constructor(val list: LazyListState, following: 
     if (following) {
       if (endChanged) list.requestScrollToItem(lastIndex, END_OFFSET)
     } else if (changed) {
-      keepReadingPosition(next, previousHeaderCount)
+      keepReadingPosition(previous, next, previousHeaderCount)
     }
   }
 
-  private fun keepReadingPosition(next: TranscriptItems, previousHeaderCount: Int) {
+  private fun keepReadingPosition(previous: TranscriptItems?, next: TranscriptItems, previousHeaderCount: Int) {
     val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key != HISTORY_KEY } ?: return
     val key = anchor.key as? String ?: return
     val shifted = anchor.index - previousHeaderCount
-    val target = if (shifted in 0 until next.count && next.keyOf(shifted) == key) shifted else next.indexOfKey(key).takeIf { it >= 0 } ?: return
+    if (shifted in 0 until next.count && next.keyOf(shifted) == key) {
+      place(anchor, shifted + headerCount)
+      return
+    }
+    val target = next.indexOfSpot(previous, key)
+    if (target < 0) return
     val index = target + headerCount
+    val listKeepsIt = list.firstVisibleItemIndex == anchor.index && abs(index - anchor.index) <= LIST_KEEPS_WITHIN && next.keyOf(target) == key
+    if (!listKeepsIt) place(anchor, index)
+  }
+
+  private fun place(anchor: LazyListItemInfo, index: Int) {
     if (index != anchor.index) list.requestScrollToItem(index, -anchor.offset)
+  }
+
+  private companion object {
+    /** A lazy list finds its first visible item again by key when it moved no further than this, without stopping a fling. */
+    const val LIST_KEEPS_WITHIN = 100
   }
 }
 
@@ -349,16 +388,11 @@ fun Transcript(
       val r = items.rowIndexOf(item)
       val row = shownRows[r]
       val next = shownRows.getOrNull(r + 1)
-      val block = items.blockOf(item)
-      val blocks = (row as? AssistantMessageRow)?.blocks
+      val pieces = items.piecesOf(item)
       PerfMarksItem({ items.contentTypeOf(item) }) {
-        if (block >= 0 && blocks != null) {
-          AssistantBlock(
-            blocks[block],
-            first = block == 0,
-            last = block == blocks.lastIndex,
-            final = !(row as AssistantMessageRow).streaming && (next == null || next is UserMessageRow || next is DividerRow),
-          )
+        if (pieces != null && row is AssistantMessageRow) {
+          val at = items.pieceIndexOf(item)
+          AssistantPiece(row, pieces[at], first = at == 0, last = at == pieces.lastIndex, final = endsTurn(next), handle.sidewaysOf(row.key, pieces[at].block), actions)
         } else {
           FeedRowView(row, next, expanded, actions)
         }
@@ -383,6 +417,8 @@ private fun HistoryHeader(older: OlderHistory, onLoadOlder: () -> Unit) {
   }
 }
 
+private fun endsTurn(next: FeedRow?): Boolean = next == null || next is UserMessageRow || next is DividerRow
+
 @Composable
 private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, actions: TranscriptActions) {
   when (row) {
@@ -397,12 +433,12 @@ private fun FeedRowView(row: FeedRow, next: FeedRow?, expanded: Set<String>, act
         onDiscard = actions.onDiscard,
         open = actions.open,
       )
-    is AssistantMessageRow -> AssistantMessage(row, final = next == null || next is UserMessageRow || next is DividerRow)
+    is AssistantMessageRow -> AssistantMessage(row, final = endsTurn(next), actions)
     is RunFoldRow -> RunFold(row, row.open, actions.onToggleFold)
-    is WorkGroupRow -> WorkGroup(row, expanded, actions.onToggle)
+    is WorkGroupRow -> WorkGroup(row, expanded, actions)
     is ReasoningRow -> Reasoning(row, row.key in expanded, actions.onToggle)
     is SubagentRow -> Subagent(row, row.childThreadId?.let { actions.open(ThreadRef(actions.environment, it)) })
-    is PlanRow -> PlanCard(row)
+    is PlanRow -> PlanCard(row, actions)
     is ErrorRow -> ErrorLine(row)
     is NoticeRow -> Notice(row)
     is DividerRow -> ContextDivider(row)

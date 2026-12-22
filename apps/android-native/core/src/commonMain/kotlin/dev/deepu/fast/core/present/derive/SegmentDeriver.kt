@@ -833,6 +833,7 @@ internal class SegmentDeriver(
           live = activityLive,
           failed = activity.displayFailure,
           exitCode = (activity.item as? TurnItem.CommandExecution)?.exitCode,
+          evidence = activity.evidence,
         )
       }
     emit(rows.work(key, summary, live, failed, entries), foldKey)

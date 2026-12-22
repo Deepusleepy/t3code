@@ -19,10 +19,12 @@ import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.runtime.AppLifecycle
+import dev.deepu.fast.core.runtime.ForgetResult
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
@@ -88,6 +90,40 @@ class SettingsFlowTest {
     compose.onNode(hasText("Tap again to forget")).performClick()
     compose.waitUntil(WAIT_MS) { shows("No hosts yet", substring = true) }
     assertEquals(emptyList<Any>(), core.environments.value)
+  }
+
+  @Test
+  fun aForgetThatFailsSaysSoAndItsLeftoversAreFinishedWithoutForgettingAgain() {
+    val results = ArrayDeque(listOf(ForgetResult.Failed, ForgetResult.Unfinished))
+    val finishes = ArrayDeque(listOf(false, true))
+    val real = pairedCore()
+    val core =
+      object : T3Core by real {
+        override suspend fun forget(environment: EnvironmentId): ForgetResult {
+          val result = results.removeFirstOrNull() ?: error("forgotten again")
+          if (result != ForgetResult.Failed) real.forget(environment)
+          return result
+        }
+
+        override suspend fun finishForgetting() = finishes.removeFirst()
+      }
+    show(core)
+    compose.onNode(hasText("Settings")).performClick()
+    compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) }
+    compose.onNode(hasText(FakeWorld.LABEL)).performClick()
+    val forget = {
+      compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this host"))
+      compose.onNode(hasText("Forget this host")).performClick()
+      compose.onNode(hasText("Tap again to forget")).performClick()
+    }
+    forget()
+    compose.waitUntil(WAIT_MS) { shows("could not be removed", substring = true) }
+    forget()
+    compose.waitUntil(WAIT_MS) { shows("Try again now") }
+    compose.onNode(hasText("Try again now")).performClick()
+    compose.waitUntil(WAIT_MS) { finishes.size == 1 && shows("Try again now") }
+    compose.onNode(hasText("Try again now")).performClick()
+    compose.waitUntil(WAIT_MS) { shows("No hosts yet", substring = true) }
   }
 
   @Test

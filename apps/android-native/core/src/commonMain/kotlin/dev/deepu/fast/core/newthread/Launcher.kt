@@ -222,7 +222,7 @@ internal class Launcher(
 
   fun follow(target: MutableStateFlow<NewThreadModel>): Job =
     scope.launch {
-      val selected = combine(states.distinctUntilChangedBy { it.draft.environment }, hosts) { now, all ->
+      val selected = combine(states.distinctUntilChangedBy { it.draft.environment to it.draft.needsHost }, hosts) { now, all ->
         val id = NewThreadPresenter.hostOf(now.draft, all)?.id
         Triple(id, id?.let(shell), id?.let(port)?.sessions)
       }.distinctUntilChanged()
@@ -365,7 +365,7 @@ internal class Launcher(
       while (true) {
         val now = states.value
         if (now.phase != LaunchPhase.Clearing) return@launch
-        val next = if (cleared) emptied(now.draft) else now.draft.copy(revision = now.draft.revision + 1)
+        val next = if (cleared) emptied(now.draft).copy(needsHost = now.draft.needsHost && now.incoming.isNotBlank()) else now.draft.copy(revision = now.draft.revision + 1)
         val text = joinWritten(next.text, now.incoming)
         if (states.compareAndSet(now, State(next.copy(text = text), if (cleared) LaunchPhase.Editing else LaunchPhase.Failed(LaunchFailure.NotCleared, null)))) break
       }
@@ -373,29 +373,62 @@ internal class Launcher(
     }
   }
 
-  private fun emptied(draft: Draft): Draft = fresh(draft).copy(revision = draft.revision + 1, text = "", sent = null)
+  private fun emptied(draft: Draft): Draft = fresh(draft).copy(revision = draft.revision + 1, text = "", sent = null, needsHost = false)
 
   /** Whether the draft's images may change now: not while a launch is out or locked. */
   val imagesOpen: Boolean
     get() = isOpen(states.value)
 
+  /** The draft of [before] with its host forgotten, to store in the commit that forgets the host. */
+  class Leaving(val before: State, val after: State, val stored: StoredLaunchDraft)
+
   /**
-   * A forgotten host takes its picks, any launch locked to it and any attempt starting on it. The text stays as an
-   * editable draft on no host. Returns the draft to store with the host's removal, or null when the draft was not on it.
+   * Pins a draft that holds work to [environment] while it still shows that host. A host about to be forgotten goes offline
+   * first, and an unpinned draft would follow another host that is online.
    */
-  fun hostGone(environment: EnvironmentId): StoredLaunchDraft? {
+  fun stay(environment: EnvironmentId) {
+    while (true) {
+      val now = states.value
+      if (now.draft.environment != null || NewThreadPresenter.hostOf(now.draft, hosts.value)?.id != environment) return
+      if (now.draft.text.isBlank() && now.incoming.isBlank() && !holdsImages()) return
+      if (states.compareAndSet(now, State(now.draft.copy(revision = now.draft.revision + 1, environment = environment), now.phase, now.attempt, now.incoming, now.tap))) break
+    }
+    dirty.trySend(Unit)
+  }
+
+  private fun holdsImages(): Boolean = listOf(images.tray.value, images.kept.value).any { it.images.isNotEmpty() || it.preparing > 0 }
+
+  /** What [hostGone] would make of the draft now, or null when the draft was not on [environment] while the hosts were as in [seen]. Changes nothing. */
+  fun leaving(environment: EnvironmentId, holdsImages: Boolean = false, seen: List<EnvironmentModel> = hosts.value): Leaving? {
+    val now = states.value
+    val next = without(now, environment, holdsImages, seen) ?: return null
+    return Leaving(now, next, next.draft.stored())
+  }
+
+  /**
+   * A forgotten host takes every pick made on it, any launch locked to it and any attempt starting on it. Text and images
+   * stay as an editable draft that waits for the user to pick another host. [leaving] is what was stored with the removal.
+   */
+  fun hostGone(environment: EnvironmentId, holdsImages: Boolean = false, leaving: Leaving? = null, seen: List<EnvironmentModel> = hosts.value) {
     files.update { it - environment }
     while (true) {
       val now = states.value
-      if (now.draft.environment != environment && now.attempt?.environment != environment) return null
-      val next =
-        if (now.phase == LaunchPhase.Clearing) State(gone(now.draft, "", fresh = false), now.phase, incoming = now.incoming)
-        else State(gone(now.draft, now.incoming, fresh = now.attempt != null), LaunchPhase.Editing)
+      val next = if (leaving != null && now === leaving.before) leaving.after else without(now, environment, holdsImages, seen) ?: return
       if (states.compareAndSet(now, next)) {
         dirty.trySend(Unit)
-        return next.draft.stored()
+        return
       }
     }
+  }
+
+  private fun without(now: State, environment: EnvironmentId, holdsImages: Boolean, seen: List<EnvironmentModel>): State? {
+    val draft = now.draft
+    val held = draft.environment == environment || now.attempt?.environment == environment
+    if (!held && (draft.environment != null || NewThreadPresenter.hostOf(draft, seen)?.id != environment)) return null
+    val clearing = now.phase == LaunchPhase.Clearing
+    val next = gone(draft, if (clearing) "" else now.incoming, fresh = now.attempt != null, holdsImages || holdsImages())
+    if (!held && !next.needsHost) return null
+    return if (clearing) State(next, now.phase, incoming = now.incoming) else State(next, LaunchPhase.Editing)
   }
 
   fun flush() {
@@ -515,9 +548,9 @@ internal class Launcher(
       is Outcome.Unreadable -> LaunchPhase.Failed(LaunchFailure.Unreadable, null)
     }
 
-  private fun gone(draft: Draft, incoming: String, fresh: Boolean): Draft {
+  private fun gone(draft: Draft, incoming: String, fresh: Boolean, holdsImages: Boolean): Draft {
     val text = joinWritten(joinWritten(draft.sent?.initialMessage?.text.orEmpty(), draft.text), incoming)
-    val next = draft.copy(revision = draft.revision + 1, environment = null, project = null, model = null, workspace = null, text = text, sent = null)
+    val next = draft.copy(revision = draft.revision + 1, environment = null, project = null, model = null, lastModel = null, runtime = null, plan = null, workspace = null, text = text, sent = null, needsHost = text.isNotBlank() || holdsImages)
     return if (fresh || draft.sent != null) fresh(next) else next
   }
 
@@ -573,8 +606,9 @@ internal class Launcher(
         commandId = stored.commandId,
         messageId = MessageId(stored.messageId),
         sent = sent,
+        needsHost = stored.needsHost,
       )
-    if (draft.environment != null && registered != null && draft.environment !in registered) return State(gone(draft, "", fresh = true), LaunchPhase.Editing)
+    if (draft.environment != null && registered != null && draft.environment !in registered) return State(gone(draft, "", fresh = true, holdsImages = true), LaunchPhase.Editing)
     if (stored.sent != null && sent == null) return State(fresh(draft).copy(revision = draft.revision + 1), LaunchPhase.Editing)
     return State(draft, if (sent != null) LaunchPhase.Failed(LaunchFailure.Unconfirmed, null) else LaunchPhase.Editing)
   }
@@ -597,6 +631,7 @@ internal class Launcher(
       commandId = commandId,
       messageId = messageId.value,
       sent = sent?.let { StringBuilder(512).also(it::write).toString() },
+      needsHost = environment == null && needsHost,
     )
 
   private sealed interface Projection {
