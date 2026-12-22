@@ -44,10 +44,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarksList
-import dev.deepu.fast.app.actions.ActionBar
 import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
 import dev.deepu.fast.app.actions.leadLabel
@@ -152,7 +152,9 @@ fun HomeScreen(
   onOpenUnsupported: (title: String) -> Unit,
   onPair: () -> Unit,
   onOpenArchived: () -> Unit,
-  onNewThread: () -> Unit,
+  unsent: UnsentThreads,
+  onTryShareAgain: (() -> Unit)?,
+  onNewThread: (full: Boolean) -> Unit,
   onSettings: () -> Unit,
 ) {
   val theme = Fast.theme
@@ -160,6 +162,7 @@ fun HomeScreen(
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   LaunchedEffect(shownThreads, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { shownThreads.follow() } }
   val list = shownThreads.model
+  val notStarted by core.unsent.collectAsStateWithLifecycle()
   var menu by remember { mutableStateOf<OpenMenu?>(null) }
   val openMenu: (ThreadRef) -> Unit = remember(core) { { ref -> menu = OpenMenu(ref, core.choices(ref), MenuStep.Choose) } }
   val swipes = remember(core, shownThreads) { RowSwipes(core, shownThreads) { ref, choices, step -> menu = OpenMenu(ref, choices, step) } }
@@ -204,7 +207,7 @@ fun HomeScreen(
             IconButton(Glyphs.Link, "Pair a host", onClick = onPair)
           }
           Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (items.isEmpty()) {
+            if (items.isEmpty() && notStarted.isEmpty()) {
               HomeEmpty(environments, onPair, Modifier.align(Alignment.Center))
             } else {
               LazyColumn(
@@ -213,6 +216,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = overBar + theme.space.gutter),
               ) {
                 item(key = TOP_SCROLL_ANCHOR_KEY, contentType = TYPE_TOP_SCROLL_ANCHOR) { Spacer(Modifier.height(theme.space.listTop)) }
+                unsentRows(notStarted, unsent)
                 items(
                   items.size,
                   key = { items[it].key },
@@ -252,7 +256,7 @@ fun HomeScreen(
               verticalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
               horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-              ActionBar(core)
+              HomeBar(core, unsent, onTryShareAgain)
               if (environments.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3), verticalAlignment = Alignment.CenterVertically) {
                   Box(Modifier.weight(1f)) {
@@ -359,10 +363,16 @@ private fun HomeEmpty(environments: List<EnvironmentModel>, onPair: () -> Unit, 
 }
 
 @Composable
-private fun ComposeButton(onClick: () -> Unit) {
+private fun ComposeButton(onOpen: (full: Boolean) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
-  Pressable(onClick, Modifier.size(theme.size.navBar).background(colors.primary, CircleShape), label = "New thread") {
+  Pressable(
+    onClick = { onOpen(false) },
+    onLongClick = { onOpen(true) },
+    longClickLabel = "Open the whole page",
+    modifier = Modifier.size(theme.size.navBar).background(colors.primary, CircleShape),
+    label = "New thread",
+  ) {
     Icon(Glyphs.Pencil, colors.primaryForeground, theme.size.icon)
   }
 }

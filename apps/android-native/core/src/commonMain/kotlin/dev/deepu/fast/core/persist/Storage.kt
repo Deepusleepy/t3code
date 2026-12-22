@@ -5,6 +5,7 @@ import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.net.Blobs
+import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -105,7 +106,8 @@ private constructor(
   startupOperations: Map<EnvironmentId, List<StoredOperation>>,
   startupFacts: Map<EnvironmentId, String>,
   startupConfigCaches: Map<EnvironmentId, String>,
-  startupLaunchDraft: StoredLaunchDraft?,
+  startupLaunchDrafts: List<StoredLaunchDraft>,
+  startupLaunchLast: StoredLaunchLast?,
   startupThreadActions: List<Blob>,
 ) {
   companion object {
@@ -158,7 +160,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDraft, startup.threadActions)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDrafts, startup.launchLast, startup.threadActions)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -225,10 +227,14 @@ private constructor(
 
   internal fun takeConfigCachesReadAtOpen(): Map<EnvironmentId, String> = startupConfigCaches.exchange(emptyMap())
 
-  internal fun takeThreadActionsReadAtOpen(): List<Blob> = startupThreadActions.exchange(emptyList())
+  /** The launch drafts as user.db held them at open. */
+  internal val launchDraftsAtOpen: List<StoredLaunchDraft> = startupLaunchDrafts
 
-  /** The launch draft as user.db held it at open. */
-  internal val launchDraftAtOpen: StoredLaunchDraft? = startupLaunchDraft
+  /** Where the last new thread was made as user.db held it at open, until that host is forgotten. */
+  @Volatile internal var launchLastAtOpen: StoredLaunchLast? = startupLaunchLast
+    private set
+
+  internal fun takeThreadActionsReadAtOpen(): List<Blob> = startupThreadActions.exchange(emptyList())
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at
@@ -316,14 +322,15 @@ private constructor(
   }
 
   /**
-   * Forgets one host in one commit: its registration, drafts, outbox and images. [launch] replaces a launch draft that was on
-   * the host. Its cache rows read as gone from then on. Throws only when nothing was forgotten. What it left on disk goes
+   * Forgets one host in one commit: its registration, drafts, outbox and images. [launches] replace the launch drafts that
+   * were on the host. Its cache rows read as gone from then on. Throws only when nothing was forgotten. What it left on disk goes
    * with [clearForgotten].
    */
-  suspend fun forgetHost(env: EnvironmentId, launch: StoredLaunchDraft? = null, fetched: ((Registration) -> String)? = null) =
+  suspend fun forgetHost(env: EnvironmentId, launches: List<StoredLaunchDraft> = emptyList(), fetched: ((Registration) -> String)? = null) =
     lifecycle.withLock {
       revoke(env)
-      val belowGen = user.forget(env, launch, fetched)
+      val belowGen = user.forget(env, launches, fetched)
+      if (launchLastAtOpen?.environment == env.value) launchLastAtOpen = null
       forgottenRows[env] = ForgottenRows(belowGen, cache.retire(env, belowGen))
     }
 

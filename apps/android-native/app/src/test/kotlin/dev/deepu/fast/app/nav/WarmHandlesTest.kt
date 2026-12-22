@@ -21,6 +21,7 @@ import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.files.Workspace
+import dev.deepu.fast.core.newthread.UnsentThread
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ComposerModel
@@ -41,6 +42,7 @@ import dev.deepu.fast.core.runtime.ThreadHandle
 import dev.deepu.fast.core.setup.SetupProgress
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -232,7 +234,17 @@ class WarmHandlesTest {
 
     override fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?> = error("not called")
 
-    override fun newThread() = error("not called")
+    override val unsent: StateFlow<List<UnsentThread>> = MutableStateFlow(emptyList())
+
+    override fun newThread(draft: String?) = error("not called")
+
+    override suspend fun share(id: String, text: String, images: List<ImageSource>, into: String?) = error("not called")
+
+    override fun startAgain(draft: String) = error("not called")
+
+    override fun throwAway(draft: String) = error("not called")
+
+    override fun bringBack(draft: String) = error("not called")
 
     override fun host(environment: EnvironmentId) = error("not called")
 

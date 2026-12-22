@@ -19,6 +19,7 @@ import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.StartBlocker
+import dev.deepu.fast.core.newthread.UnsentState
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.UserMessageRow
 import java.io.File
@@ -79,15 +80,6 @@ class ImagesTest {
     }
   }
 
-  private fun busy(request: ClientRequest): Reply =
-    Reply.Fail(
-      JsonObject(
-        mapOf(
-          "_tag" to JsonPrimitive("OrchestrationV2ThreadLaunchError"), "commandId" to JsonPrimitive(request.payload.string("commandId")),
-          "projectId" to JsonPrimitive(request.payload.string("projectId")), "message" to JsonPrimitive("Busy."),
-        )
-      )
-    )
 
   private fun launchedAttachments(request: JsonObject): List<JsonObject> = ((request["initialMessage"] as JsonObject)["attachments"] as JsonArray).map { it as JsonObject }
 
@@ -137,38 +129,40 @@ class ImagesTest {
   }
 
   @Test
-  fun imagesSharedWhileALaunchIsLockedAreKeptAndJoinTheNextDraft() = runTest {
+  fun textAndImagesSharedWhileAThreadIsStartingBecomeADraftOfTheirOwn() = runTest {
     val rig = rig()
     val core = rig.core
-    core.world.launchScript = ::busy
+    core.world.launchScript = { Reply.Silent }
     val handle = core.core.newThread()
     handle.attach(rig.picked(rig.prepared("first.png")))
     core.pass()
     handle.edit("With a picture")
     core.pass()
     handle.start(handle.model.value, "With a picture")
-    core.until(handle) { it.locked && it.phase is LaunchPhase.Failed }
-    assertTrue(handle.model.value.locked)
+    core.pass(500)
+    assertEquals(LaunchPhase.Starting, handle.model.value.phase)
 
     val shared = rig.prepared("shared.png")
-    core.core.newThread().apply {
-      attach(rig.picked(shared))
-      close()
-    }
+    val sharing = async { core.core.share("share-1", "Shared words", rig.picked(shared)) }
     core.pass()
+    val went = checkNotNull(sharing.await())
+    assertTrue(went.saved && went.draft != handle.draft)
     assertEquals(listOf("first.png"), handle.model.value.images.map { it.name })
-    assertEquals(1, handle.model.value.keptImages)
-    assertTrue(File(shared.path).exists())
 
     core.world.launchScript = null
+    core.host.connections.last().kill()
+    core.until(handle) { it.canStart }
     handle.start(handle.model.value, "")
     core.until(handle) { it.phase is LaunchPhase.Started }
     core.pass()
-    val launches = core.host.requestsFor(FakeWorld.LAUNCH)
-    assertEquals(1, launchedAttachments(launches.last().payload).size)
+    assertEquals(1, launchedAttachments(core.host.requestsFor(FakeWorld.LAUNCH).last().payload).size)
     assertEquals(listOf("first.png"), core.world.attachments.stored.values.map { it.name })
-    assertEquals(listOf("shared.png"), handle.model.value.images.map { it.name })
-    assertEquals(0, handle.model.value.keptImages)
+    core.restart()
+    core.pass()
+    assertEquals(listOf(went.draft), core.core.unsent.value.map { it.draft })
+    val next = core.core.newThread(went.draft)
+    core.pass()
+    assertEquals("Shared words" to listOf("shared.png"), next.holds())
   }
 
   @Test
@@ -297,16 +291,17 @@ class ImagesTest {
     val before = core.screen(core.ref(1))
     core.pass()
     before.handle.attach(rig.picked(rig.prepared("kept.png")))
-    core.core.newThread().apply {
+    val written = core.core.newThread().run {
       attach(rig.picked(rig.prepared("draft.png")))
       core.pass()
       close()
+      draft
     }
     core.driver.failEvery = { sql -> IOException("busy").takeIf { sql.startsWith(READ_TRAY) } }
     core.restart()
     core.pass()
     val screen = core.screen(core.ref(1))
-    val launch = core.core.newThread()
+    val launch = core.core.newThread(written)
     core.pass()
     assertEquals(StoredRead.Reading, screen.handle.images.value.stored)
     assertTrue(StartBlocker.ImagesLoading in launch.model.value.blockers)
@@ -333,7 +328,7 @@ class ImagesTest {
   }
 
   @Test
-  fun aStartedLaunchsImagesNeverShowInTheNextDraftWhileStorageKeepsFailingToReadOrMoveThem() = runTest {
+  fun aStartedThreadNeverTurnsBackIntoADraftWhileStorageKeepsFailingToMoveItsImages() = runTest {
     val rig = rig()
     val core = rig.core
     val handle = core.core.newThread()
@@ -348,15 +343,19 @@ class ImagesTest {
     handle.start(handle.model.value, "With a picture")
     core.until(handle) { it.phase is LaunchPhase.Started }
     core.pass(5_000)
-    assertTrue(handle.model.value.images.none { it.name == "sent.png" })
-    assertTrue(core.core.newThread().model.value.images.none { it.name == "sent.png" })
+    assertIs<UnsentState.Started>(core.core.unsent.value.single().state)
+    core.driver.failEvery = null
+    core.pass(60_000)
+    assertEquals(emptyList(), core.core.unsent.value)
+    core.restart()
+    core.pass()
+    assertEquals(emptyList(), core.core.unsent.value)
   }
 
   @Test
-  fun aRetriedLaunchHidesOnlyTheImageItSentAndTheOneThatArrivedAfterTheDrawStaysWhileStorageKeepsRefusingToMoveIt() = runTest {
+  fun anImageThatArrivedAfterTheDrawIsNotSentAndBecomesADraftOfItsOwn() = runTest {
     val rig = rig()
     val core = rig.core
-    core.world.launchScript = ::busy
     val handle = core.core.newThread()
     handle.attach(rig.picked(rig.prepared("sent.png")))
     core.pass()
@@ -366,47 +365,34 @@ class ImagesTest {
     handle.attach(rig.picked(rig.prepared("late.png")))
     core.pass()
     handle.start(drawn, "With a picture")
-    core.until(handle) { it.locked && it.phase is LaunchPhase.Failed }
-
-    core.world.launchScript = null
-    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("UPDATE images SET kind = ") } }
-    handle.start(handle.model.value, "")
     core.until(handle) { it.phase is LaunchPhase.Started }
     core.pass(5_000)
     assertEquals(1, launchedAttachments(core.host.requestsFor(FakeWorld.LAUNCH).last().payload).size)
-    assertEquals(listOf("late.png"), handle.model.value.images.map { it.name })
+    val left = core.core.unsent.value.single()
+    assertEquals(1, left.images)
+    assertEquals(UnsentState.Draft, left.state)
+    val rest = core.core.newThread(left.draft)
+    core.pass()
+    assertEquals("" to listOf("late.png"), rest.holds())
   }
 
   @Test
-  fun aLaunchsImageStaysWithItsMessageWhenMovingItFailsOnceAndOnlyTheKeptImageReachesTheNextDraftAfterARestart() = runTest {
+  fun aLaunchsImageStaysWithItsMessageWhenMovingItFailsOnce() = runTest {
     val rig = rig()
     val core = rig.core
-    core.world.launchScript = ::busy
     val handle = core.core.newThread()
     handle.attach(rig.picked(rig.prepared("sent.png")))
     core.pass()
     handle.edit("With a picture")
     core.pass()
-    handle.start(handle.model.value, "With a picture")
-    core.until(handle) { it.locked && it.phase is LaunchPhase.Failed }
-    core.core.newThread().apply {
-      attach(rig.picked(rig.prepared("kept.png")))
-      close()
-    }
-    core.pass()
-
-    core.world.launchScript = null
     core.driver.failStatement = { sql -> IOException("disk full").takeIf { sql.startsWith("UPDATE images SET kind = ") } }
-    handle.start(handle.model.value, "")
+    handle.start(handle.model.value, "With a picture")
     core.until(handle) { it.phase is LaunchPhase.Started }
     core.pass(2_000)
     core.restart()
     core.pass()
 
-    val next = core.core.newThread()
-    core.pass()
-    assertFalse(next.model.value.locked)
-    assertEquals(listOf("kept.png"), next.model.value.images.map { it.name })
+    assertEquals(emptyList(), core.core.unsent.value)
     val launched = core.host.requestsFor(FakeWorld.LAUNCH).last().payload
     val messageId = ((launched["initialMessage"] as JsonObject)["messageId"] as JsonPrimitive).content
     val shown = async { core.core.imageFile(env, launchedAttachments(launched).single().let { ImageRef(messageId, it.string("id")!!, it.string("name")!!, it.string("mimeType")!!, (it["sizeBytes"] as JsonPrimitive).content.toLong(), sentAs = 0) }) }
@@ -561,13 +547,13 @@ class ImagesTest {
     core.pass(1_000)
     handle.close()
     core.restart()
-    return core.core.newThread()
+    return core.core.newThread(handle.draft)
   }
 
   private fun NewThreadHandle.holds(): Pair<String, List<String>> = model.value.let { it.text to it.images.map { image -> image.name } }
 
   @Test
-  fun aClearedDraftStaysClearedWhetherItsImagesWereReadStillBeingReadOrUnreadable() = runTest {
+  fun aThrownDraftComesBackWholeAndIsGoneWithItsFilesOnceNobodyAsksForIt() = runTest {
     for (unreadable in listOf(false, true)) {
       val rig = rig()
       val core = rig.core
@@ -578,64 +564,66 @@ class ImagesTest {
         assertTrue(handle.model.value.imagesUnread)
         core.driver.failEvery = null
       }
-      handle.discard()
-      handle.attach(rig.picked(rig.prepared("new.png")))
-      core.pass(10)
-      handle.edit("New words")
+      assertTrue(core.core.throwAway(handle.draft))
+      handle.close()
       core.pass(5_000)
-      handle.retryImages()
-      core.pass(5_000)
-      assertEquals("New words" to listOf("new.png"), handle.holds())
-      assertEquals(LaunchPhase.Editing, handle.model.value.phase)
-      assertEquals(setOf("new.png", "new.png.thumb"), rig.own.list()!!.toSet())
+      assertEquals(emptyList(), core.core.unsent.value)
+      core.core.bringBack(handle.draft)
+      core.pass(60_000)
+      assertEquals(listOf(handle.draft), core.core.unsent.value.map { it.draft })
+      val back = core.core.newThread(handle.draft)
+      core.pass(1_000)
+      assertEquals("Old words" to listOf("old.png"), back.holds())
+      back.close()
+
+      assertTrue(core.core.throwAway(handle.draft))
+      core.pass(20_000)
+      assertEquals(emptyList(), rig.own.list()!!.toList())
+      core.core.bringBack(handle.draft)
       core.restart()
-      val again = core.core.newThread()
       core.pass()
-      assertEquals("New words" to listOf("new.png"), again.holds())
+      assertEquals(emptyList(), core.core.unsent.value)
     }
   }
 
   @Test
-  fun aDraftTheStoreCannotClearStaysWholeAndSaysSoUntilItCan() = runTest {
+  fun aDraftTheStoreCannotThrowAwayStaysWholeAndSaysSoUntilItCan() = runTest {
     val rig = rig()
     val core = rig.core
     val handle = rig.aStoredDraft()
     core.pass()
-    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("DELETE FROM images") } }
-    handle.discard()
-    val pick = handle.attach(rig.picked(rig.prepared("new.png")))
-    core.pass(2_000)
-    assertEquals(LaunchPhase.Failed(LaunchFailure.NotCleared, null), handle.model.value.phase)
-    assertEquals(1, pick.await().added)
-    assertEquals("Old words" to listOf("old.png", "new.png"), handle.holds())
+    handle.close()
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("INSERT OR REPLACE INTO launch_drafts") } }
+    core.core.throwAway(handle.draft)
+    core.pass(20_000)
+    val row = core.core.unsent.value.single()
+    assertEquals(UnsentState.Failed(LaunchFailure.NotCleared, null) to "Old words", row.state to row.line)
 
     core.driver.failEvery = null
-    handle.discard()
-    core.pass(2_000)
-    assertEquals("" to emptyList(), handle.holds())
+    core.core.throwAway(handle.draft)
+    core.pass(20_000)
     core.restart()
-    val again = core.core.newThread()
     core.pass()
-    assertEquals("" to emptyList(), again.holds())
+    assertEquals(emptyList(), core.core.unsent.value)
+    assertEquals(emptyList(), rig.own.list()!!.toList())
   }
 
   @Test
-  fun anAppKilledRightAfterClearComesBackWithTheWholeDraftOrNoneOfIt() = runTest {
+  fun anAppKilledRightAfterThrowingADraftAwayComesBackWithAllOfItOrNoneOfIt() = runTest {
     for (landed in listOf(false, true)) {
       val rig = rig()
       val core = rig.core
       val handle = rig.aStoredDraft()
       core.pass()
-      if (landed) core.driver.afterCommit = { _, writes -> if (writes.any { it.startsWith("DELETE FROM images") }) core.driver.failEvery = { IOException("killed") } }
-      handle.discard()
-      if (landed) core.pass(5_000)
-      core.kill()
-      core.driver.afterCommit = null
-      core.driver.failEvery = null
-      core.start()
-      val again = core.core.newThread()
+      handle.close()
       core.pass()
-      assertEquals(if (landed) "" to emptyList() else "Old words" to listOf("old.png"), again.holds())
+      core.core.throwAway(handle.draft)
+      if (landed) core.pass(100)
+      core.kill()
+      core.start()
+      core.pass(1_000)
+      assertEquals(if (landed) emptyList() else listOf("Old words" to 1), core.core.unsent.value.map { it.line to it.images })
+      assertEquals(if (landed) 0 else 2, rig.own.list()!!.size)
     }
   }
 
@@ -651,7 +639,7 @@ class ImagesTest {
     assertEquals(0, core.host.requestsFor(FakeWorld.LAUNCH).size)
     core.driver.failEvery = { sql -> IOException("busy").takeIf { sql.startsWith(READ_TRAY) } }
     core.restart()
-    val unread = core.core.newThread()
+    val unread = core.core.newThread(handle.draft)
     unread.start(unread.model.value, "Old words")
     core.pass(5_000)
     assertEquals(LaunchPhase.Failed(LaunchFailure.ImagesUnread, null), unread.model.value.phase)
@@ -665,10 +653,11 @@ class ImagesTest {
     val before = core.screen(core.ref(1))
     core.pass()
     before.handle.attach(rig.picked(rig.prepared("kept.png")))
-    core.core.newThread().apply {
+    val written = core.core.newThread().run {
       attach(rig.picked(rig.prepared("draft.png")))
       core.pass()
       close()
+      draft
     }
     var reads = 0
     core.driver.failEvery = { sql -> if (sql.startsWith(READ_TRAY)) IOException("busy").also { reads++ } else null }
@@ -683,10 +672,10 @@ class ImagesTest {
     core.pass(60_000)
     assertEquals(1, reads)
     val screen = core.screen(core.ref(1))
-    val launch = core.core.newThread()
+    val launch = core.core.newThread(written)
     core.pass(3_600_000)
     assertTrue(reads < 20, "$reads reads")
-    assertEquals(4, core.errors.size, "one for each time a draft was opened")
+    assertEquals(3, core.errors.size, "one for each time a draft was opened")
     assertEquals(StoredRead.Failed, screen.handle.images.value.stored)
     assertTrue(launch.model.value.imagesUnread)
 
@@ -701,14 +690,133 @@ class ImagesTest {
 
     core.driver.failEvery = null
     screen.handle.retryImages()
-    launch.retryImages()
     core.pass()
     assertEquals(listOf("kept.png"), screen.handle.images.value.images.map { it.name })
-    assertEquals(listOf("draft.png"), launch.model.value.images.map { it.name })
+    val waiting = core.core.newThread(core.core.unsent.value.single().draft)
+    core.pass()
+    assertEquals("" to listOf("draft.png"), waiting.holds())
   }
 
   private companion object {
     const val ASSET = "assets.createUrl"
     const val READ_TRAY = "SELECT id, name, mime, size, width, height, path, thumb FROM images WHERE kind = ?"
+  }
+
+  /** Every draft's text and images after the store settled. */
+  private fun CoreRig.everything(): List<Pair<String, List<String>>> =
+    core.unsent.value.map { row ->
+      val handle = core.newThread(row.draft)
+      pass(1_000)
+      handle.holds().also { handle.close(); pass() }
+    }
+
+  @Test
+  fun aShareOfElevenPhotosCutOffAnywhereEndsInExactlyOneOfEach() = runTest {
+    val names = List(11) { "p$it.png" }
+    for (stuck in listOf(0, 4, 9, 10)) {
+      val rig = rig()
+      val core = rig.core
+      fun shared(gate: CompletableDeferred<Unit>?) = names.mapIndexed { index, name -> rig.prepared("${System.nanoTime()}-$name").copy(name = name).let { image -> ImageSource { if (index == stuck) gate?.await(); image } } }
+      assertNotNull(core.core.share("share-1", "Look", shared(CompletableDeferred())))
+      core.pass(1_000)
+      core.kill()
+      core.start()
+      core.pass(1_000)
+      assertNotNull(core.core.share("share-1", "Look", shared(null)))
+      core.pass(2_000)
+      val held = core.everything()
+      assertEquals(listOf("Look"), held.map { it.first }.filter { it.isNotEmpty() }, "stuck at $stuck")
+      assertEquals(names.sorted(), held.flatMap { it.second }.sorted(), "stuck at $stuck")
+    }
+  }
+
+  @Test
+  fun aSharedPhotoThatFailedIsTheOneTriedAgainAndNoOther() = runTest {
+    val rig = rig()
+    val core = rig.core
+    fun source(name: String) = rig.prepared("${System.nanoTime()}-$name").copy(name = name).let { ImageSource { it } }
+    val first = assertNotNull(core.core.share("share-1", "", listOf(ImageSource { throw IOException("no space left") }, source("second.png"))))
+    core.pass(1_000)
+    assertEquals(listOf(Intake(added = 1, noRoom = 0, notKept = 1, unusable = 0)), first.images.map { it.await() })
+    core.restart()
+    core.pass()
+    assertNotNull(core.core.share("share-1", "", listOf(source("first.png"), source("second.png"))))
+    core.pass(1_000)
+    assertEquals(listOf("" to listOf("first.png", "second.png")), core.everything().map { it.first to it.second.sorted() })
+  }
+
+  @Test
+  fun aPhotoSharedWhileTheDiskIsFullIsStoredOnceThereIsRoom() = runTest {
+    val rig = rig()
+    val core = rig.core
+    fun photo() = rig.picked(rig.prepared())
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { sql.startsWith("INSERT") } }
+    val lost = assertNotNull(core.core.share("share-1", "", photo()))
+    core.pass(1_000)
+    assertEquals(listOf(1), lost.images.map { it.await().notKept })
+    core.driver.failEvery = null
+    assertNotNull(core.core.share("share-1", "", photo()))
+    core.pass(1_000)
+    assertEquals(listOf(1), core.everything().map { it.second.size })
+  }
+
+  @Test
+  fun aSharedPhotoWaitsUntilTheWordsSharedWithItAreStored() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val written = core.core.newThread().run {
+      edit("Mine")
+      core.pass(1_000)
+      close()
+      draft
+    }
+    core.pass()
+    fun photo() = rig.picked(rig.prepared())
+    core.driver.failEvery = { sql -> IOException("disk full").takeIf { "launch_drafts" in sql && !sql.startsWith("SELECT") } }
+    val lost = assertNotNull(core.core.share("share-1", "Look", photo(), into = written))
+    core.pass(1_000)
+    assertFalse(lost.saved)
+    core.kill()
+    core.driver.failEvery = null
+    core.start()
+    core.pass(1_000)
+    assertNotNull(core.core.share("share-1", "Look", photo(), into = written))
+    core.pass(1_000)
+    val (text, photos) = core.everything().single()
+    assertTrue("Mine" in text && "Look" in text, text)
+    assertEquals(1, photos.size)
+  }
+
+  @Test
+  fun aSharedPhotoTriedAgainWhileItsDraftIsThrownAwayIsStillThereForUndo() = runTest {
+    val rig = rig()
+    val core = rig.core
+    var full = true
+    fun photo() = rig.prepared("${System.nanoTime()}.png").let { image -> listOf(ImageSource { if (full) throw IOException("no space left") else image }) }
+    val first = assertNotNull(core.core.share("share-1", "Look", photo()))
+    core.pass(1_000)
+    assertTrue(core.core.throwAway(first.draft))
+    core.pass()
+    assertFalse(assertNotNull(core.core.share("share-1", "Look", photo())).saved, "the photo is on no storage yet")
+    core.core.bringBack(first.draft)
+    full = false
+    assertNotNull(core.core.share("share-1", "Look", photo()))
+    core.pass(1_000)
+    assertEquals(listOf("Look" to 1), core.everything().map { it.first to it.second.size })
+  }
+
+  @Test
+  fun aSharedPhotoIsNotBroughtBackByAShareTheUserThrewAway() = runTest {
+    val rig = rig()
+    val core = rig.core
+    val slow = CompletableDeferred<Unit>()
+    val shared = assertNotNull(core.core.share("share-1", "Not this", listOf(ImageSource { slow.await(); null })))
+    core.pass()
+    assertTrue(core.core.throwAway(shared.draft))
+    core.pass(20_000)
+    slow.complete(Unit)
+    assertNotNull(core.core.share("share-1", "Not this", rig.picked(rig.prepared())))
+    core.pass(1_000)
+    assertEquals(emptyList(), core.core.unsent.value)
   }
 }
