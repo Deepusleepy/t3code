@@ -260,7 +260,7 @@ class TimeToCurrentBenchTest {
   }
 
   private fun spread(values: List<Double>): String =
-    if (values.size < 3) values.joinToString { "%.0f".format(it) } else values.sorted().let { "%.0f (%.0f)".format(it[it.size / 2], it.last()) }
+    if (values.size < 3) values.joinToString { "%.0f".format(it) } else values.sorted().let { "%.0f (%.0f)".format((it[(it.size - 1) / 2] + it[it.size / 2]) / 2, it.last()) }
 
   private fun elapsedMs(from: Long) = (System.nanoTime() - from) / 1e6
 
