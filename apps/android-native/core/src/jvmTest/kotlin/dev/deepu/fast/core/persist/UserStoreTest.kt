@@ -5,13 +5,12 @@ import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
-import dev.deepu.fast.core.outbox.OverReason
-import dev.deepu.fast.core.outbox.ReceiptStatus
-import dev.deepu.fast.core.outbox.SubmitResult
 import dev.deepu.fast.core.attach.ImageSlot
 import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.attach.SharedImage
-import kotlinx.coroutines.test.TestScope
+import dev.deepu.fast.core.outbox.OverReason
+import dev.deepu.fast.core.outbox.ReceiptStatus
+import dev.deepu.fast.core.outbox.SubmitResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -20,6 +19,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 class UserStoreTest {
@@ -247,14 +247,16 @@ class UserStoreTest {
   /** What this build makes of a file in the format that held one launch draft. [images] are its images' ids by the key they had. */
   private suspend fun TestScope.fromOneDraft(draft: String?, vararg images: Pair<String, String>): FromOneDraft {
     val temp = TempStorage()
-    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 11 }).close()
+    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 12 }).close()
     withConnection(temp.paths.user) { connection ->
+      connection.execSQL("INSERT INTO kept_actions(seq, id, env, action) VALUES (1, 'a1', 'e1', x'01')")
       draft?.let { connection.execSQL("INSERT INTO launch_draft(slot, revision, env, project, scratch, instance, model, runtime, plan, workspace, text, thread, command, message, sent, last_instance, last_model, needs_host) VALUES (1, 7, $it)") }
       images.forEachIndexed { ord, (key, id) ->
         connection.execSQL("INSERT INTO images(id, kind, env, key, ord, name, mime, size, width, height, path, thumb, created_at) VALUES ('$id', 1, NULL, '$key', $ord, '$id.png', 'image/png', 1, 1, 1, 'own/$id', 'own/$id.thumb', 5)")
       }
     }
     val (user, startup) = UserStore.open(BundledSQLiteDriver(), temp.paths.user, StandardTestDispatcher(testScheduler))
+    assertEquals(1, startup.threadActions.size, "a thread action waiting to be sent is still there")
     val held = startup.launchDrafts.associate { row -> row.id to user.images(ImageSlot.Launch(row.id)).map { it.id } }
     assertEquals(startup.launchDrafts.map { it.images }, held.values.map { it.size })
     assertEquals(images.map { it.second }.toSet(), held.values.flatten().toSet(), "no image is left behind")
@@ -299,7 +301,7 @@ class UserStoreTest {
   @Test
   fun aShareIsKnownByItsTextAndEachImageUntilAMonthAfterItWasStored() = runTest {
     val temp = TempStorage()
-    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 11 }).close()
+    UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 12 }).close()
     val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, StandardTestDispatcher(testScheduler)).first
     fun draft(id: String, atMs: Long) = StoredLaunchDraft(id, null, null, false, null, null, null, null, null, "Text", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = atMs)
     fun image(id: String) = LocalImage(id, "$id.png", "image/png", 1, 1, 1, "own/$id", "own/$id.thumb")

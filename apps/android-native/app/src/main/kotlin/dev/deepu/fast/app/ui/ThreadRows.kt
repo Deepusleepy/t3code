@@ -150,7 +150,7 @@ private fun StatusSlot(row: ThreadListRow, busy: Boolean) {
 }
 
 @Composable
-fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null) {
+fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, modifier: Modifier = Modifier, onLongPress: ((ThreadRef) -> Unit)? = null) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -165,7 +165,7 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     }
   val tertiaryColor = if (busy) colors.busyForegroundTertiary else colors.foregroundTertiary
   Column(
-    Modifier
+    modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
       .openGesture(row.ref, warm, onOpen, onLongPress)
@@ -227,13 +227,13 @@ fun ThreadCardRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
 }
 
 @Composable
-fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, onLongPress: ((ThreadRef) -> Unit)? = null) {
+fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> Unit, modifier: Modifier = Modifier, onLongPress: ((ThreadRef) -> Unit)? = null) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
   val space = theme.space
   Row(
-    Modifier
+    modifier
       .fillMaxWidth()
       .padding(horizontal = space.rowOuterH, vertical = space.rowOuterV)
       .openGesture(row.ref, warm, onOpen, onLongPress)

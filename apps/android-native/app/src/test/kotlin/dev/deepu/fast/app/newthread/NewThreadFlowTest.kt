@@ -22,17 +22,18 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import dev.deepu.fast.app.FastAppRoot
 import dev.deepu.fast.app.LaunchRequest
-import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.corePlatform
+import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.pair.Pairings
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.ui.Words
+import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.fakehost.Reply
-import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.newthread.Shared
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
@@ -125,13 +126,34 @@ class NewThreadFlowTest {
     compose.onNode(hasContentDescription("Discard Not this one")).performClick()
     await(hasText("Draft discarded"))
     compose.onNode(hasText("Not this one")).assertDoesNotExist()
-    compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(NEW_THREAD).performTouchInput { longClick() }
+    await(hasContentDescription("Back"))
+    compose.waitForIdle()
     compose.onNode(hasText("Draft discarded")).assertDoesNotExist()
-    compose.onNode(hasContentDescription("Close and keep the draft")).performClick()
+    compose.onNode(hasContentDescription("Back")).performClick()
     await(hasText("Draft discarded"))
     compose.onNode(hasText("Undo")).performClick()
     await(hasText("Not this one"))
     compose.onNode(hasText("Draft discarded")).assertDoesNotExist()
+  }
+
+  @Test
+  fun aDiscardedDraftAndAThreadActionShareOneBarAndTheNewestIsInIt() {
+    show()
+    write("First out")
+    write("Second out")
+    val thread = core.threads.value.rows.first().ref
+    compose.onNode(hasContentDescription("Discard First out")).performClick()
+    await(hasText("Draft discarded"))
+    compose.runOnUiThread { core.perform(thread, ThreadCommand.Archive, core.choices(thread)) }
+    await(hasText("Archived", substring = true))
+    compose.onNode(hasText("Draft discarded")).assertDoesNotExist()
+    compose.onNode(hasContentDescription("Discard Second out")).performClick()
+    await(hasText("Draft discarded"))
+    compose.onNode(hasText("Archived", substring = true)).assertDoesNotExist()
+    compose.onNode(hasText("Undo")).performClick()
+    await(hasText("Second out"))
+    compose.onNode(hasText("Undo")).assertDoesNotExist()
   }
 
   @Test
@@ -335,7 +357,7 @@ class NewThreadFlowTest {
     }
 
   private companion object {
-    val NEW_THREAD = hasText("New thread")
+    val NEW_THREAD = hasContentDescription("New thread")
     val FIELD = hasSetTextAction()
     val START = hasText("Start") and isEnabled()
     const val WAIT_MS = 15_000L

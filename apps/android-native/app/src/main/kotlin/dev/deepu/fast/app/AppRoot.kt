@@ -1,9 +1,5 @@
 package dev.deepu.fast.app
 
-import dev.deepu.fast.app.newthread.ShareWindow
-import dev.deepu.fast.app.newthread.SHARE_STUCK
-import dev.deepu.fast.app.home.NoteBar
-import androidx.compose.runtime.SideEffect
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
@@ -24,6 +20,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -39,9 +36,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import dev.deepu.fast.app.actions.ArchivedScreen
+import dev.deepu.fast.app.actions.Bar
+import dev.deepu.fast.app.actions.BarButton
 import dev.deepu.fast.app.files.FileScreen
 import dev.deepu.fast.app.files.FilesScreen
-import dev.deepu.fast.app.home.DiscardedNote
+import dev.deepu.fast.app.home.HideDiscarded
 import dev.deepu.fast.app.home.HomeScreen
 import dev.deepu.fast.app.home.UnsentThreads
 import dev.deepu.fast.app.nav.BackStack
@@ -49,6 +48,8 @@ import dev.deepu.fast.app.nav.ReleaseWarmOnRouteChange
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.newthread.NewThreadScreen
+import dev.deepu.fast.app.newthread.SHARE_STUCK
+import dev.deepu.fast.app.newthread.ShareWindow
 import dev.deepu.fast.app.newthread.Shares
 import dev.deepu.fast.app.pair.PairScreen
 import dev.deepu.fast.app.pair.Pairings
@@ -252,6 +253,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
   val homeList = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
   BackHandler(enabled = stack.routes.size > 1, onBack = pop)
   val unsent = remember(core) { UnsentThreads(core, open = { draft -> write(draft, full = true) }, openThread = openThread) }
+  val leaveThread: (ThreadRef) -> Unit = { ref -> while (stack.routes.size > 1 && stack.top.within == ref) pop() }
   val leaveFiles: () -> Unit = { while (stack.routes.size > 1 && (stack.top is Route.Files || stack.top is Route.File)) pop() }
   val followFiles: (Workspace, ThreadFolder) -> Unit = { left, folder ->
     leaveFiles()
@@ -277,6 +279,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
             onPair = { openPairing("") },
             onOpenArchived = { stack.push { id -> Route.Archived(id) } },
             unsent = unsent,
+            onTryShareAgain = if (stuck) shares::tryAgain else null,
             onNewThread = { full -> write(UUID.randomUUID().toString(), full) },
             onSettings = { stack.push { id -> Route.Settings(id) } },
           )
@@ -289,7 +292,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
             autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
-            onOpenUnsupported = openUnsupported,
+            onLeave = { leaveThread(route.ref) },
             onPush = stack::push,
             onOpenThread = openThread,
           )
@@ -340,13 +343,10 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
         }
       }
     }
-    if (unsent.discarded != null && writing == null) {
-      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = Fast.space.gutter).padding(bottom = Fast.size.navBar + Fast.size.fabHeight + Fast.space.gutter * 2), contentAlignment = Alignment.BottomCenter) {
-        DiscardedNote(unsent)
-      }
-    } else if (stuck && (stack.top is Route.Pair || stack.top is Route.Home)) {
-      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = Fast.space.gutter).padding(bottom = if (stack.top is Route.Home) Fast.size.navBar + Fast.size.fabHeight + Fast.space.gutter * 2 else Fast.space.gutter), contentAlignment = Alignment.BottomCenter) {
-        NoteBar(SHARE_STUCK, "Try again", shares::tryAgain)
+    HideDiscarded(unsent)
+    if (stuck && stack.top is Route.Pair) {
+      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).padding(Fast.space.gutter), contentAlignment = Alignment.BottomCenter) {
+        Bar(SHARE_STUCK, Modifier) { BarButton("Try again", shares::tryAgain) }
       }
     }
   }
@@ -426,9 +426,9 @@ private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: 
 
 @Composable
 private fun HostNotPairedScreen(onPair: () -> Unit, onBack: () -> Unit) {
-  Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
     AppBar(title = "Thread unavailable", subtitle = null, onBack = onBack)
-    Box(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.navigationBars)) {
+    Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
       EmptyState(
         "Host not paired",
         "This link opens a thread on a host that is not paired with this phone. Pair that host and the thread opens.",

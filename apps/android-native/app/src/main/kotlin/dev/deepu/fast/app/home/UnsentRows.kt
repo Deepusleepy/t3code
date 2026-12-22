@@ -1,7 +1,5 @@
 package dev.deepu.fast.app.home
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,23 +9,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
+import dev.deepu.fast.app.actions.ActionBar
+import dev.deepu.fast.app.actions.Bar
+import dev.deepu.fast.app.actions.BarButton
+import dev.deepu.fast.app.actions.told
+import dev.deepu.fast.app.newthread.SHARE_STUCK
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.ui.DividerHeader
@@ -36,6 +37,7 @@ import dev.deepu.fast.app.ui.LocalManyHosts
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.UnsentState
 import dev.deepu.fast.core.newthread.UnsentThread
@@ -48,8 +50,18 @@ class UnsentThreads(private val core: T3Core, val open: (draft: String) -> Unit,
   var discarded by mutableStateOf<String?>(null)
     private set
 
+  private var toldBefore = emptyList<ActionId>()
+
   fun discard(draft: String) {
-    if (core.throwAway(draft)) discarded = draft
+    if (!core.throwAway(draft)) return
+    toldBefore = core.actions.value.told()
+    core.actions.value.done?.let { core.dismissAction(it.id) }
+    discarded = draft
+  }
+
+  /** Newer news than the discarded draft takes its place. */
+  internal fun yieldTo(told: List<ActionId>) {
+    if (told.any { it !in toldBefore }) discarded = null
   }
 
   fun takeBack() {
@@ -99,50 +111,37 @@ private fun UnsentRow(row: UnsentThread, unsent: UnsentThreads) {
       Txt((listOf(if (row.unsaved && state == UnsentState.Draft) "Draft not saved on this phone" else stateWords(state)) + place).joinToString(" · "), theme.type.label, if (failed) colors.dangerForeground else colors.foregroundMuted, maxLines = if (failed) 3 else 1)
     }
     when {
-      state is UnsentState.Unreadable -> RowButton("Copy") { copyToClipboard(context, state.text) }
-      state is UnsentState.Failed && state.reason != LaunchFailure.NotCleared -> RowButton("Retry") { unsent.retry(row.draft) }
+      state is UnsentState.Unreadable -> BarButton("Copy") { copyToClipboard(context, state.text) }
+      state is UnsentState.Failed && state.reason != LaunchFailure.NotCleared -> BarButton("Retry") { unsent.retry(row.draft) }
     }
     if (!underWay) IconButton(Glyphs.Close, "Discard ${titleOf(row)}", onClick = { unsent.discard(row.draft) }, tint = colors.foregroundMuted, iconSize = theme.size.iconSmall)
   }
 }
 
-/** Says a draft was discarded, with Undo, for as long as it can be read. */
+/** Forgets that a draft was discarded once that was there long enough to read, whatever is on screen meanwhile. */
 @Composable
-fun DiscardedNote(unsent: UnsentThreads, modifier: Modifier = Modifier) {
+fun HideDiscarded(unsent: UnsentThreads) {
   val draft = unsent.discarded ?: return
   val accessibility = LocalAccessibilityManager.current
   LaunchedEffect(draft) {
     delay(accessibility?.calculateRecommendedTimeoutMillis(SHOWN_MS, containsText = true, containsControls = true)?.coerceAtMost(SHOWN_AT_MOST_MS) ?: SHOWN_MS)
     unsent.leave(draft)
   }
-  NoteBar("Draft discarded", "Undo", unsent::takeBack, modifier)
 }
 
-/** One line over the screen with one thing to do about it. */
+/** The one line over the list: the newest thing done to a thread or a draft, or else that a share is not stored yet. */
 @Composable
-fun NoteBar(text: String, action: String, onAction: () -> Unit, modifier: Modifier = Modifier) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  Row(
-    modifier
-      .widthIn(max = theme.size.readableMaxWidth)
-      .fillMaxWidth()
-      .semantics { liveRegion = LiveRegionMode.Polite }
-      .background(colors.card, theme.radius.cardShape)
-      .border(theme.size.hairline, colors.border, theme.radius.cardShape)
-      .heightIn(min = theme.size.touch)
-      .padding(horizontal = theme.space.cardPad),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Txt(text, theme.type.footnote, colors.foreground, Modifier.weight(1f).padding(vertical = theme.space.unit * 2), maxLines = 3)
-    RowButton(action, onAction)
+fun HomeBar(core: T3Core, unsent: UnsentThreads, onTryShareAgain: (() -> Unit)?) {
+  val actions by core.actions.collectAsState()
+  val told = remember(actions) { actions.told() }
+  when {
+    unsent.discarded != null -> {
+      LaunchedEffect(told) { unsent.yieldTo(told) }
+      Bar("Draft discarded", Modifier) { BarButton("Undo", unsent::takeBack) }
+    }
+    told.isNotEmpty() -> ActionBar(core)
+    onTryShareAgain != null -> Bar(SHARE_STUCK, Modifier) { BarButton("Try again", onTryShareAgain) }
   }
-}
-
-@Composable
-private fun RowButton(label: String, onClick: () -> Unit) {
-  val theme = Fast.theme
-  Txt(label, theme.type.footnoteBold, theme.colors.primaryText, Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick).padding(vertical = theme.space.unit * 3), maxLines = 1)
 }
 
 private fun titleOf(row: UnsentThread): String = row.line.ifBlank { if (row.images == 1) "1 image" else "${row.images} images" }

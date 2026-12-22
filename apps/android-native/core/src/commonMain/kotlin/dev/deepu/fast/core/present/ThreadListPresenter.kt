@@ -42,7 +42,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
     val status = status(thread, nowMs, ask)
     val pinned = thread.pinnedAt.epochMs != Timestamp.ABSENT
     val snoozedUntil = thread.snoozedUntil.msOrNull()
-    val snoozed = snoozedUntil != null && snoozedUntil > nowMs && !raisedHand(thread, ask)
+    val snoozed = isSnoozed(thread, nowMs, ask)
     val settledAt = thread.settledAt.msOrNull()
     val settled = isSettled(thread)
     val working = status == RowStatus.Working || status == RowStatus.Preparing || status == RowStatus.Waiting
@@ -120,7 +120,10 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
       return RowStatus.Idle
     }
 
-    private fun isSettled(thread: ThreadSummary): Boolean =
+    /** Whether [thread] sleeps in the list now. One that asks for the user is up whatever its snooze says. */
+    fun isSnoozed(thread: ThreadSummary, nowMs: Long, ask: ChildAsk?): Boolean = (thread.snoozedUntil.msOrNull() ?: 0) > nowMs && !raisedHand(thread, ask)
+
+    fun isSettled(thread: ThreadSummary): Boolean =
       when (thread.settledOverride) {
         SettledOverride.Settled -> true
         SettledOverride.Active -> false

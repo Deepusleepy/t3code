@@ -66,7 +66,7 @@ class SettingsFlowTest {
     val core = pairedCore()
     show(core)
     compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) }
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Connected", substring = true) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onAllNodes(hasSetTextAction())[0].performTextInput("Desk")
@@ -83,7 +83,7 @@ class SettingsFlowTest {
   fun forgettingTheOnlyHostTakesItOffThisPhone() {
     val core = pairedCore()
     show(core)
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Forget this host"))
@@ -109,7 +109,7 @@ class SettingsFlowTest {
         override suspend fun finishForgetting() = finishes.removeFirst()
       }
     show(core)
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows(FakeWorld.LABEL) }
     compose.onNode(hasText(FakeWorld.LABEL)).performClick()
     val forget = {

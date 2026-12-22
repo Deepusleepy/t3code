@@ -127,7 +127,7 @@ class CardsPressTest {
       FastThemeProvider {
         CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
           if (newThread) NewThreadScreen(shownOn, Route.NewThread("2", draft, full = true), { away }, null, {}, {}, {}, { away = true })
-          else ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it })
+          else ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it }, {})
         }
       }
     }

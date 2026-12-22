@@ -101,6 +101,8 @@ internal sealed interface ThreadMessage {
 
   class Visited(val request: VisitRequest, val left: Boolean) : ThreadMessage
 
+  data object LeaveUnread : ThreadMessage
+
   class Front(val epoch: Long) : ThreadMessage
 
   class Viewport(val first: String, val last: String) : ThreadMessage
@@ -335,6 +337,10 @@ internal class ThreadOwner(
     post(ThreadMessage.Visited(request, left))
   }
 
+  fun leaveUnread() {
+    post(ThreadMessage.LeaveUnread)
+  }
+
   fun cameToFront(epoch: Long) {
     post(ThreadMessage.Front(epoch))
   }
@@ -380,6 +386,7 @@ internal class ThreadOwner(
         visits.presented(message.proof, message.visible, message.front, message.lease)
       }
       is ThreadMessage.Visited -> visits.visited(message.request, message.left)
+      ThreadMessage.LeaveUnread -> visits.leaveUnread()
       is ThreadMessage.Front -> {
         visits.cameToFront(message.epoch)
         presenter?.cameToFront()

@@ -56,6 +56,7 @@ internal class UserStartup(
   val configCaches: Map<EnvironmentId, String>,
   val launchDrafts: List<StoredLaunchDraft>,
   val launchLast: StoredLaunchLast?,
+  val threadActions: List<Blob>,
 )
 
 /**
@@ -242,7 +243,8 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
             "CREATE TABLE forgotten_files(name TEXT NOT NULL, fetched INTEGER NOT NULL, PRIMARY KEY(name, fetched)) WITHOUT ROWID",
           ),
         ),
-        Migration(12, manyLaunchDrafts()),
+        Migration(12, listOf("CREATE TABLE kept_actions(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, env TEXT NOT NULL, action BLOB NOT NULL)")),
+        Migration(13, manyLaunchDrafts()),
       )
 
     private const val NEXT_GEN = "next_gen"
@@ -366,8 +368,15 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
       configCaches = configCaches,
       launchDrafts = sql.launchDrafts(),
       launchLast = sql.queryOne("SELECT env, project, scratch, instance, model FROM launch_last") { StoredLaunchLast(it.text(0), it.text(1), it.getLong(2) != 0L, it.text(3), it.text(4)) },
+      threadActions = sql.query("SELECT action FROM kept_actions ORDER BY seq") { checkNotNull(it.blob(0)) },
     )
   }
+
+  /** Keeps [action] until [dropThreadActions]. A host that is not paired keeps none. */
+  internal suspend fun keepThreadAction(id: String, env: EnvironmentId, action: Blob) =
+    onStore { exec("INSERT OR REPLACE INTO kept_actions(id, env, action) SELECT ?, env, ? FROM registrations WHERE env = ?", id, action, env.value) }
+
+  internal suspend fun dropThreadActions(ids: List<String>) = onStore { exec("DELETE FROM kept_actions WHERE id IN (${ids.joinToString { "?" }})", *ids.toTypedArray()) }
 
   private fun Sql.startupRegistrations(): Triple<List<Registration>, Map<EnvironmentId, String>, Map<EnvironmentId, String>> {
     val regs = ArrayList<Registration>()
@@ -504,6 +513,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         exec("DELETE FROM registrations WHERE env = ?", env.value)
         exec("DELETE FROM drafts WHERE env = ?", env.value)
         exec("DELETE FROM outbox WHERE env = ?", env.value)
+        exec("DELETE FROM kept_actions WHERE env = ?", env.value)
         exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) SELECT path, 0 FROM images WHERE env = ? UNION SELECT thumb, 0 FROM images WHERE env = ?", env.value, env.value)
         if (registration != null && fetched != null) exec("INSERT OR IGNORE INTO forgotten_files(name, fetched) VALUES (?, 1)", fetched(registration))
         exec("DELETE FROM images WHERE env = ?", env.value)

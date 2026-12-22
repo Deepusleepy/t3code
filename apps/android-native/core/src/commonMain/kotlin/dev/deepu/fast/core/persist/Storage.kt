@@ -108,6 +108,7 @@ private constructor(
   startupConfigCaches: Map<EnvironmentId, String>,
   startupLaunchDrafts: List<StoredLaunchDraft>,
   startupLaunchLast: StoredLaunchLast?,
+  startupThreadActions: List<Blob>,
 ) {
   companion object {
     /**
@@ -159,7 +160,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDrafts, startup.launchLast)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDrafts, startup.launchLast, startup.threadActions)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -215,6 +216,7 @@ private constructor(
   private val startupOperations = AtomicReference(startupOperations)
   private val startupFacts = AtomicReference(startupFacts)
   private val startupConfigCaches = AtomicReference(startupConfigCaches)
+  private val startupThreadActions = AtomicReference(startupThreadActions)
 
   /** Revisions for every cache change of this process. */
   val cacheRevisions = CacheRevisions()
@@ -231,6 +233,8 @@ private constructor(
   /** Where the last new thread was made as user.db held it at open, until that host is forgotten. */
   @Volatile internal var launchLastAtOpen: StoredLaunchLast? = startupLaunchLast
     private set
+
+  internal fun takeThreadActionsReadAtOpen(): List<Blob> = startupThreadActions.exchange(emptyList())
 
   /**
    * Deletes the secrets that processes before this one staged and never committed, as listed at

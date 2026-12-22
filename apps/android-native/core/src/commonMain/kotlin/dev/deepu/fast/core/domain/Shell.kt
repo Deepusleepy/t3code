@@ -18,8 +18,8 @@ enum class ThreadField {
     get() = 1L shl ordinal
 }
 
-/** [userOnly] marks a card only the user can answer, never a coordinating agent. */
-data class PendingRequest(val id: RuntimeRequestId, val kind: RequestKind, val createdAt: Timestamp, val userOnly: Boolean = false)
+/** [userOnly] marks a card only the user can answer, never a coordinating agent. [blocking] is false for a question the agent went on without. */
+data class PendingRequest(val id: RuntimeRequestId, val kind: RequestKind, val createdAt: Timestamp, val userOnly: Boolean = false, val blocking: Boolean = true)
 
 data class ThreadGroup(val id: String?, val name: String?)
 
@@ -56,6 +56,8 @@ data class ThreadSummary(
   val backgroundTaskCount: Int,
   val backgroundTaskNeedsUser: Boolean,
   val backgroundTaskNeedsUserAt: Timestamp = Timestamp.None,
+  /** Whether settling would end background work the agent waits for. A dev server or a watcher it left running is not that. */
+  val backgroundTaskHolds: Boolean = false,
   val itemCount: Int,
   val createdAt: Timestamp,
   val updatedAt: Timestamp,

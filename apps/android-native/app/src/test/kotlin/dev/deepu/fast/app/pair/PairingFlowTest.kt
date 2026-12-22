@@ -132,7 +132,7 @@ class PairingFlowTest {
   fun aLinkFollowedInsideTheAppKeepsTheScreenItCameFromBehindIt() {
     pairNow()
     show()
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Pair a host") }
 
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = THREAD) }
@@ -145,7 +145,7 @@ class PairingFlowTest {
   fun backFromAThreadPairedForByItsLinkReturnsToTheScreenTheLinkWasFollowedFrom() {
     pairNow()
     show()
-    compose.onNode(hasText("Settings")).performClick()
+    compose.onNode(hasContentDescription("Settings")).performClick()
     compose.waitUntil(WAIT_MS) { shows("Pair a host") }
     compose.runOnIdle { launches.value = LaunchRequest(2, thread = AWAY_THREAD) }
     compose.waitUntil(WAIT_MS) { shows("Host not paired") }

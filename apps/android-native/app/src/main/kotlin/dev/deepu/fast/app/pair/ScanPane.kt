@@ -81,10 +81,10 @@ fun ScanPane(onText: (String) -> String?, onClose: () -> Unit) {
       permission.launch(Manifest.permission.CAMERA)
     }
   }
-  Column(Modifier.fillMaxSize().background(theme.colors.header)) {
+  Column(Modifier.fillMaxSize().background(theme.colors.screen)) {
     AppBar(title = "Scan QR code", subtitle = null, onBack = onClose)
     Box(
-      Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen).windowInsetsPadding(WindowInsets.navigationBars),
+      Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars),
       contentAlignment = Alignment.Center,
     ) {
       if (allowed) {

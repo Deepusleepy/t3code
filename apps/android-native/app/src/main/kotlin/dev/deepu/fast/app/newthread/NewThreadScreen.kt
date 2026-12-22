@@ -1,6 +1,5 @@
 package dev.deepu.fast.app.newthread
 
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -59,6 +58,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -74,7 +74,7 @@ import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ButtonTone
 import dev.deepu.fast.app.ui.FastButton
 import dev.deepu.fast.app.ui.IconButton
-import dev.deepu.fast.app.ui.PressFade
+import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.copyToClipboard
@@ -500,7 +500,7 @@ private fun PlaceRow(title: String, path: String?, selected: Boolean, enabled: B
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.buttonShape
-  PressFade(
+  Pressable(
     onClick = onClick,
     enabled = enabled,
     label = listOfNotNull(title, path).joinToString(", "),
@@ -524,7 +524,7 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.buttonShape
-  PressFade(
+  Pressable(
     onClick = onClick,
     enabled = enabled,
     label = label,
