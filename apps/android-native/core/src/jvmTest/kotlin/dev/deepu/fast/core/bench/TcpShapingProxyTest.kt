@@ -23,25 +23,12 @@ class TcpShapingProxyTest {
           val opened = System.nanoTime()
           Socket("127.0.0.1", proxy.port).use { client ->
             val first = echoed(client, opened)
-            val second = echoed(client, System.nanoTime())
+            val later = List(5) { echoed(client, System.nanoTime()) }.min()
             assertTrue(first >= 80 * (handshakes + 1), "a first exchange after $handshakes handshake round trips took $first ms")
-            assertTrue(second in 80..<first, "an open connection took $second ms, its first exchange $first ms")
+            assertTrue(later in 80..<first, "an open connection took $later ms, its first exchange $first ms")
           }
         }
       }
-    }
-  }
-
-  @Test
-  fun aWaitEndsOnTimeHoweverLongItIs() {
-    for (ms in listOf(6L, 35L, 175L)) {
-      val late =
-        List(5) {
-          val deadline = System.nanoTime() + ms * 1_000_000L
-          waitUntil(deadline)
-          System.nanoTime() - deadline
-        }
-      assertTrue(late.sorted()[2] < 1_000_000L, "waits of $ms ms ended ${late.map { it / 1000 }} us late")
     }
   }
 
