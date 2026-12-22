@@ -223,6 +223,7 @@ private constructor(
                   var threadSettlement: Boolean? = null
                   var threadSnooze: Boolean? = null
                   var threadForceStop: Boolean? = null
+                  var commandOutputStreaming: Boolean? = null
                   r.beginObject()
                   while (true) {
                     val ck = r.nextKey(SingleCapKeys)
@@ -235,6 +236,7 @@ private constructor(
                       SingleCapKeys.threadSettlement -> threadSettlement = if (r.readNull()) null else r.readBoolean()
                       SingleCapKeys.threadSnooze -> threadSnooze = if (r.readNull()) null else r.readBoolean()
                       SingleCapKeys.threadForceStop -> threadForceStop = if (r.readNull()) null else r.readBoolean()
+                      SingleCapKeys.commandOutputStreaming -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
                       else -> r.skipValue()
                     }
                   }
@@ -246,6 +248,7 @@ private constructor(
                       threadSettlement = threadSettlement,
                       threadSnooze = threadSnooze,
                       threadForceStop = threadForceStop,
+                      commandOutputStreaming = commandOutputStreaming,
                     )
                 }
                 else -> r.skipValue()
@@ -794,6 +797,7 @@ private object SingleCapKeys : KeyTable("capabilities") {
   val threadSettlement = key("threadSettlement")
   val threadSnooze = key("threadSnooze")
   val threadForceStop = key("threadForceStop")
+  val commandOutputStreaming = key("commandOutputStreaming")
 }
 
 private object ConfigEventKeys : KeyTable("serverConfigEvent") {

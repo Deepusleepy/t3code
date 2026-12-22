@@ -41,7 +41,7 @@ class TranscriptItemsTest {
     assertEquals(5, items.count)
     assertEquals(listOf("user:u1", "assistant:a1", "block:1:assistant:a1", "block:2:assistant:a1", "notice:n1"), (0 until items.count).map(items::keyOf))
     assertEquals(listOf("user:u1", "assistant:a1", "assistant:a1", "assistant:a1", "notice:n1"), (0 until items.count).map(items::rowKeyOf))
-    assertEquals(listOf(TranscriptItems.WHOLE_ROW, 0, 1, 2, TranscriptItems.WHOLE_ROW), (0 until items.count).map(items::blockOf))
+    assertEquals(listOf(null, 0, 1, 2, null), (0 until items.count).map { item -> items.piecesOf(item)?.get(items.pieceIndexOf(item))?.block })
     assertEquals(3, items.indexOfKey("block:2:assistant:a1"))
     assertEquals(4, items.indexOfKey("notice:n1"))
   }
@@ -105,6 +105,22 @@ class TranscriptItemsTest {
       }
     }
     compose.waitForIdle()
+  }
+
+  @Test
+  fun aLongFinishedReplyIsManyItemsThatAllBelongToItsRow() {
+    val paragraphs = List(40) { "Paragraph $it " + "word ".repeat(40) }
+    val parsed = AssistantMessageRow("assistant:big", null, MessageId("big"), TextChunks.of(paragraphs.joinToString("\n\n")), paragraphs.map { MdParagraph(MdInline(it, emptyList())) }, false)
+    val plain = AssistantMessageRow("assistant:raw", null, MessageId("raw"), TextChunks.of("line of output\n".repeat(8_000)), null, false)
+    val items = TranscriptItems(listOf(user, parsed, notice, plain), splitKey = null)
+    val keys = (0 until items.count).map(items::keyOf)
+    assertEquals(keys.size, keys.toSet().size)
+    val owners = (0 until items.count).map(items::rowKeyOf)
+    assertEquals(40, owners.count { it == "assistant:big" })
+    assertEquals(true, owners.count { it == "assistant:raw" } >= 30)
+    assertEquals(listOf("user:u1", "assistant:big", "notice:n1", "assistant:raw"), owners.distinct())
+    for (item in 0 until items.count) assertEquals(keys[item], item, items.indexOfKey(keys[item]))
+    for (item in 0 until items.count) assertEquals(true, TranscriptItems.isItemOf(keys[item], owners[item]))
   }
 
   private fun bare(id: String, blocks: Int?, streaming: Boolean): AssistantMessageRow {
