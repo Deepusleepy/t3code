@@ -9,7 +9,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 
 data class NetworkProfile(
@@ -17,11 +16,21 @@ data class NetworkProfile(
   val oneWayDelayMs: Long,
   val downMbps: Double,
   val upMbps: Double,
+  /** Round trips a new connection spends before the client's first byte may leave: 1 for TCP, 2 with TLS 1.3. */
+  val handshakeRoundTrips: Int = 1,
 ) {
+  val roundTripNs: Long
+    get() = 2 * oneWayDelayMs * 1_000_000L
+
+  val handshakeNs: Long
+    get() = handshakeRoundTrips * roundTripNs
+
   companion object {
+    /** Names what a connect costs, so results from two different models are never compared. */
+    const val MODEL = "handshake-v2"
     val Loopback = NetworkProfile("loopback", oneWayDelayMs = 0, downMbps = 0.0, upMbps = 0.0)
     val WifiLan = NetworkProfile("wifi-lan", oneWayDelayMs = 6, downMbps = 80.0, upMbps = 40.0)
-    val WanRelay = NetworkProfile("wan-relay", oneWayDelayMs = 35, downMbps = 20.0, upMbps = 8.0)
+    val WanRelay = NetworkProfile("wan-relay", oneWayDelayMs = 35, downMbps = 20.0, upMbps = 8.0, handshakeRoundTrips = 2)
   }
 }
 
@@ -33,6 +42,11 @@ data class WireStats(
   val rxChunks: Long,
 )
 
+/**
+ * Relays TCP with the delay and bandwidth of [profile]. The kernel completes the client's connect at
+ * once, so a new connection's handshake is charged to everything the client sends before the first
+ * answer reaches it: up to then the client runs exactly one handshake ahead of a real network.
+ */
 class TcpShapingProxy(
   private val upstreamPort: Int,
   @Volatile var profile: NetworkProfile = NetworkProfile.WifiLan,
@@ -42,6 +56,15 @@ class TcpShapingProxy(
 
   private val running = AtomicBoolean(true)
   private val sockets = CopyOnWriteArrayList<Socket>()
+  private val connections = CopyOnWriteArrayList<Connection>()
+
+  private class Connection {
+    @Volatile var answered = false
+    @Volatile var silent = false
+  }
+
+  /** The host is down: a connect is refused one round trip after it was tried. */
+  @Volatile var refusing = false
 
   private val tcpConnections = AtomicLong(0)
   private val txWireBytes = AtomicLong(0)
@@ -60,23 +83,31 @@ class TcpShapingProxy(
           }
         tcpConnections.incrementAndGet()
         client.tcpNoDelay = true
-        val upstream =
-          try {
-            Socket("127.0.0.1", upstreamPort).apply { tcpNoDelay = true }
-          } catch (_: Exception) {
-            runCatching { client.close() }
-            continue
-          }
+        val upstream = if (refusing) null else runCatching { Socket("127.0.0.1", upstreamPort).apply { tcpNoDelay = true } }.getOrNull()
+        if (upstream == null) {
+          refuse(client)
+          continue
+        }
         sockets.add(client)
         sockets.add(upstream)
-        bridge(client, upstream, clientToServer = true)
-        bridge(upstream, client, clientToServer = false)
+        val connection = Connection()
+        connections.add(connection)
+        bridge(client, upstream, connection, clientToServer = true)
+        bridge(upstream, client, connection, clientToServer = false)
       }
     }
 
   private class TimedChunk(val deliverAtNs: Long, val data: ByteArray)
 
-  private fun bridge(src: Socket, dst: Socket, clientToServer: Boolean) {
+  private fun refuse(client: Socket) {
+    val at = System.nanoTime() + profile.roundTripNs
+    thread(isDaemon = true, name = "proxy-refuse") {
+      waitUntil(at)
+      runCatching { client.close() }
+    }
+  }
+
+  private fun bridge(src: Socket, dst: Socket, connection: Connection, clientToServer: Boolean) {
     val queue = LinkedBlockingQueue<TimedChunk>()
     val eof = ByteArray(0)
     thread(isDaemon = true, name = "proxy-read-${if (clientToServer) "up" else "down"}") {
@@ -99,7 +130,8 @@ class TcpShapingProxy(
           val now = System.nanoTime()
           val mbps = if (clientToServer) p.upMbps else p.downMbps
           val txTimeNs = if (mbps > 0.0) ((n * 8.0) / (mbps * 1_000_000.0) * 1_000_000_000.0).toLong() else 0L
-          val wireStart = maxOf(now, nextAvailableNs)
+          val handshakeNs = if (clientToServer && !connection.answered) p.handshakeNs else 0L
+          val wireStart = maxOf(now + handshakeNs, nextAvailableNs)
           val wireEnd = wireStart + txTimeNs
           nextAvailableNs = wireEnd
           val deliverAt = wireEnd + p.oneWayDelayMs * 1_000_000L
@@ -115,9 +147,10 @@ class TcpShapingProxy(
         val output: OutputStream = dst.getOutputStream()
         while (true) {
           val chunk = queue.take()
-          val waitNs = chunk.deliverAtNs - System.nanoTime()
-          if (waitNs > 0) preciseWaitNs(chunk.deliverAtNs)
+          waitUntil(chunk.deliverAtNs)
           if (chunk.data.isEmpty()) break
+          if (connection.silent) continue
+          if (!clientToServer) connection.answered = true
           output.write(chunk.data)
           output.flush()
         }
@@ -128,8 +161,14 @@ class TcpShapingProxy(
         runCatching { dst.close() }
         sockets.remove(src)
         sockets.remove(dst)
+        connections.remove(connection)
       }
     }
+  }
+
+  /** Every connection open now stays open and carries nothing more, as after a lost Wi-Fi. New ones work. */
+  fun silenceOpenConnections() {
+    for (connection in connections) connection.silent = true
   }
 
   fun dropAll() {
@@ -167,18 +206,5 @@ class TcpShapingProxy(
     runCatching { serverSocket.close() }
     dropAll()
     runCatching { acceptThread.join(1_000) }
-  }
-
-  private companion object {
-    const val SPIN_TAIL_NS = 1_500_000L
-
-    fun preciseWaitNs(deadlineNs: Long) {
-      while (true) {
-        val rem = deadlineNs - System.nanoTime()
-        if (rem <= 0L) return
-        if (rem > SPIN_TAIL_NS) LockSupport.parkNanos(rem - SPIN_TAIL_NS)
-        else Thread.onSpinWait()
-      }
-    }
   }
 }
