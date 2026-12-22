@@ -1,5 +1,8 @@
 package dev.deepu.fast.core.markdown
 
+internal fun interface SpanSink {
+  fun add(start: Int, end: Int, token: CodeToken)
+}
 
 object CodeHighlighter {
   const val MAX_HIGHLIGHT_CHARS = 64 * 1024
@@ -304,16 +307,21 @@ object CodeHighlighter {
   }
 
   fun highlight(language: String?, code: String): List<CodeSpan> {
-    if (language == null || code.isEmpty() || code.length > MAX_HIGHLIGHT_CHARS) return emptyList()
-    val key = language.lowercase()
-    if (key == "diff" || key == "patch") return highlightDiff(code)
-    if (isMarkupKey(key)) return highlightMarkup(code)
-    val spec = languageFor(key) ?: return emptyList()
-    return lex(code, spec)
+    if (language == null || code.isEmpty() || code.length > MAX_HIGHLIGHT_CHARS || !supports(language)) return emptyList()
+    val found = ArrayList<CodeSpan>(minOf(256, (code.length ushr 4) + 8))
+    scan(language, code) { start, end, token -> found.add(CodeSpan(start, end, token)) }
+    return found
   }
 
-  private fun highlightDiff(code: String): List<CodeSpan> {
-    val spans = ArrayList<CodeSpan>()
+  /** Hands every colored run of [code] to [out], in order, however long [code] is. */
+  internal fun scan(language: String, code: String, out: SpanSink) {
+    val key = language.lowercase()
+    if (key == "diff" || key == "patch") return highlightDiff(code, out)
+    if (isMarkupKey(key)) return highlightMarkup(code, out)
+    lex(code, languageFor(key) ?: return, out)
+  }
+
+  private fun highlightDiff(code: String, out: SpanSink) {
     var start = 0
     val length = code.length
     while (start < length) {
@@ -329,15 +337,13 @@ object CodeHighlighter {
             c0 == '@' && code.startsWith("@@", start) -> CodeToken.Function
             else -> null
           }
-        if (token != null) spans.add(CodeSpan(start, newline, token))
+        if (token != null) out.add(start, newline, token)
       }
       start = newline + 1
     }
-    return spans
   }
 
-  private fun highlightMarkup(code: String): List<CodeSpan> {
-    val spans = ArrayList<CodeSpan>()
+  private fun highlightMarkup(code: String, out: SpanSink) {
     var index = 0
     val length = code.length
     while (index < length) {
@@ -345,7 +351,7 @@ object CodeHighlighter {
         if (code.startsWith("<!--", index)) {
           val close = code.indexOf("-->", index + 4)
           val end = if (close < 0) length else close + 3
-          spans.add(CodeSpan(index, end, CodeToken.Comment))
+          out.add(index, end, CodeToken.Comment)
           index = end
           continue
         }
@@ -356,14 +362,14 @@ object CodeHighlighter {
           val c = code[nameEnd]
           if (isAsciiIdPart(c) || c == '-' || c == ':' || c == '.' || (c.code >= 128 && c.isLetterOrDigit())) nameEnd++ else break
         }
-        if (nameEnd > nameStart) spans.add(CodeSpan(nameStart, nameEnd, CodeToken.Keyword))
+        if (nameEnd > nameStart) out.add(nameStart, nameEnd, CodeToken.Keyword)
         index = nameEnd
         while (index < length && code[index] != '>') {
           val char = code[index]
           if (char == '"' || char == '\'') {
             val close = code.indexOf(char, index + 1)
             val end = if (close < 0) length else close + 1
-            spans.add(CodeSpan(index, end, CodeToken.String))
+            out.add(index, end, CodeToken.String)
             index = end
           } else if (isAsciiLetter(char) || (char.code >= 128 && char.isLetter())) {
             val start = index
@@ -371,7 +377,7 @@ object CodeHighlighter {
               val c = code[index]
               if (isAsciiIdPart(c) || c == '-' || c == ':' || (c.code >= 128 && c.isLetterOrDigit())) index++ else break
             }
-            spans.add(CodeSpan(start, index, CodeToken.Constant))
+            out.add(start, index, CodeToken.Constant)
           } else {
             index++
           }
@@ -381,7 +387,6 @@ object CodeHighlighter {
         index++
       }
     }
-    return spans
   }
 
   private val ASCII_ID_START =
@@ -415,9 +420,8 @@ object CodeHighlighter {
     return c.isLetterOrDigit()
   }
 
-  private fun lex(code: String, spec: Language): List<CodeSpan> {
+  private fun lex(code: String, spec: Language, out: SpanSink) {
     val length = code.length
-    val spans = ArrayList<CodeSpan>(minOf(256, (length ushr 4) + 8))
     val dollarAllowed = !spec.variables
     val lineComment1 = spec.lineComment1
     val line1First = spec.line1First
@@ -441,27 +445,27 @@ object CodeHighlighter {
       ) {
         val nl = code.indexOf('\n', index)
         val end = if (nl < 0) length else nl
-        if (end > index) spans.add(CodeSpan(index, end, CodeToken.Comment))
+        if (end > index) out.add(index, end, CodeToken.Comment)
         index = end
         continue
       }
       if (char == blockFirst && blockStart != null && code.startsWith(blockStart, index)) {
         val close = code.indexOf(blockEnd!!, index + blockStart.length)
         val end = if (close < 0) length else close + blockEnd.length
-        if (end > index) spans.add(CodeSpan(index, end, CodeToken.Comment))
+        if (end > index) out.add(index, end, CodeToken.Comment)
         index = end
         continue
       }
       if ((char == '"' && spec.doubleQuote) || (char == '\'' && spec.singleQuote) || (char == '`' && spec.backtickQuote)) {
         val end = scanString(code, index, length, char, spec.tripleQuotes)
-        if (end > index) spans.add(CodeSpan(index, end, CodeToken.String))
+        if (end > index) out.add(index, end, CodeToken.String)
         index = end
         continue
       }
       if ((char in '0'..'9') || (char == '.' && index + 1 < length && code[index + 1] in '0'..'9')) {
         if (index == 0 || !isIdentPart(code[index - 1], dollarAllowed)) {
           val end = scanNumber(code, index, length)
-          if (end > index) spans.add(CodeSpan(index, end, CodeToken.Number))
+          if (end > index) out.add(index, end, CodeToken.Number)
           index = end
           continue
         }
@@ -471,13 +475,13 @@ object CodeHighlighter {
         if (next == '{') {
           val close = code.indexOf('}', index + 1)
           val end = if (close < 0) length else close + 1
-          spans.add(CodeSpan(index, end, CodeToken.Constant))
+          out.add(index, end, CodeToken.Constant)
           index = end
           continue
         } else if (isIdentStart(next, false)) {
           var end = index + 2
           while (end < length && isIdentPart(code[end], false)) end++
-          spans.add(CodeSpan(index, end, CodeToken.Constant))
+          out.add(index, end, CodeToken.Constant)
           index = end
           continue
         }
@@ -497,13 +501,12 @@ object CodeHighlighter {
             spec.capitalizedTypes && char.isUpperCase() && hasLowerCase(code, index + 1, end) -> CodeToken.Type
             else -> null
           }
-        if (token != null) spans.add(CodeSpan(index, end, token))
+        if (token != null) out.add(index, end, token)
         index = end
         continue
       }
       index++
     }
-    return spans
   }
 
   private fun startsLineComment(code: String, index: Int, char: Char, prefix: String?, first: Char): Boolean =

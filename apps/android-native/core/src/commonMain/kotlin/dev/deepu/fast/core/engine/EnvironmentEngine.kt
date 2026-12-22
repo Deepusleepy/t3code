@@ -8,6 +8,7 @@ import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.files.ThreadFolder
 import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.DispatchOutcome
@@ -25,6 +26,7 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.HostThreads
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.ProjectLabel
@@ -55,8 +57,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -831,6 +835,17 @@ private constructor(
       }
     }
   }
+
+  /** What [thread] or a child below it waits on the user for. */
+  fun waitsFor(thread: ThreadId): Flow<ChildAsk?> = shell.map { shellOwner.asks.at(it.state?.threads).within(thread) }
+
+  /** Where [thread] works now, or null while the thread list does not hold it. */
+  fun folderOf(thread: ThreadId): Flow<ThreadFolder?> =
+    shell.map { view ->
+      val summary = view.state?.threads?.get(thread.value) ?: return@map null
+      val project = view.state.projects[summary.projectId.value]
+      (summary.worktreePath ?: project?.workspaceRoot)?.let { ThreadFolder(it, project?.title, summary.branch, isConfirmed = view.freshness == Freshness.Current) }
+    }
 
   private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.asks.at(shellOwner.view.value.state?.threads).family(config.owner.env, thread)
 

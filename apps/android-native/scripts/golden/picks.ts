@@ -248,14 +248,45 @@ export const types: Record<string, TypePick> = {
   },
   ProjectFile: {
     schema: ["projects.readFile", "success"],
-    fields: ["contents", "truncated", "exists"],
+    fields: ["contents", "byteLength", "truncated", "exists", "readOnly"],
     seed: {
       relativePath: "t3.json",
       contents: '{\n  // team default\n  "defaultThreadEnvMode": "worktree",\n}\n',
       byteLength: 57,
       truncated: false,
       exists: true,
+      readOnly: true,
     },
+  },
+  ListEntriesQuery: {
+    schema: ["projects.listEntries", "payload"],
+    fields: ["cwd", "directoryPath"],
+    seed: { cwd: "/work/app", directoryPath: "src/my files" },
+  },
+  EntryList: {
+    schema: ["projects.listEntries", "success"],
+    fields: ["entries[].path", "entries[].kind", "entries[].ignored", "truncated"],
+    names: { "entries[]": "ProjectEntry" },
+    as: { "entries[].kind": "string" },
+    seed: {
+      entries: [
+        { path: "src/my files/a b.ts", kind: "file" },
+        { path: "src/my files/dist", kind: "directory", ignored: true },
+      ],
+      truncated: false,
+    },
+  },
+  SearchEntriesQuery: {
+    schema: ["projects.searchEntries", "payload"],
+    fields: ["cwd", "query", "limit"],
+    seed: { cwd: "/work/app", query: "feed list", limit: 200 },
+  },
+  FoundEntries: {
+    schema: ["projects.searchEntries", "success"],
+    fields: ["entries[].path", "entries[].kind", "entries[].ignored", "truncated"],
+    names: { "entries[]": "ProjectEntry" },
+    as: { "entries[].kind": "string" },
+    seed: { entries: [{ path: "src/FeedList.tsx", kind: "file" }], truncated: true },
   },
   HostConfig: {
     schema: ["server.getConfig", "success"],
@@ -357,10 +388,23 @@ export const types: Record<string, TypePick> = {
     as: { "resource._tag": "string" },
     seed: { resource: { _tag: "attachment", attachmentId: "t1-0b5c2c9e-6d3a-4f43-9d55-2f1d1b0f3c11" } },
   },
+  HostFileUrlQuery: {
+    schema: ["assets.createUrl", "payload"],
+    fields: ["resource._tag", "resource.threadId", "resource.path", "resource.disposition"],
+    names: { resource: "HostFileResource" },
+    as: { "resource._tag": "string", "resource.disposition": "string" },
+    seed: {
+      resource: { _tag: "media-file", threadId: "t1", path: "src/data.json", disposition: "attachment" },
+    },
+  },
   AssetUrl: {
     schema: ["assets.createUrl", "success"],
-    fields: ["relativeUrl"],
-    seed: { relativeUrl: "/api/assets/eyJ2IjoxfQ.c2ln/shot.jpg", expiresAt: 1798012800000 },
+    fields: ["relativeUrl", "fileRevision"],
+    seed: {
+      relativeUrl: "/api/assets/eyJ2IjoxfQ.c2ln/shot.jpg",
+      expiresAt: 1798012800000,
+      fileRevision: "182044-1798012800000",
+    },
   },
   TurnItemQuery: {
     schema: ["orchestration.getTurnItem", "payload"],
@@ -432,6 +476,13 @@ export const rpcs: Record<string, RpcPick> = {
     success: "UploadSlot",
   },
   attachmentUrl: { tag: "assets.createUrl", payload: "AttachmentUrlQuery", success: "AssetUrl" },
+  hostFileUrl: { tag: "assets.createUrl", payload: "HostFileUrlQuery", success: "AssetUrl" },
+  listEntries: { tag: "projects.listEntries", payload: "ListEntriesQuery", success: "EntryList" },
+  searchEntries: {
+    tag: "projects.searchEntries",
+    payload: "SearchEntriesQuery",
+    success: "FoundEntries",
+  },
   readProjectFile: {
     tag: "projects.readFile",
     payload: "ReadProjectFile",

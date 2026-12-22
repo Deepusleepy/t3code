@@ -89,6 +89,15 @@ class FileBlobs(
 
   override suspend fun exists(path: String): Boolean = withContext(io) { File(path).isFile }
 
+  override suspend fun read(path: String): ByteArray? =
+    withContext(io) {
+      try {
+        File(path).readBytes()
+      } catch (gone: IOException) {
+        null
+      }
+    }
+
   override suspend fun delete(path: String): Boolean = withContext(io) { gone(File(path)) }
 
   override suspend fun purge(prefix: String): Boolean =

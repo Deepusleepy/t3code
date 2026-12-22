@@ -41,22 +41,22 @@ private fun copied(context: Context, text: String): String {
  * A new file for each share, since a receiver may read its link long after the next one is made. Android
  * takes every such link back when the phone restarts, so only files from before then are deleted.
  */
-private fun newSharedFile(context: Context): File {
+private fun newSharedFile(context: Context, name: String): File {
   val shared = File(context.cacheDir, "shared")
   val sinceStart = shared.resolve(Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0).toString())
   shared.listFiles()?.forEach { if (it != sinceStart) it.deleteRecursively() }
-  return sinceStart.resolve(UUID.randomUUID().toString()).apply { mkdirs() }.resolve("reply.md")
+  return sinceStart.resolve(UUID.randomUUID().toString()).apply { mkdirs() }.resolve(name)
 }
 
-/** Shares [text] as a message, or as a file when it is too long for one. */
-suspend fun shareText(context: Context, text: String) {
+/** Shares [text] as a message, or as a file called [name] when it is too long for one. */
+suspend fun shareText(context: Context, text: String, name: String = "reply.md") {
   val send = Intent(Intent.ACTION_SEND).setType("text/plain")
   if (text.length <= SHARE_CHARS) {
     send.putExtra(Intent.EXTRA_TEXT, text)
   } else {
     val file =
       try {
-        withContext(Dispatchers.IO) { newSharedFile(context).apply { writeText(text) } }
+        withContext(Dispatchers.IO) { newSharedFile(context, name).apply { writeText(text) } }
       } catch (_: IOException) {
         Toast.makeText(context, "Too long to share as a message, and there was no room to make a file.", Toast.LENGTH_LONG).show()
         return
