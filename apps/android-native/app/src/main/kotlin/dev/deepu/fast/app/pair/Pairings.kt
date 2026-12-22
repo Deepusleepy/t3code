@@ -1,21 +1,127 @@
 package dev.deepu.fast.app.pair
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.deepu.fast.core.auth.PairingLinks
+import dev.deepu.fast.core.auth.PairingParse
+import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
+/** The app's one pairing form and attempt. Both outlast the activity but not the process, so a one-time code never reaches saved state. */
+@Stable
 class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
-  private val attempts = HashMap<String, Deferred<PairResult>>()
+  val address by lazy(LazyThreadSafetyMode.NONE) { TextFieldState() }
+  val code by lazy(LazyThreadSafetyMode.NONE) { TextFieldState() }
 
-  fun start(key: String, link: String) {
-    attempts.getOrPut(key) { scope.async { core.pair(link) } }
+  var scanning by mutableStateOf(false)
+
+  var source by mutableStateOf<Source?>(null)
+    private set
+
+  var error by mutableStateOf<String?>(null)
+    private set
+
+  var attempt by mutableStateOf<PairingTarget?>(null)
+    private set
+
+  var outcome by mutableStateOf<PairResult?>(null)
+    private set
+
+  private var pairing: Job? = null
+
+  val isSettled: Boolean
+    get() = attempt == null && outcome == null
+
+  /** Nothing is waiting in the form, not even a link that could not be read. */
+  val isBlank: Boolean
+    get() = address.text.isEmpty() && code.text.isEmpty() && error == null
+
+  enum class Source { Link, Scan }
+
+  fun begin(knownAddress: String = "") {
+    if (attempt != null) return
+    clear()
+    address.setTextAndPlaceCursorAtEnd(knownAddress)
   }
 
-  fun running(key: String): Deferred<PairResult>? = attempts[key]
+  /** Fills the form from [link] and pairs nothing. */
+  fun offer(link: String, from: Source): Boolean {
+    clear()
+    return when (val parsed = PairingLinks.parse(link)) {
+      is PairingParse.Ok -> {
+        address.setTextAndPlaceCursorAtEnd(parsed.target.origin.value)
+        code.setTextAndPlaceCursorAtEnd(parsed.target.code)
+        source = from
+        true
+      }
+      is PairingParse.Invalid -> {
+        error = parsed.reason
+        false
+      }
+    }
+  }
 
-  fun consume(key: String) {
-    attempts.remove(key)
+  fun pair() {
+    if (attempt != null) return
+    val target =
+      when (val parsed = typed()) {
+        is PairingParse.Ok -> parsed.target
+        is PairingParse.Invalid -> {
+          error = parsed.reason
+          return
+        }
+      }
+    error = null
+    outcome = null
+    attempt = target
+    pairing = scope.launch {
+      val result =
+        try {
+          core.pair(target)
+        } catch (_: CancellationException) {
+          null
+        }
+      val untouched = (typed() as? PairingParse.Ok)?.target == target
+      attempt = null
+      when (result) {
+        is PairResult.Paired -> if (untouched) clear()
+        is PairResult.Failed -> if (untouched) error = result.message
+        null -> if (untouched) error = "Pairing was cancelled. If this code no longer works, make a new one on the host."
+      }
+      outcome = result
+    }
+  }
+
+  /** Calls the attempt off, unless the host already granted it. */
+  fun cancel() {
+    pairing?.cancel()
+  }
+
+  fun outcomeSeen() {
+    outcome = null
+  }
+
+  fun leave() {
+    if (attempt == null) clear()
+  }
+
+  private fun typed(): PairingParse = PairingLinks.parse(address.text.toString(), code.text.toString())
+
+  private fun clear() {
+    address.clearText()
+    code.clearText()
+    scanning = false
+    source = null
+    error = null
   }
 }

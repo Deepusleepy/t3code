@@ -89,13 +89,15 @@ class FileBlobs(
 
   override suspend fun exists(path: String): Boolean = withContext(io) { File(path).isFile }
 
-  override suspend fun delete(path: String) {
-    withContext(io) { File(path).delete() }
-  }
+  override suspend fun delete(path: String): Boolean = withContext(io) { gone(File(path)) }
 
-  override suspend fun purge(prefix: String) {
-    withContext(io) { cache.listFiles()?.forEach { file -> if (file.name.startsWith(prefix)) file.delete() } }
-  }
+  override suspend fun purge(prefix: String): Boolean =
+    withContext(io) {
+      val files = cache.listFiles() ?: return@withContext !cache.exists()
+      files.filter { it.name.startsWith(prefix) }.map(::gone).all { it }
+    }
+
+  private fun gone(file: File): Boolean = file.delete() || !file.exists()
 
   override suspend fun sweep(keep: Set<String>, olderThanMs: Long) {
     withContext(io) {
@@ -109,7 +111,7 @@ class FileBlobs(
   override suspend fun clear(): Boolean =
     withContext(io) {
       for (dir in listOf(own, cache)) dir.listFiles()?.forEach { it.deleteRecursively() }
-      own.list().isNullOrEmpty() && cache.list().isNullOrEmpty()
+      listOf(own, cache).all { dir -> dir.list()?.isEmpty() ?: !dir.exists() }
     }
 
   private fun trim() {

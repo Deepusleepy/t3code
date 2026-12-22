@@ -36,11 +36,43 @@ class PairingLinkTest {
   }
 
   @Test
+  fun onlyOneWrapperOfAPairingAppIsOpenedAndNeverAnEndlessOne() {
+    val inner = "pairingUrl=http%3A%2F%2F192.168.1.20%3A3773%2Fpair%23token%3DPAIR"
+    for (wrapper in listOf("t3code://pair", "t3code-dev://pair/", "t3nitro://pair", "deepufast://connections")) assertEquals("PAIR", ok("$wrapper?$inner").code)
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("evil://pair?$inner"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("t3code://threads?$inner"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("t3code://pair?pairingUrl=" + PairingLinks.formEncode("t3code://pair?$inner")))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("t3code://pair?pairingUrl=".repeat(20_000) + "http://h#token=1"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("http://192.168.1.20:3773/pair#token=" + "A".repeat(10_000)))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("192.168.1.20", "A".repeat(10_000)))
+  }
+
+  @Test
+  fun theHostedAppIsNeverAHostHoweverItIsNamed() {
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes./pair#token=PAIR"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://desk.example/pair?host=https%3A%2F%2Fapp.t3.codes#token=PAIR"))
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes.", "PAIR"))
+  }
+
+  @Test
   fun addressAndCodeInferScheme() {
     assertEquals("http://192.168.1.20:3773", ok("192.168.1.20:3773 PAIR").origin.value)
     assertEquals("https://box.tailnet.ts.net", ok("box.tailnet.ts.net PAIR").origin.value)
     assertEquals("http://[fd7a::1]:3773", ok("[fd7a::1]:3773 PAIR").origin.value)
     assertEquals("https://dev.example.test", ok("https://dev.example.test:443 PAIR").origin.value)
+  }
+
+  @Test
+  fun aTypedAddressIsWhereTheCodeGoesWhateverItsQuerySays() {
+    val typed = assertIs<PairingParse.Ok>(PairingLinks.parse("https://desk.example/pair?host=https%3A%2F%2Felsewhere.example&token=OTHER", " PAIR "))
+    assertEquals(PairingTarget(Origin("https", "desk.example", null), "PAIR"), typed.target)
+    assertIs<PairingParse.Invalid>(PairingLinks.parse("https://app.t3.codes/pair?host=https%3A%2F%2Fdesk.example", "PAIR"))
+  }
+
+  @Test
+  fun aWebSocketAddressPairsOverItsHttpTwin() {
+    assertEquals("http://192.168.1.20:3773", ok("ws://192.168.1.20:3773/#token=PAIR").origin.value)
+    assertEquals("https://desk.example", ok("wss://desk.example:443 PAIR").origin.value)
   }
 
   @Test

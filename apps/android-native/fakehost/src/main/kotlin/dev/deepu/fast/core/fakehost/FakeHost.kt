@@ -8,9 +8,12 @@ import dev.deepu.fast.core.net.WireListener
 import dev.deepu.fast.core.net.WireSocket
 import dev.deepu.fast.core.net.WireSocketFactory
 import java.io.IOException
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -186,13 +189,15 @@ class FakeHost(private val scope: CoroutineScope) : WireSocketFactory, HttpTrans
     return connection
   }
 
-  override suspend fun execute(request: HttpRequest): HttpResponse {
-    delay(latencyMs)
-    if (faults.httpDown) throw TransportUnreachable("host unreachable")
-    val response = if (startingUp) HttpResponse(503, """{"status":"starting","migration":null}""") else http(request)
-    delay(latencyMs)
-    return response
-  }
+  /** Answers on the host's own dispatcher, as a network does, whatever the caller runs on. */
+  override suspend fun execute(request: HttpRequest): HttpResponse =
+    withContext(scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext) {
+      delay(latencyMs)
+      if (faults.httpDown) throw TransportUnreachable("host unreachable")
+      val response = if (startingUp) HttpResponse(503, """{"status":"starting","migration":null}""") else http(request)
+      delay(latencyMs)
+      response
+    }
 
   class Faults {
     var killAtServerFrame: Int? = null

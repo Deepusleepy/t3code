@@ -3,6 +3,7 @@ package dev.deepu.fast.app.data
 import dev.deepu.fast.core.persist.CredentialRef
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -11,6 +12,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 
 class SealedSecretVaultTest {
@@ -113,6 +116,29 @@ class SealedSecretVaultTest {
   }
 
   @Test
+  fun aWriteCalledOffHalfWayLeavesNothingItsDeleteCannotFind() = runTest {
+    val vault = vault()
+    vault.write(a, "secret-a")
+    val sealing = CompletableDeferred<Unit>()
+    val proceed = CountDownLatch(1)
+    sealer.beforeSeal = {
+      sealing.complete(Unit)
+      proceed.await()
+    }
+    val writing = launch { vault.write(b, "secret-b") }
+    sealing.await()
+    writing.cancel()
+    proceed.countDown()
+    writing.join()
+    sealer.beforeSeal = {}
+
+    vault.delete(b)
+
+    assertNull(vault().read(b))
+    assertEquals("secret-a", vault().read(a))
+  }
+
+  @Test
   fun clearRemovesEverySecretAndTheKey() = runTest {
     val vault = vault()
     vault.write(a, "secret-a")
@@ -130,10 +156,12 @@ class SealedSecretVaultTest {
 class ScriptedSealer : SecretSealer {
   var failNextOpen: Exception? = null
   var failNextSeal: Exception? = null
+  var beforeSeal: () -> Unit = {}
   var failDiscard: Exception? = null
   var keyDiscarded = false
 
   override fun seal(plain: ByteArray): ByteArray {
+    beforeSeal()
     failNextSeal?.let {
       failNextSeal = null
       throw it
