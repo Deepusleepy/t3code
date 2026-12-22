@@ -32,6 +32,7 @@ import dev.deepu.fast.core.outbox.WaitReason
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.derive.Activity
 import dev.deepu.fast.core.present.derive.FeedDeriver
+import dev.deepu.fast.core.present.derive.MessageAuthors
 import dev.deepu.fast.core.present.derive.RequestCards
 import dev.deepu.fast.core.present.derive.RowFactory
 import dev.deepu.fast.core.present.derive.WORKSPACE_PREPARATION_FAILURE_CODE
@@ -249,11 +250,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     receipts: Collection<Receipt>,
     project: ProjectLabel?,
     refusals: List<OperationModel>,
+    family: ThreadFamily = ThreadFamily.None,
   ): PresentStep {
     if (!leased || trimmed) {
       val freshness = view.freshness
       if (freshness == Freshness.Forbidden || freshness == Freshness.Deleted) {
-        return PresentStep.Publish(present(view, receipts, project, refusals))
+        return PresentStep.Publish(present(view, receipts, project, refusals, family))
       }
       if (!changes.isEmpty || dirtyCount > 0 || needsDerive || unslotted) {
         stale = true
@@ -271,14 +273,14 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       if (!contentPatch) needsDerive = true
       return PresentStep.DeferToPool
     }
-    if (needsDerive || !contentPatch) return PresentStep.Publish(present(view, receipts, project, refusals))
+    if (needsDerive || !contentPatch) return PresentStep.Publish(present(view, receipts, project, refusals, family))
     var model: ThreadModel? = null
     if (windowMoved) {
       windowMoved = false
       model = applyWindow(view)
     }
     if (dirtyCount > 0 && hasCredit) model = patch(view, leased = true) ?: model
-    if (needsDerive) model = present(view, receipts, project, refusals)
+    if (needsDerive) model = present(view, receipts, project, refusals, family)
     return model?.let(PresentStep::Publish) ?: PresentStep.Unchanged
   }
 
@@ -577,7 +579,7 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     unslotted = false
   }
 
-  fun present(view: ThreadView, receipts: Collection<Receipt>, project: ProjectLabel?, refusals: List<OperationModel>): ThreadModel {
+  fun present(view: ThreadView, receipts: Collection<Receipt>, project: ProjectLabel?, refusals: List<OperationModel>, family: ThreadFamily = ThreadFamily.None): ThreadModel {
     derives++
     needsDerive = false
     stale = false
@@ -617,12 +619,12 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
       ThreadModel(
         revision = 0,
         status = status,
-        header = if (blocked) NO_HEADER else header(state, project),
+        header = if (blocked) NO_HEADER else header(state, project, family),
         rows = rows,
         older = if (shows) older(state) else OlderHistory.None,
         stop = stop,
         requests = requests,
-        composer = composer(status, state, paused),
+        composer = if (family.takesMessages) composer(status, state, paused) else UNAVAILABLE,
         operations = operations,
         queue = queue,
         setup = if (shows) setup(state!!) else null,
@@ -1014,16 +1016,17 @@ internal class ThreadPresenter(val owner: Any = Any(), private val unpresentedPa
     val messages = ArrayList<QueuedMessage>(runs.size)
     for (run in runs) {
       held = held || run.queueHeld
-      val text = state.messages[run.userMessageId.value]?.text?.toString().orEmpty()
-      messages.add(QueuedMessage(run.id, run.userMessageId.value, text, run.queueHeld, controls.byQueuedRun[run.id.value]))
+      val id = run.userMessageId.value
+      val written = state.messages[id]?.let(MessageAuthors::of)
+      messages.add(QueuedMessage(run.id, id, written?.text.orEmpty(), written?.author, run.queueHeld, controls.byQueuedRun[run.id.value]))
     }
     return QueueModel(messages, held, controls.resume)
   }
 
-  private fun header(state: ThreadState?, project: ProjectLabel?): ThreadHeader {
-    val meta = state?.meta ?: return ThreadHeader("", project?.title, null, null, projectRoot = project?.root)
+  private fun header(state: ThreadState?, project: ProjectLabel?, family: ThreadFamily): ThreadHeader {
+    val meta = state?.meta ?: return ThreadHeader("", project?.title, null, null, family, projectRoot = project?.root)
     return ThreadHeader(
-      meta.title, project?.title, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null },
+      meta.title, project?.title, meta.providerInstanceId.ifEmpty { null }, meta.model.ifEmpty { null }, family,
       projectRoot = project?.root, branch = meta.branch, workspace = workspace(state), worktreePath = meta.worktreePath, runtime = meta.runtimeMode, plan = meta.interactionMode == InteractionMode.Plan,
     )
   }

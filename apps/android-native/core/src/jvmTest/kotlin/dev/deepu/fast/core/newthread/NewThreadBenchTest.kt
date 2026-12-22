@@ -7,6 +7,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.Project
 import dev.deepu.fast.core.domain.RecordMap
 import dev.deepu.fast.core.domain.RunStatus
@@ -115,7 +116,7 @@ internal fun summary(id: ThreadId, project: ProjectId, instance: String, model: 
     interactionMode = InteractionMode.Default,
     branch = null,
     worktreePath = null,
-    lineage = Lineage(null, id, listed = true),
+    lineage = Lineage(null, id, LineageKind.Listed),
     latestRunId = null,
     activeRunId = null,
     status = RunStatus.Idle,
@@ -126,6 +127,7 @@ internal fun summary(id: ThreadId, project: ProjectId, instance: String, model: 
     latestRunCompletedAtKnown = true,
     latestRunQuiet = false,
     activityRunStartedAt = Timestamp.None,
+    activityLive = null,
     lastError = null,
     lastErrorClass = null,
     pendingRequest = null,

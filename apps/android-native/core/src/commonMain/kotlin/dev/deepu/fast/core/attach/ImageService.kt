@@ -13,21 +13,28 @@ import dev.deepu.fast.core.outbox.UploadOutcome
 import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.UserStore
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Images on this device: the composers that hold them, putting them on a host, and finding a file that shows any image a
@@ -45,95 +52,176 @@ internal class ImageService(
   private val newId: () -> String,
   private val onError: (Throwable) -> Unit,
 ) {
-  private data class TrayState(val loaded: List<LocalImage>?, val hidden: Set<String>, val preparing: Int) {
+  private data class TrayState(
+    val loaded: List<LocalImage>?,
+    val hidden: Set<String>,
+    val preparing: Int,
+    val screens: Int,
+    val reading: Boolean,
+    val failed: Boolean,
+    val retired: Boolean,
+    val clearing: Boolean = false,
+  ) {
     val held: HeldImages
-      get() = HeldImages(loaded.orEmpty().let { all -> if (hidden.isEmpty()) all else all.filter { it.id !in hidden } }, preparing)
+      get() =
+        HeldImages(
+          loaded.orEmpty().let { all -> if (hidden.isEmpty()) all else all.filter { it.id !in hidden } },
+          preparing,
+          if (loaded != null) StoredRead.Done else if (failed) StoredRead.Failed else StoredRead.Reading,
+        )
+
+    val idle: Boolean
+      get() = !retired && screens == 0 && preparing == 0 && hidden.isEmpty() && loaded.isNullOrEmpty()
   }
 
-  private class Tray {
-    val state = MutableStateFlow(TrayState(null, emptySet(), 0))
-    val held = MutableStateFlow(HeldImages.NONE)
+  private class Tray(val slot: ImageSlot) {
+    val state = MutableStateFlow(TrayState(null, emptySet(), 0, 0, reading = false, failed = false, retired = false))
+    val held = MutableStateFlow(HeldImages.LOADING)
   }
+
+  /** A fetch of one image for one pairing of its host: [pairing] counts how often the host was forgotten before it began. */
+  private data class FetchKey(val name: String, val pairing: Int)
 
   private val trays = AtomicReference<Map<ImageSlot, Tray>>(emptyMap())
   private val writes = Mutex()
-  private val fetches = AtomicReference<Map<String, Deferred<ImageFile?>>>(emptyMap())
+  private val publishing = Mutex()
+  private val fetches = AtomicReference<Map<FetchKey, CompletableDeferred<ImageFile?>>>(emptyMap())
+  private val forgotten = AtomicReference<Map<EnvironmentId, Int>>(emptyMap())
+  private val launchDrafts = AtomicInt(0)
 
-  /** The images [slot] shows, in order, and how many more are being made ready for it. Images a send took leave at once and come back if the send did not store them. */
-  fun tray(slot: ImageSlot): StateFlow<HeldImages> {
-    val tray = trayOf(slot)
-    if (tray.state.value.loaded == null) scope.launch { written(slot) { _, _ -> } }
-    return tray.held.asStateFlow()
+  internal val traysHeld: Int
+    get() = trays.load().size
+
+  /**
+   * The images [slot] shows, in order, and how many more are being made ready for it, while the answer is open. Images a send
+   * took leave at once and come back if the send did not store them.
+   */
+  fun open(slot: ImageSlot): ImageHold {
+    val tray = hold({ trayOf(slot) }) { it.copy(screens = it.screens + 1) }
+    read(tray)
+    return ImageHold(tray.held.asStateFlow(), { read(tray) }) {
+      change(tray) { it.copy(screens = it.screens - 1) }
+      retire(tray)
+    }
+  }
+
+  /** Reads what the store holds for [tray] unless that is known, on its way, or for no screen. */
+  private fun read(tray: Tray) {
+    var begins = false
+    change(tray) { now ->
+      begins = now.loaded == null && now.screens > 0 && !now.reading && !now.retired
+      if (begins) now.copy(reading = true, failed = false) else now
+    }
+    if (begins) scope.launch { load(tray) }
+  }
+
+  private suspend fun load(tray: Tray) {
+    var failure: Exception? = null
+    try {
+      for (wait in READ_WAITS_MS) {
+        delay(wait)
+        if (!reading(tray)) return
+        try {
+          writes.withLock { store()?.images(tray.slot)?.let { stored -> change(tray) { if (it.loaded == null) it.copy(loaded = stored) else it } } }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (thrown: Exception) {
+          if (failure == null) failure = thrown
+        }
+        if (!reading(tray)) return
+      }
+      change(tray) { it.copy(reading = false, failed = it.loaded == null) }
+    } finally {
+      failure?.let(onError)
+    }
+  }
+
+  /** Whether the read of [tray] still has work and someone to do it for. Ends it when not. */
+  private fun reading(tray: Tray): Boolean {
+    var goes = false
+    change(tray) { now ->
+      goes = now.loaded == null && now.screens > 0 && !now.retired
+      if (goes) now else now.copy(reading = false)
+    }
+    return goes
   }
 
   /**
    * Makes [sources] ready one by one and takes each into the slot [slotOf] names at its turn, all in this service's own scope,
    * so a pick or share outlives the screen that started it. The batch takes only what fits in the slot [slotOf] names when it
-   * begins, counting images still being made ready for it; that slot shows the rest as preparing until each is done. Nothing
-   * is deleted without being counted in the answer.
+   * begins, counting images still being made ready for it; that slot shows the rest as preparing until each is done. Once
+   * [current] is false the draft they were for is cleared: the rest are not kept and nothing is told. Otherwise nothing is
+   * deleted without being counted in the answer.
    */
-  fun take(sources: List<ImageSource>, slotOf: () -> ImageSlot?): Deferred<Intake> =
+  fun take(sources: List<ImageSource>, current: () -> Boolean = { true }, slotOf: () -> ImageSlot?): Deferred<Intake> =
     scope.async {
       var home: Tray? = null
       var taking = 0
       locked { user ->
         val slot = slotOf() ?: return@locked
-        val tray = loaded(user, slot)
-        taking = minOf(sources.size, tray.state.value.held.room)
-        change(tray) { it.copy(preparing = it.preparing + taking) }
-        home = tray
+        home =
+          hold({ loaded(user, slot) }) { now ->
+            taking = if (current()) minOf(sources.size, now.held.room) else 0
+            now.copy(preparing = now.preparing + taking)
+          }
       }
-      val batch = home ?: return@async Intake.nowhere(sources.size)
+      val batch = home ?: return@async if (current()) Intake.nowhere(sources.size) else Intake.CLEARED
       var added = 0
-      val noRoom = sources.size - taking
       var notKept = 0
       var unusable = 0
       var left = taking
       try {
         for (source in sources.subList(0, taking)) {
+          if (!current() || batch.state.value.retired) break
           val image = prepared(source)
-          locked { user ->
-            if (image == null || !ImageRules.accepts(image)) {
-              if (image != null) drop(image.path, image.thumbPath)
-              left--
-              change(batch) { it.copy(preparing = it.preparing - 1) }
-              unusable++
-              return@locked
-            }
-            val slot = slotOf()?.takeIf { trays.load().values.any { it === batch } }
-            val tray = slot?.let { loaded(user, it) }
-            val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
-            val stored = tray != null && stores { user.addImage(slot, local, nowMs()) }
-            left--
-            if (stored && tray === batch) {
-              change(batch) { it.copy(preparing = it.preparing - 1, loaded = it.loaded.orEmpty() + local) }
-            } else {
-              if (stored) change(tray!!) { it.copy(loaded = it.loaded.orEmpty() + local) }
-              change(batch) { it.copy(preparing = it.preparing - 1) }
-            }
-            if (stored) {
+          left--
+          if (image != null && ImageRules.accepts(image)) {
+            if (keep(image, batch, current, slotOf)) {
               added++
-            } else {
-              drop(image.path, image.thumbPath)
-              notKept++
+              continue
             }
+            notKept++
+          } else {
+            unusable++
+            change(batch) { it.prepared(1, current) }
           }
+          if (image != null) drop(image.path, image.thumbPath)
         }
       } finally {
-        if (left > 0) change(batch) { it.copy(preparing = it.preparing - left) }
+        change(batch) { it.prepared(left, current) }
+        retire(batch)
       }
-      Intake(added, noRoom, notKept, unusable)
+      if (current()) Intake(added, sources.size - taking, notKept + left, unusable) else Intake.CLEARED
     }
 
-  private inline fun stores(write: () -> Boolean): Boolean =
-    try {
-      write()
-    } catch (cancelled: CancellationException) {
-      throw cancelled
-    } catch (failure: Exception) {
-      onError(failure)
-      false
+  /** Clearing a draft already took what it was preparing off its count, so only a [current] batch takes its own off. */
+  private fun TrayState.prepared(count: Int, current: () -> Boolean): TrayState = if (current()) copy(preparing = (preparing - count).coerceAtLeast(0)) else this
+
+  /** Puts [image] in the draft it is for now and stores it, so a clear or forget at any point also takes it. False when it is not kept. */
+  private suspend fun keep(image: PreparedImage, batch: Tray, current: () -> Boolean, slotOf: () -> ImageSlot?): Boolean {
+    val local = LocalImage(ImageRules.LOCAL_PREFIX + newId(), image.name, image.mimeType, image.sizeBytes, image.width, image.height, image.path, image.thumbPath)
+    var waiting = true
+    var stored = false
+    batch.state.first { !it.clearing }
+    locked { user ->
+      val slot = slotOf() ?: return@locked
+      val tray = if (slot == batch.slot) batch else trayOf(slot)
+      var shown = false
+      change(tray) { now ->
+        shown = current() && !now.retired
+        if (shown) now.copy(loaded = now.loaded?.plus(local), preparing = if (tray === batch) (now.preparing - 1).coerceAtLeast(0) else now.preparing) else now
+      }
+      if (!shown) return@locked
+      if (tray === batch) waiting = false
+      try {
+        stored = user.addImage(slot, local, nowMs())
+      } finally {
+        if (!stored) change(tray) { it.copy(loaded = it.loaded?.minus(local)) }
+      }
     }
+    if (waiting) change(batch) { it.prepared(1, current) }
+    return stored
+  }
 
   private suspend fun prepared(source: ImageSource): PreparedImage? =
     try {
@@ -147,24 +235,39 @@ internal class ImageService(
 
   fun detach(slot: ImageSlot, id: String, allowed: () -> Boolean = { true }) {
     scope.launch {
-      written(slot) { user, tray ->
-        val image = tray.state.value.loaded?.firstOrNull { it.id == id } ?: return@written
-        if (!allowed() || !user.removeImage(slot, id)) return@written
-        change(tray) { it.copy(loaded = it.loaded.orEmpty().filter { held -> held.id != id }) }
+      locked { user ->
+        val tray = trays.load()[slot] ?: return@locked
+        val image = tray.state.value.loaded?.firstOrNull { it.id == id } ?: return@locked
+        if (!allowed() || !user.removeImage(slot, id)) return@locked
+        change(tray) { it.copy(loaded = it.loaded?.minus(image)) }
+        retire(tray)
         drop(image.path, image.thumbPath)
       }
     }
   }
 
-  /** A send took [ids]: they leave the composer now. */
+  /** A send from a screen that holds [slot] took [ids]: they leave the composer now. */
   fun hide(slot: ImageSlot, ids: List<String>) {
-    if (ids.isNotEmpty()) change(trayOf(slot)) { it.copy(hidden = it.hidden + ids) }
+    if (ids.isNotEmpty()) hold({ trayOf(slot) }) { it.copy(hidden = it.hidden + ids) }
   }
 
   /** The send that took [ids] ended. The composer shows what the store holds: without them when their message took them, with them again otherwise. */
   fun settle(slot: ImageSlot, ids: List<String>) {
-    if (ids.isEmpty()) return
-    scope.launch { written(slot) { user, tray -> change(tray) { it.copy(loaded = user.images(slot), hidden = it.hidden - ids.toSet()) } } }
+    if (ids.isNotEmpty()) scope.launch { reread(slot) { it.copy(hidden = it.hidden - ids.toSet()) } }
+  }
+
+  /** Shows [slot] as the store holds it now, after [settled]. When that cannot be read it is unread again, so nothing stays hidden or shown on a guess. */
+  private suspend fun reread(slot: ImageSlot, settled: (TrayState) -> TrayState = { it }) {
+    val tray = trays.load()[slot] ?: return
+    var known = false
+    locked { user ->
+      val stored = user.images(slot)
+      change(tray) { if (it.clearing) settled(it) else settled(it).copy(loaded = stored) }
+      known = true
+    }
+    if (!known) change(tray) { if (it.clearing) settled(it) else settled(it).copy(loaded = null) }
+    read(tray)
+    retire(tray)
   }
 
   /** Forgets every composer of [env] and what was fetched from it, so pairing it again starts from the store and stray work for the old pairing adds nothing. */
@@ -175,22 +278,36 @@ internal class ImageService(
         val gone = now.filterKeys { it.env == env }
         if (gone.isEmpty()) break
         if (trays.compareAndSet(now, now - gone.keys)) {
-          for (tray in gone.values) tray.held.value = HeldImages.NONE
+          for (tray in gone.values) change(tray) { it.copy(loaded = emptyList(), hidden = emptySet(), retired = true) }
           break
         }
       }
     }
-    blobs.purge(safe(env.value) + "_")
+    publishing.withLock {
+      while (true) {
+        val now = forgotten.load()
+        if (forgotten.compareAndSet(now, now + (env to (now[env] ?: 0) + 1))) break
+      }
+      blobs.purge(safe(env.value) + "_")
+    }
   }
 
-  /** The new-thread draft's images, bound to this service. */
-  val launch: LaunchImages =
+  private fun pairingOf(env: EnvironmentId): Int = forgotten.load()[env] ?: 0
+
+  /** The new-thread draft's images, bound to this service and read when the first new thread needs them. */
+  val launch: LaunchImages by lazy {
     object : LaunchImages {
-      override val tray: StateFlow<HeldImages> = this@ImageService.tray(ImageSlot.Launch)
+      private val draft = this@ImageService.open(ImageSlot.Launch)
+      private val waiting = this@ImageService.open(ImageSlot.Kept)
 
-      override val kept: StateFlow<HeldImages> = this@ImageService.tray(ImageSlot.Kept)
+      override val tray: StateFlow<HeldImages> = draft.images
 
-      override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> = this@ImageService.take(sources) { if (open()) ImageSlot.Launch else ImageSlot.Kept }
+      override val kept: StateFlow<HeldImages> = waiting.images
+
+      override fun take(sources: List<ImageSource>, open: () -> Boolean): Deferred<Intake> {
+        val picked = launchDrafts.load()
+        return this@ImageService.take(sources, { launchDrafts.load() == picked }) { if (open()) ImageSlot.Launch else ImageSlot.Kept }
+      }
 
       override fun detach(id: String, allowed: () -> Boolean) = this@ImageService.detach(ImageSlot.Launch, id, allowed)
 
@@ -199,43 +316,52 @@ internal class ImageService(
 
       override suspend fun sent(claim: LaunchClaim, ids: List<String>) {
         if (ids.isNotEmpty()) return hide(ImageSlot.Launch, ids)
-        written(ImageSlot.Launch) { user, tray ->
-          val stored = user.storedImages(tray.state.value.loaded.orEmpty().map { it.id })
-          val taken = stored.values.filter { held -> held.upload?.let { it.env == claim.env && it.id in claim.uploadIds } == true }.map { it.image.id }
-          if (taken.isNotEmpty()) change(tray) { it.copy(hidden = it.hidden + taken) }
+        locked { user ->
+          val stored = user.storedImages(user.images(ImageSlot.Launch).map { it.id })
+          hide(ImageSlot.Launch, stored.values.filter { held -> held.upload?.let { it.env == claim.env && it.id in claim.uploadIds } == true }.map { it.image.id })
         }
       }
 
-      override suspend fun claimed() {
-        written(ImageSlot.Launch) { user, tray -> change(tray) { it.copy(loaded = user.images(ImageSlot.Launch), hidden = emptySet()) } }
-      }
+      override suspend fun claimed() = reread(ImageSlot.Launch) { it.copy(hidden = emptySet()) }
 
       override fun unkeep() {
         scope.launch {
-          locked { user ->
-            if (!user.unkeep()) return@locked
-            val joined = user.images(ImageSlot.Launch)
-            change(trayOf(ImageSlot.Launch)) { it.copy(loaded = joined) }
-            change(trayOf(ImageSlot.Kept)) { it.copy(loaded = emptyList()) }
-          }
+          var joined = false
+          locked { user -> joined = user.unkeep() }
+          if (joined) for (slot in LAUNCH_SLOTS) reread(slot)
         }
       }
 
       override fun reopened() {
-        scope.launch { written(ImageSlot.Launch) { user, _ -> user.clearUploads(ImageSlot.Launch) } }
+        scope.launch { locked { user -> user.clearUploads(ImageSlot.Launch) } }
       }
 
-      override fun discarded() {
-        scope.launch {
-          locked { user ->
-            for (slot in LAUNCH_SLOTS) {
-              for (image in user.dropImages(slot)) drop(image.path, image.thumbPath)
-              change(loaded(user, slot)) { it.copy(loaded = emptyList(), hidden = emptySet()) }
-            }
-          }
+      override fun retry() {
+        draft.retry()
+        waiting.retry()
+      }
+
+      override fun clearing() {
+        launchDrafts.incrementAndFetch()
+        for (slot in LAUNCH_SLOTS) change(trayOf(slot)) { it.copy(loaded = emptyList(), preparing = 0, clearing = true) }
+      }
+
+      override suspend fun clear(commit: suspend () -> Boolean): Boolean {
+        var cleared = false
+        locked { user ->
+          val held = LAUNCH_SLOTS.flatMap { user.images(it) }
+          cleared = commit()
+          if (cleared) for (image in held) if (user.image(image.id) == null) drop(image.path, image.thumbPath)
         }
+        for (slot in LAUNCH_SLOTS) {
+          val tray = trayOf(slot)
+          change(tray) { it.copy(loaded = if (cleared) emptyList() else null, clearing = false) }
+          read(tray)
+        }
+        return cleared
       }
     }
+  }
 
   fun uploader(env: EnvironmentId): Uploader = Uploader { _, ids -> upload(env, ids) }
 
@@ -301,49 +427,76 @@ internal class ImageService(
 
   /**
    * A file that shows [ref] of a message on [env]: the copy this device sent, the one it downloaded before, or a fresh
-   * download. Null when none can be had now; asking again tries again. Concurrent asks for one image share one download.
+   * download. Null when none can be had now, or [env] was forgotten meanwhile; asking again tries again. Concurrent asks for
+   * one image share one download.
    */
   suspend fun file(env: EnvironmentId, ref: ImageRef): ImageFile? {
+    val pairing = pairingOf(env)
+    return found(env, ref, pairing)?.takeIf { pairingOf(env) == pairing }
+  }
+
+  private suspend fun found(env: EnvironmentId, ref: ImageRef, pairing: Int): ImageFile? {
     val user = store() ?: return null
-    val own = if (ImageRules.isLocal(ref.attachmentId)) user.image(ref.attachmentId) else user.sentImage(env, ref.messageId, ref.index)
+    val own = if (ImageRules.isLocal(ref.attachmentId)) user.image(ref.attachmentId) else user.sentImage(env, ref)
     if (own != null && blobs.exists(own.path)) return ImageFile(own.path, own.thumbPath.takeIf { blobs.exists(it) })
     if (ImageRules.isLocal(ref.attachmentId)) return null
     val name = cacheName(env, ref.attachmentId)
-    blobs.cached(name)?.let { return ImageFile(it, null) }
+    publishing.withLock { blobs.cached(name) }?.let { return ImageFile(it, null) }
+    val key = FetchKey(name, pairing)
     val mine = CompletableDeferred<ImageFile?>()
     while (true) {
       val now = fetches.load()
-      now[name]?.let { return it.await() }
-      if (fetches.compareAndSet(now, now + (name to mine))) break
+      now[key]?.let { return it.await() }
+      if (fetches.compareAndSet(now, now + (key to mine))) break
     }
+    var file: ImageFile? = null
     try {
-      mine.complete(download(env, ref.attachmentId, name))
-    } catch (failure: Throwable) {
-      mine.complete(null)
-      if (failure is CancellationException) throw failure
+      file = download(env, ref.attachmentId)?.let { publish(it, env, key) }
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
       onError(failure)
     } finally {
       while (true) {
         val now = fetches.load()
-        if (now[name] !== mine || fetches.compareAndSet(now, now - name)) break
+        if (fetches.compareAndSet(now, now - key)) break
       }
+      mine.complete(file)
     }
-    return mine.await()
+    return file
   }
 
-  private suspend fun download(env: EnvironmentId, attachmentId: String, name: String): ImageFile? {
+  /** Lets others find the finished download at [path], unless [env] was forgotten since it was asked for. Then it is deleted, even when nobody waits any more. */
+  private suspend fun publish(path: String, env: EnvironmentId, key: FetchKey): ImageFile? =
+    withContext(NonCancellable) {
+      publishing.withLock {
+        if (pairingOf(env) == key.pairing) {
+          blobs.keep(path, key.name)?.let { ImageFile(it, null) }
+        } else {
+          blobs.delete(path)
+          null
+        }
+      }
+    }
+
+  /** The file [file] gave for [ref] could not be shown. A copy the host can replace goes, so the next ask fetches it. */
+  suspend fun unreadable(env: EnvironmentId, ref: ImageRef) {
+    if (ImageRules.isLocal(ref.attachmentId)) return
+    locked { user -> user.dropSentImage(env, ref)?.let { drop(it.path, it.thumbPath) } }
+    publishing.withLock { blobs.cached(cacheName(env, ref.attachmentId))?.let { blobs.delete(it) } }
+  }
+
+  private suspend fun download(env: EnvironmentId, attachmentId: String): String? {
     val lane = port(env) ?: return null
     val asset = lane.call(PlainRpcs.attachmentUrl, AttachmentUrlQuery(AttachmentResource(ATTACHMENT, attachmentId))) as? Outcome.Ok ?: return null
     val base = origin(env) ?: return null
-    val path =
-      try {
-        blobs.download(base + asset.value.relativeUrl, name, ImageRules.MAX_BYTES * 2)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (failure: Exception) {
-        null
-      }
-    return path?.let { ImageFile(it, null) }
+    return try {
+      blobs.download(base + asset.value.relativeUrl, ImageRules.MAX_BYTES * 2)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      null
+    }
   }
 
   /** Drops old sent copies past the cache's size, then every image file no image holds any more. */
@@ -356,13 +509,31 @@ internal class ImageService(
   private fun trayOf(slot: ImageSlot): Tray {
     while (true) {
       val now = trays.load()
-      now[slot]?.let { return it }
-      val made = Tray()
+      val held = now[slot]
+      if (held != null && !held.state.value.retired) return held
+      val made = Tray(slot)
       if (trays.compareAndSet(now, now + (slot to made))) return made
     }
   }
 
-  private suspend inline fun written(slot: ImageSlot, block: (UserStore, Tray) -> Unit) = locked { user -> block(user, loaded(user, slot)) }
+  private inline fun hold(find: () -> Tray, block: (TrayState) -> TrayState): Tray {
+    while (true) {
+      val tray = find()
+      var alive = false
+      change(tray) { now -> alive = !now.retired; if (alive) block(now) else now }
+      if (alive) return tray
+    }
+  }
+
+  private fun retire(tray: Tray) {
+    var idle = false
+    change(tray) { now -> idle = now.idle; if (idle) now.copy(retired = true) else now }
+    if (!idle) return
+    while (true) {
+      val now = trays.load()
+      if (now[tray.slot] !== tray || trays.compareAndSet(now, now - tray.slot)) return
+    }
+  }
 
   private suspend inline fun locked(block: (UserStore) -> Unit) {
     val user = store() ?: return
@@ -408,6 +579,9 @@ internal class ImageService(
     /** The host deletes an upload no message claimed a day after it arrived. Reusing one only within a quarter of that keeps a send from naming a deleted upload. */
     const val REUSE_MS = 6L * 60 * 60 * 1000
     private const val POSTS_PER_SLOT = 2
+
+    /** How long to wait before each try to read a composer's images. Storage that stays busy past the last one is not asked again until the user is. */
+    private val READ_WAITS_MS = longArrayOf(0, 250, 500, 1_000)
     private const val SENT_KEPT_BYTES = 128L * 1024 * 1024
     private const val SWEEP_AGE_MS = 60L * 60 * 1000
     private val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
@@ -424,5 +598,15 @@ internal class ImageService(
         }
 
     private fun safe(text: String): String = buildString(text.length) { for (c in text) append(if (c.isLetterOrDigit() || c == '-') c else '_') }
+  }
+}
+
+/** A slot's images, shown while held. [close] lets the service drop them from memory when nothing else holds them. */
+@OptIn(ExperimentalAtomicApi::class)
+internal class ImageHold(val images: StateFlow<HeldImages>, val retry: () -> Unit, private val release: () -> Unit) {
+  private val open = AtomicBoolean(true)
+
+  fun close() {
+    if (open.exchange(false)) release()
   }
 }

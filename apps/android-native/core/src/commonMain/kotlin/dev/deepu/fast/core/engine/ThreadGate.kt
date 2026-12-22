@@ -75,6 +75,6 @@ internal object ThreadGate {
       Refusal.NotAnswerable -> OverReason.NotAnswerable
       Refusal.NothingHeld -> OverReason.NothingHeld
       Refusal.NotQueued -> OverReason.NotQueued
-      Refusal.NotCurrent, Refusal.Forbidden, Refusal.Unpaired, Refusal.StaleDraft, Refusal.Storage -> null
+      Refusal.NotCurrent, Refusal.Forbidden, Refusal.Unpaired, Refusal.StaleDraft, Refusal.Storage, Refusal.EarlierAnswer -> null
     }
 }

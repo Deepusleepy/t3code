@@ -326,6 +326,7 @@ class FastSizes(
   val panelMaxHeightFraction: Float,
   val questionPanelMaxHeightFraction: Float,
   val panelOperationsMaxShare: Float,
+  val panelListsMaxShare: Float,
 )
 
 @Immutable
@@ -702,6 +703,7 @@ private val sizes =
     panelMaxHeightFraction = 0.55f,
     questionPanelMaxHeightFraction = 0.7f,
     panelOperationsMaxShare = 1f / 4,
+    panelListsMaxShare = 1f / 2,
   )
 
 private val motion =

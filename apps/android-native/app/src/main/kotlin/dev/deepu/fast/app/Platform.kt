@@ -4,6 +4,7 @@ import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
 import android.util.Log
+import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import dev.deepu.fast.app.data.AndroidProofKeys
 import dev.deepu.fast.app.data.KeystoreSecretVault
@@ -56,10 +57,11 @@ fun corePlatform(
   elapsedMs: () -> Long = SystemClock::elapsedRealtime,
   proofKeys: ProofKeys = SealedProofKeys(vault),
   blobs: Blobs = Blobs.NONE,
+  driver: SQLiteDriver = AndroidSQLiteDriver(),
 ): CorePlatform {
   dir.mkdirs()
   return CorePlatform(
-    driver = AndroidSQLiteDriver(),
+    driver = driver,
     paths = StoragePaths(File(dir, "user.db").path, File(dir, "cache.db").path),
     files = AndroidDatabaseFiles,
     fileExists = { File(it).exists() },
