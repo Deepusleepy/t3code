@@ -301,7 +301,7 @@ private fun NewThreadComposer(model: NewThreadModel, field: TextFieldState, hand
         FastButton(
           when {
             model.phase.holdsDraft -> "Starting…"
-            model.locked -> "Try again"
+            model.locked -> "Retry"
             else -> "Start"
           },
           ButtonTone.Primary,
@@ -572,8 +572,8 @@ private fun failureText(failure: LaunchPhase.Failed): String =
     LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
     LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Change it, or tap Start to try again."
     LaunchFailure.Unconfirmed ->
-      if (failure.message != null) "The host answered with an error, but the thread may already be running. Try again sends the same request, so it never runs twice."
-      else "No answer came. The thread may already exist. Try again sends the same request, so it is never made twice."
+      if (failure.message != null) "The host answered with an error, but the thread may already be running. Retry sends the same request, so it never runs twice."
+      else "No answer came. The thread may already exist. Retry sends the same request, so it is never made twice."
     LaunchFailure.Unreadable -> "The host answered in a way this app cannot read. The thread may already exist."
     LaunchFailure.ImageRefused -> "The host did not take an image (${failure.message ?: "refused"}). Nothing was sent. Remove it or tap Start to try again."
     LaunchFailure.DraftUnreadable -> "Another version of this app wrote this draft and this one cannot read all of it. It is kept as it is. Copy it, or discard it."

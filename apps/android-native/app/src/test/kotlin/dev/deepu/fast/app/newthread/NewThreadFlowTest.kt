@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -124,6 +125,10 @@ class NewThreadFlowTest {
     compose.onNode(hasContentDescription("Discard Not this one")).performClick()
     await(hasText("Draft discarded"))
     compose.onNode(hasText("Not this one")).assertDoesNotExist()
+    compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(hasText("Draft discarded")).assertDoesNotExist()
+    compose.onNode(hasContentDescription("Close and keep the draft")).performClick()
+    await(hasText("Draft discarded"))
     compose.onNode(hasText("Undo")).performClick()
     await(hasText("Not this one"))
     compose.onNode(hasText("Draft discarded")).assertDoesNotExist()
@@ -211,8 +216,9 @@ class NewThreadFlowTest {
     await(hasText("Full access"))
     compose.onNode(hasText("Full access")).performClick()
     await(hasText("Access"))
-    compose.onNode(hasText("Ask first")).performScrollTo().performClick()
-    compose.waitForIdle()
+    compose.onNode(hasText("Plan first")).performScrollTo()
+    compose.onNode(hasText("Ask first")).performClick()
+    compose.onNode(hasText("Ask first")).assertIsSelected()
     restore.emulateSavedInstanceStateRestore()
     await(FIELD)
     val draft = checkNotNull(window.writing)

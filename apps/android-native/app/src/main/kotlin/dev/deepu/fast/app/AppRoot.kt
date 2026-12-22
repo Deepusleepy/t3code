@@ -340,7 +340,7 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, shares: Shares, fronts: IntSta
         }
       }
     }
-    if (unsent.discarded != null) {
+    if (unsent.discarded != null && writing == null) {
       Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = Fast.space.gutter).padding(bottom = Fast.size.navBar + Fast.size.fabHeight + Fast.space.gutter * 2), contentAlignment = Alignment.BottomCenter) {
         DiscardedNote(unsent)
       }

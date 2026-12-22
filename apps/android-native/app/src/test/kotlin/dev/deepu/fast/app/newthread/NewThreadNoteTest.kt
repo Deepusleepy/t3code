@@ -30,7 +30,7 @@ class NewThreadNoteTest {
     val unconfirmed = LaunchPhase.Failed(LaunchFailure.Unconfirmed, null)
     val note = noteOf(model(unconfirmed, locked = true, blockers = setOf(StartBlocker.HostOffline)))
     assertEquals(true, note?.failed)
-    assertEquals("No answer came. The thread may already exist. Try again sends the same request, so it is never made twice.", note?.text)
+    assertEquals("No answer came. The thread may already exist. Retry sends the same request, so it is never made twice.", note?.text)
   }
 
   @Test
