@@ -69,7 +69,9 @@ internal class SourcePainter(theme: FastTheme, density: Density) {
         }
         if (char >= ' ') {
           text.toCharArray(buffer, 0, index, index + count)
+          if (!isAscii(char)) fitTo(width, count)
           canvas.drawText(buffer, 0, count, column * cell, y + baseline, paint)
+          paint.textScaleX = 1f
         }
         column += if (isAscii(char)) count else width
         index += count
@@ -87,6 +89,12 @@ internal class SourcePainter(theme: FastTheme, density: Density) {
     }
     paint.color = muted
     canvas.drawText(buffer, at, CLUSTER - at, right - (CLUSTER - at) * cell, y + baseline, paint)
+  }
+
+  /** A fallback font may draw a character wider than its cells, so it is narrowed to keep off its neighbor. */
+  private fun fitTo(cells: Int, count: Int) {
+    val drawn = paint.measureText(buffer, 0, count)
+    if (drawn > cells * cell) paint.textScaleX = cells * cell / drawn
   }
 
   private fun isAscii(char: Char): Boolean = char in ' '..'~'

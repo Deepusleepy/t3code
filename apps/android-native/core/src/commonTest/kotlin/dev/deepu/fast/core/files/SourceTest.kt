@@ -48,6 +48,7 @@ class SourceTest {
       assertEquals(offset, Cells.offsetAt(row, 0, row.length, cell))
     }
     assertEquals(row.length, Cells.offsetAt(row, 0, row.length, 500))
+    assertEquals(listOf(2, 2, 1, 1), listOf("✅", "⭐", "→", "☃").map { Cells.cellOf(it, 0, 1) })
   }
 
   @Test

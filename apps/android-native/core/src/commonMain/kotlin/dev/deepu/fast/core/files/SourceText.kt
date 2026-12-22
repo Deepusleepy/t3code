@@ -59,6 +59,12 @@ private fun IntArray.lastAtOrBefore(value: Int, size: Int): Int {
 object Cells {
   const val TAB = 4
 
+  /** The symbols below the CJK blocks that Unicode draws two cells wide, such as ✅ and ⭐. */
+  private const val WIDE_SYMBOLS =
+    "\u231A\u231B\u23E9\u23EA\u23EB\u23EC\u23F0\u23F3\u25FD\u25FE\u2614\u2615\u2648\u2649\u264A\u264B\u264C\u264D\u264E\u264F\u2650\u2651\u2652\u2653" +
+      "\u267F\u2693\u26A1\u26AA\u26AB\u26BD\u26BE\u26C4\u26C5\u26CE\u26D4\u26EA\u26F2\u26F3\u26F5\u26FA\u26FD\u2705\u270A\u270B\u2728\u274C\u274E" +
+      "\u2753\u2754\u2755\u2757\u2795\u2796\u2797\u27B0\u27BF\u2B1B\u2B1C\u2B50\u2B55"
+
   /** How many cells [char] takes when it starts at [column]. The second half of a surrogate pair and marks that combine take none. */
   fun width(char: Char, column: Int): Int {
     val code = char.code
@@ -67,6 +73,7 @@ object Cells {
       code < 0x300 -> 1
       code <= 0x36F || code in 0x483..0x489 || code in 0x591..0x5BD || code in 0x64B..0x65F -> 0
       code < 0x1100 -> 1
+      code in 0x231A..0x2B55 -> if (char in WIDE_SYMBOLS) 2 else 1
       code <= 0x115F -> 2
       code in 0x200B..0x200F || code in 0x20D0..0x20FF || code in 0xFE00..0xFE0F || code == 0xFEFF -> 0
       code in 0xD800..0xDBFF -> 2
