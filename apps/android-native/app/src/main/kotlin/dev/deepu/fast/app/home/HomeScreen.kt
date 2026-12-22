@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import dev.deepu.fast.app.BuildConfig
+import dev.deepu.fast.app.PerfMarksList
 import dev.deepu.fast.app.actions.ActionBar
 import dev.deepu.fast.app.actions.MenuStep
 import dev.deepu.fast.app.actions.RowMenu
@@ -278,6 +280,7 @@ fun HomeScreen(
             first = opened.first,
           )
         }
+        if (BuildConfig.BENCH_BUILD) PerfMarksList(list)
       }
     }
   }
