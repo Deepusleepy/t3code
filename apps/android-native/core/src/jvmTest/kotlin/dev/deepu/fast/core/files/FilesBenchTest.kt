@@ -29,7 +29,9 @@ class FilesBenchTest {
   fun aLongFileAndABigTree() {
     val text = longSource(20_000)
     val source = SourceText(text)
-    println("row files-0 sizes: ${source.lineCount} lines, ${text.length} characters")
+    var colors = SourceColors.NONE
+    runBlocking { SourceColors.scan("a.ts", text) { colors = it } }
+    println("row files-0 sizes: ${source.lineCount} lines, ${text.length} characters, ${colors.count} colored runs, the last at ${colors.start(colors.count - 1)}")
     row("files-1 lines found") { SourceText(text).lineCount.toLong() }
     row("files-2 rows, one a line") { SourceRows.unwrapped(source).count.toLong() }
     row("files-3 rows wrapped at 48") { SourceRows.wrapped(source, 48).count.toLong() }

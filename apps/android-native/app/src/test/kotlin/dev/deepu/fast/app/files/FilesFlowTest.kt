@@ -48,8 +48,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34])
 class FilesFlowTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -105,7 +107,8 @@ class FilesFlowTest {
     compose.onNode(hasSetTextAction()).performTextInput("1")
     compose.onNode(hasText("Go")).performClick()
     page("Field 1 of").performTouchInput {
-      down(Offset(rowHeight() * 6, rowHeight() * 1.5f))
+      val afterNumbers = 26 * density + 5 * painter().cell
+      down(Offset(afterNumbers + "export int".length * painter().cell, rowHeight() * 1.5f))
       advanceEventTime(1_000)
       up()
     }
@@ -175,7 +178,9 @@ class FilesFlowTest {
     return compose.onAllNodes(hasText(text, substring = true))[0]
   }
 
-  private fun rowHeight() = SourcePainter(LightTheme, compose.density).rowHeight.toFloat()
+  private fun painter() = SourcePainter(LightTheme, compose.density)
+
+  private fun rowHeight() = painter().rowHeight.toFloat()
 
   private fun TouchInjectionScope.tapRow(row: Int) {
     down(Offset(width / 2f, rowHeight() * (row + 0.5f)))
