@@ -3,9 +3,11 @@ package dev.deepu.fast.app
 import android.os.Trace
 import android.util.Log
 import android.view.View
+import android.view.ViewTreeObserver
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -50,18 +52,17 @@ internal object PerfMarks {
 
   fun threadCurrent(ref: ThreadRef) = mark { "thread_current thread=${ref.threadId.value}" }
 
-  /** Frames of [view] that draw a model it did not show before are named once the frame reached the display's queue. */
-  fun threadDrawn(view: View, ref: ThreadRef, model: ThreadModel) {
+  fun threadDrawn(frames: PerfMarksFrames, ref: ThreadRef, model: ThreadModel) {
     if (!BuildConfig.BENCH_BUILD) return
-    view.viewTreeObserver.registerFrameCommitCallback {
+    frames.whenShown {
       mark { "thread_drawn thread=${ref.threadId.value} revision=${model.revision} status=${model.status}" }
       Lines.thread.latest { "thread_rows thread=${ref.threadId.value} revision=${model.revision} status=${model.status} rows=${model.rows.size} messages=${messages(model)}" }
     }
   }
 
-  fun listDrawn(view: View, model: ThreadListModel) {
+  fun listDrawn(frames: PerfMarksFrames, model: ThreadListModel) {
     if (!BuildConfig.BENCH_BUILD) return
-    view.viewTreeObserver.registerFrameCommitCallback {
+    frames.whenShown {
       mark { "list_drawn revision=${model.revision} rows=${model.rows.size}" }
       Lines.list.latest { "list_rows revision=${model.revision} threads=${model.rows.take(LISTED_ROWS).joinToString(",") { "${named(it.ref.threadId.value)}:${named(it.title.orEmpty())}:${it.status}" }}" }
     }
@@ -113,6 +114,36 @@ internal object PerfMarks {
   }
 }
 
+/**
+ * Tells what a frame drew once that frame reached the display's queue. Android collects a frame's
+ * commit callbacks before it draws, so one registered while drawing would wait for the next frame.
+ */
+internal class PerfMarksFrames(private val view: View) : ViewTreeObserver.OnPreDrawListener {
+  private var drawing = ArrayList<() -> Unit>()
+
+  fun whenShown(tell: () -> Unit) {
+    drawing += tell
+  }
+
+  override fun onPreDraw(): Boolean {
+    val frame = ArrayList<() -> Unit>()
+    drawing = frame
+    view.viewTreeObserver.registerFrameCommitCallback { frame.forEach { it() } }
+    return true
+  }
+}
+
+@Composable
+internal fun rememberPerfMarksFrames(): PerfMarksFrames {
+  val view = LocalView.current
+  val frames = remember(view) { PerfMarksFrames(view) }
+  DisposableEffect(frames) {
+    view.viewTreeObserver.addOnPreDrawListener(frames)
+    onDispose { view.viewTreeObserver.removeOnPreDrawListener(frames) }
+  }
+  return frames
+}
+
 /** Names every publication of [handle]'s model from off the main thread. Its caller asks for `BENCH_BUILD`. */
 @Composable
 internal fun PerfMarksPublished(handle: ThreadHandle) {
@@ -122,13 +153,13 @@ internal fun PerfMarksPublished(handle: ThreadHandle) {
 /** Its caller asks for `BENCH_BUILD`, because a composable that returns at once still ships. */
 @Composable
 internal fun PerfMarksList(model: ThreadListModel) {
-  val view = LocalView.current
+  val frames = rememberPerfMarksFrames()
   val drawn = remember { arrayOfNulls<ThreadListModel>(1) }
   Spacer(
     Modifier.size(1.dp).graphicsLayer().drawBehind {
       if (drawn[0] !== model) {
         drawn[0] = model
-        PerfMarks.listDrawn(view, model)
+        PerfMarks.listDrawn(frames, model)
       }
     }
   )
