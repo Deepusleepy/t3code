@@ -115,3 +115,14 @@ export const config = {
   threadResumeCompletionMarker: true,
   shellResumeCompletionMarker: true,
 };
+
+const { outputOmitted: _withheld, ...settledCommand } = lines("appendix-B.jsonl")[8].event.payload;
+
+export const turnItem = {
+  item: {
+    ...settledCommand,
+    status: "failed",
+    exitCode: 1,
+    output: "\u001b[31mFAIL\u001b[0m src/feed.test.ts\r\n  ✗ keeps the anchor\n… output truncated for transport",
+  },
+};

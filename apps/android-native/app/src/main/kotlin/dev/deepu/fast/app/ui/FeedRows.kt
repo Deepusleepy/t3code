@@ -1,8 +1,6 @@
 package dev.deepu.fast.app.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +17,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -34,8 +34,10 @@ import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
+import dev.deepu.fast.app.thread.Reading
+import dev.deepu.fast.app.thread.TranscriptActions
 import dev.deepu.fast.core.ThreadRef
-import dev.deepu.fast.core.markdown.MdBlock
+import dev.deepu.fast.core.evidence.TextLines
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.Delivery
 import dev.deepu.fast.core.present.DividerKind
@@ -46,8 +48,10 @@ import dev.deepu.fast.core.present.NoticeLevel
 import dev.deepu.fast.core.present.NoticeRow
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.PieceKind
 import dev.deepu.fast.core.present.PlanRow
 import dev.deepu.fast.core.present.ReasoningRow
+import dev.deepu.fast.core.present.ReplyPiece
 import dev.deepu.fast.core.present.RunFoldRow
 import dev.deepu.fast.core.present.SubagentRow
 import dev.deepu.fast.core.present.SubagentStatus
@@ -56,6 +60,8 @@ import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.present.WorkEntry
 import dev.deepu.fast.core.present.WorkGroupRow
 import dev.deepu.fast.core.present.WorkKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 val LocalIs24Hour = compositionLocalOf { false }
 
@@ -135,6 +141,10 @@ fun UserBubble(
           Delivery.Sent -> {
             val time = remember(row.sentAtEpochMs, is24Hour) { Format.messageTime(row.sentAtEpochMs, System.currentTimeMillis(), is24Hour) }
             Txt(time, type.labelMedium, colors.foregroundMuted, maxLines = 1)
+            if (row.text.isNotBlank()) {
+              val context = LocalContext.current
+              SmallIcon(Glyphs.Copy, "Copy message") { copyToClipboard(context, row.text) }
+            }
           }
           Delivery.Failed -> Txt("Failed", type.labelMedium, colors.dangerForeground, maxLines = 1)
           is Delivery.Pending -> PendingLine(delivery, row.text, onRetry, onDiscard)
@@ -161,41 +171,67 @@ private fun RowScope.PendingLine(pending: Delivery.Pending, text: String, onRetr
     maxLines = 2,
   )
   if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(operation) }, maxLines = 1)
-  if (!operation.canRetry && operation.canDiscard) Txt("Copy", type.labelMedium, colors.primaryText, Modifier.tap { copy(context, text) }, maxLines = 1)
+  if (!operation.canRetry && operation.canDiscard) Txt("Copy", type.labelMedium, colors.primaryText, Modifier.tap { copyToClipboard(context, text) }, maxLines = 1)
   if (operation.canDiscard) Txt(Words.forget(operation), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(operation) }, maxLines = 1)
 }
 
-private fun copy(context: Context, text: String) {
-  context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Message", text))
-}
-
 @Composable
-fun AssistantMessage(row: AssistantMessageRow, final: Boolean) {
+fun AssistantMessage(row: AssistantMessageRow, final: Boolean, actions: TranscriptActions) {
   val theme = Fast.theme
-  val modifier =
+  val finished = final && !row.streaming
+  Column(
     Modifier
       .fillMaxWidth()
       .padding(horizontal = theme.space.assistantPadH)
-      .padding(bottom = if (final && !row.streaming) theme.space.assistantGapFinal else theme.space.assistantGap)
-  val blocks = row.blocks
-  if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd, modifier)
-  else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground, modifier)
+      .padding(bottom = if (finished) theme.space.assistantGapFinal else theme.space.assistantGap)
+  ) {
+    val blocks = row.blocks
+    if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd)
+    else Txt(remember(row) { row.text.toString() }, theme.type.body, theme.colors.foreground)
+    if (finished) ReplyActions(row, actions)
+  }
 }
 
 @Composable
-fun AssistantBlock(block: MdBlock, first: Boolean, last: Boolean, final: Boolean) {
+fun AssistantPiece(row: AssistantMessageRow, piece: ReplyPiece, first: Boolean, last: Boolean, final: Boolean, sideways: ScrollState, actions: TranscriptActions) {
   val theme = Fast.theme
-  Box(
+  val finished = last && final && !row.streaming
+  Column(
     Modifier
       .fillMaxWidth()
       .padding(horizontal = theme.space.assistantPadH)
       .padding(
-        top = if (first) 0.dp else theme.space.blockGap,
-        bottom = if (!last) 0.dp else if (final) theme.space.assistantGapFinal else theme.space.assistantGap,
+        top = if (first) 0.dp else if (piece.part == 0) theme.space.blockGap else if (piece.kind == PieceKind.List) theme.space.unit else 0.dp,
+        bottom = if (!last) 0.dp else if (finished) theme.space.assistantGapFinal else theme.space.assistantGap,
       )
   ) {
-    MarkdownBlock(block, theme.assistantMd)
+    val blocks = row.blocks
+    if (blocks == null || piece.kind == PieceKind.Text) {
+      Txt(remember(row.text, piece) { row.text.slice(piece.from, piece.to).removeSuffix("\n") }, theme.type.body.between(piece.part == 0, piece.ends), theme.colors.foreground)
+    } else {
+      MarkdownPiece(blocks, piece, theme.assistantMd, sideways)
+    }
+    if (finished) ReplyActions(row, actions)
   }
+}
+
+@Composable
+private fun ReplyActions(row: AssistantMessageRow, actions: TranscriptActions) {
+  if (row.text.isEmpty) return
+  val theme = Fast.theme
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  Row(Modifier.padding(top = theme.space.unit), horizontalArrangement = Arrangement.spacedBy(theme.space.unit)) {
+    SmallIcon(Glyphs.Copy, "Copy message") { copyToClipboard(context, row.text.toString()) }
+    SmallIcon(Glyphs.Share, "Share response") { scope.launch(Dispatchers.Main.immediate) { shareText(context, row.text.toString()) } }
+    SmallIcon(Glyphs.SelectText, "Select text") { actions.onRead(Reading("Select text", null, TextLines.of(row.text.toString()), mono = false)) }
+  }
+}
+
+@Composable
+private fun SmallIcon(glyph: Glyph, label: String, onClick: () -> Unit) {
+  val theme = Fast.theme
+  IconButton(glyph, label, onClick, Modifier.height(theme.size.codeHeaderHeight), theme.colors.iconMuted, iconSize = theme.size.iconSmall)
 }
 
 @Composable
@@ -283,11 +319,11 @@ private fun WorkLine(
 }
 
 @Composable
-fun WorkGroup(row: WorkGroupRow, expanded: Set<String>, onToggle: (String) -> Unit) {
+fun WorkGroup(row: WorkGroupRow, expanded: Set<String>, actions: TranscriptActions) {
   val theme = Fast.theme
   Column(Modifier.fillMaxWidth().padding(bottom = theme.space.unit)) {
     if (row.entries.size == 1) {
-      WorkEntryView(row.entries[0], expanded, onToggle)
+      WorkEntryView(row.entries[0], expanded, actions)
     } else {
       val open = row.key in expanded
       WorkLine(
@@ -296,14 +332,14 @@ fun WorkGroup(row: WorkGroupRow, expanded: Set<String>, onToggle: (String) -> Un
         live = row.live,
         failed = row.failed,
         chevron = open,
-        onClick = { onToggle(row.key) },
+        onClick = { actions.onToggle(row.key) },
       )
       if (open) {
         Column(
           Modifier.heightIn(max = theme.size.workGroupMaxHeight).verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(theme.size.hairline),
         ) {
-          for (entry in row.entries) WorkEntryView(entry, expanded, onToggle)
+          for (entry in row.entries) key(entry.itemId.value) { WorkEntryView(entry, expanded, actions) }
         }
       }
     }
@@ -311,33 +347,36 @@ fun WorkGroup(row: WorkGroupRow, expanded: Set<String>, onToggle: (String) -> Un
 }
 
 @Composable
-private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, onToggle: (String) -> Unit) {
+private fun WorkEntryView(entry: WorkEntry, expanded: Set<String>, actions: TranscriptActions) {
   val theme = Fast.theme
   val key = "entry:" + entry.itemId.value
   val detail = entry.detail
-  val open = key in expanded
+  val evidence = entry.evidence
+  val opens = detail != null || evidence != null
+  val open = opens && key in expanded
+  val label = remember(entry.label) { Words.say(entry.label) }
   WorkLine(
     glyph = entry.kind.glyph(),
-    label = remember(entry.label) { Words.say(entry.label) },
+    label = label,
     live = entry.live,
     failed = entry.failed,
-    chevron = if (detail != null) open else null,
-    onClick = if (detail != null) ({ onToggle(key) }) else null,
+    chevron = if (opens) open else null,
+    onClick = if (opens) ({ actions.onToggle(key) }) else null,
   )
-  if (detail != null && open) {
-    val type = theme.type
-    Column(
-      Modifier
-        .padding(start = theme.size.workIconSlot + theme.space.unit * 2, bottom = theme.space.unit)
-        .heightIn(max = theme.size.detailMaxHeight)
-        .verticalScroll(rememberScrollState())
-    ) {
-      Txt(detail, type.captionMono, theme.colors.foregroundMuted)
-      val exit = entry.exitCode
-      if (entry.failed && exit != null) {
-        Txt("exit $exit", type.caption, theme.colors.dangerForeground)
+  if (!open) return
+  val type = theme.type
+  Column(
+    Modifier.padding(start = theme.size.workIconSlot + theme.space.unit * 2, bottom = theme.space.unit),
+    verticalArrangement = Arrangement.spacedBy(theme.space.unit),
+  ) {
+    if (detail != null) {
+      Column(Modifier.heightIn(max = theme.size.detailMaxHeight).verticalScroll(rememberScrollState())) {
+        Txt(detail, type.captionMono, theme.colors.foregroundMuted)
       }
     }
+    val exit = entry.exitCode
+    if (exit != null && (entry.failed || exit != 0)) Txt("exit $exit", type.caption, theme.colors.dangerForeground)
+    if (evidence != null) Evidence(entry, evidence, label, actions)
   }
 }
 
@@ -400,8 +439,10 @@ fun Subagent(row: SubagentRow, open: Modifier?) {
   }
 }
 
+private fun PlanRow.fileText(): String = text.toString().trimEnd() + "\n"
+
 @Composable
-fun PlanCard(row: PlanRow) {
+fun PlanCard(row: PlanRow, actions: TranscriptActions) {
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.cardShape
@@ -414,7 +455,16 @@ fun PlanCard(row: PlanRow) {
       .padding(theme.space.cardPad),
     verticalArrangement = Arrangement.spacedBy(theme.space.cardGap),
   ) {
-    Txt("Proposed plan", theme.type.bodyBold, colors.foreground)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Txt("Proposed plan", theme.type.bodyBold, colors.foreground, Modifier.weight(1f))
+      if (!row.streaming) {
+        SmallIcon(Glyphs.Copy, "Copy plan") { copyToClipboard(context, row.fileText()) }
+        SmallIcon(Glyphs.Share, "Share plan") { scope.launch(Dispatchers.Main.immediate) { shareText(context, row.fileText()) } }
+        SmallIcon(Glyphs.SelectText, "Select text") { actions.onRead(Reading("Proposed plan", null, TextLines.of(row.text.toString()), mono = false)) }
+      }
+    }
     val blocks = row.blocks
     if (blocks != null) MarkdownBlocks(blocks, theme.assistantMd)
     else Txt(remember(row) { row.text.toString() }, theme.type.body, colors.foreground)

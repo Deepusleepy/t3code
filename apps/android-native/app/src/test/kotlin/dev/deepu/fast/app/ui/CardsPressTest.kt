@@ -367,6 +367,7 @@ class CardsPressTest {
     core.lateImages = true
     reopenTheScreen()
     compose.onNode(hasSetTextAction()).performTextInput("only words")
+    awaitNode(hasContentDescription("Queue message"))
     compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
     compose.onNode(hasContentDescription("Queue message")).performClick()
     showImages(HeldImages.NONE)
@@ -434,6 +435,7 @@ class CardsPressTest {
 
   @Test
   fun typingRecomposesNeitherTheComposerNorTheSendButton() {
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.rows.isNotEmpty() } } }
     awaitSettled()
     runBlocking { withTimeout(WAIT_MS) { screen.images.first { it.stored == StoredRead.Done } } }
     compose.onNode(hasSetTextAction()).performTextInput("a")
@@ -503,6 +505,22 @@ class CardsPressTest {
     awaitSent(RESPOND)
     assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-new"), responses().map { it.string("threadId") to it.string("requestId") })
     compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+  }
+
+  @Test
+  fun aSubagentsApprovalIsAnsweredWhileAReplyIsOpenInTheReader() {
+    awaitNode(hasContentDescription("Select text"))
+    compose.onAllNodes(hasContentDescription("Select text")).onLast().performClick()
+    awaitNode(hasContentDescription("Copy all"))
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-child" to "Deploy to staging?"))
+    }
+    awaitNode(hasText("Allow"))
+    compose.onNode(hasText("Allow")).performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-child"), responses().map { it.string("threadId") to it.string("requestId") })
+    compose.onNode(hasContentDescription("Copy all")).assertIsDisplayed()
   }
 
   @Test

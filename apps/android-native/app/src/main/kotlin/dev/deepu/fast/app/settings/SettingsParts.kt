@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
@@ -31,7 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
@@ -103,14 +106,27 @@ fun ToneDot(tone: HostTone) {
 }
 
 @Composable
-fun Field(state: TextFieldState, placeholder: String, modifier: Modifier = Modifier, keyboard: KeyboardType = KeyboardType.Text) {
+fun Field(
+  state: TextFieldState,
+  placeholder: String,
+  modifier: Modifier = Modifier,
+  keyboard: KeyboardOptions = KeyboardOptions.Default,
+  label: String? = null,
+  enabled: Boolean = true,
+  transform: InputTransformation? = null,
+  onKeyboardAction: (() -> Unit)? = null,
+) {
   val theme = Fast.theme
   val colors = theme.colors
   val shape = theme.radius.fieldShape
   BasicTextField(
     state = state,
+    enabled = enabled,
+    inputTransformation = transform,
+    onKeyboardAction = onKeyboardAction?.let { act -> KeyboardActionHandler { act() } },
     modifier =
       modifier
+        .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
         .fillMaxWidth()
         .background(colors.card, shape)
         .border(theme.size.hairline, colors.border, shape)
@@ -118,7 +134,7 @@ fun Field(state: TextFieldState, placeholder: String, modifier: Modifier = Modif
     textStyle = theme.composerTextStyle,
     cursorBrush = theme.cursorBrush,
     lineLimits = TextFieldLineLimits.SingleLine,
-    keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+    keyboardOptions = keyboard,
     decorator = { field ->
       Box {
         if (state.text.isEmpty()) Txt(placeholder, theme.type.body, colors.placeholder, maxLines = 1)

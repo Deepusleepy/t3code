@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
   <application
     android:name=".FastApp"
     android:allowBackup="false"
@@ -25,6 +29,15 @@
         android:name="androidx.lifecycle.ProcessLifecycleInitializer"
         android:value="androidx.startup"
         tools:node="remove" />
+    </provider>
+    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.shared"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/shared_files" />
     </provider>
     <activity
       android:name=".MainActivity"
@@ -57,7 +70,9 @@
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="t3code" android:host="pair" />
+        <data android:scheme="t3code" />
+        <data android:host="pair" />
+        <data android:host="threads" />
       </intent-filter>
     </activity>
   </application>

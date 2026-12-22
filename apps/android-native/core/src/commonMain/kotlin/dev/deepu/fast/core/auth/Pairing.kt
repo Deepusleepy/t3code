@@ -156,7 +156,12 @@ private object TokenResultKeys : KeyTable("token") {
   val scope = key("scope")
 }
 
-enum class PairFailure { InvalidLink, Unreachable, ProtocolMismatch, CodeRejected, Unknown }
+enum class PairFailure {
+  InvalidLink, Unreachable, ProtocolMismatch, CodeRejected,
+
+  /** The address answers as a host already saved here under other addresses. No code was spent. */
+  AlreadySaved, Unknown,
+}
 
 class PairingFailed(val reason: PairFailure, message: String) : RuntimeException(message)
 
@@ -171,7 +176,7 @@ class EnvironmentHttp(private val http: HttpTransport) {
       try {
         http.execute(HttpRequest("GET", origin.value + "/.well-known/t3/environment"))
       } catch (error: TransportUnreachable) {
-        throw PairingFailed(PairFailure.Unreachable, "Could not reach ${origin.value}")
+        throw PairingFailed(PairFailure.Unreachable, "${origin.value} did not answer. Check the address and that this phone can reach it.")
       }
     if (response.code == HOST_STARTING) throw PairingFailed(PairFailure.Unreachable, STARTING_MESSAGE)
     if (response.code != 200) throw PairingFailed(PairFailure.Unreachable, "Discovery returned HTTP ${response.code}")
@@ -194,7 +199,7 @@ class EnvironmentHttp(private val http: HttpTransport) {
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (_: TransportUnreachable) {
-      throw PairingFailed(PairFailure.Unreachable, "Lost the host while pairing")
+      throw PairingFailed(PairFailure.Unreachable, "${target.origin.value} stopped answering while pairing. If the code no longer works, make a new one on the host.")
     } catch (_: Exception) {
       throw PairingFailed(PairFailure.Unreachable, "Token exchange refused or interrupted. Check the host and try again.")
     }

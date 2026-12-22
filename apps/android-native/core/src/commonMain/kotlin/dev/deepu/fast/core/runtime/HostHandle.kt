@@ -1,7 +1,9 @@
 package dev.deepu.fast.core.runtime
 
+import dev.deepu.fast.core.auth.Origin
 import dev.deepu.fast.core.auth.allows
 import dev.deepu.fast.core.auth.routeAddress
+import dev.deepu.fast.core.auth.routesPairedAt
 import dev.deepu.fast.core.facts.RouteHint
 import kotlinx.coroutines.flow.StateFlow
 
@@ -25,6 +27,12 @@ data class HostModel(val routes: List<HostRoute>, val activeOrigin: String?, val
       (paired == null || paired.allows(origin)) && seen.add(origin.value)
     }
   }
+}
+
+/** The routes that pairing this host again at [origin], one of them, would drop: a sign-in made there may not use them. */
+fun HostModel.droppedByPairingAt(origin: Origin): List<HostRoute> {
+  val kept = routesPairedAt(origin, routes.map { it.origin })
+  return routes.filter { it.origin !in kept }
 }
 
 data class HostRoute(val origin: String, val kind: RouteKind, val paired: Boolean, val state: RouteState = RouteState.Standby)
