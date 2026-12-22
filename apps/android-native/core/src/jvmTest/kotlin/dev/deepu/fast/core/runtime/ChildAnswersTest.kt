@@ -61,6 +61,28 @@ class ChildAnswersTest {
   private fun CoreRig.responses(): List<String?> = world.ledger.committed.values.filter { it.string("type") == "runtime-request.respond" }.map { it.string("requestId") }
 
   @Test
+  fun anOpenParentShowsItsChildsRequestWhileHomeIsHidden() = runTest {
+    val rig = CoreRig(this)
+    rig.start()
+    rig.pair()
+    rig.pass()
+    rig.world.nest(rig.child.threadId.value, rig.parent.threadId.value)
+    val parent = rig.screen(rig.parent)
+    rig.pass(1_000)
+    fun asked() = parent.models.last().header.family.asking.map { it.ref to it.ask }
+    assertEquals(emptyList(), asked())
+    rig.world.ask(rig.child.threadId.value, listOf("rq-child" to "Run ls?"))
+    rig.pass(1_000)
+    assertEquals(listOf(rig.child to ChildAsk.Approval), asked())
+    val requests = rig.requests()
+    rig.pass(1_000)
+    requests.allow()
+    rig.pass(1_000)
+    assertEquals(emptyList(), asked())
+    rig.assertQuiet()
+  }
+
+  @Test
   fun answeringFromTheParentLeavesTheChildsDraftWithItsOwnScreenAndNothingToSay() = runTest {
     val rig = asking()
     val own = rig.screen(rig.child)

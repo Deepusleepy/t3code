@@ -16,6 +16,7 @@ export type TypePick = {
 export const ids: Record<string, string> = {
   threadId: "ThreadId",
   projectId: "ProjectId",
+  projectIds: "ProjectId",
   runId: "RunId",
   messageId: "MessageId",
   environmentId: "EnvironmentId",
@@ -73,6 +74,27 @@ export const types: Record<string, TypePick> = {
     schema: ["orchestration.getArchivedShellSnapshot", "payload"],
     fields: ["compactShell", "compactIds"],
     seed: { compactShell: true, compactIds: true },
+  },
+  OlderSettledQuery: {
+    schema: ["orchestration.getOlderSettledThreads", "payload"],
+    fields: [
+      "before.settledAt",
+      "before.threadId",
+      "projectIds",
+      "limit",
+      "compactShell",
+      "compactIds",
+    ],
+    names: {
+      before: "OlderSettledCursor",
+    },
+    seed: {
+      before: { settledAt: "2026-12-10T00:00:00.000Z", threadId: "t1" },
+      projectIds: ["p1"],
+      limit: 25,
+      compactShell: true,
+      compactIds: true,
+    },
   },
   ForceStopThread: {
     schema: ["orchestration.forceStopThread", "payload"],

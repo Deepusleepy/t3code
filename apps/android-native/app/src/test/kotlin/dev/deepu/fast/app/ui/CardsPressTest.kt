@@ -565,8 +565,10 @@ class CardsPressTest {
     val outcome = hasText("$CHILD_TITLE · Decision: Decline", substring = true)
     awaitNode(outcome)
     compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+    awaitNode(hasText("Discard"))
     reopenTheScreen()
     compose.onNode(outcome).assertExists()
+    awaitNode(hasText("Discard"))
     compose.onNode(hasText("Discard")).performScrollTo().performClick()
     compose.waitForIdle()
     compose.onNode(outcome).assertDoesNotExist()

@@ -9,6 +9,8 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.Timestamp
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /** What a hidden child thread asks of the user. [Approval] outranks [Input]. */
 enum class ChildAsk { Input, Approval }
@@ -31,7 +33,9 @@ data class ThreadFamily(val parent: ParentLink?, val asking: List<AskingChild>, 
   }
 }
 
-internal class ChildAsks private constructor(private val threads: RecordMap<ThreadSummary>?, private val rolled: Map<String, Rolled>, private val askersBelow: Map<String, List<Asker>>) {
+/** What the hidden children of one thread list ask of the user. */
+internal class ChildAsks
+private constructor(private val threads: RecordMap<ThreadSummary>?, private val askers: List<Asker>, private val rolled: Map<String, Rolled>, private val askersBelow: Map<String, List<Asker>>) {
   private enum class Rolled(val ask: ChildAsk) { Input(ChildAsk.Input), UserOnlyInput(ChildAsk.Input), Approval(ChildAsk.Approval) }
 
   private class Asker(val thread: ThreadSummary, val kind: ChildKind, val request: Rolled)
@@ -58,21 +62,48 @@ internal class ChildAsks private constructor(private val threads: RecordMap<Thre
     return ThreadFamily(parent, asking.orEmpty(), takesMessages)
   }
 
+  /** The threads whose own ask differs from [before]. */
+  fun movedSince(before: ChildAsks): List<String> =
+    if (rolled === before.rolled) emptyList() else (rolled.keys + before.rolled.keys).filter { rolled[it]?.ask != before.rolled[it]?.ask }
+
+  /** What [of] finds in [now], looking only at the threads that changed unless one of them began to ask. */
+  fun following(now: RecordMap<ThreadSummary>?): ChildAsks {
+    if (now === threads) return this
+    if (now == null || threads == null) return of(now)
+    var moved = false
+    var began = false
+    val followed =
+      now.forEachPutSince(threads) { id ->
+        val asked = askers.any { it.thread.id.value == id }
+        if (!asked && now[id]?.let(::asker) != null) began = true
+        if (asked || id in askersBelow) moved = true
+      }
+    return when {
+      !followed || began -> of(now)
+      moved -> roll(now, askers.mapNotNull { now[it.thread.id.value]?.let(::asker) })
+      else -> ChildAsks(now, askers, rolled, askersBelow)
+    }
+  }
+
   companion object {
-    val Empty = ChildAsks(null, emptyMap(), emptyMap())
+    val Empty = ChildAsks(null, emptyList(), emptyMap(), emptyMap())
 
     fun of(threads: RecordMap<ThreadSummary>?): ChildAsks {
       if (threads == null) return Empty
       var found: ArrayList<Asker>? = null
       threads.forEach { thread -> asker(thread)?.let { asker -> (found ?: ArrayList<Asker>().also { found = it }).add(asker) } }
-      val askers = found ?: return ChildAsks(threads, emptyMap(), emptyMap())
+      return roll(threads, found.orEmpty())
+    }
+
+    private fun roll(threads: RecordMap<ThreadSummary>, askers: List<Asker>): ChildAsks {
+      if (askers.isEmpty()) return ChildAsks(threads, askers, emptyMap(), emptyMap())
       val rolled = HashMap<String, Rolled>()
       val below = HashMap<String, ArrayList<Asker>>()
       for (asker in askers) {
         climb(threads, asker.thread) { ancestor, _ -> below.getOrPut(ancestor, ::ArrayList).add(asker) }
         raise(threads, asker, rolled)
       }
-      return ChildAsks(threads, rolled, below)
+      return ChildAsks(threads, askers, rolled, below)
     }
 
     private fun raise(threads: RecordMap<ThreadSummary>, asker: Asker, rolled: HashMap<String, Rolled>) {
@@ -151,5 +182,18 @@ internal class ChildAsks private constructor(private val threads: RecordMap<Thre
           ((parent.status == RunStatus.Interrupted || parent.status == RunStatus.Cancelled) && atOrAfter(parent.latestRunCompletedAt, askedAt)))
 
     private fun atOrAfter(at: Timestamp, since: Timestamp): Boolean = at.isPresent && at.epochMs >= since.epochMs
+  }
+}
+
+/** The [ChildAsks] of one host, worked out only when a reader asks. Safe from any thread. */
+@OptIn(ExperimentalAtomicApi::class)
+internal class AskFollower {
+  private val last = AtomicReference(ChildAsks.Empty)
+
+  fun at(threads: RecordMap<ThreadSummary>?): ChildAsks {
+    val held = last.load()
+    val now = held.following(threads)
+    if (now !== held) last.store(now)
+    return now
   }
 }

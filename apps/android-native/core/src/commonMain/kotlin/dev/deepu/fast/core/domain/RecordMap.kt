@@ -129,7 +129,11 @@ class RecordMap<V : Any> private constructor(
   fun forEachPutSince(previous: RecordMap<V>, action: (String) -> Unit): Boolean {
     if (previous === this) return true
     if (previous.base !== base) return false
-    for (id in recentKeys) action(id)
+    for (at in recentKeys.indices) {
+      val id = recentKeys[at]
+      val before = if (at < previous.recentKeys.size && previous.recentKeys[at] === id) at else previous.recentIndexOf(id)
+      if (before < 0 || previous.recentValues[before] !== recentValues[at]) action(id)
+    }
     for (id in previous.recentKeys) if (recentIndexOf(id) < 0) action(id)
     return true
   }

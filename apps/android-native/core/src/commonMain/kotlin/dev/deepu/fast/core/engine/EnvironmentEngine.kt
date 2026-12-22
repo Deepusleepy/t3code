@@ -4,6 +4,7 @@ import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.auth.Grant
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.engine.blob.ModelBlobs
@@ -23,6 +24,8 @@ import dev.deepu.fast.core.persist.CacheKey
 import dev.deepu.fast.core.persist.CacheResource
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.ChildAsk
+import dev.deepu.fast.core.present.HostThreads
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
@@ -31,7 +34,6 @@ import dev.deepu.fast.core.present.ThreadFamily
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.persist.ThreadManifest
-import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.runtime.Front
@@ -53,8 +55,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -93,6 +97,8 @@ class EngineConfig internal constructor(
   val uploader: Uploader = Uploader.NONE,
   /** Whether the device has a usable network now. Without one the engine dials nothing. Read on every [EnvironmentEngine.networkChanged] and [EnvironmentEngine.networkKnown]. */
   internal val network: () -> Boolean = { true },
+  /** Called on any thread after [EnvironmentEngine.hostThreads] changed. */
+  internal val threadsChanged: () -> Unit = {},
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -276,7 +282,7 @@ private constructor(
   private val parts =
     EngineParts(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
-      config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills, config.grant,
+      config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills, config.grant, config.threadsChanged,
     ) { message -> mailbox.post(Call.FromOwner(message)) }
   private val shellOwner = ShellOwner(parts, config.label)
   private val wire =
@@ -335,9 +341,13 @@ private constructor(
   /** Asks the link to connect now instead of after its backoff. */
   internal fun hurry() = wire.hurry()
 
-  /** This host's thread list, with a row for every unsent message even where the list has no thread. */
-  val list: StateFlow<ThreadListModel>
-    get() = shellOwner.list
+  /** What this host puts into the thread list, with every unsent message even where the list has no thread. */
+  internal val hostThreads: HostThreads
+    get() = shellOwner.threads
+
+  internal fun readOlderSettled(from: SettledCursor) = shellOwner.readOlder(from)
+
+  internal fun recountOlderSettled() = shellOwner.recount()
 
   internal fun rowPatches(read: () -> List<RowPatch>) = shellOwner.rowPatches(read)
 
@@ -832,7 +842,10 @@ private constructor(
     }
   }
 
-  private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.view.value.asks.family(config.owner.env, thread)
+  /** What [thread] or a child below it waits on the user for. */
+  fun waitsFor(thread: ThreadId): Flow<ChildAsk?> = shell.map { shellOwner.asks.at(it.state?.threads).within(thread) }
+
+  private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.asks.at(shellOwner.view.value.state?.threads).family(config.owner.env, thread)
 
   private fun projectOf(thread: ThreadId): ProjectLabel? {
     val state = shellOwner.view.value.state ?: return null

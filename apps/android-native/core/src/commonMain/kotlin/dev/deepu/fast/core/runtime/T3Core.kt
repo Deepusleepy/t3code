@@ -136,6 +136,12 @@ interface T3Core {
   /** What [ref] or a child thread below it waits on the user for, or null while nothing does. */
   fun waitsFor(ref: ThreadRef): Flow<ChildAsk?>
 
+  /** How many rows the Settled shelf currently wants to show, or 0 while collapsed. */
+  fun settledDemand(visibleCount: Int) = Unit
+
+  /** Retries any failed older-settled page fetch. */
+  fun retryOlderSettled() = Unit
+
   /** The thread's title as its paired host last listed it, or null when this client does not know the thread. */
   fun threadTitle(ref: ThreadRef): String?
 
