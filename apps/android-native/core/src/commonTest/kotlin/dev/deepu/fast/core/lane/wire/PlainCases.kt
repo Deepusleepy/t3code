@@ -16,6 +16,7 @@ internal val PLAIN_CASES: List<PlainCase<*>> =
     PlainCase("DeleteThread", DeleteThread::read, DeleteThread::write, DeleteThread(commandId = "c-delete", threadId = ThreadId("t1"), onlyIfUnused = true)),
     PlainCase("RenameThread", RenameThread::read, RenameThread::write, RenameThread(commandId = "c-rename", threadId = ThreadId("t1"), title = "Fix the \"scroll\" jank 😀")),
     PlainCase("ArchivedQuery", ArchivedQuery::read, ArchivedQuery::write, ArchivedQuery(compactShell = true, compactIds = true)),
+    PlainCase("OlderSettledQuery", OlderSettledQuery::read, OlderSettledQuery::write, OlderSettledQuery(before = OlderSettledCursor(settledAt = "2026-12-10T00:00:00.000Z", threadId = ThreadId("t1")), limit = 25L, projectIds = listOf(ProjectId("p1")), compactShell = true, compactIds = true)),
     PlainCase("ForceStopThread", ForceStopThread::read, ForceStopThread::write, ForceStopThread(threadId = ThreadId("t1"), runId = RunId("r1"))),
     PlainCase("ForceStopped", ForceStopped::read, ForceStopped::write, ForceStopped(outcome = ForceStopOutcome.Shared, sharedWithThreadIds = listOf(ThreadId("t2"), ThreadId("t3")))),
     PlainCase("RetryPreparedRun", RetryPreparedRun::read, RetryPreparedRun::write, RetryPreparedRun(commandId = "c-retry-setup", threadId = ThreadId("t1"), runId = RunId("r1"))),

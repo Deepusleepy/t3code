@@ -16,16 +16,17 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.deepu.fast.app.BuildConfig
 import dev.deepu.fast.app.PerfMarksList
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.deepu.fast.app.actions.ActionBar
 import dev.deepu.fast.app.actions.ActionNotes
 import dev.deepu.fast.app.actions.RowMenu
@@ -60,6 +61,7 @@ import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
+import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadListSection
 import dev.deepu.fast.core.runtime.EnvironmentModel
@@ -75,14 +77,15 @@ sealed interface HomeItem {
   }
 
   data class Thread(val row: ThreadListRow, val slim: Boolean) : HomeItem {
-    override val key = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
+    override val key: String
+      get() = "thread:${row.ref.environmentId.value.length}:${row.ref.environmentId.value}/${row.ref.threadId.value}"
   }
 
   data class Shelf(val section: ThreadListSection, val count: Int, val expanded: Boolean) : HomeItem {
     override val key = "shelf:$section"
   }
 
-  data class ShowMore(val count: Int) : HomeItem {
+  data class ShowMore(val count: Int, val loading: Boolean = false, val failed: Boolean = false) : HomeItem {
     override val key = "more"
   }
 }
@@ -93,34 +96,34 @@ private val shelfLabels =
 const val SETTLED_FIRST_PAGE = 10
 const val SETTLED_PAGE = 25
 
-fun homeItems(rows: List<ThreadListRow>, expandedShelves: Set<String>, settledLimit: Int): List<HomeItem> {
-  val bySection = rows.groupBy { it.section }
-  val items = ArrayList<HomeItem>(rows.size + 8)
+fun homeItems(list: ThreadListModel, expandedShelves: Set<String>, settledLimit: Int): List<HomeItem> {
+  val items = ArrayList<HomeItem>()
   for (section in ThreadListSection.entries) {
-    val sectionRows = bySection[section].orEmpty()
-    if (sectionRows.isEmpty()) continue
+    val rows = list.section(section)
+    val count = if (section == ThreadListSection.Settled) list.shelf.total else rows.size
+    if (count == 0) continue
     when (section) {
       ThreadListSection.Unsent -> {
         items += HomeItem.Divider("Not confirmed")
-        sectionRows.mapTo(items) { HomeItem.Thread(it, slim = false) }
+        rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
       }
-      ThreadListSection.Pinned, ThreadListSection.Active -> sectionRows.mapTo(items) { HomeItem.Thread(it, slim = false) }
+      ThreadListSection.Pinned, ThreadListSection.Active -> rows.mapTo(items) { HomeItem.Thread(it, slim = false) }
       ThreadListSection.Working, ThreadListSection.Snoozed, ThreadListSection.Settled -> {
         val expanded = section.name in expandedShelves
-        items += HomeItem.Shelf(section, sectionRows.size, expanded)
-        if (expanded) {
-          val slim = section != ThreadListSection.Working
-          val shown = if (section == ThreadListSection.Settled) sectionRows.take(settledLimit) else sectionRows
-          shown.mapTo(items) { HomeItem.Thread(it, slim) }
-          if (shown.size < sectionRows.size) items += HomeItem.ShowMore(minOf(SETTLED_PAGE, sectionRows.size - shown.size))
-        }
+        items += HomeItem.Shelf(section, count, expanded)
+        if (!expanded) continue
+        val shown = if (section == ThreadListSection.Settled) rows.take(settledLimit) else rows
+        shown.mapTo(items) { HomeItem.Thread(it, slim = section != ThreadListSection.Working) }
+        val short = section == ThreadListSection.Settled && shown.size < settledLimit
+        if (shown.size < count) items += HomeItem.ShowMore(minOf(SETTLED_PAGE, count - shown.size), loading = short && list.shelf.loading, failed = short && list.shelf.failed)
       }
     }
   }
   return items
 }
 
-private fun RowStatus.ticks() = this == RowStatus.Working || this == RowStatus.Preparing || this == RowStatus.Waiting
+private fun HomeItem.ticks(): Boolean =
+  this is HomeItem.Thread && !slim && (row.status == RowStatus.Working || row.status == RowStatus.Preparing || row.status == RowStatus.Waiting)
 
 @Composable
 fun HomeScreen(
@@ -135,7 +138,7 @@ fun HomeScreen(
   onSettings: () -> Unit,
 ) {
   val theme = Fast.theme
-  val list by core.threads.collectAsState()
+  val list by core.threads.collectAsStateWithLifecycle()
   val actions by core.actions.collectAsState()
   var notes by remember(core) { mutableStateOf<ActionNotes?>(null) }
   var menu by remember { mutableStateOf<ThreadRef?>(null) }
@@ -143,8 +146,12 @@ fun HomeScreen(
   val environments by core.environments.collectAsState()
   val shelves = rememberSaveable(saver = stringSetSaver) { MutableSetHolder(emptySet()) }
   val settledLimit = rememberSaveable { mutableIntStateOf(SETTLED_FIRST_PAGE) }
-  val items = remember(list.rows, shelves.value, settledLimit.intValue) { homeItems(list.rows, shelves.value, settledLimit.intValue) }
-  val anyTicking = remember(list.rows) { list.rows.any { it.status.ticks() } }
+  val settledExpanded = ThreadListSection.Settled.name in shelves.value
+  LaunchedEffect(core, settledExpanded, settledLimit.intValue) {
+    core.settledDemand(if (settledExpanded) settledLimit.intValue else 0)
+  }
+  val items = remember(list, shelves.value, settledLimit.intValue) { homeItems(list, shelves.value, settledLimit.intValue) }
+  val anyTicking = remember(items) { items.any { it.ticks() } }
   val currentOpenUnsupported by rememberUpdatedState(onOpenUnsupported)
   val currentOpen by rememberUpdatedState(onOpen)
   val currentSettings by rememberUpdatedState(onSettings)
@@ -195,8 +202,15 @@ fun HomeScreen(
                       else ThreadCardRow(item.row, warm = warm, onOpen = openThread, onLongPress = menuOnPress)
                     }
                     is HomeItem.Shelf ->
-                      ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) { shelves.toggle(item.section.name) }
-                    is HomeItem.ShowMore -> ShowMoreFooter(item.count) { settledLimit.intValue += SETTLED_PAGE }
+                      ShelfHeader(shelfLabels.getValue(item.section), item.count, item.expanded) {
+                        if (item.section == ThreadListSection.Settled && item.expanded) settledLimit.intValue = SETTLED_FIRST_PAGE
+                        shelves.toggle(item.section.name)
+                      }
+                    is HomeItem.ShowMore ->
+                      ShowMoreFooter(item.count, loading = item.loading, failed = item.failed) {
+                        core.retryOlderSettled()
+                        if (!item.failed) settledLimit.intValue += SETTLED_PAGE
+                      }
                   }
                 }
               }
@@ -232,7 +246,7 @@ fun HomeScreen(
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).fillMaxWidth().background(theme.colors.screen))
           }
         }
-        val shown = menu?.let { ref -> list.rows.firstOrNull { it.ref == ref } }
+        val shown = menu?.let(list::rowOf)
         if (shown != null) {
           RowMenu(
             shown,

@@ -44,7 +44,11 @@ class FormLedger(private val faultsBeforeDisable: Int = 2) {
 
   private val forms = AtomicReference(Forms(null, IntArray(OptIn.entries.size), 0))
 
-  fun requested(stream: OptInStream): OptInSet = OptInSet(OptInSet.shipped(stream).bits and forms.load().disabled.inv())
+  fun requested(stream: OptInStream): OptInSet {
+    var bits = OptInSet.shipped(stream).bits and forms.load().disabled.inv()
+    if (stream == OptInStream.Shell && bits and OptIn.OmitIdleSubagents.bit == 0) bits = bits and OptIn.OmitOlderSettled.bit.inv()
+    return OptInSet(bits)
+  }
 
   /** The build the current session reported. A different one than before forgets every count and switch. */
   fun host(build: String) {

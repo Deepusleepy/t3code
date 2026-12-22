@@ -10,7 +10,7 @@ import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.FeedRow
 import dev.deepu.fast.core.present.ReasoningRow
 import dev.deepu.fast.core.present.RunFoldRow
-import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
@@ -149,7 +149,7 @@ class TimeToCurrentBenchTest {
             both.start()
             both.pair(slow.pairUrl)
             both.awaitLink(slow.env, online = true)
-            both.awaitListOf(slow.env, "first list") { it.rows.isNotEmpty() }
+            both.awaitListOf(slow.env, "first list") { it.isNotEmpty() }
             both.open(host.thread)
             both.awaitThreadLive(host.thread)
             both.lifecycle(BenchLifecycle.Background)
@@ -175,7 +175,7 @@ class TimeToCurrentBenchTest {
     val shown = "Completed analysis for $sentinel."
     val from = System.nanoTime()
     start()
-    val list = async { client.awaitListOf(host.env, "$name $sentinel") { model -> model.rows.any { it.title?.startsWith(sentinel) == true } } to elapsedMs(from) }
+    val list = async { client.awaitListOf(host.env, "$name $sentinel") { rows -> rows.any { it.title?.startsWith(sentinel) == true } } to elapsedMs(from) }
     var wrongUntil = from
     val thread =
       client.awaitThread(host.thread, "$name $sentinel") { model ->
@@ -190,13 +190,13 @@ class TimeToCurrentBenchTest {
     Returned(threadMs, listMs, (wrongUntil - from) / 1e6)
   }
 
-  private suspend fun compareWithFresh(settled: ThreadModel, stopped: ThreadModel, list: ThreadListModel, host: Host, name: String) {
+  private suspend fun compareWithFresh(settled: ThreadModel, stopped: ThreadModel, list: List<ThreadListRow>, host: Host, name: String) {
     val dir = Files.createTempDirectory("fast-ttc-fresh").toFile()
     try {
       BenchClient(BundledSQLiteDriver(), dir, MemoryVault(), "http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE", 0).use { fresh ->
         fresh.start(paired = false)
         fresh.pair("http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE")
-        val wantedList = fresh.awaitListOf(host.env, "fresh list") { it.rows.isNotEmpty() }.rows.associate { it.ref to it.title }
+        val wantedList = fresh.awaitListOf(host.env, "fresh list") { it.isNotEmpty() }.associate { it.ref to it.title }
         fresh.open(host.thread)
         val wanted = fresh.awaitThread(host.thread, "fresh") { it.status == ThreadStatus.Current }.rows.map(::written)
         for ((moment, model) in listOf("when the clock stopped" to stopped, "after it settled" to settled)) {
@@ -204,7 +204,7 @@ class TimeToCurrentBenchTest {
           val at = wanted.indices.firstOrNull { got.getOrNull(it) != wanted[it] }
           if (at != null) failures += "$name: $moment row $at of ${wanted.size} is ${got.getOrNull(at)}, a fresh client shows ${wanted[at]}"
         }
-        val shown = list.rows.associate { it.ref to it.title }
+        val shown = list.associate { it.ref to it.title }
         val wrong = wantedList.filter { (ref, title) -> shown[ref] != title }
         if (wrong.isNotEmpty()) failures += "$name: ${wrong.size} of ${wantedList.size} list rows differ from a fresh client, first ${wrong.entries.first()} shown ${shown[wrong.keys.first()]}"
       }

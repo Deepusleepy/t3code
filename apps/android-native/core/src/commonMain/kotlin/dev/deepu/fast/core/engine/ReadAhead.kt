@@ -20,6 +20,9 @@ import kotlinx.coroutines.Job
 internal class ReadAhead(private val engine: Owner, private val lane: AheadLane, private val positions: ListPositions, private val port: Port) {
   interface Port {
     val list: ShellView
+
+    /** What the hidden children in [list] ask of the user. */
+    val asks: ChildAsks
     val nowMs: Long
     val elapsedMs: Long
 
@@ -67,7 +70,7 @@ internal class ReadAhead(private val engine: Owner, private val lane: AheadLane,
     val state = port.list.state ?: return
     positions.startAt(state.cursor)
     var soonest = Long.MAX_VALUE
-    for (candidate in likely(state, port.list.asks).sortedByDescending(::isKnownBehind)) {
+    for (candidate in likely(state, port.asks).sortedByDescending(::isKnownBehind)) {
       val dueAt = dueAtMs(candidate) ?: continue
       when {
         dueAt > now -> soonest = minOf(soonest, dueAt)

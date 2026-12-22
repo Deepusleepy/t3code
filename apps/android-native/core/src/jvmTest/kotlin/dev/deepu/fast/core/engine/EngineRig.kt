@@ -274,6 +274,8 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   var threadAnswerMs = 0L
 
   var wallAheadMs = 0L
+
+  fun wallMs(): Long = test.testScheduler.currentTime + wallAheadMs
   private var front = Front(inFront = true, epoch = 0)
   private var networkAvailable = true
   lateinit var storage: Storage
@@ -360,7 +362,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
 
   suspend fun open(): EngineRig {
     val elapsed = { test.testScheduler.currentTime }
-    val now = { test.testScheduler.currentTime + wallAheadMs }
+    val now = ::wallMs
     val origin = Origin("http", "host", null)
     fills = GatedFills(HttpFillPort(host, origin))
     engine =
