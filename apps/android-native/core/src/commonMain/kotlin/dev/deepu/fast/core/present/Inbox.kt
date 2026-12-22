@@ -11,7 +11,7 @@ import dev.deepu.fast.core.domain.isOlderSettledThread
 
 /**
  * What one host puts into the thread list: its threads, the threads with an unsent message, and the user's changes it has not confirmed.
- * [strangersGone] counts removals of threads the list did not hold, which only the older-settled counts can show.
+ * [countsStale] means its counts of older settled threads may be wrong and can be read again now.
  */
 internal class HostThreads(
   val presenter: ThreadListPresenter,
@@ -19,7 +19,7 @@ internal class HostThreads(
   val unsent: Set<String>,
   patches: List<RowPatch>,
   private val live: Boolean,
-  val strangersGone: Int = 0,
+  val countsStale: Boolean = false,
 ) {
   val env: EnvironmentId = presenter.environment
 
@@ -28,9 +28,6 @@ internal class HostThreads(
 
   val older: OlderSettled?
     get() = state?.olderSettled
-
-  val changedSinceCounted: Boolean
-    get() = older?.let { state!!.cursor > it.asOfSeq } == true
 
   /** The sort key down to which this host's settled rows are complete, or null when no more can load now. */
   val frontier: String?
@@ -83,8 +80,6 @@ internal class Inbox private constructor(
   private val sections: List<List<ThreadListRow>>,
   private val frontier: String?,
   val model: ThreadListModel,
-  /** The hosts whose older-settled counts this look found out of date. */
-  val recounts: List<EnvironmentId>,
 ) {
   private class Seen(val host: HostThreads, val asked: Set<String>?, val olderHeld: Int)
 
@@ -120,13 +115,12 @@ internal class Inbox private constructor(
     val shelf = SettledShelf(settled.size + unloaded, current.any { it.older?.load == LoadState.Loading }, current.any { it.older?.load is LoadState.Failed })
     val unmoved = !look.moved && shelf == model.shelf && complete == model.section(ThreadListSection.Settled).size
     val shown = if (unmoved) model else ThreadListModel(Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows }, shelf)
-    return Inbox(seen, look.sections, frontier, shown, look.recounts)
+    return Inbox(seen, look.sections, frontier, shown)
   }
 
   private inner class Look(private val nowMs: Long) {
     val sections: MutableList<List<ThreadListRow>> = ArrayList(this@Inbox.sections)
     val replaced = HashSet<EnvironmentId>()
-    val recounts = ArrayList<EnvironmentId>()
     var moved = false
       private set
 
@@ -144,7 +138,6 @@ internal class Inbox private constructor(
         host.row(thread.id.value, thread, asked, nowMs)?.let(fresh::add)
       }
       for (id in host.unsent + host.patches.keys) if (threads == null || id !in threads) host.row(id, null, asked, nowMs)?.let(fresh::add)
-      if (host.changedSinceCounted) recounts += host.env
       return Seen(host, asked, olderHeld)
     }
 
@@ -160,18 +153,15 @@ internal class Inbox private constructor(
       }
       val cut = host.older?.before ?: Timestamp.None
       var olderHeld = prior.olderHeld
-      var recount = cut.isPresent && host.strangersGone != prior.host.strangersGone
       for (id in ids) {
         val was = before?.get(id)
         val held = threads?.get(id)
         if (was !== held && cut.isPresent) {
           if (was != null && isOlderSettledThread(was, cut)) olderHeld--
           if (held != null && isOlderSettledThread(held, cut)) olderHeld++
-          recount = recount || countedDifferently(was, held, cut)
         }
         put(host.env, id, host.row(id, held, asked, nowMs))
       }
-      if (recount && host.changedSinceCounted) recounts += host.env
       return Seen(host, asked, olderHeld)
     }
 
@@ -225,17 +215,6 @@ internal class Inbox private constructor(
     private val ORDER = compareBy<ThreadListRow>({ it.sortKey }, { it.ref.environmentId.value })
     private val NO_ROWS: List<List<ThreadListRow>> = List(ThreadListSection.entries.size) { emptyList() }
 
-    fun empty(): Inbox = Inbox(emptyList(), NO_ROWS, null, ThreadListModel(Revisions.next(), NO_ROWS, SettledShelf(0, loading = false, failed = false)), emptyList())
-
-    private fun countedDifferently(was: ThreadSummary?, held: ThreadSummary?, cut: Timestamp): Boolean {
-      val before = was?.takeIf { mayCount(it, cut) }
-      val after = held?.takeIf { mayCount(it, cut) }
-      if (before == null || after == null) return before !== after
-      return before.projectId != after.projectId || isOlderSettledThread(before, cut) != isOlderSettledThread(after, cut)
-    }
-
-    /** A thread settles after it is created, so one created past the cut never enters the count. */
-    private fun mayCount(thread: ThreadSummary, cut: Timestamp): Boolean =
-      thread.lineage.listed && (isOlderSettledThread(thread, cut) || thread.createdAt.epochMs < cut.epochMs)
+    fun empty(): Inbox = Inbox(emptyList(), NO_ROWS, null, ThreadListModel(Revisions.next(), NO_ROWS, SettledShelf(0, loading = false, failed = false)))
   }
 }

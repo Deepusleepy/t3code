@@ -9,6 +9,9 @@ import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
+import dev.deepu.fast.core.domain.ThreadSummary
+import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.isOlderSettledThread
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.domain.withoutPages
 import dev.deepu.fast.core.engine.blob.ModelBlobs
@@ -80,8 +83,9 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private var unsent: Set<String> = emptySet()
   private var patches: List<RowPatch> = emptyList()
   private var olderAsk: OlderAsk? = null
+  private val touched = HashMap<String, ThreadSummary?>()
   private var countsStale = false
-  private var strangersGone = 0
+  private var countsAskedGen: Long? = null
   private var countTimer: Job? = null
 
   val firstListPaint: Deferred<Unit>
@@ -128,7 +132,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     post(ShellMessage.ReadOlder(from))
   }
 
-  /** The counts of older settled threads may be wrong. A burst of these costs one read. */
+  /** Reads the counts of older settled threads again. A burst of these costs one read. */
   fun recount() {
     post(ShellMessage.Recount)
   }
@@ -152,10 +156,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       }
       is ShellMessage.ReadOlder -> readPage(message.from)
       is ShellMessage.OlderRead -> pageRead(message.ask, message.page)
-      ShellMessage.Recount -> {
-        countsStale = true
-        readCountsSoon()
-      }
+      ShellMessage.Recount -> if (countTimer == null) countTimer = postLater(COUNT_DELAY_MS, ShellMessage.ReadCounts)
       ShellMessage.ReadCounts -> readCounts()
       is ShellMessage.CountsRead -> countsRead(message.gen, message.page)
       ShellMessage.WriteLost -> {
@@ -215,26 +216,37 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     changed = true
     rowHasBasis = basis != null
     rowCursor = state.cursor
+    countsStale = countsBehind(state)
     if (basis == null) return
     stored = StoredBase(basis, state)
     if (basis.mismatch(parts.owner, parts.forms.requested(ShellSpec.stream), ShellSpec.schema, parts.nowMs()) == null) subscription.durable(state.cursor)
   }
 
   override fun received(values: List<ShellStreamValue>, chars: Int) {
-    val older = subscription.state?.takeIf { it.olderSettled != null } ?: return
+    val older = (subscription.state ?: stored?.state)?.takeIf { it.olderSettled != null } ?: return
     for (value in values) {
-      val gone =
-        when (value) {
-          is ShellStreamValue.ThreadRemoved -> value.threadId
-          is ShellStreamValue.ThreadUpdated -> value.thread.id.takeIf { value.location != ShellLocation.Active }
-          is ShellStreamValue.ThreadPatched -> value.threadId.takeIf { value.location != ShellLocation.Active }
-          else -> null
-        }
-      if (gone == null) continue
-      olderAsk?.left?.add(gone.value)
-      if (gone.value !in older.threads) strangersGone++
+      when (value) {
+        is ShellStreamValue.ThreadRemoved -> touch(older, value.sequence, value.threadId.value, gone = true)
+        is ShellStreamValue.ThreadUpdated -> touch(older, value.sequence, value.thread.id.value, gone = value.location != ShellLocation.Active)
+        is ShellStreamValue.ThreadPatched -> touch(older, value.sequence, value.threadId.value, gone = value.location != ShellLocation.Active)
+        else -> Unit
+      }
     }
   }
+
+  private fun touch(held: ShellState, at: Seq, id: String, gone: Boolean) {
+    if (gone) olderAsk?.left?.add(id)
+    if (at > held.cursor && id !in touched) touched[id] = held.threads[id]
+  }
+
+  private fun checkCounts(state: ShellState) {
+    if (touched.isEmpty()) return
+    val cut = state.olderSettled?.before
+    if (cut != null && !countsStale) countsStale = touched.any { (id, was) -> mayMoveCount(was, state.threads[id], cut) }
+    touched.clear()
+  }
+
+  private fun countsBehind(state: ShellState?): Boolean = state?.olderSettled?.let { it.asOfSeq < state.cursor } == true
 
   override fun onAttached() {
     if (olderAsk != null && olderAsk?.session === activeSession) return
@@ -252,6 +264,12 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       parts.toEngine(EngineMessage.Write(CacheChange.ShellGone(parts.owner, parts.storage.cacheRevisions.next()), Seq.None))
     }
     val live = subscription.state
+    if (changes.any(Changes.Replaced)) {
+      olderAsk = null
+      countsStale = countsBehind(live)
+      touched.clear()
+    }
+    if (live != null) checkCounts(live)
     if (live != null) {
       stored = null
       paint = null
@@ -262,11 +280,6 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       stored = null
       paint?.let { store(it, null) }
     }
-    if (changes.any(Changes.Replaced)) {
-      olderAsk = null
-      countsStale = false
-    }
-    if (countsStale && changes.any(Changes.Completed)) readCountsSoon()
     var publishedNow = false
     if (!changes.isEmpty || changed) {
       changed = false
@@ -286,7 +299,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   private fun publishThreads() {
-    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, strangersGone)
+    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, countsStale && subscription.isLive)
     parts.threadsChanged()
   }
 
@@ -322,25 +335,23 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     if (older.load != load) subscription.amend(subscription.baseGen, state.copy(olderSettled = older.copy(load = load)), Changes.Marked)
   }
 
-  private fun readCountsSoon() {
-    if (countTimer == null) countTimer = postLater(COUNT_DELAY_MS, ShellMessage.ReadCounts)
-  }
-
   private fun readCounts() {
     countTimer = null
     val before = subscription.state?.olderSettled?.before ?: return
-    val session = activeSession?.takeIf { countsStale && subscription.isLive } ?: return
     val gen = subscription.baseGen
+    val session = activeSession?.takeIf { countsStale && countsAskedGen != gen && subscription.isLive } ?: return
     countsStale = false
+    countsAskedGen = gen
     fetch({ ShellMessage.CountsRead(gen, null) }) { ShellMessage.CountsRead(gen, session.olderSettled(SettledCursor(before, null), 0, OptInSet.None)) }
   }
 
   private fun countsRead(gen: Long, page: OlderSettledPage?) {
+    if (countsAskedGen == gen) countsAskedGen = null
+    if (gen != subscription.baseGen) return
     if (page == null) countsStale = true
     val state = subscription.state ?: return
     val older = state.olderSettled ?: return
-    if (page == null || page.snapshotSeq < older.asOfSeq) return
-    subscription.amend(gen, state.copy(olderSettled = older.copy(countsByProject = page.countsByProject, asOfSeq = page.snapshotSeq)), Changes.Amended)
+    if (page != null) subscription.amend(gen, state.copy(olderSettled = older.copy(countsByProject = page.countsByProject)), Changes.Amended)
   }
 
   private fun writeOnCatchUp() {
@@ -367,9 +378,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     rowHasBasis = basis != null
     rowCursor = state.cursor
     val revision = parts.storage.cacheRevisions.next()
+    val kept = state.withoutPages().let { if (countsStale || countsAskedGen == subscription.baseGen) it else it.copy(olderSettled = it.olderSettled?.copy(asOfSeq = it.cursor)) }
     handoff = parts.decodeScope.launch {
       try {
-        parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(state.withoutPages())), Seq.None))
+        parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(kept)), Seq.None))
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failed: Exception) {
@@ -381,6 +393,18 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private companion object {
     const val OLDER_PAGE = 25
     const val COUNT_DELAY_MS = 500L
+
+    fun mayMoveCount(was: ThreadSummary?, held: ThreadSummary?, cut: Timestamp): Boolean {
+      if (was == null && held == null) return true
+      val before = was?.takeIf { mayCount(it, cut) }
+      val after = held?.takeIf { mayCount(it, cut) }
+      if (before == null || after == null) return before !== after
+      return before.projectId != after.projectId || isOlderSettledThread(before, cut) != isOlderSettledThread(after, cut)
+    }
+
+    /** A thread settles after it is created, so one created past the cut never enters the count. */
+    fun mayCount(thread: ThreadSummary, cut: Timestamp): Boolean =
+      thread.lineage.listed && (isOlderSettledThread(thread, cut) || thread.createdAt.epochMs < cut.epochMs)
 
     /** [limit] 0 reads only the counts, and any other limit reads only rows. */
     suspend fun SessionPort.olderSettled(before: SettledCursor, limit: Int, forms: OptInSet): OlderSettledPage {

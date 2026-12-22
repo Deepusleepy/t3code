@@ -196,11 +196,12 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     while (true) {
       val before = inbox.load()
       val byEnv = hosts.value.byEnv
-      val now = before.next(byEnv.values.mapNotNull { it.engine?.hostThreads }, platform.nowMs())
+      val hosts = byEnv.values.mapNotNull { it.engine?.hostThreads }
+      val now = before.next(hosts, platform.nowMs())
       if (now !== before) {
         if (!inbox.compareAndSet(before, now)) continue
         lists.update { if (it.revision < now.model.revision) now.model else it }
-        for (env in now.recounts) byEnv[env]?.engine?.recountOlderSettled()
+        for (host in hosts) if (host.countsStale) byEnv[host.env]?.engine?.recountOlderSettled()
       }
       for (host in now.hostsToPage(settledWanted)) host.older?.next?.let { byEnv[host.env]?.engine?.readOlderSettled(it) }
       return now.model

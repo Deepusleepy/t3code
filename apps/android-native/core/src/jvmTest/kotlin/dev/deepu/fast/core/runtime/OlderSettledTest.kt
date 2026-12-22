@@ -107,6 +107,59 @@ class OlderSettledTest {
   }
 
   @Test
+  fun pagesReadAfterALiveChangeCostNoCountRead() = runTest {
+    val (rig, host) = shown()
+    host.put(host.row("active", null, "title" to JsonPrimitive("Renamed")))
+    rig.core.settledDemand(60)
+    rig.pass(3_000)
+    assertEquals(names(1..65), rig.settled())
+    assertEquals(65, rig.list.total)
+    assertEquals(0, host.countReads)
+    rig.assertQuiet()
+  }
+
+  private suspend fun TestScope.restarted(rig: CoreRig) {
+    rig.core.lifecycle(AppLifecycle.Background)
+    rig.pass(2_000)
+    rig.kill()
+    rig.start()
+    home(rig)
+    rig.pass(3_000)
+  }
+
+  @Test
+  fun aRestartReadsNoCountsWhenNoneMoved() = runTest {
+    val (rig, host) = shown()
+    host.put(host.row("active", null, "title" to JsonPrimitive("Renamed")))
+    host.put(host.row("s-2", 2, "title" to JsonPrimitive("Renamed")))
+    rig.pass(700)
+    restarted(rig)
+    assertEquals(65, rig.list.total)
+    assertEquals(0, host.countReads)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRestartCountsWhatMovedWhileHomeWasHidden() = runTest {
+    val rig = CoreRig(this)
+    val host = SettledHost(rig.host)
+    host.settle(1..65)
+    rig.start()
+    rig.pair()
+    rig.pass(700)
+    host.remove("s-60")
+    rig.pass(700)
+    assertEquals(0, host.countReads)
+    restarted(rig)
+    assertEquals(64, rig.list.total)
+    assertEquals(1, host.countReads)
+    restarted(rig)
+    assertEquals(64, rig.list.total)
+    assertEquals(1, host.countReads)
+    rig.assertQuiet()
+  }
+
+  @Test
   fun aFailedPageWaitsForARetry() = runTest {
     val (rig, host) = shown()
     host.failing = { limit -> limit > 0 }
