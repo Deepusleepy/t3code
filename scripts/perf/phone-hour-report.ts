@@ -15,14 +15,14 @@ type Result = Record<string, unknown> & {
 };
 
 const NAMES: Record<string, string> = {
-  tap_changed_thread: "Tap a thread that changed (52 events)",
-  return_5s: "Back after 5 s (8 events)",
+  tap_changed_thread: "Tap a thread that changed",
+  return_5s: "Back after 5 s",
   return_5s_dead_socket: "Back after 5 s, connection died",
-  return_15s: "Back after 15 s (14 events)",
-  return_1min: "Back after 1 min (52 events)",
-  return_5min: "Back after 5 min (169 events)",
-  return_15s_5min_of_work: "Back after 15 s, 5 min of work waiting (169 events)",
-  return_15s_1h_of_work: "Back after 15 s, 1 h of work waiting (634 events, 10 threads)",
+  return_15s: "Back after 15 s",
+  return_1min: "Back after 1 min",
+  return_5min: "Back after 5 min",
+  return_15s_5min_of_work: "Back after 15 s, 5 min of work waiting",
+  return_15s_1h_of_work: "Back after 15 s, 1 h of work waiting (10 threads)",
   return_to_list_10_changed: "Back to the list, 10 threads changed",
   host_restarted: "Host restarted, 8 s down, from the moment it was back",
   network_changed: "Wi-Fi off for 4 s and the connection dead, from Wi-Fi back",
@@ -119,6 +119,7 @@ function report(dir: string, earlier: string, traceProcessor: string): string {
     `## Time to current\n\nFrom the tap or the return to the first drawn frame that holds everything the host had.\n\n${table(
       [
         "Case",
+        "Host events",
         "Median ms",
         "Worst ms",
         "Said current too early, worst ms",
@@ -137,6 +138,9 @@ function report(dir: string, earlier: string, traceProcessor: string): string {
         return [
           [
             title,
+            whole(
+              median(reps.flatMap((rep) => (typeof rep.events === "number" ? [rep.events] : []))),
+            ),
             whole(median(times)),
             whole(times.length ? Math.max(...times) : undefined),
             whole(Math.max(...reps.map((rep) => Number(rep.wronglyCurrentMs ?? 0)))),
@@ -148,6 +152,13 @@ function report(dir: string, earlier: string, traceProcessor: string): string {
       }),
     )}`,
   );
+  const taps = named("tap_changed_thread").flatMap((rep) =>
+    typeof rep.firstPixelsMs === "number" ? [rep.firstPixelsMs] : [],
+  );
+  if (taps.length)
+    parts.push(
+      `The tapped thread drew what the phone already had after a median of ${whole(median(taps))} ms, before it was current.`,
+    );
   const push = one("host_event_to_screen");
   if (push)
     parts.push(

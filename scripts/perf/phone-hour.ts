@@ -6,6 +6,7 @@
  * that was stopped. Usage and cases: scripts/perf/README.md.
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -39,7 +40,8 @@ const only = arg("only", "").split(",").filter(Boolean);
 const PORT = Number(arg("port", "47731"));
 const SLOW_PORT = PORT + 2;
 const CONTROL_PORT = PORT + 1;
-const CABLE_PATIENCE_MS = 20 * 60_000;
+const CABLE_PATIENCE_MS = (rehearsal ? 4 : 20) * 60_000;
+const stopAfterMs = Number(arg("stop-after", "Infinity")) * 60_000;
 
 NodeFS.mkdirSync(NodePath.join(out, "traces"), { recursive: true });
 const app = perfApp("native");
@@ -153,6 +155,7 @@ let paired = false;
 async function pairedWithLargeHost() {
   const { info } = await startLargeHost();
   if (!paired) {
+    if (!measuredBuildIsOn()) install(true);
     phone.shell(`pm clear ${app.pkg}`);
     phone.shell(`pm grant ${app.pkg} android.permission.POST_NOTIFICATIONS`);
     await pair("main");
@@ -189,6 +192,13 @@ function install(compile: boolean) {
   if (compile) phone.shell(`cmd package compile -m speed-profile -f ${app.pkg}`, 300_000);
   phone.findComponent();
   paired = false;
+}
+
+/** A finished run leaves the normal build on the phone, and that one has no marks. */
+function measuredBuildIsOn() {
+  const path = phone.shell(`pm path ${app.pkg}`).split("\n")[0]!.replace("package:", "");
+  const here = NodeCrypto.createHash("md5").update(NodeFS.readFileSync(apk)).digest("hex");
+  return path !== "" && phone.shell(`md5sum '${path}'`).startsWith(here);
 }
 
 const compiledAs = () =>
@@ -316,6 +326,7 @@ async function openChanged(rep: number) {
     case: "tap_changed_thread",
     rep,
     ...time,
+    events: work.events,
     firstPixelsMs: first ? Math.round((first.atUs - touch.atUs) / 100) / 10 : null,
     ...wireSince(from, touch.atUs),
   });
@@ -865,7 +876,12 @@ async function main() {
   if (phone.shell(`pm path ${app.pkg}`)) phone.findComponent();
   for (const [name, reps, run] of CASES) {
     if (only.length && !only.some((wanted) => name.startsWith(wanted))) continue;
-    for (let rep = 1; rep <= reps; rep++) if (!done(name, rep)) await attempt(name, rep, run);
+    for (let rep = 1; rep <= reps; rep++) {
+      if (done(name, rep)) continue;
+      if (Date.now() - started > stopAfterMs)
+        return log(`out of time before ${name} #${rep}; the same command goes on from here`);
+      await attempt(name, rep, run);
+    }
   }
   if (userApk) {
     phone.adb(["uninstall", app.pkg]);

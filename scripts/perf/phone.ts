@@ -154,7 +154,7 @@ export class Phone {
       `while [ -f ${HEARTBEAT} ] && [ $(($(date +%s) - $(stat -c %Y ${HEARTBEAT}))) -lt ${ALONE_SECONDS} ]; do sleep 5; done`,
       `[ -f ${HEARTBEAT} ] && sh ${RESTORE}`,
     ].join("\n");
-    const running = this.shell(`[ -f ${HEARTBEAT} ] && echo yes`) === "yes";
+    const running = this.shell(`pgrep -f '^sh ${WATCHDOG}'`) !== "";
     this.shell(`cat > ${RESTORE} <<'END'\n${restore}\nEND`);
     this.shell(`cat > ${WATCHDOG} <<'END'\n${watchdog}\nEND`);
     this.shell(`touch ${HEARTBEAT}`);
