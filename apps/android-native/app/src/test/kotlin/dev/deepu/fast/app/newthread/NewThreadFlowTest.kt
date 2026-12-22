@@ -2,6 +2,7 @@ package dev.deepu.fast.app.newthread
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -337,8 +339,7 @@ class NewThreadFlowTest {
     compose.onNode(NEW_THREAD).performTouchInput { longClick() }
     compose.onNode(FIELD).performTextInput("Start here")
     await(hasText("New worktree"))
-    compose.onNode(hasText("Workspace")).performScrollTo()
-    compose.onNode(hasText("New worktree")).performClick()
+    compose.onNode(hasText("New worktree")).performSemanticsAction(SemanticsActions.OnClick)
     await(hasText("main · default"))
     compose.onNode(hasText("fix/scroll · current")).assertExists()
     compose.onNode(hasContentDescription("Search branches")).performScrollTo().performTextInput("topic/59")

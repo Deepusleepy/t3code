@@ -443,6 +443,7 @@ class NewThreadTest {
     val handle = core.newThread()
     handle.pickProject(APP)
     handle.edit(text)
+    pass()
     until(handle) { StartBlocker.BranchesReading !in it.blockers }
     handle.start()
     until(handle) { it.phase != LaunchPhase.Starting }

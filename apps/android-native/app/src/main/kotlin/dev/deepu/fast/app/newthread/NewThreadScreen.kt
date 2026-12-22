@@ -334,8 +334,8 @@ private fun StartLine(model: NewThreadModel, onFull: () -> Unit) {
   val host = model.hosts.firstOrNull { it.id == model.host }?.label ?: return
   val runs = model.providers.firstOrNull { it.instanceId == pick.instanceId }?.modelFor(pick.model)?.let { it.shortLabel ?: it.label } ?: pick.model
   val how = listOfNotNull(host, runs, "Plan first".takeIf { model.plan }, ("New worktree" + model.base?.let { " from $it" }.orEmpty()).takeIf { model.settledWorkspace == WorkspaceMode.NewWorktree })
-  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, onClickLabel = "Change", role = Role.Button, onClick = onFull).padding(vertical = theme.space.unit)) {
-    Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, onClickLabel = "Change", role = Role.Button, onClick = onFull).padding(vertical = theme.space.unit), verticalAlignment = Alignment.Bottom) {
+    Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 2)
     Txt(" · ", theme.type.footnote, colors.foregroundMuted, maxLines = 1)
     val isFull = model.runtime == RuntimeMode.FullAccess
     Txt(if (model.runtime == RuntimeMode.Unknown) "Unknown access" else Words.access(model.runtime), if (isFull) theme.type.footnoteBold else theme.type.footnote, if (isFull) colors.foreground else colors.foregroundMuted, maxLines = 1)
