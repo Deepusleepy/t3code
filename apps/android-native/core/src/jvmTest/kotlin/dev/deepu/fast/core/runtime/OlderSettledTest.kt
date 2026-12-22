@@ -112,6 +112,25 @@ class OlderSettledTest {
   }
 
   @Test
+  fun anOlderThreadThatReturnsNeverStandsInForOneNotLoadedYet() = runTest {
+    val (rig, host) = shown(older = 6..6)
+    host.failing = { limit -> limit == 0 }
+    host.put(host.row("s-7", 7))
+    rig.pass(100)
+    assertEquals(names(1..5), rig.settled())
+    host.put(host.row("active", null, "title" to JsonPrimitive("Renamed")))
+    rig.pass(3_000)
+    assertEquals(names(1..5), rig.settled())
+    rig.core.settledDemand(30)
+    rig.pass(700)
+    assertEquals(names(1..7), rig.settled())
+    assertEquals(7, rig.list.total)
+    assertEquals(1, host.pageReads)
+    assertTrue(host.countReads <= 2, "a count that fails is not asked again by itself")
+    rig.assertQuiet()
+  }
+
+  @Test
   fun pagesReadAfterALiveChangeCostNoCountRead() = runTest {
     val (rig, host) = shown()
     host.put(host.row("active", null, "title" to JsonPrimitive("Renamed")))

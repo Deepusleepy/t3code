@@ -90,6 +90,8 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private var countsStale = false
   private var countsAskedGen: Long? = null
   private var countTimer: Job? = null
+  private val countsUnsure: Boolean
+    get() = countsStale || countsAskedGen == subscription.baseGen
 
   val firstListPaint: Deferred<Unit>
     get() = firstPaint
@@ -305,7 +307,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   private fun publishThreads() {
-    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, countsStale && subscription.isLive, asks)
+    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, countsUnsure && subscription.isLive, asks)
     parts.threadsChanged()
   }
 
@@ -389,7 +391,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     rowHasBasis = basis != null
     rowCursor = state.cursor
     val revision = parts.storage.cacheRevisions.next()
-    val kept = state.withoutPages(paged).let { if (countsStale || countsAskedGen == subscription.baseGen) it else it.copy(olderSettled = it.olderSettled?.copy(asOfSeq = it.cursor)) }
+    val kept = state.withoutPages(paged).let { if (countsUnsure) it else it.copy(olderSettled = it.olderSettled?.copy(asOfSeq = it.cursor)) }
     handoff = parts.decodeScope.launch {
       try {
         parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(kept)), Seq.None))

@@ -11,7 +11,7 @@ import dev.deepu.fast.core.domain.isOlderSettledThread
 
 /**
  * What one host puts into the thread list: its threads, the threads with an unsent message, and the user's changes it has not confirmed.
- * [countsStale] means its counts of older settled threads may be wrong and can be read again now.
+ * [countsUnsure] means its counts of older settled threads may be wrong until they are read again.
  */
 internal class HostThreads(
   val presenter: ThreadListPresenter,
@@ -19,7 +19,7 @@ internal class HostThreads(
   val unsent: Set<String>,
   patches: List<RowPatch>,
   private val live: Boolean,
-  val countsStale: Boolean = false,
+  val countsUnsure: Boolean = false,
   private val asks: AskFollower = AskFollower(),
 ) {
   val env: EnvironmentId = presenter.environment
@@ -85,8 +85,9 @@ internal class Inbox private constructor(
   val model: ThreadListModel,
 ) {
   private class Seen(val host: HostThreads, val asks: ChildAsks, val olderHeld: Int) {
-    val unloaded: Int = maxOf(0, (host.older?.countsByProject?.values?.sum() ?: 0) - olderHeld)
-    val frontier: String? = if (unloaded > 0) host.frontier else null
+    private val counted = host.older?.countsByProject?.values?.sum() ?: 0
+    val unloaded: Int = maxOf(0, counted - olderHeld)
+    val frontier: String? = if (unloaded > 0 || (counted > 0 && host.countsUnsure)) host.frontier else null
   }
 
   /** When the next snooze ends, which changes its row with no word from the host. */

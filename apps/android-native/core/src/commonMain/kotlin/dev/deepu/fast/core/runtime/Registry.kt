@@ -228,7 +228,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       if (now !== before) {
         if (!inbox.compareAndSet(before, now)) continue
         lists.update { if (it.revision < now.model.revision) now.model else it }
-        for (host in hosts) if (host.countsStale) byEnv[host.env]?.engine?.recountOlderSettled()
+        for (host in hosts) if (host.countsUnsure) byEnv[host.env]?.engine?.recountOlderSettled()
       }
       for (host in now.hostsToPage(settledWanted)) host.older?.next?.let { byEnv[host.env]?.engine?.readOlderSettled(it) }
       return now.model
