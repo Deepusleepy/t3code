@@ -63,6 +63,20 @@ interface RunState {
 /** Whether a setting found at [now] is still the one a run left, and may be put back. */
 export const isOurs = (now: string, change: Changed) => now === change.wanted;
 
+/** Puts back what is still as the run set it, tries for ten seconds, and fails when any of it did not take. */
+export const restoreScript = (changed: ReadonlyArray<Changed>) =>
+  [
+    "for i in 1 2 3 4 5 6 7 8 9 10; do left=",
+    ...changed.map(
+      ({ name, before, wanted }) =>
+        `[ "$(${SETTINGS[name].read})" = "${wanted}" ] && { left=1; ${SETTINGS[name].write(before)}; }`,
+    ),
+    '[ -z "$left" ] && break',
+    "sleep 1",
+    "done",
+    '[ -z "$left" ]',
+  ].join("\n");
+
 const ALONE_SECONDS = 120;
 const ADB_LIMIT_MS = 30_000;
 const LOST = /device .*(not found|offline)|no devices|error: closed|unauthorized/;
@@ -187,7 +201,7 @@ export class Phone {
   /** Everything a lost cable takes away is set up here, at the start and again after each loss. */
   async attach(ports: ReadonlyArray<number>) {
     const left = this.attached ? this.state() : this.leftover();
-    const mapped = [...(await this.adb(["reverse", "--list"])).matchAll(/(tcp:\d+)\s+(\S+)/g)];
+    const mapped = await this.mapped();
     const ours = (port: number) =>
       left?.ports.includes(port) &&
       mapped.some(([, from, to]) => from === `tcp:${port}` && to === from);
@@ -213,6 +227,10 @@ export class Phone {
     if ((await this.read("doNotDisturb")) === "0") await this.change("doNotDisturb", "1");
     if (this.logcat) await this.followLog();
     await this.matchClocks();
+  }
+
+  private async mapped() {
+    return [...(await this.adb(["reverse", "--list"])).matchAll(/(tcp:\d+)\s+(\S+)/g)];
   }
 
   private state(): RunState {
@@ -311,15 +329,9 @@ export class Phone {
     this.changed = changed;
     this.save();
     const file = onDevice(this.run);
-    const restore = [
-      "true",
-      ...changed.map(
-        ({ name, before, wanted }) =>
-          `[ "$(${SETTINGS[name].read})" = "${wanted}" ] && ${SETTINGS[name].write(before)}`,
-      ),
-    ].join("\n");
+    const restore = restoreScript(changed);
     const written = await this.shell(
-      `cat > ${file}.new <<'END'\n${restore}\nEND\ncat ${file}.new && mv ${file}.new ${file}.restore`,
+      `cat > ${file}.new <<'END'\n${restore}\nEND\nmv ${file}.new ${file}.restore && cat ${file}.restore`,
     );
     if (written !== restore)
       throw new Error("the phone did not keep the settings backup, so nothing was changed");
@@ -358,7 +370,7 @@ export class Phone {
     const watch = [
       `echo $$ > ${file}.pid`,
       `while [ -f ${file}.alive ] && [ $(($(date +%s) - $(stat -c %Y ${file}.alive))) -lt ${ALONE_SECONDS} ]; do sleep 5; done`,
-      `if [ -f ${file}.alive ]; then sh ${file}.restore; touch ${file}.restored; fi`,
+      `if [ -f ${file}.alive ]; then sh ${file}.restore && touch ${file}.restored; fi`,
       `rm -f ${file}.alive ${file}.pid ${file}.restore ${file}.watch`,
     ].join("\n");
     const pid = await this.shell(
@@ -578,7 +590,10 @@ export class Phone {
     for (const { name } of this.changed) await step(name, () => this.putBack(name));
     await step("the app", last);
     for (const port of this.ports)
-      await step(`port ${port}`, () => this.adb(["reverse", "--remove", `tcp:${port}`]));
+      await step(`port ${port}`, async () => {
+        const taken = (await this.mapped()).find(([, from]) => from === `tcp:${port}`);
+        if (taken && taken[2] === taken[1]) await this.adb(["reverse", "--remove", `tcp:${port}`]);
+      });
     if (this.changed.length) return problems;
     const file = onDevice(this.run);
     await step("the watcher", () => this.shell(`${endWatch(file)}; rm -f ${file}.*`));
