@@ -209,6 +209,7 @@ private fun TextFile(content: FileContent.Text, path: String, tools: TextTools, 
       if (line == NOWHERE || (line > shown.rows.source.lineCount && content.partial)) return@LaunchedEffect
       val target = minOf(line, shown.rows.source.lineCount) - 1
       pointed = target..maxOf(target, minOf(lineEnd, shown.rows.source.lineCount) - 1)
+      shown.slide(-shown.sideways)
       shown.show(shown.rows.row(target))
       onArrived()
     }
