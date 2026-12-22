@@ -6,6 +6,7 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.OptIn
@@ -30,7 +31,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 9
+  const val FORMAT = 10
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -202,7 +203,13 @@ internal object ShellBlob {
     out.int(thread.pendingGuestMessageCount)
     out.opt(thread.preview)
     out.time(thread.latestUserMessageAt)
-    out.int(thread.backgroundTaskCount)
+    out.list(thread.backgroundTasks) { task ->
+      out.str(task.id)
+      out.code(StoredCodes.backgroundKind, task.kind)
+      out.opt(task.label)
+      out.optId(task.childThread?.value)
+      out.bool(task.needsUser)
+    }
     out.bool(thread.backgroundTaskNeedsUser)
     out.time(thread.backgroundTaskNeedsUserAt)
     out.bool(thread.backgroundTaskHolds)
@@ -259,7 +266,7 @@ internal object ShellBlob {
       pendingGuestMessageCount = input.int(),
       preview = input.opt(),
       latestUserMessageAt = input.time(),
-      backgroundTaskCount = input.int(),
+      backgroundTasks = input.list { BackgroundTask(input.str(), input.code(StoredCodes.backgroundKind), input.opt(), input.optId()?.let(::ThreadId), input.bool()) },
       backgroundTaskNeedsUser = input.bool(),
       backgroundTaskNeedsUserAt = input.time(),
       backgroundTaskHolds = input.bool(),

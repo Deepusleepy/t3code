@@ -1,0 +1,7 @@
+{
+  "type": "queued-run.reorder",
+  "commandId": "cmd-queue-1",
+  "threadId": "t1",
+  "runId": "r2",
+  "beforeRunId": "r1"
+}

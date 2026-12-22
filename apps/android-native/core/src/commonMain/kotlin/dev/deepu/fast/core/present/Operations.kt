@@ -25,8 +25,8 @@ internal object Operations {
   fun submitting(id: OperationId, kind: ActionKind = ActionKind.Send): OperationModel =
     OperationModel(id, kind, OperationPhase.Sending, null, null, null, canRetry = false, canDiscard = false, decision = null, attempt = 0)
 
-  fun refused(id: OperationId, kind: ActionKind, refusal: Refusal): OperationModel =
-    OperationModel(id, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = null, attempt = 0)
+  fun refused(id: OperationId, kind: ActionKind, refusal: Refusal, decision: DecisionSummary? = null): OperationModel =
+    OperationModel(id, kind, OperationPhase.Refused, null, refusal, null, canRetry = false, canDiscard = true, decision = decision, attempt = 0)
 
   fun kindOf(command: ControlCommand): ActionKind =
     when (command) {
@@ -36,6 +36,9 @@ internal object Operations {
       is ControlCommand.Dismiss -> ActionKind.Dismiss
       is ControlCommand.ResumeQueue -> ActionKind.ResumeQueue
       is ControlCommand.CancelQueued -> ActionKind.CancelQueued
+      is ControlCommand.SendQueued -> ActionKind.SendQueued
+      is ControlCommand.MoveQueued -> ActionKind.MoveQueued
+      is ControlCommand.EditQueued -> ActionKind.EditQueued
     }
 
   private fun message(receipt: Receipt, status: ReceiptStatus): OperationModel {
@@ -115,6 +118,9 @@ internal object Operations {
       is ControlCommand.Dismiss -> DecisionSummary.Dismiss
       is ControlCommand.ResumeQueue -> DecisionSummary.ResumeQueue
       is ControlCommand.CancelQueued -> DecisionSummary.CancelQueued
+      is ControlCommand.SendQueued -> DecisionSummary.SendQueued
+      is ControlCommand.MoveQueued -> DecisionSummary.MoveQueued
+      is ControlCommand.EditQueued -> DecisionSummary.EditQueued(command.run, command.text)
       is ControlCommand.Respond -> {
         val label = (shown?.card as? ShownCard.Approval)?.let { RequestCards.hostLabel(it, command.decision) }
         DecisionSummary.Respond(RequestCards.kindOf(command.decision), label, command.feedback?.trim()?.ifEmpty { null })

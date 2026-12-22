@@ -31,6 +31,7 @@ import dev.deepu.fast.core.persist.StorageDispatchers
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
+import dev.deepu.fast.core.present.FollowUp
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.setup.SetupProgress
@@ -48,6 +49,12 @@ interface T3Core {
 
   /** What each paired host offers, from this device's last record of it until its session says otherwise. Stored facts load after the first frame, even offline. */
   val facts: StateFlow<Map<EnvironmentId, HostFacts>>
+
+  /** What a message does while the agent works, unless the user picks otherwise for that message. Kept on this device. */
+  val followUp: StateFlow<FollowUp>
+
+  /** Main-safe. */
+  fun followUp(followUp: FollowUp)
 
   /** Thread actions in flight, failed, or with a result to read. */
   val actions: StateFlow<ActionsModel>

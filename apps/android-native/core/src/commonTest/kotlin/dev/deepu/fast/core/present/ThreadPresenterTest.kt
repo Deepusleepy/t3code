@@ -188,7 +188,7 @@ class ThreadPresenterTest {
     val cancel = Receipt(OperationId("cancel"), thread, OperationKind.Control(ControlCommand.CancelQueued(thread, RunId("r1")), null), ReceiptStatus.Sending)
     val model = ThreadPresenter().present(view(queued()), listOf(resume, cancel), null, emptyList())
     assertEquals(OperationId("resume"), model.queue.resume?.id)
-    assertEquals(mapOf("C" to null, "B" to OperationId("cancel")), model.queue.messages.associate { it.text to it.cancel?.id })
+    assertEquals(mapOf("C" to null, "B" to OperationId("cancel")), model.queue.messages.associate { it.text to it.operation?.id })
     assertTrue(model.operations.isEmpty())
   }
 

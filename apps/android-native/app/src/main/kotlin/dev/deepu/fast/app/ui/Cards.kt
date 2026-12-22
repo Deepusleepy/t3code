@@ -45,6 +45,7 @@ import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.MessageAuthor
+import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.QuestionAnswers
 import dev.deepu.fast.core.present.QuestionCard
@@ -90,6 +91,8 @@ fun ApprovalCardView(
   onRespond: (ApprovalChoice, feedback: String?) -> Unit,
   onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
+  /** The text box declines it in words. */
+  boxRedirects: Boolean = false,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -142,7 +145,7 @@ fun ApprovalCardView(
         if (warning != null) Txt(warning, type.label, colors.warningForeground)
       }
       val decline = card.choices.firstOrNull { it.kind == ChoiceKind.Decline }
-      if (card.takesFeedback && decline != null) DeclineWithFeedback(feedback, onDecline = { text -> onRespond(decline, text) })
+      if (card.takesFeedback && decline != null && !boxRedirects) DeclineWithFeedback(feedback, onDecline = { text -> onRespond(decline, text) })
     }
   }
 }
@@ -240,6 +243,8 @@ fun QuestionCardView(
   onDismiss: () -> Unit,
   onRetry: (OperationModel) -> Unit,
   onDiscard: (OperationModel) -> Unit,
+  /** The text box is where its own words go. */
+  boxAnswers: Boolean = false,
 ) {
   val theme = Fast.theme
   val colors = theme.colors
@@ -263,6 +268,7 @@ fun QuestionCardView(
           draft = draftOf(prompt, selections, customAnswers),
           custom = custom,
           enabled = card.answerable,
+          inBox = boxAnswers,
           onSelect = { value ->
             val next = QuestionAnswers.toggle(prompt, draftOf(prompt, selections, customAnswers), value)
             selections[prompt.id] = next.selected
@@ -278,7 +284,7 @@ fun QuestionCardView(
       return@CardFrame
     }
     val answers = QuestionAnswers.build(card.prompts, card.prompts.associate { it.id to draftOf(it, selections, customAnswers) })
-    FastButton(
+    if (!boxAnswers || card.prompts.any { it.choices.isNotEmpty() }) FastButton(
       "Submit answers",
       if (answers != null) ButtonTone.Primary else ButtonTone.Secondary,
       onClick = { if (answers != null) onSubmit(answers) },
@@ -325,7 +331,7 @@ private fun draftOf(prompt: QuestionPrompt, selections: Map<String, List<String>
   QuestionDraft(selected = selections[prompt.id].orEmpty(), custom = custom[prompt.id]?.text?.toString())
 
 @Composable
-private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: TextFieldState?, enabled: Boolean, onSelect: (String) -> Unit) {
+private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: TextFieldState?, enabled: Boolean, inBox: Boolean, onSelect: (String) -> Unit) {
   val theme = Fast.theme
   val colors = theme.colors
   val type = theme.type
@@ -365,7 +371,7 @@ private fun QuestionBlock(prompt: QuestionPrompt, draft: QuestionDraft, custom: 
         }
       }
     }
-    if (prompt.allowsCustom && custom != null && enabled) CardTextField(custom, "Other answer")
+    if (prompt.allowsCustom && custom != null && enabled && !inBox) CardTextField(custom, "Other answer")
   }
 }
 
@@ -382,6 +388,16 @@ fun WaitingCardView(card: WaitingCard, owner: String?, onRetry: (OperationModel)
 fun OperationLine(operation: OperationModel, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) =
   OutcomeLine("${Words.operation(operation)} · ${Words.phase(operation)}", 2, operation, { onRetry(operation) }, { onDiscard(operation) }, unlessDiscardable = null)
 
+/** An edit that came after the message had left the queue. [onKeep] takes its words back to the box. */
+@Composable
+fun LateEditLine(operation: OperationModel, edit: DecisionSummary.EditQueued, onKeep: () -> Unit) {
+  val theme = Fast.theme
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3)) {
+    Txt("${Words.phase(operation)} · “${edit.text.trim()}”", theme.type.label, theme.colors.foregroundMuted, Modifier.weight(1f), maxLines = 2)
+    Txt("Open in the box", theme.type.labelMedium, theme.colors.primaryText, Modifier.tap(onClick = onKeep).padding(vertical = theme.space.unit * 2), maxLines = 1)
+  }
+}
+
 @Composable
 fun ChildAnswerLine(answer: ChildAnswer, onRetry: (ChildAnswer) -> Unit, onDismiss: (ChildAnswer) -> Unit) =
   OutcomeLine(Words.childAnswer(answer), 4, answer.operation, { onRetry(answer) }, { onDismiss(answer) }, unlessDiscardable = "Dismiss")
@@ -396,52 +412,6 @@ private fun OutcomeLine(text: String, maxLines: Int, operation: OperationModel, 
     Txt(text, type.label, colors.foregroundMuted, Modifier.weight(1f), maxLines = maxLines)
     if (operation.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap(onClick = onRetry), maxLines = 1)
     if (end != null) Txt(end, type.labelMedium, colors.foregroundMuted, Modifier.tap(onClick = onEnd), maxLines = 1)
-  }
-}
-
-@Composable
-fun QueueView(queue: QueueModel, listMaxHeight: Dp, author: @Composable (MessageAuthor) -> AuthorLine, onResume: () -> Unit, onCancel: (QueuedMessage) -> Unit, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  val type = theme.type
-  val gap = Arrangement.spacedBy(theme.space.unit * 3)
-  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-    if (queue.messages.isNotEmpty()) {
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
-        Txt(Words.queue(queue), type.labelMedium, colors.foreground, Modifier.weight(1f), maxLines = 1)
-        if (queue.held && queue.resume == null) Txt("Resume queue", type.labelMedium, colors.primaryText, Modifier.tap(onClick = onResume), maxLines = 1)
-      }
-    }
-    queue.resume?.let { OperationLine(it, onRetry, onDiscard) }
-    if (queue.messages.isNotEmpty()) QueuedMessages(queue.messages, listMaxHeight, gap, author, onCancel, onRetry, onDiscard)
-  }
-}
-
-@Composable
-private fun QueuedMessages(messages: List<QueuedMessage>, maxHeight: Dp, gap: Arrangement.Horizontal, author: @Composable (MessageAuthor) -> AuthorLine, onCancel: (QueuedMessage) -> Unit, onRetry: (OperationModel) -> Unit, onDiscard: (OperationModel) -> Unit) {
-  val theme = Fast.theme
-  val colors = theme.colors
-  val type = theme.type
-  Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.unit * 2)) {
-    for (message in messages) {
-      key(message.run.value) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
-          val line = message.text.trim().substringBefore('\n').ifEmpty { "Queued message" }
-          Column(Modifier.weight(1f)) {
-            message.author?.let { Txt(author(it).text, type.labelMedium, colors.foregroundMuted, maxLines = 1) }
-            Txt(line, type.label, colors.foregroundMuted, maxLines = 1)
-          }
-          val cancel = message.cancel
-          if (cancel == null) {
-            Txt("Cancel", type.labelMedium, colors.primaryText, Modifier.tap { onCancel(message) }, maxLines = 1)
-          } else {
-            Txt(Words.phase(cancel), type.label, colors.foregroundMuted, maxLines = 1)
-            if (cancel.canRetry) Txt("Retry", type.labelMedium, colors.primaryText, Modifier.tap { onRetry(cancel) }, maxLines = 1)
-            if (cancel.canDiscard) Txt(Words.forget(cancel), type.labelMedium, colors.foregroundMuted, Modifier.tap { onDiscard(cancel) }, maxLines = 1)
-          }
-        }
-      }
-    }
   }
 }
 

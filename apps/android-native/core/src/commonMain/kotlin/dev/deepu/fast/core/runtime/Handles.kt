@@ -8,6 +8,7 @@ import dev.deepu.fast.core.attach.LocalImage
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.engine.IntentResult
 import dev.deepu.fast.core.engine.ThreadIntent
 import dev.deepu.fast.core.engine.ThreadLease
@@ -17,6 +18,8 @@ import dev.deepu.fast.core.outbox.AttachmentRef
 import dev.deepu.fast.core.outbox.SendMode
 import dev.deepu.fast.core.persist.GrantLease
 import dev.deepu.fast.core.persist.OperationId
+import dev.deepu.fast.core.present.AttachmentChip
+import dev.deepu.fast.core.present.ChoiceKind
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Refusal
@@ -41,6 +44,7 @@ internal class LiveHandle(
   private val pictures: ImageService? = null,
   private val takesImages: () -> Boolean = { false },
   private val bodies: ItemBodies? = null,
+  private val edits: QueuedEdits,
 ) : ThreadHandle {
   private val open = AtomicBoolean(true)
   private val slot = bind.slot
@@ -71,15 +75,22 @@ internal class LiveHandle(
     held?.retry()
   }
 
-  override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? {
-    if (!engineLive || (text.isBlank() && images.isEmpty()) || shown.offer == SendOffer.Unavailable) return null
+  override fun send(text: String, shown: ComposerModel, images: List<LocalImage>, offer: SendOffer, keepsDraft: Boolean): OperationId? {
+    if (!engineLive || (text.isBlank() && images.isEmpty()) || offer !in shown.offers) return null
+    val mode =
+      when (offer) {
+        SendOffer.Send -> SendMode.Auto
+        SendOffer.Steer, SendOffer.Redirect -> SendMode.SteerNow
+        SendOffer.Queue -> SendMode.Queue
+        SendOffer.Answer, SendOffer.Unavailable -> return null
+      }
     val now = this.images.value
     if (now.preparing > 0) return null
     val held = if (images.isEmpty()) emptySet() else now.images.mapTo(HashSet()) { it.id }
     val taken = images.filter { it.id in held }
     if ((text.isBlank() && taken.isEmpty()) || (taken.isNotEmpty() && (!takesImages() || !ImageRules.fitsOneMessage(taken)))) return null
     val operation = OperationId(newId())
-    val mode = if (shown.offer == SendOffer.Queue) SendMode.Queue else SendMode.Auto
+    if (offer == SendOffer.Redirect) for (card in shown.redirects) card.choices.firstOrNull { it.kind == ChoiceKind.Decline }?.let { act(ThreadAction.Respond(it)) }
     val ids = taken.map { it.id }
     val refs = taken.map { AttachmentRef(ImageRules.WIRE_TYPE, it.id, it.name, it.mimeType, it.sizeBytes) }
     pictures?.hide(composer, ids)
@@ -92,7 +103,7 @@ internal class LiveHandle(
       pictures?.settle(composer, ids)
       lease.unsent(id, refusal)
     }
-    if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, refs, submit, unsent, shown.paused))) return operation
+    if (slot.reserve(bind, operation, text, ParkedSubmit(newId(), mode, refs, submit, unsent, shown.paused), keepsDraft)) return operation
     pictures?.settle(composer, ids)
     return null
   }
@@ -102,12 +113,20 @@ internal class LiveHandle(
     val operation = OperationId(newId())
     val intent =
       when (action) {
-        is ThreadAction.Stop -> ThreadIntent.Stop(action.control.run, action.control.operation)
+        is ThreadAction.Stop -> ThreadIntent.Stop(action.control.run, action.control.operation, action.control.leftBehind)
         is ThreadAction.Respond -> action.choice.intent(action.feedback)
         is ThreadAction.Answer -> ThreadIntent.Answer(action.card.request, action.card.shown, action.answers, action.card.operation)
         is ThreadAction.Dismiss -> ThreadIntent.Dismiss(action.card.request, action.card.shown, action.card.operation)
         is ThreadAction.ResumeQueue -> ThreadIntent.ResumeQueue(action.queue.resume)
-        is ThreadAction.CancelQueued -> ThreadIntent.CancelQueued(action.message.run, action.message.cancel)
+        is ThreadAction.CancelQueued -> ThreadIntent.CancelQueued(action.message.run, action.message.operation)
+        is ThreadAction.SendQueued -> ThreadIntent.SendQueued(action.message.run, action.queue.into, action.message.operation)
+        is ThreadAction.MoveQueued -> ThreadIntent.MoveQueued(action.message.run, action.before?.run, action.message.operation)
+        is ThreadAction.EditQueued ->
+          ThreadIntent.EditQueued(
+            action.message.run, action.edit.text,
+            if (action.message.images.none { it.id in action.edit.dropped }) null else action.message.images.filter { it.id !in action.edit.dropped }.map(::storedRef),
+            action.message.operation,
+          )
       }
     lease.submit(operation, intent)
   }
@@ -122,6 +141,12 @@ internal class LiveHandle(
 
   override fun edit(text: String) {
     if (engineLive) slot.edit(bind, text)
+  }
+
+  override val editing: StateFlow<QueuedEdit?> = edits.of(ref)
+
+  override fun revise(edit: QueuedEdit?) {
+    if (engineLive) edits.revise(ref, edit)
   }
 
   override fun claim(field: String): String? = if (engineLive) slot.claim(bind, field) else null
@@ -168,7 +193,7 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
 
   override fun retryImages() = Unit
 
-  override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
+  override fun send(text: String, shown: ComposerModel, images: List<LocalImage>, offer: SendOffer, keepsDraft: Boolean): OperationId? = null
 
   override fun act(action: ThreadAction) = Unit
 
@@ -177,6 +202,10 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
   override fun discard(operation: OperationModel) = Unit
 
   override fun edit(text: String) = Unit
+
+  override val editing: StateFlow<QueuedEdit?> = MutableStateFlow(null).asStateFlow()
+
+  override fun revise(edit: QueuedEdit?) = Unit
 
   override fun claim(field: String): String? = null
 
@@ -190,6 +219,10 @@ internal class EndedHandle(override val ref: ThreadRef, model: ThreadModel) : Th
 
   override fun close() = Unit
 }
+
+private fun storedRef(chip: AttachmentChip) = AttachmentRef(if (chip.isImage) ImageRules.WIRE_TYPE else FILE_WIRE_TYPE, chip.id, chip.name, chip.mimeType, chip.sizeBytes)
+
+private const val FILE_WIRE_TYPE = "file"
 
 private val NO_IMAGES: StateFlow<HeldImages> = MutableStateFlow(HeldImages.NONE).asStateFlow()
 

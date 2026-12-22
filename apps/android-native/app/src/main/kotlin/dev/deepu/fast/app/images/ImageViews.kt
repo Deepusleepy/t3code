@@ -60,7 +60,7 @@ val LocalPictures = staticCompositionLocalOf<Pictures?> { null }
 val LocalImageHost = staticCompositionLocalOf<EnvironmentId?> { null }
 
 private val THUMB_CELL = 96.dp
-private val TRAY_CELL = 56.dp
+private val TRAY_CELL = 96.dp
 private const val MAX_FULL_EDGE = 4096
 
 /**
@@ -107,17 +107,51 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
       key(image.id) {
         Box {
           ImageThumb("local/${image.id}", TRAY_CELL, image.name, onTap = { viewing = image.id }) { image.thumbPath }
-          Pressable(onClick = { onRemove(image.id) }, modifier = Modifier.align(Alignment.TopEnd).size(theme.size.iconSmall * 2), label = "Remove ${image.name}") {
-            Box(Modifier.size(theme.size.iconSmall + 4.dp).background(theme.colors.floatingFill, theme.radius.bubbleShape), contentAlignment = Alignment.Center) {
-              Icon(Glyphs.Close, theme.colors.foreground, theme.size.iconSmall)
-            }
-          }
+          RemoveImage(image.name, Modifier.align(Alignment.TopEnd)) { onRemove(image.id) }
         }
       }
     }
     repeat(preparing) { Box(Modifier.size(TRAY_CELL).clip(theme.radius.bubbleShape).background(theme.colors.subtle).semantics { contentDescription = "Preparing an image" }) }
   }
   images.firstOrNull { it.id == viewing }?.let { image -> key(image.id) { ImageViewer({ image.path }, onClose = { viewing = null }) } }
+}
+
+/** The images of a queued message as it is rewritten, each with a way to take it out. */
+@Composable
+fun QueuedImageTray(messageId: String, chips: List<AttachmentChip>, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
+  if (chips.isEmpty()) return
+  Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Fast.space.unit * 2)) {
+    for (chip in chips) {
+      key(chip.id) {
+        Box {
+          if (chip.isImage) QueuedThumb(messageId, chip, TRAY_CELL)
+          else Box(Modifier.size(TRAY_CELL).clip(Fast.radius.bubbleShape).background(Fast.colors.subtle).padding(Fast.space.unit * 2), contentAlignment = Alignment.BottomStart) { Txt(chip.name, Fast.type.label, Fast.colors.foreground, maxLines = 3) }
+          RemoveImage(chip.name, Modifier.align(Alignment.TopEnd)) { onRemove(chip.id) }
+        }
+      }
+    }
+  }
+}
+
+/** One image of a message that waits on the host. It opens full screen on a tap. */
+@Composable
+fun QueuedThumb(messageId: String, chip: AttachmentChip, size: Dp, modifier: Modifier = Modifier) {
+  val pictures = LocalPictures.current ?: return
+  val host = LocalImageHost.current ?: return
+  val ref = chip.refIn(messageId)
+  var viewing by remember(chip.id) { mutableStateOf(false) }
+  ImageThumb(hostImageKey(host, chip.id), size, chip.name, onTap = { viewing = true }, modifier = modifier, onUnreadable = { pictures.unreadable(host, ref) }) { pictures.file(host, ref)?.let { it.thumbPath ?: it.path } }
+  if (viewing) ImageViewer({ pictures.file(host, ref)?.path }, onClose = { viewing = false }, onUnreadable = { pictures.unreadable(host, ref) })
+}
+
+@Composable
+private fun RemoveImage(name: String, modifier: Modifier, onRemove: () -> Unit) {
+  val theme = Fast.theme
+  Pressable(onClick = onRemove, modifier = modifier.size(theme.size.iconSmall * 2), label = "Remove $name") {
+    Box(Modifier.size(theme.size.iconSmall + 4.dp).background(theme.colors.floatingFill, theme.radius.bubbleShape), contentAlignment = Alignment.Center) {
+      Icon(Glyphs.Close, theme.colors.foreground, theme.size.iconSmall)
+    }
+  }
 }
 
 /** Says that images stored for a draft could not be read and are kept, with a way to try again. */

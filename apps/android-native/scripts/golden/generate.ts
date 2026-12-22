@@ -538,6 +538,29 @@ write(
   }),
   { method: M.dispatchCommand, direction: "value", expect: "cancel queued run" },
 );
+for (const [name, payload] of Object.entries({
+  "queued-run.start": { type: "queued-run.start", runId: "r2" },
+  "queued-run.reorder-before": { type: "queued-run.reorder", runId: "r2", beforeRunId: "r1" },
+  "queued-run.reorder-last": { type: "queued-run.reorder", runId: "r2", beforeRunId: null },
+  "queued-run.edit-text": { type: "queued-run.edit", runId: "r2", text: "Say \"hi\"" },
+  "queued-run.edit-attachments": {
+    type: "queued-run.edit",
+    runId: "r2",
+    text: "Look",
+    attachments: [{ type: "image", id: "a1", name: "one.png", mimeType: "image/png", sizeBytes: 12 }],
+  },
+  "queued-message.promote-to-steer": {
+    type: "queued-message.promote-to-steer",
+    queuedRunId: "r2",
+    targetRunId: "r1",
+  },
+})) {
+  write(
+    "commands/" + name,
+    encode(rpc(M.dispatchCommand).payloadSchema, { commandId: "cmd-queue-1", threadId: "t1", ...payload }),
+    { method: M.dispatchCommand, direction: "value", expect: name },
+  );
+}
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const eventSeeds = new Map(

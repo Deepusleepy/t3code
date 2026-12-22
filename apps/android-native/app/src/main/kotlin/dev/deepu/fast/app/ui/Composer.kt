@@ -1,6 +1,22 @@
 package dev.deepu.fast.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import dev.deepu.fast.app.theme.Glyph
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -27,7 +42,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -37,27 +51,27 @@ import dev.deepu.fast.app.theme.Icon
 import androidx.compose.runtime.key
 import dev.deepu.fast.core.present.ComposerModel
 import dev.deepu.fast.core.present.SendOffer
-import dev.deepu.fast.core.present.StopControl
-import dev.deepu.fast.app.actions.ForceStopOffer
+import dev.deepu.fast.core.present.AttachmentChip
 import dev.deepu.fast.app.images.ImageTray
+import dev.deepu.fast.app.images.QueuedImageTray
 import dev.deepu.fast.app.images.UnreadImages
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.StoredRead
-import dev.deepu.fast.core.present.mayHaveLanded
 
-enum class SendSlot { Send, Queue, Stop, Stopping, Disabled }
+/** A queued message as the box rewrites it. [text] is not the draft, which stays as it was. [taken] means it waits no more, so only a new message can carry the words. */
+class QueuedRewrite(
+  val text: TextFieldState,
+  val messageId: String?,
+  val images: List<AttachmentChip>,
+  val taken: Boolean,
+  val onDropImage: (String) -> Unit,
+  val onSave: () -> Unit,
+  val onSend: () -> Unit,
+  val onClose: () -> Unit,
+)
 
-/** What the button is. With anything to send it is never Stop, even while that cannot go yet, so a tap meant to send never stops the agent. */
-fun sendSlot(composer: ComposerModel, stop: StopControl?, hasContent: Boolean): SendSlot {
-  if (hasContent && composer.offer == SendOffer.Send) return SendSlot.Send
-  if (hasContent && composer.offer == SendOffer.Queue) return SendSlot.Queue
-  if (stop == null) return SendSlot.Disabled
-  val operation = stop.operation ?: return SendSlot.Stop
-  return if (operation.mayHaveLanded && !operation.canRetry) SendSlot.Stopping else SendSlot.Stop
-}
-
-/** A tap of Send or Queue while the draft's images were still being read, with what it showed. */
-private class WaitingSend(val text: String, val composer: ComposerModel, val claims: Int)
+/** A tap of Send while the draft's images were still being read, with what it showed. */
+private class WaitingSend(val text: String, val composer: ComposerModel, val offer: SendOffer, val claims: Int)
 
 /** Why a [WaitingSend] sent nothing. It stands while the field still shows [text]. */
 private class Unsent(val text: String, val why: String)
@@ -71,24 +85,23 @@ private fun WaitingSend.unsent(text: String, composer: ComposerModel, claims: In
     else -> null
   }
 
-fun StopControl.failed(): Boolean = operation?.canRetry == true
-
 @Composable
 fun Composer(
   text: TextFieldState,
   claims: IntState,
   composer: ComposerModel,
-  stop: StopControl?,
-  forceStop: ForceStopOffer,
-  onSend: () -> Unit,
-  onStop: (StopControl) -> Unit,
+  offer: SendOffer,
+  onSend: (SendOffer) -> Unit,
   modifier: Modifier = Modifier,
+  modelName: String? = null,
   images: HeldImages = HeldImages.NONE,
   onAttach: (() -> Unit)? = null,
   onRemoveImage: (String) -> Unit = {},
   onRetryImages: () -> Unit = {},
   takesImages: Boolean = true,
   takesMessages: Boolean = true,
+  rewrite: QueuedRewrite? = null,
+  focus: FocusRequester = remember { FocusRequester() },
 ) {
   countComposition("Composer")
   val theme = Fast.theme
@@ -105,51 +118,34 @@ fun Composer(
     contentAlignment = Alignment.Center,
   ) {
     Column(Modifier.widthIn(max = size.readableMaxWidth).fillMaxWidth()) {
-      val stopNote =
-        when {
-          forceStop.note != null -> forceStop.note
-          stop?.unresponsive == true && forceStop.ask != null -> "The agent isn't responding to Stop."
-          stop?.unresponsive == true -> "The agent isn't responding to Stop. Force stop it in T3 Code on the host."
-          stop?.failed() == true -> Words.phase(stop.operation!!) + ". Tap Stop to try again."
-          else -> null
-        }
       val notePadding = Modifier.padding(start = theme.space.unit * 3, bottom = theme.space.unit * 1.5f)
-      if (stopNote != null) {
-        Row(
-          notePadding,
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
-        ) {
-          Txt(
-            stopNote,
-            type.labelMedium,
-            if (forceStop.note == null) colors.dangerForeground else colors.foregroundMuted,
-            Modifier.weight(1f).then(forceStop.dismiss?.let { Modifier.tap(onClick = it) } ?: Modifier),
-            maxLines = 3,
-          )
-          forceStop.ask?.let { ask -> Txt("Force stop", type.labelMedium, colors.dangerForeground, Modifier.tap(onClick = ask).padding(vertical = theme.space.unit * 2), maxLines = 1) }
-        }
-      }
-      if (composer.releasesHeld > 0) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
-      val imagesNote = imagesNote(images, takesImages)
-      imagesNote?.let { Txt(it, type.labelMedium, if (images.preparing > 0) colors.foregroundMuted else colors.dangerForeground, notePadding, maxLines = 2) }
+      val imagesNote = if (rewrite == null) imagesNote(images, takesImages, offer) else null
       var waiting by remember(text) { mutableStateOf<WaitingSend?>(null) }
       var unsent by remember(text) { mutableStateOf<Unsent?>(null) }
-      val stands by remember(text) { derivedStateOf { unsent?.let { text.text.contentEquals(it.text) } == true } }
-      if (stands) unsent?.let { Txt(it.why, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 3) }
-      waiting?.let { tap ->
-        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { waiting = null }
-        if (images.stored != StoredRead.Reading) {
-          LaunchedEffect(tap) {
-            waiting = null
-            val shown = text.text.toString()
-            val why = tap.unsent(shown, composer, claims.intValue, images)
-            if (why == null) onSend() else unsent = Unsent(shown, why)
+      if (rewrite != null) {
+        if (rewrite.taken) Txt("This message no longer waits. Your words are kept here.", type.labelMedium, colors.warningForeground, notePadding, maxLines = 3)
+        else Txt("Editing a queued message", type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 1)
+        if (rewrite.messageId != null) QueuedImageTray(rewrite.messageId, rewrite.images, rewrite.onDropImage, Modifier.padding(bottom = theme.space.unit * 2))
+      } else {
+        if (composer.releasesHeld > 0 && (offer == SendOffer.Send || offer == SendOffer.Queue)) Txt(Words.releases(composer.releasesHeld), type.labelMedium, colors.foregroundMuted, notePadding, maxLines = 2)
+        imagesNote?.let { Txt(it.text, type.labelMedium, if (it.isProblem) colors.dangerForeground else colors.foregroundMuted, notePadding, maxLines = 2) }
+        val stands by remember(text) { derivedStateOf { unsent?.let { text.text.contentEquals(it.text) } == true } }
+        if (stands) unsent?.let { Txt(it.why, type.labelMedium, colors.dangerForeground, notePadding, maxLines = 3) }
+        waiting?.let { tap ->
+          LifecycleEventEffect(Lifecycle.Event.ON_STOP) { waiting = null }
+          if (images.stored != StoredRead.Reading) {
+            LaunchedEffect(tap) {
+              waiting = null
+              val shown = text.text.toString()
+              val why = tap.unsent(shown, composer, claims.intValue, images)
+              if (why == null) onSend(tap.offer) else unsent = Unsent(shown, why)
+            }
           }
         }
+        if (images.stored == StoredRead.Failed) UnreadImages(onRetryImages, notePadding)
+        ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
       }
-      if (images.stored == StoredRead.Failed) UnreadImages(onRetryImages, notePadding)
-      ImageTray(images.images, images.preparing, onRemoveImage, Modifier.padding(bottom = theme.space.unit * 2))
+      val field = rewrite?.text ?: text
       Row(
         Modifier
           .fillMaxWidth()
@@ -158,92 +154,144 @@ fun Composer(
           .padding(vertical = theme.space.composerPillPadV),
         verticalAlignment = Alignment.Bottom,
       ) {
-        IconButton(
-          Glyphs.Plus,
-          "Attach",
-          onClick = { onAttach?.invoke() },
-          enabled = onAttach != null,
-          tint = colors.icon,
-          iconSize = theme.size.iconComposer,
-          modifier = Modifier.size(size.composerRow),
-        )
+        if (rewrite != null) {
+          IconButton(Glyphs.Close, if (rewrite.taken) "Discard" else "Stop editing", onClick = rewrite.onClose, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.composerRow))
+        } else {
+          IconButton(Glyphs.Plus, "Attach", onClick = { onAttach?.invoke() }, enabled = onAttach != null, tint = colors.icon, iconSize = size.iconComposer, modifier = Modifier.size(size.composerRow))
+        }
         BasicTextField(
-          state = text,
+          state = field,
           enabled = takesMessages,
-          modifier = Modifier.weight(1f).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
+          modifier = Modifier.weight(1f).focusRequester(focus).testTag(TEXT_BOX).heightIn(min = size.composerRow).padding(vertical = theme.space.composerFieldPadV),
           textStyle = theme.composerTextStyle,
           cursorBrush = theme.cursorBrush,
           lineLimits = TextFieldLineLimits.MultiLine(1, size.composerMaxLines),
           keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-          decorator = { field ->
+          decorator = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
-              if (text.text.isEmpty()) Txt(if (takesMessages) "Ask anything" else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 1)
-              field()
+              if (field.text.isEmpty()) Txt(if (takesMessages) Words.placeholder(composer) else "This subagent takes no messages", type.body, colors.placeholder, maxLines = 1)
+              inner()
             }
           },
         )
-        val hasText by remember(text) { derivedStateOf { text.text.isNotBlank() } }
-        val slot = sendSlot(composer, stop, hasText || images.images.isNotEmpty() || images.preparing > 0)
-        val seenClaims = claims.intValue
-        val send = {
-          unsent = null
-          if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, seenClaims) else onSend()
+        if (rewrite == null) BoxCaption(offer, modelName)
+        val hasText by remember(field) { derivedStateOf { field.text.isNotBlank() } }
+        if (rewrite != null) {
+          key(rewrite.taken) {
+            if (rewrite.taken) SendButton(SendOffer.Send, enabled = hasText && offer != SendOffer.Unavailable, emptyList()) { rewrite.onSend() }
+            else SendButton(null, enabled = hasText, emptyList()) { rewrite.onSave() }
+          }
+        } else {
+          val seenClaims = claims.intValue
+          val hasImages = images.images.isNotEmpty() || images.preparing > 0
+          key(offer, seenClaims) {
+            SendButton(
+              offer,
+              enabled = offer != SendOffer.Unavailable && imagesNote?.isProblem != true && images.preparing == 0 && (hasText || (hasImages && offer != SendOffer.Answer)),
+              others = composer.offers.filter { it != offer },
+            ) { chosen ->
+              if (claims.intValue == seenClaims) {
+                unsent = null
+                if (images.stored == StoredRead.Reading) waiting = WaitingSend(text.text.toString(), composer, chosen, seenClaims) else onSend(chosen)
+              }
+            }
+          }
         }
-        key(stop?.run, slot, seenClaims) { SendButton(slot, blocked = imagesNote != null, { if (claims.intValue == seenClaims) send() }) { if (stop != null) onStop(stop) } }
       }
     }
   }
 }
 
+/** Names the text box apart from the fields of the cards above it. */
+const val TEXT_BOX = "text-box"
+
+/** Beside Send: the model that will read the message, or what else the message does. */
 @Composable
-private fun SendButton(slot: SendSlot, blocked: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+private fun BoxCaption(offer: SendOffer, modelName: String?) {
+  val theme = Fast.theme
+  val declines = offer == SendOffer.Redirect
+  val caption = if (declines) "Declines" else modelName ?: return
+  Box(Modifier.heightIn(min = theme.size.composerRow).padding(start = theme.space.unit * 2).widthIn(max = theme.size.modelNameMaxWidth), contentAlignment = Alignment.Center) {
+    Txt(caption, theme.type.label, if (declines) theme.colors.warningForeground else theme.colors.foregroundMuted, maxLines = 1)
+  }
+}
+
+/** One tap takes [offer]; holding it shows the [others]. A null [offer] saves what the box rewrites. */
+@Composable
+private fun SendButton(offer: SendOffer?, enabled: Boolean, others: List<SendOffer>, onSend: (SendOffer) -> Unit) {
   countComposition("SendButton")
   val theme = Fast.theme
   val colors = theme.colors
-  val sends = slot == SendSlot.Send || slot == SendSlot.Queue
-  val (fill, tint) =
-    when {
-      slot == SendSlot.Stop || slot == SendSlot.Stopping -> colors.danger to colors.dangerForeground
-      sends && !blocked -> colors.primary to colors.primaryForeground
-      else -> colors.sendDisabledFill to colors.sendDisabledIcon
-    }
-  val glyph =
-    when (slot) {
-      SendSlot.Send, SendSlot.Disabled -> Glyphs.ArrowUp
-      SendSlot.Queue -> Glyphs.Queue
-      SendSlot.Stop, SendSlot.Stopping -> Glyphs.Stop
-    }
-  Pressable(
-    onClick = {
-      when (slot) {
-        SendSlot.Stop -> onStop()
-        SendSlot.Send, SendSlot.Queue -> onSend()
-        SendSlot.Stopping, SendSlot.Disabled -> {}
-      }
-    },
-    modifier = Modifier.size(theme.size.composerRow),
-    enabled = slot == SendSlot.Stop || (sends && !blocked),
-    fadeWhenDisabled = false,
-    label =
-      when (slot) {
-        SendSlot.Send, SendSlot.Disabled -> "Send"
-        SendSlot.Queue -> "Queue message"
-        SendSlot.Stop -> "Stop"
-        SendSlot.Stopping -> "Stopping"
-      },
+  val label = if (offer == null) "Save" else Words.offer(offer)
+  var choosing by remember { mutableStateOf(false) }
+  Box(
+    Modifier
+      .size(theme.size.composerRow)
+      .combinedClickable(
+        interactionSource = null,
+        indication = null,
+        enabled = enabled,
+        role = Role.Button,
+        onLongClickLabel = if (others.isEmpty()) null else "Other ways to send",
+        onLongClick = if (others.isEmpty()) null else ({ choosing = true }),
+        onClick = { onSend(offer ?: SendOffer.Send) },
+      )
+      .semantics { contentDescription = label },
+    contentAlignment = Alignment.Center,
   ) {
-    Box(Modifier.size(theme.size.sendCircle).background(fill, CircleShape), contentAlignment = Alignment.Center) {
-      Icon(glyph, tint, theme.size.iconSmall)
+    Box(Modifier.size(theme.size.sendCircle).background(if (enabled) colors.primary else colors.sendDisabledFill, CircleShape), contentAlignment = Alignment.Center) {
+      Icon(if (offer == null) Glyphs.Check else offer.glyph(), if (enabled) colors.primaryForeground else colors.sendDisabledIcon, theme.size.iconSmall)
+    }
+    if (choosing && offer != null) {
+      SendChoices(listOf(offer) + others, onClose = { choosing = false }) { chosen ->
+        choosing = false
+        onSend(chosen)
+      }
     }
   }
 }
 
-/** Why the composer's images keep Send off now, or null when they do not. */
-private fun imagesNote(images: HeldImages, takesImages: Boolean): String? =
+private fun SendOffer.glyph(): Glyph = if (this == SendOffer.Queue) Glyphs.Queue else Glyphs.ArrowUp
+
+/** Over the button, without taking the keyboard away. */
+@Composable
+private fun SendChoices(offers: List<SendOffer>, onClose: () -> Unit, onPick: (SendOffer) -> Unit) {
+  val theme = Fast.theme
+  val colors = theme.colors
+  BackHandler(onBack = onClose)
+  Popup(alignment = Alignment.BottomEnd, offset = IntOffset(0, -with(LocalDensity.current) { theme.size.composerRow.roundToPx() }), onDismissRequest = onClose, properties = PopupProperties(focusable = false)) {
+    Column(Modifier.width(IntrinsicSize.Max).background(colors.card, theme.radius.cardShape).border(theme.size.hairline, colors.border, theme.radius.cardShape).padding(vertical = theme.space.unit * 2)) {
+      for (offer in offers) {
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clickable(interactionSource = null, indication = null, role = Role.Button) { onPick(offer) }
+            .heightIn(min = theme.size.touch)
+            .padding(horizontal = theme.space.cardPad, vertical = theme.space.unit * 2),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 3),
+        ) {
+          Icon(offer.glyph(), colors.icon, theme.size.projectIcon)
+          Column {
+            Txt(Words.offer(offer), theme.type.body, colors.foreground, maxLines = 1)
+            Words.offerDetail(offer)?.let { Txt(it, theme.type.label, colors.foregroundMuted, maxLines = 1) }
+          }
+        }
+      }
+    }
+  }
+}
+
+/** [isProblem] keeps Send off. */
+private class ImagesNote(val text: String, val isProblem: Boolean)
+
+/** What the user must know about the composer's images now, or null. */
+private fun imagesNote(images: HeldImages, takesImages: Boolean, offer: SendOffer): ImagesNote? =
   when {
-    images.preparing > 0 -> if (images.preparing == 1) "Preparing an image…" else "Preparing ${images.preparing} images…"
+    images.preparing > 0 -> ImagesNote(if (images.preparing == 1) "Preparing an image…" else "Preparing ${images.preparing} images…", isProblem = false)
     images.images.isEmpty() -> null
-    !takesImages -> "This host does not take images. Remove them to send."
-    images.tooLarge -> "These images are over 80 MB together. Remove some to send."
+    !takesImages -> ImagesNote("This host does not take images. Remove them to send.", isProblem = true)
+    images.tooLarge -> ImagesNote("These images are over 80 MB together. Remove some to send.", isProblem = true)
+    offer == SendOffer.Answer -> ImagesNote("An answer is words only. Your images stay for the next message.", isProblem = false)
     else -> null
   }

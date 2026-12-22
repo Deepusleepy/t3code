@@ -1,0 +1,7 @@
+{
+  "type": "queued-message.promote-to-steer",
+  "commandId": "cmd-queue-1",
+  "threadId": "t1",
+  "queuedRunId": "r2",
+  "targetRunId": "r1"
+}

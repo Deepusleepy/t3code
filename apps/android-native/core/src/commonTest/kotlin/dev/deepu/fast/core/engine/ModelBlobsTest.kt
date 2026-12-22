@@ -2,10 +2,13 @@ package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.Owner
+import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.BackgroundKind
+import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
@@ -31,6 +34,8 @@ import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.domain.FullAccessOverride
 import dev.deepu.fast.core.domain.GuestAuthor
 import dev.deepu.fast.core.domain.LinkedSender
+import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageRole
 import dev.deepu.fast.core.domain.MessageSender
 import dev.deepu.fast.core.domain.PushHookCommand
 import dev.deepu.fast.core.domain.PushHooks
@@ -129,6 +134,19 @@ class ModelBlobsTest {
   }
 
   @Test
+  fun whatWaitsInTheQueueComesBackTheSame() {
+    val base = TypedFeed.inline("""{"runs": [{"id": "r1", "ordinal": 1, "status": "queued"}], "items": []}""")
+    val run = base.runs["r1"]!!.copy(queuePosition = 2, queueHeld = true, queuedModel = "gpt-x")
+    val at = Timestamp(1_700_000_000_000)
+    val messages = listOf(true to false, false to true).mapIndexed { index, (automatic, follows) -> Message(MessageId("m$index"), RunId("r1"), MessageRole.User, "Next", true, emptyList(), at, at, automatic = automatic, followsThreadModel = follows) }
+    val state = base.copy(runs = base.runs.put("r1", run), messages = messages.fold(base.messages) { all, message -> all.put(message.id.value, message) })
+    val back = ModelBlobs.thread.decode(ModelBlobs.thread.encode(state))
+    assertEquals(run, back.runs["r1"])
+    assertEquals("gpt-x", back.runs["r1"]!!.queuedModel)
+    assertEquals(messages, listOf("m0", "m1").map { back.messages[it] })
+  }
+
+  @Test
   fun aHeavyThreadComesBackTheSame() {
     val plain = HeavyThread.plain()
     assertRoundTrips(decodeSnapshot(plain.toString()), "heavy plain")
@@ -177,7 +195,7 @@ class ModelBlobsTest {
         pendingGuestMessageCount = 2,
         preview = "last words",
         latestUserMessageAt = at(8),
-        backgroundTaskCount = 3,
+        backgroundTasks = listOf(BackgroundTask("task-1", BackgroundKind.Subagent, "Reads the docs", ThreadId("child"), needsUser = true), BackgroundTask("task-2", BackgroundKind.Command, null, null, needsUser = false)),
         backgroundTaskNeedsUser = true,
         backgroundTaskHolds = true,
         backgroundTaskNeedsUserAt = at(21),

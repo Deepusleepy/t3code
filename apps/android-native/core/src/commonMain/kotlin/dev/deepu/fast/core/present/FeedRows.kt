@@ -245,6 +245,9 @@ sealed interface SendTarget {
 
   data object Queue : SendTarget
 
+  /** The agent at work when it lands. */
+  data object Now : SendTarget
+
   data class Steer(val run: RunId) : SendTarget
 
   data class Restart(val run: RunId) : SendTarget

@@ -110,7 +110,7 @@ internal class ThreadListPresenter(val environment: EnvironmentId, private val e
       if (run == RunStatus.Running && thread.blockedOnThreadWait) return RowStatus.Waiting
       if (run == RunStatus.Preparing) return RowStatus.Preparing
       if (run == RunStatus.Queued || run == RunStatus.Starting || run == RunStatus.Running || run == RunStatus.Waiting) return RowStatus.Working
-      if (thread.backgroundTaskCount > 0) return RowStatus.Waiting
+      if (thread.backgroundTasks.isNotEmpty()) return RowStatus.Waiting
       if (run == RunStatus.Failed) {
         if (thread.lastErrorClass == "usage_limit") return RowStatus.Limited
         if (unseenFailure(thread)) return RowStatus.Failed

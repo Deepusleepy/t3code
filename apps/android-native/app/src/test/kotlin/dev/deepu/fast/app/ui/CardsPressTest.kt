@@ -11,11 +11,12 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -361,15 +363,14 @@ class CardsPressTest {
   }
 
   @Test
-  fun aTapWhileTheDraftsImagesAreStillReadQueuesOnceAndNeverStopsTheRunningAgent() {
+  fun aTapWhileTheDraftsImagesAreStillReadSendsOnceAndNeverStopsTheRunningAgent() {
     onHost { world.ask(THREAD, emptyList()) }
     awaitNode(hasContentDescription("Stop"))
     core.lateImages = true
     reopenTheScreen()
     compose.onNode(hasSetTextAction()).performTextInput("only words")
-    awaitNode(hasContentDescription("Queue message"))
-    compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
-    compose.onNode(hasContentDescription("Queue message")).performClick()
+    awaitNode(hasContentDescription("Send to the agent now"))
+    compose.onNode(hasContentDescription("Send to the agent now")).performClick()
     showImages(HeldImages.NONE)
     compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
     compose.waitForIdle()
@@ -448,19 +449,40 @@ class CardsPressTest {
   }
 
   @Test
-  fun aStopHeldWhileTheFieldFillsQueuesNothing() {
+  fun typingOverARunOrInAQueuedMessageReachesOnlyTheField() {
+    onHost {
+      world.work(THREAD)
+      world.queue(THREAD, listOf("Later"), paused = false)
+    }
+    awaitNode(hasText("Later"))
+    awaitNode(hasContentDescription("Stop"))
+    val parts = listOf("BottomPanels", "RunCapsule", "Composer", "SendButton")
+    val box = compose.onNode(hasTestTag(TEXT_BOX))
+    fun typesFreely(what: String) {
+      box.performTextInput("a")
+      compose.waitForIdle()
+      val before = parts.map { counts[it] }
+      repeat(5) { box.performTextInput("b") }
+      compose.waitForIdle()
+      assertEquals(before, parts.map { counts[it] }, what)
+    }
+    typesFreely("the message being written")
+    compose.onNode(hasText("Later")).performClick()
+    awaitNode(hasText("Editing a queued message"))
+    typesFreely("the queued message being edited")
+  }
+
+  @Test
+  fun aStopHeldWhileTheFieldFillsIsStillTheStopAndSendsNothing() {
     onHost { world.ask(THREAD, emptyList()) }
     awaitNode(hasContentDescription("Stop"))
     press(hasContentDescription("Stop"))
     compose.onNode(hasSetTextAction()).performTextInput("private note")
     compose.waitForIdle()
     release()
+    awaitSent(INTERRUPT)
     compose.onNode(hasSetTextAction()).assert(hasText("private note"))
-
-    compose.onNode(hasContentDescription("Queue message")).performClick()
-    compose.waitUntil(WAIT_MS) { "private note" in texts() }
-    assertEquals(listOf<String?>("private note"), texts())
-    assertFalse(sent(INTERRUPT), "the held Stop neither stopped nor sent")
+    assertEquals(emptyList(), texts())
   }
 
   @Test
@@ -693,13 +715,13 @@ class CardsPressTest {
     awaitNode(hasText("1 of 2"))
     compose.onNode(hasText("Card A")).assertExists()
     compose.onNode(hasText("web")).performScrollTo().performClick()
-    compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("feature/x")
+    compose.onNode(cardField).performScrollTo().performTextInput("feature/x")
 
     compose.onNode(hasContentDescription("Next request")).performClick()
     awaitNode(hasText("Card B"))
     compose.onNode(hasContentDescription("Previous request")).performClick()
     awaitNode(hasText("Card A"))
-    compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
+    compose.onNode(cardField).assert(hasText("feature/x"))
 
     compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
     awaitSent(RESPOND)
@@ -707,30 +729,14 @@ class CardsPressTest {
   }
 
   @Test
-  fun declineFeedbackOutlivesAVisitToAnotherCard() {
-    onHost { world.ask(THREAD, listOf("rq-a" to "Run ls?", "rq-b" to "Deploy to staging?"), feedback = true) }
-    awaitNode(hasText("1 of 2"))
-    compose.onNode(hasText("Decline with feedback")).performScrollTo().performClick()
-    feedbackField().performScrollTo().performTextInput("use staging")
-
-    compose.onNode(hasContentDescription("Next request")).performSemanticsAction(SemanticsActions.OnClick)
-    awaitNode(hasText("2 of 2"))
-    compose.onNode(hasText("Send feedback")).assertDoesNotExist()
-    compose.onNode(hasContentDescription("Previous request")).performSemanticsAction(SemanticsActions.OnClick)
-    awaitNode(hasText("1 of 2"))
-    feedbackField().assert(hasText("use staging"))
-
-    compose.onNode(hasText("Send feedback")).performScrollTo().performClick()
-    awaitSent(RESPOND)
-    assertEquals(listOf<String?>("use staging"), responses().map { it.string("feedback") })
-  }
-
-  @Test
-  fun declineFeedbackOutlivesADisconnect() {
-    onHost { world.ask(THREAD, listOf("rq-a" to "Run ls?"), feedback = true) }
+  fun declineFeedbackForASubagentOutlivesADisconnect() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-a" to "Run ls?"), feedback = true)
+    }
     awaitNode(hasText("Decline with feedback"))
     compose.onNode(hasText("Decline with feedback")).performScrollTo().performClick()
-    feedbackField().performScrollTo().performTextInput("use staging")
+    compose.onNode(cardField).performScrollTo().performTextInput("use staging")
 
     host.refuseUpgrades = UNAVAILABLE
     host.killAll()
@@ -740,7 +746,7 @@ class CardsPressTest {
     host.refuseUpgrades = null
     awaitStatus { it == ThreadStatus.Current }
     awaitNode(hasText("Allow"))
-    feedbackField().assert(hasText("use staging"))
+    compose.onNode(cardField).assert(hasText("use staging"))
 
     compose.onNode(hasText("Send feedback")).performScrollTo().performClick()
     awaitSent(RESPOND)
@@ -754,7 +760,7 @@ class CardsPressTest {
 
     restoreOnAFreshCore()
     awaitNode(hasText("Card A"))
-    compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
+    compose.onNode(cardField).assert(hasText("feature/x"))
 
     compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
     awaitSent(RESPOND)
@@ -772,7 +778,7 @@ class CardsPressTest {
     compose.waitForIdle()
     onHost { world.replayCard(THREAD, "rq-a") }
     awaitNode(hasText("Card A"))
-    compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
+    compose.onNode(cardField).assert(hasText("feature/x"))
 
     compose.onNode(hasText("Submit answers")).performScrollTo().performClick()
     awaitSent(RESPOND)
@@ -786,7 +792,7 @@ class CardsPressTest {
 
     restoreOnAFreshCore(whileAway = { onHost { world.askQuestions(THREAD, listOf("rq-a" to "Card A, reworded")) } })
     awaitNode(hasText("Card A, reworded"))
-    compose.onNode(hasSetTextAction()).assert(hasText(""))
+    compose.onNode(cardField).assert(hasText(""))
     compose.onNode(hasText("Submit answers")).assertIsNotEnabled()
   }
 
@@ -829,7 +835,7 @@ class CardsPressTest {
     val answers = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("Card A"))).fetchSemanticsNode().boundsInWindow.height
     val screen = compose.onRoot().fetchSemanticsNode().size.height
     assertTrue(answers >= screen / 4f, "the answers get $answers of a $screen screen")
-    for (answer in listOf(hasText("api"), hasText("web"), hasText("develop"), hasSetTextAction(), hasText("Submit answers"))) {
+    for (answer in listOf(hasText("api"), hasText("web"), hasText("develop"), cardField, hasText("Submit answers"))) {
       compose.onNode(answer).performScrollTo()
       assertFullyShown(answer)
     }
@@ -845,9 +851,9 @@ class CardsPressTest {
 
     compose.onNode(hasText("Allow")).performScrollTo()
     assertFullyShown(hasText("Allow"))
-    compose.onAllNodes(hasText("Cancel")).onLast().performScrollTo()
+    compose.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasText("queued 1"))).performScrollTo().performScrollToNode(hasText("queued $QUEUED"))
     assertFullyShown(hasText("queued $QUEUED"))
-    compose.onAllNodes(hasText("Cancel")).onLast().assertIsDisplayed().performClick()
+    compose.onAllNodes(hasContentDescription("Take out of the queue")).onLast().assertIsDisplayed().performClick()
     awaitSent(CANCEL_QUEUED)
     compose.onNode(hasText("Allow")).performScrollTo().performClick()
     awaitSent(RESPOND)
@@ -869,10 +875,12 @@ class CardsPressTest {
     streamOneToken()
     val panels = counts["BottomPanels"]
     val composer = counts["Composer"]
+    val capsule = counts["RunCapsule"]
     repeat(3) { streamOneToken() }
     val streaming = screen.model.value.stop != null
     assertTrue(streaming, "the reply was still streaming at the end of the window")
     assertEquals(panels to composer, counts["BottomPanels"] to counts["Composer"], "tokens arrived and the bottom of the screen stayed put")
+    assertEquals(capsule, counts["RunCapsule"], "nor did they redraw what runs")
 
     compose.onNode(hasSetTextAction()).performTextInput("x")
     compose.waitForIdle()
@@ -900,8 +908,8 @@ class CardsPressTest {
   private fun answerCardA() {
     awaitNode(hasText("Card A"))
     compose.onNode(hasText("web")).performScrollTo().performClick()
-    compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("feature/x")
-    compose.onNode(hasSetTextAction()).assert(hasText("feature/x"))
+    compose.onNode(cardField).performScrollTo().performTextInput("feature/x")
+    compose.onNode(cardField).assert(hasText("feature/x"))
   }
 
   private fun restoreOnAFreshCore(whileAway: () -> Unit = {}) {
@@ -940,7 +948,7 @@ class CardsPressTest {
     compose.waitForIdle()
   }
 
-  private fun feedbackField() = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasScrollAction()))
+  private val cardField = hasSetTextAction() and !hasTestTag(TEXT_BOX)
 
   private fun ThreadHandle.reportTheFrameRobolectricNeverDraws(model: ThreadModel) = presented(model)
 

@@ -3,6 +3,8 @@ package dev.deepu.fast.core.persist
 import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.execSQL
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.Owner
 import dev.deepu.fast.core.net.Blobs
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -107,6 +109,8 @@ private constructor(
   startupConfigCaches: Map<EnvironmentId, String>,
   startupLaunchDraft: StoredLaunchDraft?,
   startupThreadActions: List<Blob>,
+  internal val queuedEditsAtOpen: Map<ThreadRef, QueuedEdit>,
+  internal val queuesFollowUpsAtOpen: Boolean,
 ) {
   companion object {
     /**
@@ -158,7 +162,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDraft, startup.threadActions)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDraft, startup.threadActions, startup.queuedEdits, startup.queuesFollowUps)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {

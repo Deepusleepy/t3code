@@ -938,6 +938,42 @@
       "expect": "cancel queued run"
     },
     {
+      "name": "commands/queued-run.start",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "queued-run.start"
+    },
+    {
+      "name": "commands/queued-run.reorder-before",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "queued-run.reorder-before"
+    },
+    {
+      "name": "commands/queued-run.reorder-last",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "queued-run.reorder-last"
+    },
+    {
+      "name": "commands/queued-run.edit-text",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "queued-run.edit-text"
+    },
+    {
+      "name": "commands/queued-run.edit-attachments",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "queued-run.edit-attachments"
+    },
+    {
+      "name": "commands/queued-message.promote-to-steer",
+      "method": "orchestration.dispatchCommand",
+      "direction": "value",
+      "expect": "queued-message.promote-to-steer"
+    },
+    {
       "name": "dialect/thread-plain",
       "method": "orchestration.subscribeThread",
       "direction": "value",

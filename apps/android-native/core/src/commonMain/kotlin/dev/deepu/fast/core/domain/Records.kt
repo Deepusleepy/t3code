@@ -40,7 +40,7 @@ class Run private constructor(
   val providerInstanceId: String,
   private val extras: Extras?,
 ) {
-  private class Extras(val ordinal: Long, val startedAtMs: Long, val completedAtMs: Long, val queuePosition: Int, val queueHeld: Boolean)
+  private class Extras(val ordinal: Long, val startedAtMs: Long, val completedAtMs: Long, val queuePosition: Int, val queueHeld: Boolean, val queuedModel: String?)
 
   constructor(
     id: RunId,
@@ -54,6 +54,7 @@ class Run private constructor(
     queuePosition: Int = 0,
     queueHeld: Boolean = false,
     preparesWorktree: Boolean = false,
+    queuedModel: String? = null,
   ) : this(
     flags = packFlags(status, ordinal, requestedAt, startedAt, completedAt) or (if (preparesWorktree) PREPARES_WORKTREE else 0),
     requestedAtMs = requestedAt.epochMs,
@@ -68,9 +69,10 @@ class Run private constructor(
           timeMode(requestedAt, startedAt) == MODE_EXTRAS ||
           timeMode(requestedAt, completedAt) == MODE_EXTRAS ||
           queuePosition != 0 ||
-          queueHeld
+          queueHeld ||
+          (queuedModel != null && status == RunStatus.Queued)
       ) {
-        Extras(ordinal, startedAt.epochMs, completedAt.epochMs, queuePosition, queueHeld)
+        Extras(ordinal, startedAt.epochMs, completedAt.epochMs, queuePosition, queueHeld, queuedModel.takeIf { status == RunStatus.Queued })
       } else {
         null
       },
@@ -108,6 +110,10 @@ class Run private constructor(
   val queueHeld: Boolean
     get() = status == RunStatus.Queued && extras?.queueHeld == true
 
+  /** The model a queued run was given. Null once it leaves the queue. */
+  val queuedModel: String?
+    get() = extras?.queuedModel
+
   /** The host makes a worktree for this run before its agent starts. */
   val preparesWorktree: Boolean
     get() = flags and PREPARES_WORKTREE != 0
@@ -135,7 +141,8 @@ class Run private constructor(
     queuePosition: Int = this.queuePosition,
     queueHeld: Boolean = extras?.queueHeld == true,
     preparesWorktree: Boolean = this.preparesWorktree,
-  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree)
+    queuedModel: String? = this.queuedModel,
+  ): Run = Run(id, ordinal, status, userMessageId, providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree, queuedModel)
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -150,6 +157,7 @@ class Run private constructor(
       completedAt == other.completedAt &&
       queuePosition == other.queuePosition &&
       preparesWorktree == other.preparesWorktree &&
+      queuedModel == other.queuedModel &&
       (extras?.queueHeld == true) == (other.extras?.queueHeld == true)
   }
 
@@ -167,7 +175,7 @@ class Run private constructor(
   }
 
   override fun toString(): String =
-    "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt, queuePosition=$queuePosition, queueHeld=${extras?.queueHeld == true}, preparesWorktree=$preparesWorktree)"
+    "Run(id=$id, ordinal=$ordinal, status=$status, userMessageId=$userMessageId, providerInstanceId=$providerInstanceId, requestedAt=$requestedAt, startedAt=$startedAt, completedAt=$completedAt, queuePosition=$queuePosition, queueHeld=${extras?.queueHeld == true}, preparesWorktree=$preparesWorktree, queuedModel=$queuedModel)"
 
   private companion object {
     val STATUSES = RunStatus.entries
@@ -266,8 +274,10 @@ class Message private constructor(
     createdAt: Timestamp,
     updatedAt: Timestamp,
     origin: MessageOrigin? = null,
+    automatic: Boolean = false,
+    followsThreadModel: Boolean = false,
   ) : this(
-    flags = packFlags(role, complete, createdAt, updatedAt),
+    flags = packFlags(role, complete, createdAt, updatedAt) or (if (automatic) AUTOMATIC_BIT else 0) or (if (followsThreadModel) FOLLOWS_BIT else 0),
     createdAtMs = createdAt.epochMs,
     updatedDelta = packDelta(createdAt, updatedAt),
     rawId = id.value,
@@ -286,8 +296,10 @@ class Message private constructor(
     createdAt: Timestamp,
     updatedAt: Timestamp,
     origin: MessageOrigin? = null,
+    automatic: Boolean = false,
+    followsThreadModel: Boolean = false,
   ) : this(
-    flags = packFlags(role, complete, createdAt, updatedAt),
+    flags = packFlags(role, complete, createdAt, updatedAt) or (if (automatic) AUTOMATIC_BIT else 0) or (if (followsThreadModel) FOLLOWS_BIT else 0),
     createdAtMs = createdAt.epochMs,
     updatedDelta = packDelta(createdAt, updatedAt),
     rawId = id.value,
@@ -310,6 +322,14 @@ class Message private constructor(
 
   val complete: Boolean
     get() = (flags and COMPLETE_BIT) != 0
+
+  /** The host wrote it to tell the agent that work it left ended. Nobody typed it. */
+  val automatic: Boolean
+    get() = (flags and AUTOMATIC_BIT) != 0
+
+  /** It named no model, so it runs on the thread's model when it starts. */
+  val followsThreadModel: Boolean
+    get() = (flags and FOLLOWS_BIT) != 0
 
   val attachments: List<Attachment>
     get() = extras?.attachments ?: emptyList()
@@ -368,7 +388,9 @@ class Message private constructor(
     createdAt: Timestamp = this.createdAt,
     updatedAt: Timestamp = this.updatedAt,
     origin: MessageOrigin? = this.origin,
-  ): Message = Message(id, runId, role, text, complete, attachments, createdAt, updatedAt, origin)
+    automatic: Boolean = this.automatic,
+    followsThreadModel: Boolean = this.followsThreadModel,
+  ): Message = Message(id, runId, role, text, complete, attachments, createdAt, updatedAt, origin, automatic, followsThreadModel)
 
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -381,6 +403,8 @@ class Message private constructor(
       updatedAt == other.updatedAt &&
       attachments == other.attachments &&
       origin == other.origin &&
+      automatic == other.automatic &&
+      followsThreadModel == other.followsThreadModel &&
       sameText(other)
   }
 
@@ -407,13 +431,15 @@ class Message private constructor(
   }
 
   override fun toString(): String =
-    "Message(id=$id, runId=$runId, role=$role, text=$text, complete=$complete, attachments=$attachments, createdAt=$createdAt, updatedAt=$updatedAt, origin=$origin)"
+    "Message(id=$id, runId=$runId, role=$role, text=$text, complete=$complete, attachments=$attachments, createdAt=$createdAt, updatedAt=$updatedAt, origin=$origin, automatic=$automatic, followsThreadModel=$followsThreadModel)"
 
   private companion object {
     val ROLES = MessageRole.entries
     const val ROLE_MASK = 0x3
     const val COMPLETE_BIT = 1 shl 2
     const val UPDATED_SHIFT = 3
+    const val AUTOMATIC_BIT = 1 shl 5
+    const val FOLLOWS_BIT = 1 shl 6
     const val MODE_MASK = 0x3
 
     const val MODE_SAME = 0

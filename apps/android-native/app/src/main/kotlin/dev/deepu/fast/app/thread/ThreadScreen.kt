@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -72,7 +75,13 @@ import dev.deepu.fast.app.ui.OperationLine
 import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
+import dev.deepu.fast.app.ui.LateEditLine
+import dev.deepu.fast.app.ui.QueueActions
 import dev.deepu.fast.app.ui.QueueView
+import dev.deepu.fast.app.ui.QueuedRewrite
+import dev.deepu.fast.app.ui.RunCapsule
+import dev.deepu.fast.app.ui.RunningSheet
+import dev.deepu.fast.app.ui.StopNote
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
 import dev.deepu.fast.app.ui.Words
@@ -81,25 +90,35 @@ import dev.deepu.fast.app.ui.opensThread
 import dev.deepu.fast.app.ui.stringSetSaver
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionPhase
 import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.domain.QueuedEdit
+import dev.deepu.fast.core.outbox.AnswerValue
+import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.DecisionSummary
 import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.OperationModel
+import dev.deepu.fast.core.present.OperationPhase
+import dev.deepu.fast.core.present.QuestionAnswers
 import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.QuestionDraft
 import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.RequestCard
+import dev.deepu.fast.core.present.RunningWork
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadFamily
 import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.WaitingCard
+import dev.deepu.fast.core.present.mayHaveLanded
 import dev.deepu.fast.core.present.shown
 import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.runtime.T3Core
@@ -141,6 +160,7 @@ fun ThreadScreen(
   }
   var reading by remember(handle) { mutableStateOf<Reading?>(null) }
   var menu by remember(handle) { mutableStateOf(false) }
+  var showsRunning by remember(handle) { mutableStateOf(false) }
   val actions =
     remember(handle) {
       TranscriptActions(
@@ -195,7 +215,9 @@ fun ThreadScreen(
           val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }
             .collectAsState(core.facts.value[env]?.abilities?.attachments == true)
           BottomPanels(
-            model.requests, model.status, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
+            model.requests, model.status, model.operations, model.queue, model.composer, model.stop, model.running, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
+            modelName = model.header.model,
+            onShowRunning = remember { { showsRunning = true } },
             attachments = attachments,
             family = model.header.family,
             core = core,
@@ -206,6 +228,19 @@ fun ThreadScreen(
           )
         }
         PresentedMark(handle, model, fronts)
+        if (showsRunning) {
+          RunningSheet(
+            model.stop, model.running,
+            threadOf = { work -> work.thread?.let { ThreadRef(route.ref.environmentId, it) } },
+            warm = warm,
+            onOpenThread = { ref ->
+              showsRunning = false
+              onOpenThread(ref)
+            },
+            onStop = { handle.act(ThreadAction.Stop(it)) },
+            onClose = { showsRunning = false },
+          )
+        }
         if (menu) ThreadMenu(core, route.ref, model.header.title, isInside = model.header.family.parent != null, onFiles = files::browse, onLeave = onLeave, onClose = { menu = false })
       }
     }
@@ -309,11 +344,14 @@ private fun BottomPanels(
   queue: QueueModel,
   composer: ComposerModel,
   stop: StopControl?,
+  running: List<RunningWork>,
   forceStop: ForceStopOffer,
   handle: ThreadHandle,
   field: TextFieldState,
   claims: IntState,
   transcript: TranscriptHandle,
+  modelName: String?,
+  onShowRunning: () -> Unit,
   attachments: Boolean,
   family: ThreadFamily,
   core: T3Core,
@@ -343,6 +381,12 @@ private fun BottomPanels(
       if (card != null || inline != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel,
       Modifier.padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap),
     )
+    val boxWidth = Modifier.align(Alignment.CenterHorizontally).widthIn(max = theme.size.readableMaxWidth + theme.space.composerBandH * 2).fillMaxWidth().padding(horizontal = theme.space.composerBandH)
+    Box(boxWidth) { RunCapsule(stop, running, waitsForUser = card?.answerable == true, onStop = { handle.act(ThreadAction.Stop(it)) }, onOpen = onShowRunning, Modifier.padding(top = theme.space.composerBandTop)) }
+    StopNote(stop, forceStop, boxWidth.padding(top = theme.space.composerBandTop).padding(start = theme.space.unit * 3))
+    val editing by remember(handle) { handle.editing.map { it?.withoutWords() }.distinctUntilChanged() }.collectAsState(handle.editing.value?.withoutWords())
+    val focus = remember { FocusRequester() }
+    var focusNow by remember { mutableStateOf<RunId?>(null) }
     val queued = queue.messages.isNotEmpty() || queue.resume != null
     val hasOperations = operations.isNotEmpty() || outcomes.isNotEmpty()
     if (card != null || hasOperations || queued || asking.isNotEmpty()) {
@@ -351,6 +395,7 @@ private fun BottomPanels(
       val listsMax = if (hasCard) maxPanel * theme.size.panelListsMaxShare else maxPanel
       Column(
         Modifier
+          .weight(1f, fill = false)
           .heightIn(max = maxPanel)
           .padding(horizontal = theme.space.gutter)
           .padding(top = theme.space.panelGap),
@@ -364,10 +409,19 @@ private fun BottomPanels(
                 queue,
                 listMaxHeight = if (hasCard || hasOperations) sharedMax else maxPanel,
                 author = author,
-                onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
-                onCancel = { message -> handle.act(ThreadAction.CancelQueued(message)) },
-                onRetry = handle::retry,
-                onDiscard = handle::discard,
+                actions =
+                  QueueActions(
+                    onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
+                    onEdit = { message ->
+                      handle.revise(message.rewrite())
+                      focusNow = message.run
+                    },
+                    onSendNow = { message -> handle.act(ThreadAction.SendQueued(queue, message)) },
+                    onRemove = { message -> handle.act(ThreadAction.CancelQueued(message)) },
+                    onMove = { message, before -> handle.act(ThreadAction.MoveQueued(message, before)) },
+                    onRetry = handle::retry,
+                    onDiscard = handle::discard,
+                  ),
               )
             }
             if (hasOperations) {
@@ -377,7 +431,18 @@ private fun BottomPanels(
                   .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
               ) {
-                for (operation in operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
+                for (operation in operations) {
+                  key(operation.id) {
+                    val late = operation.decision as? DecisionSummary.EditQueued
+                    if (late == null || !operation.canDiscard) OperationLine(operation, handle::retry, handle::discard)
+                    else
+                      LateEditLine(operation, late) {
+                        handle.revise(QueuedEdit(late.run, late.text))
+                        handle.discard(operation)
+                        focusNow = late.run
+                      }
+                  }
+                }
                 for (answer in outcomes) key(answer.operation.id) { ChildAnswerLine(answer, core::retryAnswer, core::dismissAnswer) }
               }
             }
@@ -387,7 +452,7 @@ private fun BottomPanels(
           if (requests.size > 1) CardStepper(requests, card, onSelect = { selected = it.request.value })
           key(card.key) {
             cardStates.SaveableStateProvider(card.key) {
-              Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, status, owner = if (asking.isEmpty()) null else Words.FROM_THIS_THREAD, handle) }
+              Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, status, owner = if (asking.isEmpty()) null else Words.FROM_THIS_THREAD, handle, composer) }
             }
           }
         } else if (inline != null) {
@@ -402,27 +467,108 @@ private fun BottomPanels(
     val images by handle.images.collectAsState()
     val pictures = LocalPictures.current
     val pick = rememberImagePicker(images.room) { uris -> pictures?.take(uris, handle::attach) }
-    if (card !is QuestionCard) {
-      Composer(
-        text = field,
-        claims = claims,
-        composer = composer,
-        stop = stop,
-        forceStop = forceStop,
-        onSend = {
+    val followUp by core.followUp.collectAsState()
+    val answered = rememberAnsweredInBox(field, requests, operations)
+    Composer(
+      text = field,
+      claims = claims,
+      composer = composer,
+      offer = composer.offerFor(followUp),
+      onSend = { offer ->
+        val text = field.text.toString()
+        val question = composer.answers
+        if (offer == SendOffer.Answer && question != null) {
+          val answers = question.inWords(text)
+          if (answers != null) {
+            handle.act(ThreadAction.Answer(question, answers))
+            answered.sent(question, text)
+            field.clearText()
+          }
+        } else {
           transcript.followNextAppend()
-          handle.send(field.text.toString(), composer, images.images)?.let { field.clearText() }
-        },
-        onStop = { shown -> handle.act(ThreadAction.Stop(shown)) },
-        images = images,
-        onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
-        onRemoveImage = handle::detach,
-        onRetryImages = handle::retryImages,
-        takesImages = attachments,
-        takesMessages = family.takesMessages,
-      )
+          handle.send(text, composer, images.images, offer)?.let { field.clearText() }
+        }
+      },
+      modelName = modelName,
+      images = images,
+      onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
+      onRemoveImage = handle::detach,
+      onRetryImages = handle::retryImages,
+      takesImages = attachments,
+      takesMessages = family.takesMessages,
+      rewrite = rememberQueuedRewrite(editing, queue, status, handle, composer, transcript),
+      focus = focus,
+    )
+    LaunchedEffect(focusNow, editing?.run) {
+      if (focusNow != null && focusNow == editing?.run) {
+        focus.requestFocus()
+        focusNow = null
+      }
     }
   }
+}
+
+/** What the screen shows of it apart from the field, so a key press reaches only the field. */
+private fun QueuedEdit.withoutWords() = copy(text = "")
+
+@Composable
+private fun rememberQueuedRewrite(editing: QueuedEdit?, queue: QueueModel, status: ThreadStatus, handle: ThreadHandle, composer: ComposerModel, transcript: TranscriptHandle): QueuedRewrite? {
+  val run = editing?.run ?: return null
+  val text = remember(handle, run) { TextFieldState(handle.editing.value?.takeIf { it.run == run }?.text.orEmpty()) }
+  LaunchedEffect(handle, run) {
+    snapshotFlow { text.text.toString() }.collect { words -> handle.editing.value?.takeIf { it.run == run && it.text != words }?.let { handle.revise(it.copy(text = words)) } }
+  }
+  val message = queue.messages.firstOrNull { it.run == run }
+  val taken = message == null && status == ThreadStatus.Current
+  return QueuedRewrite(
+    text,
+    messageId = message?.messageId,
+    images = message?.images.orEmpty().filter { it.id !in editing.dropped },
+    taken = taken,
+    onDropImage = { id -> handle.revise(editing.copy(text = text.text.toString(), dropped = editing.dropped + id)) },
+    onSave = {
+      if (message != null) {
+        val edit = QueuedEdit(run, text.text.toString(), editing.dropped)
+        if (edit != QueuedEdit(run, message.text)) handle.act(ThreadAction.EditQueued(message, edit))
+        handle.revise(null)
+      }
+    },
+    onSend = {
+      transcript.followNextAppend()
+      if (handle.send(text.text.toString(), composer, keepsDraft = true) != null) handle.revise(null)
+    },
+    onClose = { handle.revise(null) },
+  )
+}
+
+/** The words the box last sent as an answer, put back when the host did not take them. */
+private class AnsweredInBox {
+  var question by mutableStateOf<String?>(null)
+  var words = ""
+
+  fun sent(card: QuestionCard, text: String) {
+    question = card.key
+    words = text
+  }
+}
+
+@Composable
+private fun rememberAnsweredInBox(field: TextFieldState, requests: List<RequestCard>, operations: List<OperationModel>): AnsweredInBox {
+  val answered = remember { AnsweredInBox() }
+  val question = answered.question ?: return answered
+  val card = requests.firstOrNull { it.key == question } as? QuestionCard
+  val refused = (card?.operation ?: operations.lastOrNull { it.kind == ActionKind.Answer })?.takeIf { !it.mayHaveLanded && (it.canRetry || it.canDiscard) && it.phase != OperationPhase.Waiting }
+  LaunchedEffect(question, refused?.id, card == null) {
+    if (refused != null && field.text.isEmpty()) field.setTextAndPlaceCursorAtEnd(answered.words)
+    if (refused != null || card == null) answered.question = null
+  }
+  return answered
+}
+
+/** [text] as the whole answer to the one question asked, or null when it asks for more. */
+private fun QuestionCard.inWords(text: String): Map<String, AnswerValue>? {
+  val prompt = prompts.singleOrNull() ?: return null
+  return QuestionAnswers.build(prompts, mapOf(prompt.id to QuestionAnswers.setCustom(prompt, QuestionDraft(emptyList(), null), text.trim())))
 }
 
 private class InlineApproval(val child: AskingChild, val requests: ChildRequests, val card: ApprovalCard, val status: ThreadStatus)
@@ -496,7 +642,7 @@ private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelec
 }
 
 @Composable
-private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: String?, handle: ThreadHandle) {
+private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: String?, handle: ThreadHandle, composer: ComposerModel) {
   when (card) {
     is ApprovalCard ->
       ApprovalCardView(
@@ -506,6 +652,7 @@ private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: Stri
         onRespond = { choice, feedback -> handle.act(ThreadAction.Respond(choice, feedback)) },
         onRetry = handle::retry,
         onDiscard = handle::discard,
+        boxRedirects = composer.redirects.any { it.key == card.key },
       )
     is QuestionCard -> {
       QuestionCardView(
@@ -516,6 +663,7 @@ private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: Stri
         onDismiss = { handle.act(ThreadAction.Dismiss(card)) },
         onRetry = handle::retry,
         onDiscard = handle::discard,
+        boxAnswers = composer.answers?.key == card.key,
       )
     }
     is WaitingCard -> WaitingCardView(card, owner, onRetry = handle::retry, onDiscard = handle::discard)

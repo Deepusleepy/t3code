@@ -59,6 +59,9 @@ class FakeWorld(
     var guestLinkUntil: String? = null
     var background: List<JsonObject> = emptyList()
 
+    /** The provider takes its time to stop, so a stopped run goes on until [stopped]. */
+    var stopsSlowly = false
+
     /** Runs the list never names, such as the host's own compaction of an idle thread. */
     val unlisted = HashSet<String>()
     var touchedAt: String? = null
@@ -289,7 +292,37 @@ class FakeWorld(
       val world = threads[command.string("threadId")] ?: return
       when (command.string("type")) {
         "message.dispatch" -> dispatch(world, command, command.string("messageId") ?: return, command.string("text").orEmpty(), attachments.claim(world.id, command["attachments"]))
-        "run.interrupt" -> interrupt(world)
+        "run.interrupt" -> stop(world, command.string("runId") ?: return, hold = (command["holdQueue"] as? JsonPrimitive)?.booleanOrNull == true)
+        "queue.resume" -> {
+          release(world)
+          if (world.activeRun == null) startQueued(world)
+          shellChanged(world)
+        }
+        "queued-run.start" -> {
+          val run = command.string("runId") ?: return
+          release(world)
+          reorder(world, listOf(run) + waiting(world).map { it.string("id")!! }.filter { it != run })
+          startQueued(world)
+        }
+        "queued-run.reorder" -> {
+          val run = command.string("runId") ?: return
+          val rest = waiting(world).map { it.string("id")!! }.filterTo(ArrayList()) { it != run }
+          rest.add(command.string("beforeRunId")?.let(rest::indexOf) ?: rest.size, run)
+          reorder(world, rest)
+          shellChanged(world)
+        }
+        "queued-run.cancel" -> {
+          leaveQueue(world, run(world, command.string("runId"))!!)
+          shellChanged(world)
+        }
+        "queued-run.edit" -> {
+          val message = world.messages.single { it.string("id") == run(world, command.string("runId"))!!.string("userMessageId") }
+          val images = if (command["attachments"] is JsonArray) attachments.claim(world.id, command["attachments"]) else message.getValue("attachments")
+          record(world, "message.updated", JsonObject(message + mapOf("text" to str(command.string("text")!!), "attachments" to images, "updatedAt" to str(now()))))
+          shellChanged(world)
+        }
+        "queued-message.promote-to-steer" -> promote(world.id, run(world, command.string("queuedRunId"))!!.string("userMessageId")!!)
+        "thread.user-input.dismiss" -> answered(world, command.string("requestId") ?: return)
         "prepared-run.retry" -> prepare(world, command.string("runId") ?: return, error = null)
         "runtime-request.respond" -> answered(world, command.string("requestId") ?: return)
         "thread.visit" -> {
@@ -396,6 +429,7 @@ class FakeWorld(
           else -> null
         }
       type == "thread.unarchive" -> if (world.archivedAt == null) "Thread $id is not archived." else null
+      type in RUN_COMMANDS -> blockedRun(world, command)
       type !in PLACES -> null
       world.archivedAt != null -> "Thread $id is archived."
       type == "thread.settle" ->
@@ -419,13 +453,103 @@ class FakeWorld(
     }
   }
 
+  /** Why the host refuses a stop, a steer or a change to the queue, as its planner says it. */
+  private fun blockedRun(world: World, command: JsonObject): String? {
+    val id = command.string("runId") ?: command.string("queuedRunId")
+    val run = run(world, id)
+    val queued = run?.string("status") == "queued"
+    val author = run?.let { asked -> world.messages.firstOrNull { it.string("id") == asked.string("userMessageId") } }
+    val automatic = author != null && ("delegatedCompletion" in author || "notification" in author)
+    return when (command.string("type")) {
+      "message.dispatch" -> if (command.string("deliveryIntent") == "steer" && isStopping(world)) "Target run ${world.activeRun} is stopping and cannot be steered." else null
+      "run.interrupt" -> if (id == world.activeRun || run?.string("status") == "preparing" || (world.activeRun == null && world.background.isNotEmpty() && id == lastRan(world)?.string("id"))) null else "Run $id is not interruptible."
+      "queued-run.start" ->
+        when {
+          world.activeRun != null || !queued || automatic -> "A queued user message can only be sent now while the thread is stopped."
+          else -> null
+        }
+      "queued-run.reorder" -> {
+        val before = command.string("beforeRunId")
+        when {
+          !queued -> "Run $id is not queued."
+          automatic -> "Automatic completion deliveries cannot be reordered."
+          before != null && run(world, before)?.string("status") != "queued" -> "Queue target $before is not queued."
+          else -> null
+        }
+      }
+      "queued-run.cancel" -> if (queued) null else "Run $id is not queued."
+      "queued-run.edit" ->
+        when {
+          command.string("text").isNullOrBlank() -> "Queued run $id cannot be edited to an empty message."
+          !queued -> "Run $id is not queued."
+          automatic -> "Automatic completion deliveries cannot be edited."
+          author?.get("sender") is JsonObject -> "A guest's message cannot be edited. Cancel it instead."
+          else -> null
+        }
+      "queued-message.promote-to-steer" ->
+        when {
+          !queued -> "Queued run $id is not queued."
+          automatic -> "Automatic completion deliveries cannot be promoted to Steer."
+          command.string("targetRunId") != world.activeRun || world.activeRun == null -> "Target run ${command.string("targetRunId")} is not active."
+          isStopping(world) -> "Target run ${world.activeRun} is stopping and cannot be steered."
+          else -> null
+        }
+      else -> null
+    }
+  }
+
+  private fun run(world: World, id: String?): JsonObject? = world.runs.firstOrNull { it.string("id") == id }
+
+  private fun lastRan(world: World): JsonObject? = world.runs.lastOrNull { it.string("status") != "queued" && it.string("status") != "cancelled" }
+
+  private fun waiting(world: World): List<JsonObject> = world.runs.filter { it.string("status") == "queued" }.sortedBy { (it["queuePosition"] as? JsonPrimitive)?.longOrNull ?: 0L }
+
+  private fun isStopping(world: World): Boolean = world.activeRun != null && world.items.any { it.string("type") == "run_interrupt_request" && it.string("runId") == world.activeRun }
+
+  private fun release(world: World) {
+    for (run in waiting(world)) if ((run["queueHeld"] as? JsonPrimitive)?.booleanOrNull == true) record(world, "run.updated", JsonObject(run + ("queueHeld" to JsonPrimitive(false))))
+  }
+
+  private fun reorder(world: World, order: List<String>) {
+    for ((position, id) in order.withIndex()) {
+      val run = run(world, id)!!
+      if ((run["queuePosition"] as? JsonPrimitive)?.longOrNull != position + 1L) record(world, "run.updated", JsonObject(run + ("queuePosition" to JsonPrimitive(position + 1))))
+    }
+  }
+
+  private fun leaveQueue(world: World, run: JsonObject) = record(world, "run.updated", JsonObject(run + mapOf("status" to str("cancelled"), "queuePosition" to JsonNull, "completedAt" to str(now()))))
+
+  /** The host asks the provider to stop [id] and keeps the queue from starting meanwhile. A finished run is stopped for what it left behind. */
+  private fun stop(world: World, id: String, hold: Boolean) {
+    if (world.activeRun == null) {
+      if (run(world, id)?.string("status") == "preparing") {
+        record(world, "run.updated", JsonObject(run(world, id)!! + mapOf("status" to str("interrupted"), "completedAt" to str(now()))))
+      }
+      world.background = emptyList()
+      shellChanged(world)
+      return
+    }
+    if (hold) for (run in waiting(world)) record(world, "run.updated", JsonObject(run + ("queueHeld" to JsonPrimitive(true))))
+    val at = now()
+    record(world, "turn-item.updated", interruptItem("${world.id}-stop-$id", world.id, id, world.items.size + 1L, at))
+    if (!world.stopsSlowly) interrupt(world) else shellChanged(world)
+  }
+
+  /** From now on a stop on [threadId] is asked for and the run goes on until [stopped]. */
+  fun stopSlowly(threadId: String) = synchronized(this) { threads.getValue(threadId).stopsSlowly = true }
+
+  /** The provider confirms the stop [threadId] waits for. */
+  fun stopped(threadId: String) = synchronized(this) { interrupt(threads.getValue(threadId)) }
+
   /** Upstream's delivery of one message: a turn of its own when idle, else queued when the user asked for that, else to the running agent. */
   private fun dispatch(world: World, command: JsonObject, userMessage: String, prompt: String, images: JsonArray) {
     val active = world.activeRun
+    val waits = (command["dispatchMode"] as? JsonObject)?.string("type") == "queue_after_active" || (command.string("deliveryIntent") == "auto" && isStopping(world))
+    if (active == null || waits) release(world)
     when {
       active == null -> reply(world, userMessage, prompt, images)
-      (command["dispatchMode"] as? JsonObject)?.string("type") == "queue_after_active" -> {
-        enqueue(world, userMessage, prompt, images, world.runs.count { it.string("status") == "queued" }, held = false)
+      waits -> {
+        enqueue(world, userMessage, prompt, images, waiting(world).size + 1, held = false)
         shellChanged(world)
       }
       else -> steer(world, active, userMessage, prompt, images, "steer")
@@ -540,15 +664,54 @@ class FakeWorld(
       shellChanged(world)
     }
 
+  /** The agent on [threadId] runs [input], or is done with it when [over]. */
+  fun command(threadId: String, input: String, over: Boolean = false) = liveItem(threadId, "command_execution", input, over, mapOf("input" to str(input)))
+
+  /** The agent on [threadId] has a subagent on [title], which works in [child]. */
+  fun subagent(threadId: String, title: String, child: String, over: Boolean = false) =
+    liveItem(
+      threadId, "subagent", title, over,
+      mapOf(
+        "title" to str(title), "subagentId" to str("sub-$child"), "origin" to str("app_owned"), "driver" to str("codex"), "providerInstanceId" to str("codex"),
+        "childThreadId" to str(child), "prompt" to str(title), "result" to JsonNull,
+      ),
+    )
+
+  private fun liveItem(threadId: String, type: String, name: String, over: Boolean, fields: Map<String, JsonElement>) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val id = "$threadId-$type-$name"
+      val held = world.items.firstOrNull { it.string("id") == id }
+      val at = now()
+      val item =
+        mapOf(
+          "id" to str(id), "threadId" to str(threadId), "runId" to str(checkNotNull(world.activeRun)), "nodeId" to JsonNull, "providerThreadId" to JsonNull, "providerTurnId" to JsonNull, "nativeItemRef" to JsonNull,
+          "parentItemId" to JsonNull, "ordinal" to (held?.get("ordinal") ?: JsonPrimitive(world.items.size + 1L)), "status" to str(if (over) "completed" else "running"), "title" to JsonNull,
+          "startedAt" to (held?.get("startedAt") ?: str(at)), "completedAt" to if (over) str(at) else JsonNull, "updatedAt" to str(at), "type" to str(type),
+        )
+      record(world, "turn-item.updated", JsonObject(item + fields))
+    }
+
+  /** Starts a turn on [threadId] that waits on one question, which takes one of [choices] or words of the user's own. */
+  fun askOne(threadId: String, id: String, question: String, choices: List<String> = listOf("main", "develop")) =
+    synchronized(this) {
+      val world = threads.getValue(threadId)
+      val (run, at) = startWaiting(world)
+      record(world, "runtime-request.updated", request(id, "pending", at, kind = "user_input"))
+      val asked = obj("id" to str("answer"), "header" to JsonNull, "question" to str(question), "options" to JsonArray(choices.map { obj("label" to str(it), "description" to JsonNull) }))
+      record(world, "turn-item.updated", JsonObject(questionItem("${world.id}-qi-$id", world.id, run, id, question, world.items.size + 1L, at) + ("questions" to JsonArray(listOf(asked)))))
+      shellChanged(world)
+    }
+
   /** The turn under way on [threadId] fails. */
   fun fail(threadId: String) = synchronized(this) { end(threads.getValue(threadId), "failed") }
 
   /** Something [threadId] started keeps going after its turn, such as a dev server. It is over when [kind] is null. */
-  fun background(threadId: String, kind: String?, needsUser: Boolean = false) =
+  fun background(threadId: String, kind: String?, needsUser: Boolean = false, description: String? = null, child: String? = null) =
     synchronized(this) {
       val world = threads.getValue(threadId)
       val attention = if (needsUser) mapOf("awaited" to JsonPrimitive(true), "needsUserAction" to JsonPrimitive(true), "needsUserActionAt" to str(now())) else emptyMap()
-      world.background = if (kind == null) emptyList() else listOf(JsonObject(mapOf("taskId" to str("task-1"), "kind" to str(kind)) + attention))
+      world.background = if (kind == null) emptyList() else listOf(JsonObject(mapOf("taskId" to str("task-1"), "kind" to str(kind)) + listOfNotNull(description?.let { "description" to str(it) }, child?.let { "childThreadId" to str(it) }) + attention))
       shellChanged(world)
     }
 
@@ -946,6 +1109,8 @@ class FakeWorld(
 
     private fun time(offsetMs: Long): String = Instant.ofEpochMilli(BASE_MS + offsetMs).toString()
 
+    private val RUN_COMMANDS = setOf("message.dispatch", "run.interrupt", "queued-run.start", "queued-run.reorder", "queued-run.cancel", "queued-run.edit", "queued-message.promote-to-steer")
+
     private val PLACES = setOf("thread.settle", "thread.unsettle", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin", "thread.active.reorder", "thread.mark-unread")
 
     /** Commands and monitors are as often a dev server as a wait, so they hold a thread only when the agent awaits them. */
@@ -1041,6 +1206,13 @@ class FakeWorld(
         "status" to str("completed"), "title" to JsonNull, "startedAt" to str(at), "completedAt" to str(at), "updatedAt" to str(at),
         "createdBy" to str("user"), "creationSource" to str("mobile"), "type" to str("user_message"), "messageId" to str(message),
         "text" to str(text), "attachments" to attachments, "inputIntent" to str(intent),
+      )
+
+    private fun interruptItem(id: String, thread: String, run: String, ordinal: Long, at: String) =
+      obj(
+        "id" to str(id), "threadId" to str(thread), "runId" to str(run), "nodeId" to JsonNull, "providerThreadId" to JsonNull, "providerTurnId" to JsonNull,
+        "nativeItemRef" to JsonNull, "parentItemId" to JsonNull, "ordinal" to JsonPrimitive(ordinal), "status" to str("completed"), "title" to JsonNull,
+        "startedAt" to str(at), "completedAt" to str(at), "updatedAt" to str(at), "type" to str("run_interrupt_request"), "message" to str("Stopped by user"),
       )
 
     private fun setupErrorItem(id: String, thread: String, run: String, message: String, status: String, ordinal: Long, at: String) =

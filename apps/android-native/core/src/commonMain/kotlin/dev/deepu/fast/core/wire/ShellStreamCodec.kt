@@ -4,6 +4,8 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.BackgroundKind
+import dev.deepu.fast.core.domain.BackgroundTask
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
@@ -165,12 +167,12 @@ internal object BackgroundTaskKeys : KeyTable("backgroundTask") {
   val awaited = key("awaited")
   val kind = key("kind")
   val childThreadId = key("childThreadId")
+  val taskId = required("taskId")
+  val description = key("description")
+  val command = key("command")
 
   init {
-    skip(
-      "command", "description", "itemId", "nativeItemId", "parentTaskId",
-      "providerInstanceId", "runId", "sourceThreadId", "taskId",
-    )
+    skip("itemId", "nativeItemId", "parentTaskId", "providerInstanceId", "runId", "sourceThreadId")
   }
 }
 
@@ -666,7 +668,7 @@ class ShellStreamCodec {
     var deletedAt: Timestamp = Timestamp.None
     var delegatedFrom: Boolean = false
     var model: String? = null
-    var backgroundTaskCount = 0
+    var backgroundTasks: List<BackgroundTask> = emptyList()
     var backgroundTaskNeedsUser = false
     var backgroundTaskNeedsUserAt: Timestamp = Timestamp.None
     var backgroundTaskHolds = false
@@ -719,7 +721,7 @@ class ShellStreamCodec {
       deletedAt = Timestamp.None
       delegatedFrom = false
       model = null
-      backgroundTaskCount = 0
+      backgroundTasks = emptyList()
       backgroundTaskNeedsUser = false
       backgroundTaskNeedsUserAt = Timestamp.None
       backgroundTaskHolds = false
@@ -759,7 +761,7 @@ class ShellStreamCodec {
         pendingGuestMessageCount = pendingGuestMessageCount,
         preview = preview,
         latestUserMessageAt = latestUserMessageAt,
-        backgroundTaskCount = backgroundTaskCount,
+        backgroundTasks = backgroundTasks,
         backgroundTaskNeedsUser = backgroundTaskNeedsUser,
         backgroundTaskNeedsUserAt = backgroundTaskNeedsUserAt,
         backgroundTaskHolds = backgroundTaskHolds,
@@ -811,7 +813,7 @@ class ShellStreamCodec {
         pendingGuestMessageCount = if (has(ThreadField.PendingGuestMessageCount)) pendingGuestMessageCount else base.pendingGuestMessageCount,
         preview = if (has(ThreadField.LatestVisibleMessage)) preview else base.preview,
         latestUserMessageAt = if (has(ThreadField.LatestUserMessageAt)) latestUserMessageAt else base.latestUserMessageAt,
-        backgroundTaskCount = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskCount else base.backgroundTaskCount,
+        backgroundTasks = if (has(ThreadField.PendingBackgroundTasks)) backgroundTasks else base.backgroundTasks,
         backgroundTaskNeedsUser = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskNeedsUser else base.backgroundTaskNeedsUser,
         backgroundTaskNeedsUserAt = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskNeedsUserAt else base.backgroundTaskNeedsUserAt,
         backgroundTaskHolds = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskHolds else base.backgroundTaskHolds,
@@ -951,27 +953,38 @@ class ShellStreamCodec {
 
   private fun backgroundTasks(row: Row) {
     val r = reader
-    row.backgroundTaskCount = 0
+    row.backgroundTasks = emptyList()
     row.backgroundTaskNeedsUser = false
     row.backgroundTaskNeedsUserAt = Timestamp.None
     row.backgroundTaskHolds = false
     r.beginArray()
+    var tasks: ArrayList<BackgroundTask>? = null
     while (r.nextElement()) {
-      row.backgroundTaskCount++
+      var id = ""
+      var description: String? = null
+      var command: String? = null
+      var kind = BackgroundKind.Task
+      var childThread: String? = null
       var needsUser = false
       var needsUserAt = Timestamp.None
       var awaited = false
-      var leftRunning = false
-      var ownThread = false
       r.readMembers(BackgroundTaskKeys) { key ->
         when (key) {
           BackgroundTaskKeys.needsUserAction -> if (!r.readNull() && r.readBoolean()) needsUser = true
           BackgroundTaskKeys.needsUserActionAt -> needsUserAt = r.readTimestamp()
           BackgroundTaskKeys.awaited -> awaited = !r.readNull() && r.readBoolean()
-          BackgroundTaskKeys.kind -> leftRunning = r.readString().let { it == "command" || it == "monitor" }
-          BackgroundTaskKeys.childThreadId -> ownThread = r.readStringOrNull() != null
+          BackgroundTaskKeys.kind -> kind = WireTokens.backgroundKind.readFrom(r)
+          BackgroundTaskKeys.childThreadId -> childThread = r.readStringOrNull()
+          BackgroundTaskKeys.taskId -> id = r.readString()
+          BackgroundTaskKeys.description -> description = r.readStringOrNull()
+          BackgroundTaskKeys.command -> command = r.readStringOrNull()
         }
       }
+      val leftRunning = kind == BackgroundKind.Command || kind == BackgroundKind.Monitor
+      val ownThread = childThread != null
+      if (id.startsWith(PULL_REQUEST_WATCH)) kind = BackgroundKind.PullRequestWatch
+      val label = (description?.ifBlank { null } ?: command)?.trim()?.take(ThreadSummary.PREVIEW_LIMIT)?.ifEmpty { null }
+      (tasks ?: ArrayList<BackgroundTask>().also { tasks = it }).add(BackgroundTask(id, kind, label, childThread?.let(::ThreadId), needsUser))
       if (awaited || !(leftRunning || ownThread)) row.backgroundTaskHolds = true
       if (needsUser) {
         row.backgroundTaskNeedsUser = true
@@ -981,6 +994,11 @@ class ShellStreamCodec {
         }
       }
     }
+    tasks?.let { row.backgroundTasks = it }
+  }
+
+  private companion object {
+    const val PULL_REQUEST_WATCH = "pull-request-watch:"
   }
 
   private fun group(): ThreadGroup? {

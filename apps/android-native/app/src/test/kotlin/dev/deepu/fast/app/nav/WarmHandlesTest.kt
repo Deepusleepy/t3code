@@ -23,7 +23,10 @@ import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.domain.QueuedEdit
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.FollowUp
+import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
@@ -152,7 +155,12 @@ class WarmHandlesTest {
 
     override fun retryImages() = Unit
 
-    override fun send(text: String, shown: ComposerModel, images: List<LocalImage>): OperationId? = null
+    override fun send(text: String, shown: ComposerModel, images: List<LocalImage>, offer: SendOffer, keepsDraft: Boolean): OperationId? = null
+
+    override val editing: StateFlow<QueuedEdit?>
+      get() = error("not read")
+
+    override fun revise(edit: QueuedEdit?) = Unit
 
     override fun act(action: ThreadAction) = Unit
 
@@ -204,6 +212,11 @@ class WarmHandlesTest {
 
     override val actions: StateFlow<ActionsModel>
       get() = error("not read")
+
+    override val followUp: StateFlow<FollowUp>
+      get() = error("not read")
+
+    override fun followUp(followUp: FollowUp) = Unit
 
     override fun perform(ref: ThreadRef, command: ThreadCommand, choices: ThreadChoices?) = error("not called")
 

@@ -23,6 +23,19 @@ data class PendingRequest(val id: RuntimeRequestId, val kind: RequestKind, val c
 
 data class ThreadGroup(val id: String?, val name: String?)
 
+enum class BackgroundKind {
+  Command,
+  Monitor,
+  Subagent,
+  Task,
+
+  /** The host itself watches a pull request for the thread. No stop of a run ends it. */
+  PullRequestWatch,
+}
+
+/** Work a thread left running after its turn. [childThread] is the thread that does it, when it has its own. */
+data class BackgroundTask(val id: String, val kind: BackgroundKind, val label: String?, val childThread: ThreadId?, val needsUser: Boolean)
+
 data class ThreadSummary(
   val id: ThreadId,
   val projectId: ProjectId,
@@ -53,7 +66,7 @@ data class ThreadSummary(
   val pendingGuestMessageCount: Int,
   val preview: String?,
   val latestUserMessageAt: Timestamp,
-  val backgroundTaskCount: Int,
+  val backgroundTasks: List<BackgroundTask>,
   val backgroundTaskNeedsUser: Boolean,
   val backgroundTaskNeedsUserAt: Timestamp = Timestamp.None,
   /** Whether settling would end background work the agent waits for. A dev server or a watcher it left running is not that. */

@@ -20,6 +20,7 @@ import dev.deepu.fast.core.newthread.LaunchPhase
 import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.UserMessageRow
 import java.io.File
 import java.io.IOException
@@ -195,11 +196,11 @@ class ImagesTest {
     assertTrue(core.world.ledger.texts().none { it == "Wait for it" })
   }
 
-  private suspend fun Rig.sendTwinPhotos(screen: ScreenScript, count: Int, composer: ComposerModel): List<PreparedImage> {
+  private suspend fun Rig.sendTwinPhotos(screen: ScreenScript, count: Int, composer: ComposerModel, offer: SendOffer = composer.offer): List<PreparedImage> {
     val photos = List(count) { index -> prepared("$index.jpg", ByteArray(100) { index.toByte() }).copy(name = "image.jpg") }
     screen.handle.attach(picked(*photos.toTypedArray()))
     core.pass()
-    assertNotNull(screen.handle.send("", composer, screen.handle.images.value.images))
+    assertNotNull(screen.handle.send("", composer, screen.handle.images.value.images, offer))
     core.pass(2_000)
     return photos
   }
@@ -251,7 +252,7 @@ class ImagesTest {
       core.world.ask(thread, emptyList())
       core.pass()
       val before = core.host.requestsFor(ASSET).size
-      val own = rig.sendTwinPhotos(screen, 2, screen.model.composer).map { File(it.path) }
+      val own = rig.sendTwinPhotos(screen, 2, screen.model.composer, SendOffer.Queue).map { File(it.path) }
       val message = screen.model.queue.messages.single().messageId
       core.world.editImages(thread, message) { it.reversed() }
       start(thread, message)

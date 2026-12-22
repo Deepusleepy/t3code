@@ -7,6 +7,7 @@ import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.testing.Golden
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.serialization.json.jsonObject
 
 class CommandFixtureTest {
   @Test
@@ -19,5 +20,33 @@ class CommandFixtureTest {
   fun theQueueControlsWriteTheContractEncoding() {
     assertEquals(Golden.json("commands/queue.resume"), WireJson.parseToJsonElement(CommandWire.control(ControlCommand.ResumeQueue(ThreadId("t1")), "cmd-resume-1")))
     assertEquals(Golden.json("commands/queued-run.cancel"), WireJson.parseToJsonElement(CommandWire.control(ControlCommand.CancelQueued(ThreadId("t1"), RunId("r2")), "cmd-cancel-1")))
+  }
+
+  @Test
+  fun aSteerAsksTheHostForTheDeliveryUpstreamAsksFor() {
+    val asked = Golden.json("commands/send-mode-1").jsonObject.getValue("payload").jsonObject
+    val written = WireJson.parseToJsonElement(CommandWire.message(MessageCommand(ThreadId("t1"), "Hello", emptyList(), SendMode.SteerNow), "cm1", "mm1")).jsonObject
+    assertEquals(asked - "modelSelection", written.toMap())
+  }
+
+  @Test
+  fun changesToTheQueueWriteTheContractEncodingAndAreReadBackAfterARestart() {
+    val thread = ThreadId("t1")
+    val queued = RunId("r2")
+    val image = AttachmentRef("image", "a1", "one.png", "image/png", 12)
+    val fixtures =
+      mapOf(
+        "queued-run.start" to ControlCommand.SendQueued(thread, queued, null),
+        "queued-message.promote-to-steer" to ControlCommand.SendQueued(thread, queued, RunId("r1")),
+        "queued-run.reorder-before" to ControlCommand.MoveQueued(thread, queued, RunId("r1")),
+        "queued-run.reorder-last" to ControlCommand.MoveQueued(thread, queued, null),
+        "queued-run.edit-text" to ControlCommand.EditQueued(thread, queued, "Say \"hi\"", null),
+        "queued-run.edit-attachments" to ControlCommand.EditQueued(thread, queued, "Look", listOf(image)),
+      )
+    for ((name, command) in fixtures) {
+      val written = CommandWire.control(command, "cmd-queue-1")
+      assertEquals(Golden.json("commands/$name"), WireJson.parseToJsonElement(written), name)
+      assertEquals(command, CommandWire.readControl(written, "cmd-queue-1"), name)
+    }
   }
 }

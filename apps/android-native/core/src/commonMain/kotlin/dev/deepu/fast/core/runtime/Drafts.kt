@@ -224,11 +224,12 @@ internal class DraftSlot(val ref: ThreadRef, private val drafts: Drafts) {
       it.copy(local = local, text = join(taken.map(Piece::text) + field), pieces = it.pieces.dropLast(taken.size)).stamped(it, local)
     }?.text
 
-  fun reserve(bind: Long, operation: OperationId, text: String, parked: ParkedSubmit): Boolean =
+  /** With [keepsText], [text] is not what the field holds, and that stays. */
+  fun reserve(bind: Long, operation: OperationId, text: String, parked: ParkedSubmit, keepsText: Boolean = false): Boolean =
     change {
       if (it.owner != bind) return@change null
       val local = it.local + 1
-      it.copy(local = local, text = "", pieces = it.pieces + Piece(text, Send(operation, local, parked)), load = it.load.wanted()).stamped(it, local)
+      it.copy(local = local, text = if (keepsText) it.text else "", pieces = it.pieces + Piece(text, Send(operation, local, parked)), load = it.load.wanted()).stamped(it, local)
     } != null
 
   fun hostChanged() {

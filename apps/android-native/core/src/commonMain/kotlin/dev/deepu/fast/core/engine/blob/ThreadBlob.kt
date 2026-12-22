@@ -17,6 +17,7 @@ import dev.deepu.fast.core.domain.PushHookCommand
 import dev.deepu.fast.core.domain.PushHooks
 import dev.deepu.fast.core.domain.AssistantPhase
 import dev.deepu.fast.core.domain.Attachment
+import dev.deepu.fast.core.domain.BackgroundKind
 import dev.deepu.fast.core.domain.FileAction
 import dev.deepu.fast.core.domain.Attempt
 import dev.deepu.fast.core.domain.AttemptStatus
@@ -100,6 +101,7 @@ internal object StoredCodes {
   val inputIntent = codes(InputIntent.TurnStart, InputIntent.Steer, InputIntent.QueuedTurn, InputIntent.PromotedQueuedToSteer, InputIntent.Unknown)
   val assistantPhase = codes(AssistantPhase.Commentary, AssistantPhase.PartialAnswer, AssistantPhase.FinalAnswer, AssistantPhase.Unknown)
   val noticeLevel = codes(NoticeLevel.Info, NoticeLevel.Warning, NoticeLevel.Error, NoticeLevel.Unknown)
+  val backgroundKind = codes(BackgroundKind.Command, BackgroundKind.Monitor, BackgroundKind.Subagent, BackgroundKind.Task, BackgroundKind.PullRequestWatch)
   val visibility = codes(Visibility.Local, Visibility.Inherited, Visibility.Synthetic, Visibility.Unknown)
 }
 
@@ -265,10 +267,11 @@ internal object ThreadBlob {
     out.int(run.queuePosition)
     out.bool(run.queueHeld)
     out.bool(run.preparesWorktree)
+    out.optId(run.queuedModel)
   }
 
   private fun run(input: In): Run =
-    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool(), input.bool())
+    Run(RunId(input.id()), input.long(), input.code(StoredCodes.runStatus), MessageId(input.id()), input.id(), input.time(), input.time(), input.time(), input.int(), input.bool(), input.bool(), input.optId())
 
   private fun attachment(out: Out, attachment: Attachment) {
     out.str(attachment.id)
@@ -289,6 +292,8 @@ internal object ThreadBlob {
     out.list(message.attachments) { attachment(out, it) }
     out.time(message.createdAt)
     out.time(message.updatedAt)
+    out.bool(message.automatic)
+    out.bool(message.followsThreadModel)
     val origin = message.origin
     out.bool(origin != null)
     if (origin == null) return
@@ -297,18 +302,20 @@ internal object ThreadBlob {
     sender(out, origin.sender)
   }
 
-  private fun message(input: In): Message =
-    Message(
-      MessageId(input.id()),
-      input.optId()?.let(::RunId),
-      input.code(StoredCodes.messageRole),
-      input.str(),
-      input.bool(),
-      input.list { attachment(input) },
-      input.time(),
-      input.time(),
-      if (input.bool()) MessageOrigin.of(MessageRole.User, input.id(), input.id(), sender(input)) else null,
-    )
+  private fun message(input: In): Message {
+    val id = MessageId(input.id())
+    val run = input.optId()?.let(::RunId)
+    val role = input.code(StoredCodes.messageRole)
+    val text = input.str()
+    val complete = input.bool()
+    val attachments = input.list { attachment(input) }
+    val createdAt = input.time()
+    val updatedAt = input.time()
+    val automatic = input.bool()
+    val followsThreadModel = input.bool()
+    val origin = if (input.bool()) MessageOrigin.of(MessageRole.User, input.id(), input.id(), sender(input)) else null
+    return Message(id, run, role, text, complete, attachments, createdAt, updatedAt, origin, automatic, followsThreadModel)
+  }
 
   fun shown(out: Out, shown: RequestShown) {
     request(out, shown.request)
