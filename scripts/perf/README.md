@@ -81,19 +81,20 @@ Unattended cases for the native app on a phone someone uses, against a large hos
 **What it may do**
 
 - It acts on `dev.deepu.fast` only. The device command that sends an input also checks that the app is in front (for a start, the app or the home screen) and that there is no call. Anything else ends the run, and the phone is put back.
-- It taps nodes it finds by name. A missing node ends that case.
+- It taps nodes it finds by name, in the lower half of the screen only, where no banner can cover them. A missing node ends that case.
 - It reads the app's own `T3Perf` marks, by the app's user id, and nothing else from the log. It keeps no screenshots, screen dumps, recordings or traces.
-- It replaces the app, wipes its data and leaves the build of `--user-apk` on the phone. An app that a store installed is not replaced.
-- It changes three settings: stay awake while charging, Do Not Disturb if it was off, and Wi-Fi during `network_changed`. Each is written to `settings-before.json` first and put back only if it still has the value the run gave it. If the Mac or the cable goes away, the phone does the same by itself after two minutes.
-- Done, failed, Ctrl-C and SIGTERM all end in the same clean-up. Ports that are in use on the Mac or the phone are refused. After a lost cable the log, ports, settings and clocks are set up again and the lost case is repeated.
+- It replaces the app, wipes its data and leaves the build of `--user-apk` on the phone. It never uninstalls, and it checks at the end which build is there. An app that a store installed is not replaced.
+- It changes three settings: stay awake while charging, Do Not Disturb if it was off, and Wi-Fi during `network_changed`. What each was is written down on the Mac (`phone-<serial>.json`, beside the results folders) and on the phone first. It is put back only if it still has the value the run gave it. If the Mac or the cable goes away, the phone does the same by itself after two minutes, and then the copy on the Mac is not used again.
+- Done, failed, Ctrl-C and SIGTERM all end in the same clean-up. The run after a killed one cleans up what that one left. Ports that someone else uses on the Mac or the phone are refused. After a lost cable the log, ports, settings and clocks are set up again and the lost case is repeated.
 
 **What the numbers mean**
 
 - **Time to current** runs from the touch (`touch_down`) or the start of the app to the first frame that is marked current and holds exactly what the host's database holds: the same prompts and final replies, in order, with the same text, from the oldest one in the model to the newest. The last frame must pass the same check. Folded tool steps are not compared here; the JVM bench compares every row.
 - A start is timed from just before the launch command, so it includes the time Android needs to deliver it.
-- **Wrong but called current** adds up how long a wrong model on screen said it was current, also one left from before the app was hidden. It is "not measured" for lists and when a frame left no record.
+- **Wrong but called current** adds up how long a wrong model said it was current, also one left from before the app was hidden. On a return it is an upper bound, because it counts from the start of the screen and not from when it can be seen. It is "not measured" for lists and when a frame left no record.
 - **The list** must have the changed threads on top and the host's title in each of the rows a mark holds (40 at most).
-- **Host to model** runs from the moment the server stored a message. The clocks are matched over one open adb shell before the run and after every case; a case in which they moved more than 5 ms fails.
+- **Host to model** runs from the moment the server stored a message. The clocks are matched over one open adb shell before the run and after every case; a case in which they moved more than 5 ms fails. A message counts when a frame after that moment holds it, by id and text.
+- **Host restarted** depends on where the app is in its retry schedule when the host is back.
 - **An hour of work** is that much work, written while the app is away for seconds. Only `return_1min` waits a minute.
 - The network is USB (`adb reverse`), so no time contains a real network's delay. `network_changed` turns Wi-Fi off, which the app sees, after its connection was made to die, and names the network that came back.
 - The build needs the bench marks (`-PbenchBuild=true`). A shipping build has none, and only `as_installed` measures one.

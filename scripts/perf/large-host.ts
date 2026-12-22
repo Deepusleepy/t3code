@@ -368,10 +368,11 @@ async function answer(
       .map((thread) => thread.id)
       .filter((id) => id.startsWith("seed-"))
       .slice(0, Math.max(0, threads - 1));
-    for (const id of others) await say(id);
     const steps = Math.max(1, Math.round((events - others.length * 20) / EVENTS_PER_STEP));
     await say(LARGE_THREADS.agent, ` [[eval:steps:${steps}:4000:0]]`);
-    await main.settled([...others, LARGE_THREADS.agent]);
+    await main.settled([LARGE_THREADS.agent]);
+    for (const id of others) await say(id);
+    await main.settled(others);
     const renamed = others.at(-1) ?? LARGE_THREADS.agent;
     const title = `Changed ${sent}`;
     await main.rename(renamed, title);

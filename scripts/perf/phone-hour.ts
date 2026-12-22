@@ -14,6 +14,7 @@ import { buildDexMetadataForApk } from "./apk-profile.ts";
 import { perfApp } from "./apps.ts";
 import {
   listTimeToCurrent,
+  markName,
   skippedFrames,
   threadFrames,
   threadTimeToCurrent,
@@ -21,7 +22,7 @@ import {
 } from "./current.ts";
 import { arg } from "./env.ts";
 import { RICH_REPLIES } from "./fixtures.ts";
-import { frameSummary, parseFramestats, type FrameRow } from "./frames.ts";
+import { frameSummary, parseFramestats, parseGfxinfo, type FrameRow } from "./frames.ts";
 import type { HostMessage } from "./large-host.ts";
 import { CableGone, NotInFront, Phone } from "./phone.ts";
 
@@ -208,8 +209,11 @@ async function pairedWithLargeHost(): Promise<HostInfo> {
 const digestOf = (file: string) =>
   NodeCrypto.createHash("md5").update(NodeFS.readFileSync(file)).digest("hex");
 
+const installedPath = async () =>
+  (await phone.shell(`pm path ${app.pkg}`)).split("\n")[0]!.replace("package:", "");
+
 async function isOn(file: string) {
-  const path = (await phone.shell(`pm path ${app.pkg}`)).split("\n")[0]!.replace("package:", "");
+  const path = await installedPath();
   return path !== "" && (await phone.shell(`md5sum '${path}'`)).startsWith(digestOf(file));
 }
 
@@ -220,6 +224,7 @@ const compiledAs = async () =>
   )?.[1] ?? "unknown";
 
 const INSTALL_LIMIT_MS = 180_000;
+const REPLACED = NodePath.join(out, "his-build-was-replaced");
 
 /** Replaces the app and wipes its data. Some systems refuse the profile file; the app's own receiver then installs the one inside the APK. */
 async function install(file: string, compile: boolean) {
@@ -240,13 +245,8 @@ async function install(file: string, compile: boolean) {
     return false;
   };
   const withProfile = profile ? await put([file, profile]).then(() => true, refused) : false;
-  if (!withProfile) {
-    const plain = await put([file]).then(() => true, refused);
-    if (!plain) {
-      await phone.adb(["uninstall", app.pkg]).catch(refused);
-      await put([file]);
-    }
-  }
+  if (!withProfile) await put([file]);
+  NodeFS.writeFileSync(REPLACED, "");
   await phone.shell(`pm clear ${app.pkg}`);
   if (profile && !withProfile)
     await phone.shell(
@@ -392,6 +392,9 @@ async function returnToList(): Promise<Outcome> {
   };
 }
 
+/** Work for the agent and then for seven others, so that its row is in the lower half of the list. */
+const workBelowOthers = () => control<Work>("/work?events=172&threads=8");
+
 async function tapChanged(): Promise<Outcome> {
   const host = await pairedWithLargeHost();
   const id = host.threads.agent!;
@@ -399,12 +402,12 @@ async function tapChanged(): Promise<Outcome> {
   let begin = phone.lines.length;
   const { startUs } = await phone.launch();
   await marked("list_rows .*threads=\\w", begin);
-  const work = await control<Work>("/work?events=52");
+  const work = await workBelowOthers();
   const listed = await untilListed(begin, startUs, work);
   if (!listed.ok) throw new Error(`the list was not right before the tap: ${listed.reason}`);
   const atStart = await messagesOf(id);
   begin = phone.lines.length;
-  await phone.tapOn(work.renamed.title);
+  await phone.tapOn((await titles()).get(id)!);
   const touch = await marked(`touch_down thread=${id}`, begin, 5_000);
   const time = await untilCurrent(id, begin, { startUs: touch.atUs, atStart });
   const first = threadFrames(phone.lines.slice(begin), id)[0];
@@ -421,6 +424,11 @@ async function openAndBack(): Promise<Outcome> {
   const id = await agentThreadOpen(host);
   const title = (await titles()).get(id)!;
   await phone.back();
+  await sleep(1_000);
+  const before = phone.lines.length;
+  const startUs = phone.timeOf(Date.now());
+  const listed = await untilListed(before, startUs, await workBelowOthers());
+  if (!listed.ok) throw new Error(`the list was not right before the taps: ${listed.reason}`);
   const opens = rehearsal ? 5 : 12;
   const firstMs: number[] = [];
   const begin = phone.lines.length;
@@ -464,8 +472,8 @@ async function networkChanged(): Promise<Outcome> {
   const work = await control<Work>("/work?events=52");
   const atStart = await messagesOf(id);
   const from = phone.lines.length;
-  await phone.change("wifi", "0");
   try {
+    await phone.change("wifi", "0");
     const gone = await marked("network_(lost|back via=mobile)", from, 15_000);
     const at = phone.lines.indexOf(gone);
     if (!(await phone.waitFor(mark("network_back"), at, 4_000))) await phone.putBack("wifi");
@@ -474,7 +482,7 @@ async function networkChanged(): Promise<Outcome> {
     return {
       ...time,
       events: work.events,
-      withoutNetworkMs: Math.round((back.atUs - gone.atUs) / 1000),
+      withoutNetworkMs: back === gone ? null : Math.round((back.atUs - gone.atUs) / 1000),
       via: /via=(\w+)/.exec(back.text)![1],
       ...wireSince(from, back.atUs),
     };
@@ -502,10 +510,15 @@ async function hostToModel(): Promise<Outcome> {
   const frames = threadFrames(lines, id);
   const written = Map.groupBy(events, (event) => event.id);
   const delaysMs: number[] = [];
-  for (const versions of written.values()) {
+  for (const [message, versions] of written) {
     const digests = new Set(versions.map((version) => version.digest));
-    const frame = frames.find((each) => each.shown.some((shown) => digests.has(shown.digest)));
-    if (frame) delaysMs.push((frame.atUs - phone.timeOf(Date.parse(versions[0]!.at))) / 1000);
+    const storedUs = phone.timeOf(Date.parse(versions[0]!.at));
+    const frame = frames.find(
+      ({ atUs, shown }) =>
+        atUs >= storedUs &&
+        shown.some((each) => each.id === markName(message) && digests.has(each.digest)),
+    );
+    if (frame) delaysMs.push((frame.atUs - storedUs) / 1000);
   }
   const atEnd = await messagesOf(id);
   const end = threadTimeToCurrent(lines, id, { startUs: 0, endUs: 0, atStart: atEnd, atEnd });
@@ -561,12 +574,15 @@ async function flings(id: string, whileMoving: () => Promise<unknown>, count: nu
   await sleep(700);
   await read();
   await phone.mustBeInFront();
+  const system = parseGfxinfo(await phone.shell(`dumpsys gfxinfo ${app.pkg}`));
   const memory = await phone.shell(`dumpsys meminfo ${app.pkg}`);
   const battery = await phone.shell("dumpsys battery");
   return {
     ok: rows.size >= count * 5,
     ...(rows.size >= count * 5 ? {} : { reason: `only ${rows.size} frames were drawn` }),
     ...frameSummary([...rows.values()]),
+    systemFrames: system.totalFrames,
+    deadlineMissed: system.deadlineMissed,
     memoryMb: Math.round(Number(/TOTAL PSS:\s+(\d+)/.exec(memory)?.[1] ?? Number.NaN) / 1024),
     batteryC: Number(/temperature: (\d+)/.exec(battery)?.[1] ?? Number.NaN) / 10,
   };
@@ -605,8 +621,9 @@ const allTimed = (times: ReadonlyArray<number>) =>
 
 /** The install someone has been using: only how the system compiled it and how fast it starts. */
 async function asInstalled(): Promise<Outcome> {
-  if (!(await phone.shell(`pm path ${app.pkg}`)))
-    return { ok: false, reason: "the app was not on the phone" };
+  if (NodeFS.existsSync(REPLACED))
+    return { ok: false, reason: "his build was already replaced, so it cannot be measured" };
+  if (!(await installedPath())) return { ok: false, reason: "the app was not on the phone" };
   await phone.findComponent();
   const systemMs: number[] = [];
   for (let index = 0; index < 5; index++) {
@@ -790,17 +807,28 @@ async function measure() {
   }
 }
 
+/** The phone never ends without the app or with the measuring build unless that is said out loud. */
+async function normalBuild() {
+  await phone.forceStop();
+  let refused = "";
+  if (!(await installedPath()) || (await isOn(apk)))
+    await install(userApk, true).catch((error: unknown) => (refused = String(error)));
+  const fix = `Run: adb -s ${phone.serial} install -r ${userApk}`;
+  if (!(await installedPath())) throw new Error(`FAST IS NOT ON THE PHONE. ${fix} ${refused}`);
+  if (await isOn(apk)) throw new Error(`THE MEASURING BUILD IS STILL ON IT. ${fix} ${refused}`);
+  log(
+    (await isOn(userApk))
+      ? `checked: the normal build is on the phone, compiled as ${await compiledAs()}`
+      : "checked: his own build is still on the phone",
+  );
+}
+
 /** The one way out, whatever ended the run. */
 async function putBack() {
   await closeHost().catch((error: unknown) => log(`the host did not close: ${String(error)}`));
-  const problems = await phone.release(async () => {
-    await phone.forceStop();
-    if (!(await isOn(apk))) return;
-    await install(userApk, true);
-    log(`the normal build is on the phone, compiled as ${await compiledAs()}`);
-  });
+  const problems = await phone.release(normalBuild);
   for (const problem of problems) log(`NOT PUT BACK: ${problem}`);
-  if (!problems.length) log("the phone is as it was, with the normal build of the app");
+  if (!problems.length) log("the settings, ports and files of the phone are as they were");
 }
 
 try {

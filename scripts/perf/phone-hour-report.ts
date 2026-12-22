@@ -37,9 +37,9 @@ const numbersIn = (results: ReadonlyArray<Result>, field: string) =>
 const whole = (value: number) => (Number.isFinite(value) ? String(Math.round(value)) : "-");
 
 /** Fewer than three samples have no median, so they are all shown. */
-export function spread(values: ReadonlyArray<number>): string {
-  if (!values.length) return "-";
-  const sorted = [...values].sort((left, right) => left - right);
+export function spread(values: ReadonlyArray<number | null>): string {
+  const sorted = values.filter((value) => value !== null).sort((left, right) => left - right);
+  if (!sorted.length) return "-";
   if (sorted.length < 3) return `${sorted.map(whole).join(" and ")} (n=${sorted.length})`;
   const middle = (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
   return `${whole(middle)}, worst ${whole(sorted.at(-1)!)} (n=${sorted.length})`;
@@ -93,8 +93,10 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
     [
       typeof each.awaySeconds === "number" && `away ${each.awaySeconds} s`,
       each.socketClosedWhileAway === true && "connection closed while away",
-      typeof each.withoutNetworkMs === "number" &&
-        `Wi-Fi off, ${String(each.via)} after ${each.withoutNetworkMs} ms`,
+      "via" in each &&
+        `Wi-Fi off, then ${String(each.via)}, ${typeof each.withoutNetworkMs === "number" ? `gap ${each.withoutNetworkMs} ms` : "gap not known"}`,
+      each.case === "host_restarted" &&
+        "depends on where the app is in its retry schedule when the host is back, so it is no measure of its speed",
       typeof each.renamed === "string" && `renamed thread "${each.renamed}"`,
     ].filter(Boolean);
   parts.push(
@@ -102,10 +104,10 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
       [
         "Case",
         "Model drawn",
-        "Wrong but called current",
+        "Wrong but called current, at most",
         "Host events",
         "Checked",
-        "Frames without a record",
+        "Frames without a record, most in one try",
         "Right / planned",
         "Conditions",
       ],
@@ -124,13 +126,13 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
             checked.length
               ? `${Math.min(...checked)} ${name.includes("list") ? "rows" : "messages"}`
               : "-",
-            whole(numbersIn(all, "skippedFrames").reduce((sum, each) => sum + each, 0)),
+            whole(Math.max(...numbersIn(all, "skippedFrames"))),
             `${right.length}/${planned.get(name) ?? all.length}`,
             [...new Set(all.flatMap(conditions))].join("; "),
           ],
         ];
       }),
-    )}\n\nIn the list every checked row must have the host's title and the changed threads must be on top. The order of the rows among themselves is not checked.`,
+    )}\n\nIn the list every checked row must have the host's title and the changed threads must be on top. The order of the rows among themselves is not checked.\n\n"Wrong but called current" on a return is an upper bound. It counts from when Android starts the app's screen, which is before that screen can be seen.`,
   );
 
   const taps = numbersIn(
@@ -145,13 +147,13 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
       `- Tap to the first model, open and Back in a row: ${spread(opens.flatMap((each) => each.firstMs as number[]))}`,
       ...push.map((each) => {
         const delays = each.delaysMs as number[];
-        return `- Host stored a message to model drawn, chat open: ${spread(delays)}. ${delays.length} of ${String(each.messages)} messages measured${delays.length === each.messages ? "" : ", the others were replaced before they were drawn"}. The clocks agree to ${Number(each.clockErrorMs).toFixed(1)} ms.`;
+        return `- Host stored a message to model drawn, chat open: ${spread(delays)}. ${delays.length} of ${String(each.messages)} messages measured${delays.length === each.messages ? "" : ", the others left no frame of their own"}. The clocks agree to ${Number(each.clockErrorMs).toFixed(1)} ms.`;
       }),
     ].join("\n"),
   );
 
   parts.push(
-    `## Cold start\n\n${table(
+    `## Cold start\n\n"As installed" is another build with his own data. It says how his app was compiled and how fast it started, and cannot be compared with the two below it.\n\n${table(
       ["Build", "Compiled as", "System launch ms", "List drawn ms"],
       ["as_installed", "cold_start_not_compiled", "cold_start_compiled"].flatMap((name) =>
         named(name).map((each) => [
@@ -167,13 +169,13 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
   const flings = results.filter((result) => typeof result.totalP99 === "number");
   if (flings.length)
     parts.push(
-      `## Frames\n\nFrom when the system wanted a frame to when it was finished. A frame over the limit is late, but not always one that was dropped.\n\n${table(
+      `## Frames\n\nFrom when the system wanted a frame to when it was finished. A long frame is not a dropped one: the system's own count of missed deadlines says which came too late.\n\n${table(
         [
           "Case",
           "Frames",
           "p50 / p90 / p99 ms",
-          "Over 8.3 ms",
-          "Over 16.7 ms",
+          "Missed deadline, by the system",
+          "Took over 8.3 ms",
           "Memory MB",
           "Battery °C",
         ],
@@ -186,10 +188,12 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
             [each.totalP50, each.totalP90, each.totalP99]
               .map((value) => Number(value).toFixed(1))
               .join(" / "),
+            typeof each.deadlineMissed === "number"
+              ? `${each.deadlineMissed} of ${String(each.systemFrames)}`
+              : "not measured",
             share(each.over8_3ms),
-            share(each.over16_7ms),
-            each.memoryMb,
-            each.batteryC,
+            each.memoryMb ?? "-",
+            each.batteryC ?? "-",
           ];
         }),
       )}`,

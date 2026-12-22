@@ -166,6 +166,7 @@ NodeTest.test("a run is all correct only when every planned result is there and 
 
 NodeTest.test("a few samples are shown as they are, and an even number has a middle", () => {
   NodeAssert.equal(spread([]), "-");
+  NodeAssert.equal(spread([null]), "-", "a missing time is not a zero");
   NodeAssert.equal(spread([40, 90]), "40 and 90 (n=2)");
   NodeAssert.equal(spread([1, 9, 3, 5]), "4, worst 9 (n=4)");
 });

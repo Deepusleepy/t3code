@@ -51,9 +51,12 @@ export interface Changed {
   readonly before: string;
   readonly wanted: string;
 }
-interface Journal {
+/** What a run did to a phone and has not undone yet, kept on this Mac for the run after a killed one. */
+interface RunState {
   readonly serial: string;
   readonly run: string;
+  readonly pid: number;
+  readonly ports: ReadonlyArray<number>;
   readonly changed: ReadonlyArray<Changed>;
 }
 
@@ -63,6 +66,20 @@ export const isOurs = (now: string, change: Changed) => now === change.wanted;
 const ALONE_SECONDS = 120;
 const ADB_LIMIT_MS = 30_000;
 const LOST = /device .*(not found|offline)|no devices|error: closed|unauthorized/;
+
+const onDevice = (run: string) => `/data/local/tmp/perf-${run}`;
+
+const isAlive = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+/** Ends the watcher of a run, if there is one, and says whether it had put the settings back. */
+const endWatch = (file: string) =>
+  `p=$(cat ${file}.pid 2>/dev/null); if [ -n "$p" ] && grep -q ${file}.watch /proc/$p/cmdline 2>/dev/null; then kill $p; while kill -0 $p 2>/dev/null; do sleep 0.2; done; fi; [ -f ${file}.restored ] && echo restored; true`;
 
 /** Prints what has the focus, or nothing while it moves from one window to another. */
 const FRONT = `front() { for i in 1 2 3 4 5 6 7 8 9 10; do f=$(dumpsys window displays | grep mCurrentFocus | grep -v =null | head -1); [ -n "$f" ] && break; sleep 0.1; done; case "$(dumpsys telephony.registry | grep mCallState=)" in *mCallState=[12]*) f=call;; esac; }; front`;
@@ -78,8 +95,8 @@ export class Phone {
   private changed: Changed[] = [];
   private logcat: NodeChildProcess.ChildProcess | null = null;
   private heartbeat: NodeJS.Timeout | null = null;
-  private watchdogPid = "";
-  private readonly ports = new Set<number>();
+  private ports: ReadonlyArray<number> = [];
+  private attached = false;
   private readonly out: string;
   private readonly run: string;
   private readonly say: (text: string) => void;
@@ -102,11 +119,10 @@ export class Phone {
     this.stop = options.stop;
   }
 
-  private get journal() {
-    return NodePath.join(this.out, "settings-before.json");
-  }
-  private get onDevice() {
-    return `/data/local/tmp/perf-${this.run}`;
+  /** Beside the results of all runs, so that a run of another build finds it too. */
+  private get stateFile() {
+    const name = `phone-${this.serial.replaceAll(/[^\w.-]/g, "_")}.json`;
+    return NodePath.join(NodePath.dirname(this.out), name);
   }
 
   async adb(args: ReadonlyArray<string>, limitMs = ADB_LIMIT_MS): Promise<string> {
@@ -135,6 +151,12 @@ export class Phone {
               ),
             );
           else if (error?.signal) reject(new Error(`adb was ended by ${error.signal}`));
+          else if (error?.code === 255 && args[0] === "shell")
+            void this.connected().then((connected) =>
+              connected && (stdout || stderr)
+                ? resolve(stdout.trim())
+                : reject(new CableGone("the cable was pulled during a command")),
+            );
           else if (error && args[0] !== "shell")
             reject(new Error(`adb ${args[0]}: ${stderr}${stdout}`.trim()));
           else resolve(stdout.trim());
@@ -164,26 +186,63 @@ export class Phone {
 
   /** Everything a lost cable takes away is set up here, at the start and again after each loss. */
   async attach(ports: ReadonlyArray<number>) {
-    const mapped = await this.adb(["reverse", "--list"]);
+    const left = this.attached ? this.state() : this.leftover();
+    const mapped = [...(await this.adb(["reverse", "--list"])).matchAll(/(tcp:\d+)\s+(\S+)/g)];
+    const ours = (port: number) =>
+      left?.ports.includes(port) &&
+      mapped.some(([, from, to]) => from === `tcp:${port}` && to === from);
     for (const port of ports) {
-      if (this.ports.has(port)) continue;
-      if (new RegExp(`tcp:${port}\\b`).test(mapped))
+      const taken = mapped.find(([, from]) => from === `tcp:${port}`);
+      if (taken && !ours(port))
         throw new Error(
-          `port ${port} of the phone is already in use by someone else; if a killed run left it, remove it with: adb -s ${this.serial} reverse --remove tcp:${port}`,
+          `port ${port} of the phone is already mapped to ${taken[2]} by someone else, so nothing was changed`,
         );
     }
-    for (const port of ports) {
-      await this.adb(["reverse", `tcp:${port}`, `tcp:${port}`]);
-      this.ports.add(port);
-    }
-    await this.settleLeftover();
-    for (const change of this.changed) await this.restore(change);
+    if (left) await this.settle(left);
+    for (const port of left?.ports ?? [])
+      if (ours(port) && !ports.includes(port))
+        await this.adb(["reverse", "--remove", `tcp:${port}`]);
     this.changed = [];
+    this.ports = ports;
+    this.attached = true;
+    this.save();
+    for (const port of ports)
+      if (!ours(port)) await this.adb(["reverse", "--no-rebind", `tcp:${port}`, `tcp:${port}`]);
     await this.watchOver();
     await this.change("awake", "15");
     if ((await this.read("doNotDisturb")) === "0") await this.change("doNotDisturb", "1");
     if (this.logcat) await this.followLog();
     await this.matchClocks();
+  }
+
+  private state(): RunState {
+    const { serial, run, ports, changed } = this;
+    return { serial, run, pid: process.pid, ports, changed };
+  }
+
+  /** Written whole and then swapped in, so a cut in the middle leaves the one before. */
+  private save() {
+    NodeFS.writeFileSync(`${this.stateFile}.new`, JSON.stringify(this.state(), null, 2));
+    NodeFS.renameSync(`${this.stateFile}.new`, this.stateFile);
+  }
+
+  private leftover(): RunState | null {
+    if (!NodeFS.existsSync(this.stateFile)) return null;
+    const left = JSON.parse(NodeFS.readFileSync(this.stateFile, "utf8")) as RunState;
+    if (left.serial !== this.serial)
+      throw new Error(`${this.stateFile} belongs to another phone (${left.serial})`);
+    if (isAlive(left.pid)) throw new Error(`process ${left.pid} is using this phone`);
+    this.say("an earlier run was killed; putting back what it left");
+    return left;
+  }
+
+  /** The phone may have put its settings back alone. Then what is written here is finished. */
+  private async settle(left: RunState) {
+    const file = onDevice(left.run);
+    if ((await this.shell(endWatch(file))) === "restored")
+      this.say("the phone had already put its own settings back");
+    else for (const change of left.changed) await this.restore(change);
+    await this.shell(`rm -f ${file}.*`);
   }
 
   /** Waits until the phone is unlocked and shows its home screen or the app. */
@@ -247,16 +306,23 @@ export class Phone {
     throw new Error(`the setting ${name} did not take`);
   }
 
+  /** Both copies are whole before a setting changes; a device copy that reads back wrong stops the change. */
   private async note(changed: Changed[]) {
     this.changed = changed;
-    const journal: Journal = { serial: this.serial, run: this.run, changed };
-    if (changed.length) NodeFS.writeFileSync(this.journal, JSON.stringify(journal, null, 2));
-    else NodeFS.rmSync(this.journal, { force: true });
-    const restore = changed.map(
-      ({ name, before, wanted }) =>
-        `[ "$(${SETTINGS[name].read})" = "${wanted}" ] && ${SETTINGS[name].write(before)}`,
+    this.save();
+    const file = onDevice(this.run);
+    const restore = [
+      "true",
+      ...changed.map(
+        ({ name, before, wanted }) =>
+          `[ "$(${SETTINGS[name].read})" = "${wanted}" ] && ${SETTINGS[name].write(before)}`,
+      ),
+    ].join("\n");
+    const written = await this.shell(
+      `cat > ${file}.new <<'END'\n${restore}\nEND\ncat ${file}.new && mv ${file}.new ${file}.restore`,
     );
-    await this.shell(`cat > ${this.onDevice}.restore <<'END'\n${restore.join("\n")}\nEND`);
+    if (written !== restore)
+      throw new Error("the phone did not keep the settings backup, so nothing was changed");
   }
 
   async change(name: SettingName, wanted: string) {
@@ -285,37 +351,22 @@ export class Phone {
       );
   }
 
-  /** A run that was killed left its journal: what is still as that run set it goes back first. */
-  private async settleLeftover() {
-    if (this.changed.length || !NodeFS.existsSync(this.journal)) return;
-    const left = JSON.parse(NodeFS.readFileSync(this.journal, "utf8")) as Journal;
-    if (left.serial !== this.serial)
-      throw new Error(`${this.journal} belongs to another phone (${left.serial}); nothing done`);
-    for (const change of left.changed) await this.restore(change);
-    await this.shell(`rm -f /data/local/tmp/perf-${left.run}.*`);
-    NodeFS.rmSync(this.journal);
-  }
-
   /** The device puts the settings back alone when nobody has touched the heartbeat for two minutes. */
   private async watchOver() {
-    const { onDevice } = this;
+    const file = onDevice(this.run);
     await this.note(this.changed);
-    await this.shell(`touch ${onDevice}.alive`);
-    const alive = this.watchdogPid && (await this.shell(`kill -0 ${this.watchdogPid} && echo yes`));
-    if (alive !== "yes") {
-      const watch = [
-        `echo $$ > ${onDevice}.pid`,
-        `while [ -f ${onDevice}.alive ] && [ $(($(date +%s) - $(stat -c %Y ${onDevice}.alive))) -lt ${ALONE_SECONDS} ]; do sleep 5; done`,
-        `[ -f ${onDevice}.alive ] && sh ${onDevice}.restore`,
-        `rm -f ${onDevice}.*`,
-      ].join("\n");
-      await this.shell(`rm -f ${onDevice}.pid; cat > ${onDevice}.watch <<'END'\n${watch}\nEND`);
-      this.watchdogPid = await this.shell(
-        `setsid nohup sh ${onDevice}.watch >/dev/null 2>&1 & while [ ! -s ${onDevice}.pid ]; do sleep 0.1; done; cat ${onDevice}.pid`,
-      );
-    }
+    const watch = [
+      `echo $$ > ${file}.pid`,
+      `while [ -f ${file}.alive ] && [ $(($(date +%s) - $(stat -c %Y ${file}.alive))) -lt ${ALONE_SECONDS} ]; do sleep 5; done`,
+      `if [ -f ${file}.alive ]; then sh ${file}.restore; touch ${file}.restored; fi`,
+      `rm -f ${file}.alive ${file}.pid ${file}.restore ${file}.watch`,
+    ].join("\n");
+    const pid = await this.shell(
+      `touch ${file}.alive; cat > ${file}.watch <<'END'\n${watch}\nEND\nsetsid nohup sh ${file}.watch >/dev/null 2>&1 & while [ ! -s ${file}.pid ]; do sleep 0.1; done; cat ${file}.pid`,
+    );
+    if (!/^\d+$/.test(pid)) throw new Error("the phone does not watch over its settings");
     this.heartbeat ??= setInterval(() => {
-      void this.shell(`touch ${onDevice}.alive`).catch(() => {});
+      void this.shell(`[ -f ${file}.alive ] && touch ${file}.alive`).catch(() => {});
     }, 15_000);
   }
 
@@ -484,10 +535,16 @@ export class Phone {
     });
   }
 
-  /** Taps the node that says [text]. When there is none, nothing is tapped. */
+  /** Taps the node that says [text] if it is in the lower half of the screen, where no banner can cover it. */
   async tapOn(text: string) {
-    const node = (await this.nodes()).find((each) => each.text.includes(text));
-    if (!node) throw new Error(`"${text}" is not on the screen`);
+    const nodes = await this.nodes();
+    const middle = Math.max(...nodes.map(({ box }) => box.bottom)) / 2;
+    const says = nodes.filter(
+      (node) => node.text.split(text).length > 1 && !/^\d/.test(node.text.split(text)[1]!),
+    );
+    if (!says.length) throw new Error(`"${text}" is not on the screen`);
+    const node = says.find(({ box }) => (box.top + box.bottom) / 2 > middle);
+    if (!node) throw new Error(`"${text}" is in the upper half, where a banner could cover it`);
     const { left, top, right, bottom } = node.box;
     await this.inFront(
       `input tap ${Math.round((left + right) / 2)} ${Math.round((top + bottom) / 2)}`,
@@ -505,9 +562,10 @@ export class Phone {
     this.closing = true;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.logcat?.kill();
+    if (!this.attached) return [];
     if (!(await this.connected()))
       return [
-        "the phone is gone. It puts its own settings back within two minutes, but the measuring build may still be on it; connect it and run the same command again",
+        "the phone is gone. It puts its own settings back after two minutes. THE MEASURING BUILD MAY STILL BE ON IT: connect it and run the same command again",
       ];
     const problems: string[] = [];
     const step = async (what: string, act: () => Promise<unknown>) => {
@@ -521,12 +579,10 @@ export class Phone {
     await step("the app", last);
     for (const port of this.ports)
       await step(`port ${port}`, () => this.adb(["reverse", "--remove", `tcp:${port}`]));
-    if (this.watchdogPid && !this.changed.length)
-      await step("watchdog", () =>
-        this.shell(
-          `rm -f ${this.onDevice}.*; kill ${this.watchdogPid}; while kill -0 ${this.watchdogPid} 2>/dev/null; do sleep 0.2; done`,
-        ),
-      );
+    if (this.changed.length) return problems;
+    const file = onDevice(this.run);
+    await step("the watcher", () => this.shell(`${endWatch(file)}; rm -f ${file}.*`));
+    if (!problems.length) NodeFS.rmSync(this.stateFile, { force: true });
     return problems;
   }
 }
