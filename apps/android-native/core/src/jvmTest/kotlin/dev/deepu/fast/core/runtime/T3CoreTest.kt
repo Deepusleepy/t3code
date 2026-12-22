@@ -556,6 +556,33 @@ class T3CoreTest {
   }
 
   @Test
+  fun aRevokedPhoneStaysQuietWhateverTheUserDoes() = runTest {
+    val rig = paired()
+    var asked = 0
+    rig.host.refuseUpgrades = 401
+    rig.host.onHttp {
+      asked++
+      if (it.url.endsWith("/environment")) descriptor else HttpResponse(401, """{"credentialFailureReason":"session_revoked"}""")
+    }
+    rig.host.killAll()
+    rig.pass(2_000)
+    assertEquals(LinkStatus.NeedsPairing, rig.core.environments.value.single().link)
+    val before = asked to rig.host.connections.size
+    repeat(5) {
+      rig.core.touched()
+      rig.core.network(NetworkEvent.Available)
+      rig.core.lifecycle(AppLifecycle.Background)
+      rig.pass(30_000)
+      rig.core.lifecycle(AppLifecycle.Foreground)
+      rig.core.touched()
+      rig.pass(60_000)
+    }
+    assertEquals(before, asked to rig.host.connections.size)
+    assertEquals(LinkStatus.NeedsPairing, rig.core.environments.value.single().link)
+    assertEquals(SessionModel.SignedOut(SignOutReason.Revoked), rig.core.environments.value.single().session)
+  }
+
+  @Test
   fun aSlowPreferredTunnelCanStillWinWhenLanFails() = runTest {
     val rig = CoreRig(this)
     val tunnel = "https://slow-tail.example"
