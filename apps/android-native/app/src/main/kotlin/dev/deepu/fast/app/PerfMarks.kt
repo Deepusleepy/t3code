@@ -1,5 +1,8 @@
 package dev.deepu.fast.app
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Trace
 import android.util.Log
 import android.view.View
@@ -25,11 +28,11 @@ import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.runtime.AppLifecycle
+import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -46,6 +49,19 @@ internal object PerfMarks {
 
   fun lifecycle(event: AppLifecycle) = mark { if (event == AppLifecycle.Foreground) "app_front" else "app_hidden" }
 
+  fun network(context: Context, event: NetworkEvent) = mark {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val carrier = manager.getNetworkCapabilities(manager.activeNetwork)
+    val via =
+      when {
+        carrier == null -> "unknown"
+        carrier.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+        carrier.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+        else -> "other"
+      }
+    if (event == NetworkEvent.Available) "network_back via=$via" else "network_lost"
+  }
+
   fun signed(startNs: Long) = mark { "dpop_sign_us=${(System.nanoTime() - startNs) / 1000}" }
 
   fun threadPaintStale(ref: ThreadRef) = mark { "thread_paint_stale thread=${ref.threadId.value}" }
@@ -54,17 +70,19 @@ internal object PerfMarks {
 
   fun threadDrawn(frames: PerfMarksFrames, ref: ThreadRef, model: ThreadModel) {
     if (!BuildConfig.BENCH_BUILD) return
+    val number = Drawn.next()
     frames.whenShown {
-      mark { "thread_drawn thread=${ref.threadId.value} revision=${model.revision} status=${model.status}" }
-      Lines.thread.latest { "thread_rows thread=${ref.threadId.value} revision=${model.revision} status=${model.status} rows=${model.rows.size} messages=${messages(model)}" }
+      Drawn.tell(number, "thread", "thread=${ref.threadId.value} revision=${model.revision} status=${model.status} rows=${model.rows.size}") { "messages=${messages(model)}" }
     }
   }
 
   fun listDrawn(frames: PerfMarksFrames, model: ThreadListModel) {
     if (!BuildConfig.BENCH_BUILD) return
+    val number = Drawn.next()
     frames.whenShown {
-      mark { "list_drawn revision=${model.revision} rows=${model.rows.size}" }
-      Lines.list.latest { "list_rows revision=${model.revision} threads=${model.rows.take(LISTED_ROWS).joinToString(",") { "${named(it.ref.threadId.value)}:${named(it.title.orEmpty())}:${it.status}" }}" }
+      Drawn.tell(number, "list", "revision=${model.revision} rows=${model.rows.size}") {
+        "threads=${model.rows.take(LISTED_ROWS).joinToString(",") { "${named(it.ref.threadId.value)}:${named(it.title.orEmpty())}:${it.status}" }}"
+      }
     }
   }
 
@@ -88,8 +106,8 @@ internal object PerfMarks {
     val shown = ArrayList<String>(LISTED_ROWS)
     for (row in model.rows.asReversed()) {
       when (row) {
-        is UserMessageRow -> shown += "${named(row.messageId.value)}:${row.text.length}"
-        is AssistantMessageRow -> shown += "${named(row.messageId.value)}:${row.text.length}"
+        is UserMessageRow -> shown += "${named(row.messageId.value)}:${row.text.length}:${named(row.text)}"
+        is AssistantMessageRow -> shown += "${named(row.messageId.value)}:${row.text.length}:${named(row.text.toString())}"
         else -> continue
       }
       if (shown.size == LISTED_ROWS) break
@@ -99,18 +117,17 @@ internal object PerfMarks {
 
   private fun named(text: String): String = Integer.toHexString(text.hashCode())
 
-  private class LatestLine {
-    private val next = AtomicReference<(() -> String)?>(null)
+  /** Each drawn frame gets a number when it is drawn, a line once it is shown and a line with what it held, so a reader can tell that one is missing. */
+  private object Drawn {
+    private var frame = 0
+    private val background: Executor = Executors.newSingleThreadExecutor { work -> Thread(work, "perf-marks").apply { priority = Thread.MIN_PRIORITY } }
 
-    fun latest(line: () -> String) {
-      if (next.getAndSet(line) == null) Lines.background.execute { next.getAndSet(null)?.let { mark(it) } }
+    fun next(): Int = ++frame
+
+    fun tell(number: Int, kind: String, what: String, held: () -> String) {
+      mark { "${kind}_drawn frame=$number $what" }
+      background.execute { mark { "${kind}_rows frame=$number $what ${held()}" } }
     }
-  }
-
-  private object Lines {
-    val thread = LatestLine()
-    val list = LatestLine()
-    val background: Executor = Executors.newSingleThreadExecutor { work -> Thread(work, "perf-marks").apply { priority = Thread.MIN_PRIORITY } }
   }
 }
 

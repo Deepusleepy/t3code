@@ -93,9 +93,10 @@ Compares two commits (or `WORKTREE` against a base commit) in alternating worker
 How long the app shows something older than the host has. `core/build/bench/time-to-current.txt` holds the table.
 
 - **Pull** starts when the app comes back, the network comes back or the host comes back. It ends at the first model that is marked current and holds everything the host had at the start.
-- **Push** starts when the host stores an event and ends at the model that holds it.
+- **Push** starts when the host begins to write a short turn and ends at the model that holds its reply.
 - Every case ends with a comparison against a new client that has empty storage, row by row and thread by thread. Any difference fails the case, whatever its time.
-- The table also says how long a screen called itself current while it was behind.
+- The table also says how long the thread called itself current while it was behind, from the start on, with a screen carried over from before counted too.
+- A restarted host still replays what it stored, as the real one does.
 - The amount of work missed comes from one busy host: 52 events for a minute, 169 for 5 minutes, 634 for an hour, about 900 for a day.
 - `-PbenchRounds=n` repeats every case.
 
@@ -117,7 +118,7 @@ What reading likely threads ahead gives a tap, and what it costs someone who nev
 
 ## Bench marks
 
-`-PbenchBuild=true` builds log `T3Perf` marks and add sections to the system trace: touch, app in front, socket, subscribe, first answer, probe, each published and drawn model with a hash of what it held, and each list item's composition and measure. All of it lives in `PerfMarks.kt`. `verifyReleaseHasNoPerfMarks` fails a shipping build in which any of it survives R8.
+`-PbenchBuild=true` builds log `T3Perf` marks and add sections to the system trace: touch, app in front, socket, subscribe, first answer, probe, the network lost and back, each published model, each drawn model with its frame number and hashes of what it held, and each list item's composition and measure. All of it lives in `PerfMarks.kt`. `verifyReleaseHasNoPerfMarks` fails a shipping build in which any of it survives R8.
 
 ## Reproduce
 

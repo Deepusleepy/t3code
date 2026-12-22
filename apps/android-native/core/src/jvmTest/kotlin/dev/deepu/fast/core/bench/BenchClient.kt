@@ -13,6 +13,7 @@ import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.OlderHistory
+import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
@@ -247,13 +248,16 @@ internal class BenchClient(
     core.environments.await("${host.value} online=$online") { all -> all.any { it.id == host && (it.link == LinkStatus.Online) == online } }
   }
 
+  fun shownModels(ref: ThreadRef): Flow<ThreadModel>? = screens[ref]?.script?.handle?.model
+
   suspend fun awaitThread(ref: ThreadRef, what: String, shown: (ThreadModel) -> Boolean): ThreadModel =
     screen(ref).script.handle.model.await("${ref.threadId.value} $what", done = shown)
 
   suspend fun awaitListOf(host: EnvironmentId, what: String, shown: (List<ThreadListRow>) -> Boolean): List<ThreadListRow> {
     val engine = (core as Registry).engines.first { it.owner.env == host }
-    return withTimeoutOrNull(TIMEOUT_MS) { combine(engine.shell, core.threads) { shell, list -> list.rows.filter { it.ref.environmentId == host }.takeIf { shell.freshness == Freshness.Current && shown(it) } }.filterNotNull().first() }
-      ?: error("timed out waiting for the list of ${host.value}: $what; freshness ${engine.shell.value.freshness}; errors $errors")
+    return withTimeoutOrNull(TIMEOUT_MS) {
+      combine(engine.shell, core.threads) { shell, list -> list.rows.filter { it.ref.environmentId == host }.takeIf { shell.freshness == Freshness.Current && shown(it) } }.filterNotNull().first()
+    } ?: error("timed out waiting for the list of ${host.value}: $what; freshness ${engine.shell.value.freshness}; errors $errors")
   }
 
   suspend fun awaitThreadLive(ref: ThreadRef) {
