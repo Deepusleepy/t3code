@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -41,7 +42,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.actions.ForceStopOffer
+import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.images.LocalImageHost
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.rememberImagePicker
@@ -52,35 +56,46 @@ import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
 import dev.deepu.fast.app.ui.AppBar
 import dev.deepu.fast.app.ui.ApprovalCardView
+import dev.deepu.fast.app.ui.AskingChildren
+import dev.deepu.fast.app.ui.AuthorLine
+import dev.deepu.fast.app.ui.ChildAnswerLine
 import dev.deepu.fast.app.ui.Composer
 import dev.deepu.fast.app.ui.EmptyState
 import dev.deepu.fast.app.ui.IconButton
 import dev.deepu.fast.app.ui.LocalIs24Hour
 import dev.deepu.fast.app.ui.MutableSetHolder
 import dev.deepu.fast.app.ui.OperationLine
-import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.PressFade
 import dev.deepu.fast.app.ui.ProvideTicker
 import dev.deepu.fast.app.ui.QuestionCardView
+import dev.deepu.fast.app.ui.QueueView
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.WaitingCardView
-import dev.deepu.fast.app.ui.stringSetSaver
-import dev.deepu.fast.app.actions.ForceStopOffer
-import dev.deepu.fast.app.actions.forceStopOffer
 import dev.deepu.fast.app.ui.Words
 import dev.deepu.fast.app.ui.countComposition
+import dev.deepu.fast.app.ui.opensThread
+import dev.deepu.fast.app.ui.stringSetSaver
+import dev.deepu.fast.app.ui.tap
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.ApprovalCard
+import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.present.ChildAsk
 import dev.deepu.fast.core.present.ComposerModel
+import dev.deepu.fast.core.present.MessageAuthor
 import dev.deepu.fast.core.present.OperationModel
-import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QuestionCard
+import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.RequestCard
 import dev.deepu.fast.core.present.SendOffer
 import dev.deepu.fast.core.present.StopControl
+import dev.deepu.fast.core.present.ThreadFamily
+import dev.deepu.fast.core.present.ThreadHeader
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.WaitingCard
 import dev.deepu.fast.core.present.shown
+import dev.deepu.fast.core.runtime.ChildRequests
 import dev.deepu.fast.core.runtime.T3Core
 import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
@@ -98,6 +113,7 @@ fun ThreadScreen(
   onAutoSendConsumed: () -> Unit,
   onBack: () -> Unit,
   onOpenUnsupported: (title: String) -> Unit,
+  onOpenThread: (ThreadRef) -> Unit,
 ) {
   val open = remember(route.id) { OpenThread(warm.take(route.ref) ?: core.thread(route.ref), TextFieldState()) }
   val handle = open.handle
@@ -125,6 +141,9 @@ fun ThreadScreen(
         onRetry = handle::retry,
         onDiscard = handle::discard,
         onViewport = handle::viewport,
+        environment = route.ref.environmentId,
+        open = { ref -> Modifier.opensThread(ref, warm, onOpenThread) },
+        author = { author -> authorLine(core, route.ref.environmentId, author) },
       )
     }
   val theme = Fast.theme
@@ -136,7 +155,10 @@ fun ThreadScreen(
         Column(Modifier.fillMaxSize().background(theme.colors.header)) {
           AppBar(
             title = model.header.title,
-            subtitle = remember(model.status, model.header) { Words.status(model.status) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null } },
+            subtitle =
+              remember(model.status, model.header) {
+                Words.status(model.status) ?: model.header.family.parent?.let(Words::parentOf) ?: listOfNotNull(model.header.project, model.header.model).joinToString(" · ").ifEmpty { null }
+              },
             subtitleAccent = model.status == ThreadStatus.Syncing || model.status == ThreadStatus.Recovering,
             onBack = onBack,
           ) {
@@ -144,6 +166,9 @@ fun ThreadScreen(
             IconButton(Glyphs.GitMerge, "Git", onClick = { onOpenUnsupported("Git") })
             IconButton(Glyphs.Terminal, "Terminal", onClick = { onOpenUnsupported("Terminal") })
           }
+          val hostLabel by remember(core, route.ref.environmentId) { core.environments.map { all -> all.firstOrNull { it.id == route.ref.environmentId }?.label }.distinctUntilChanged() }
+            .collectAsState(core.environments.value.firstOrNull { it.id == route.ref.environmentId }?.label)
+          Place(model.header, hostLabel)
           Box(Modifier.weight(1f).fillMaxWidth().background(theme.colors.screen)) {
             if (model.rows.isEmpty()) ThreadEmpty(model.status, Modifier.align(Alignment.Center))
             Transcript(model.rows, model.older, expanded.value, actions, transcript, Modifier.fillMaxSize())
@@ -153,8 +178,14 @@ fun ThreadScreen(
           val attachments by remember(core, env) { core.facts.map { it[env]?.abilities?.attachments == true }.distinctUntilChanged() }
             .collectAsState(core.facts.value[env]?.abilities?.attachments == true)
           BottomPanels(
-            model.requests, model.status == ThreadStatus.Current, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
+            model.requests, model.status, model.operations, model.queue, model.composer, model.stop, forceStopOffer(core, route.ref, model.stop), handle, field, open.claims, transcript,
             attachments = attachments,
+            family = model.header.family,
+            core = core,
+            warm = warm,
+            author = actions.author,
+            onOpenThread = onOpenThread,
+            setup = model.setup?.let { setup -> { maxHeight, modifier -> SetupCard(core, route.ref, handle, setup, maxHeight, modifier) } },
           )
         }
         PresentedMark(handle, model, fronts)
@@ -162,6 +193,22 @@ fun ThreadScreen(
     }
   }
 }
+
+@Composable
+private fun authorLine(core: T3Core, here: EnvironmentId, author: MessageAuthor): AuthorLine =
+  when (author) {
+    is MessageAuthor.Guest -> AuthorLine(Words.guest(author.name), null)
+    MessageAuthor.Automation -> AuthorLine("Automation", null)
+    MessageAuthor.T3Code -> AuthorLine("Sent by T3 Code", null)
+    is MessageAuthor.Agent -> {
+      val environment = author.environment ?: here
+      val ref = author.thread?.let { ThreadRef(environment, it) }
+      val listed by remember(core, ref) { core.threads.map { ref?.let(core::threadTitle) }.distinctUntilChanged() }.collectAsState(ref?.let(core::threadTitle))
+      val paired by remember(core, environment) { core.environments.map { all -> all.any { it.id == environment } }.distinctUntilChanged() }
+        .collectAsState(core.environments.value.any { it.id == environment })
+      AuthorLine(Words.agent(listed?.ifBlank { null } ?: author.title), ref.takeIf { paired })
+    }
+  }
 
 @Composable
 private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {
@@ -173,6 +220,19 @@ private fun ThreadEmpty(status: ThreadStatus, modifier: Modifier) {
     ThreadStatus.Deleted, ThreadStatus.Forbidden, ThreadStatus.Failed, ThreadStatus.Unpaired ->
       EmptyState(Words.status(status).orEmpty(), "Go back to the thread list.", modifier)
   }
+}
+
+/** One line that says where the thread runs. A tap opens it to whole paths and names, and another closes it. */
+@Composable
+private fun Place(header: ThreadHeader, host: String?) {
+  val theme = Fast.theme
+  var whole by rememberSaveable { mutableStateOf(false) }
+  val place = remember(header, host, whole) { Words.place(header, host)?.let { if (whole) Words.placeInFull(header, host) else it } } ?: return
+  Txt(
+    place, theme.type.footnote, theme.colors.foregroundMuted,
+    Modifier.fillMaxWidth().tap { whole = !whole }.padding(horizontal = theme.space.gutter, vertical = theme.space.unit),
+    maxLines = if (whole) Int.MAX_VALUE else 1,
+  )
 }
 
 @Composable
@@ -197,7 +257,7 @@ private fun ScrollToEndButton(handle: TranscriptHandle, modifier: Modifier) {
 @Composable
 private fun BottomPanels(
   requests: List<RequestCard>,
-  requestsAreLive: Boolean,
+  status: ThreadStatus,
   operations: List<OperationModel>,
   queue: QueueModel,
   composer: ComposerModel,
@@ -208,13 +268,23 @@ private fun BottomPanels(
   claims: IntState,
   transcript: TranscriptHandle,
   attachments: Boolean,
+  family: ThreadFamily,
+  core: T3Core,
+  warm: WarmHandles,
+  author: @Composable (MessageAuthor) -> AuthorLine,
+  onOpenThread: (ThreadRef) -> Unit,
+  setup: (@Composable (maxHeight: Dp, modifier: Modifier) -> Unit)?,
 ) {
   countComposition("BottomPanels")
   val theme = Fast.theme
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val card = requests.shown(selected?.let(::RuntimeRequestId))
   SideEffect { if (card != null && card.answerable) selected = card.request.value }
-  val cardStates = rememberPendingCardStates(requests, card, requestsAreLive)
+  val cardStates = rememberPendingCardStates(requests, card, status == ThreadStatus.Current)
+  val asking = family.asking
+  val inline = rememberInlineApproval(core, handle.ref, asking, wanted = card == null)
+  val answered by core.childAnswers.collectAsState()
+  val outcomes = answered.filter { it.parent == handle.ref && it.needsSaying && it.operation.id != inline?.card?.operation?.id }
   val maxPanel = (LocalConfiguration.current.screenHeightDp * if (card is QuestionCard) theme.size.questionPanelMaxHeightFraction else theme.size.panelMaxHeightFraction).dp
   Column(
     Modifier
@@ -222,8 +292,16 @@ private fun BottomPanels(
       .background(theme.colors.composerPanel)
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
   ) {
+    setup?.invoke(
+      if (card != null || inline != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel,
+      Modifier.padding(horizontal = theme.space.gutter).padding(top = theme.space.panelGap),
+    )
     val queued = queue.messages.isNotEmpty() || queue.resume != null
-    if (card != null || operations.isNotEmpty() || queued) {
+    val hasOperations = operations.isNotEmpty() || outcomes.isNotEmpty()
+    if (card != null || hasOperations || queued || asking.isNotEmpty()) {
+      val hasCard = card != null || inline != null
+      val sharedMax = maxPanel * theme.size.panelOperationsMaxShare
+      val listsMax = if (hasCard) maxPanel * theme.size.panelListsMaxShare else maxPanel
       Column(
         Modifier
           .heightIn(max = maxPanel)
@@ -231,31 +309,44 @@ private fun BottomPanels(
           .padding(top = theme.space.panelGap),
         verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
       ) {
-        if (queued) {
-          QueueView(
-            queue,
-            listMaxHeight = if (card != null || operations.isNotEmpty()) maxPanel * theme.size.panelOperationsMaxShare else maxPanel,
-            onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
-            onCancel = { message -> handle.act(ThreadAction.CancelQueued(message)) },
-            onRetry = handle::retry,
-            onDiscard = handle::discard,
-          )
-        }
-        if (operations.isNotEmpty()) {
-          Column(
-            Modifier
-              .heightIn(max = if (card != null) maxPanel * theme.size.panelOperationsMaxShare else maxPanel)
-              .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
-          ) {
-            for (operation in operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
+        if (asking.isNotEmpty() || queued || hasOperations) {
+          Column(Modifier.heightIn(max = listsMax).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(theme.space.panelGap)) {
+            if (asking.isNotEmpty()) AskingChildren(asking, sharedMax, warm, onOpenThread)
+            if (queued) {
+              QueueView(
+                queue,
+                listMaxHeight = if (hasCard || hasOperations) sharedMax else maxPanel,
+                author = author,
+                onResume = { handle.act(ThreadAction.ResumeQueue(queue)) },
+                onCancel = { message -> handle.act(ThreadAction.CancelQueued(message)) },
+                onRetry = handle::retry,
+                onDiscard = handle::discard,
+              )
+            }
+            if (hasOperations) {
+              Column(
+                Modifier
+                  .heightIn(max = if (hasCard) sharedMax else maxPanel)
+                  .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(theme.space.panelGap),
+              ) {
+                for (operation in operations) key(operation.id) { OperationLine(operation, handle::retry, handle::discard) }
+                for (answer in outcomes) key(answer.operation.id) { ChildAnswerLine(answer, core::retryAnswer, core::dismissAnswer) }
+              }
+            }
           }
         }
         if (card != null) {
           if (requests.size > 1) CardStepper(requests, card, onSelect = { selected = it.request.value })
           key(card.key) {
             cardStates.SaveableStateProvider(card.key) {
-              Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, handle) }
+              Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { RequestCardView(card, status, owner = if (asking.isEmpty()) null else Words.FROM_THIS_THREAD, handle) }
+            }
+          }
+        } else if (inline != null) {
+          key(inline.card.key) {
+            Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+              ApprovalCardView(inline.card, Words.approvalFrom(inline.child), inline.status, inline.requests::respond, inline.requests::retry, inline.requests::discard)
             }
           }
         }
@@ -279,9 +370,51 @@ private fun BottomPanels(
         images = images,
         onAttach = pick.takeIf { attachments && composer.offer != SendOffer.Unavailable },
         onRemoveImage = handle::detach,
+        onRetryImages = handle::retryImages,
         takesImages = attachments,
+        takesMessages = family.takesMessages,
       )
     }
+  }
+}
+
+private class InlineApproval(val child: AskingChild, val requests: ChildRequests, val card: ApprovalCard, val status: ThreadStatus)
+
+@Composable
+private fun rememberInlineApproval(core: T3Core, parent: ThreadRef, asking: List<AskingChild>, wanted: Boolean): InlineApproval? {
+  val child = rememberApprovingChild(asking)
+  if (child == null || !wanted) return null
+  return key(child.ref) { childApproval(core, parent, child) }
+}
+
+@Composable
+private fun rememberApprovingChild(asking: List<AskingChild>): AskingChild? {
+  var held by rememberSaveable { mutableStateOf<String?>(null) }
+  val approvals = asking.filter { it.ask == ChildAsk.Approval }
+  val shown = approvals.firstOrNull { it.ref.threadId.value == held } ?: approvals.firstOrNull()
+  SideEffect { if (shown != null) held = shown.ref.threadId.value }
+  return shown
+}
+
+@Composable
+private fun childApproval(core: T3Core, parent: ThreadRef, child: AskingChild): InlineApproval? {
+  val requests = remember(core) { LeasedRequests(core.childRequests(parent, child)) }.requests ?: return null
+  val model by remember(requests) { requests.model.distinctUntilChanged { a, b -> a.requests === b.requests && a.status == b.status } }.collectAsState(requests.model.value)
+  var selected by rememberSaveable { mutableStateOf<String?>(null) }
+  val card = model.requests.filterIsInstance<ApprovalCard>().shown(selected?.let(::RuntimeRequestId)) as ApprovalCard?
+  SideEffect { if (card != null && card.answerable) selected = card.request.value }
+  return card?.let { InlineApproval(child, requests, it, model.status) }
+}
+
+private class LeasedRequests(val requests: ChildRequests?) : RememberObserver {
+  override fun onRemembered() = Unit
+
+  override fun onForgotten() = close()
+
+  override fun onAbandoned() = close()
+
+  private fun close() {
+    requests?.close()
   }
 }
 
@@ -316,11 +449,13 @@ private fun CardStepper(requests: List<RequestCard>, shown: RequestCard, onSelec
 }
 
 @Composable
-private fun RequestCardView(card: RequestCard, handle: ThreadHandle) {
+private fun RequestCardView(card: RequestCard, status: ThreadStatus, owner: String?, handle: ThreadHandle) {
   when (card) {
     is ApprovalCard ->
       ApprovalCardView(
         card,
+        owner,
+        status,
         onRespond = { choice, feedback -> handle.act(ThreadAction.Respond(choice, feedback)) },
         onRetry = handle::retry,
         onDiscard = handle::discard,
@@ -328,12 +463,14 @@ private fun RequestCardView(card: RequestCard, handle: ThreadHandle) {
     is QuestionCard -> {
       QuestionCardView(
         card,
+        owner,
+        status,
         onSubmit = { answers -> handle.act(ThreadAction.Answer(card, answers)) },
         onDismiss = { handle.act(ThreadAction.Dismiss(card)) },
         onRetry = handle::retry,
         onDiscard = handle::discard,
       )
     }
-    is WaitingCard -> WaitingCardView(card, onRetry = handle::retry, onDiscard = handle::discard)
+    is WaitingCard -> WaitingCardView(card, owner, onRetry = handle::retry, onDiscard = handle::discard)
   }
 }

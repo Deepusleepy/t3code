@@ -14,6 +14,7 @@ import dev.deepu.fast.core.newthread.NewThreadHandle
 import dev.deepu.fast.core.newthread.NewThreadModel
 import dev.deepu.fast.core.newthread.ProjectPick
 import dev.deepu.fast.core.newthread.StartBlocker
+import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -99,9 +100,13 @@ class NewThreadTest {
     val started = rig.until(handle) { it.phase is LaunchPhase.Started }.phase
     val ref = assertIs<LaunchPhase.Started>(started).ref
     val thread = rig.core.thread(ref)
-    assertTrue(thread.model.value.rows.any { it is UserMessageRow && it.text == "Launch zero-rtt test" })
-    thread.close()
+    val shown = { thread.model.value.rows.filterIsInstance<UserMessageRow>().map { it.messageId to it.text } }
+    val seeded = shown()
+    assertEquals(listOf("Launch zero-rtt test"), seeded.map { it.second })
     rig.pass(6_000)
+    assertEquals(ThreadStatus.Current, thread.model.value.status)
+    assertEquals(seeded, shown())
+    thread.close()
     rig.assertQuiet()
   }
 
@@ -228,6 +233,28 @@ class NewThreadTest {
     rig.pass(50)
     assertEquals(LaunchPhase.Starting, handle.model.value.phase)
     assertEquals(1, rig.launches().size)
+  }
+
+  @Test
+  fun aTapWhileTheDraftsImagesAreReadStartsNothingOnceTheDraftChangesOrTheScreenCloses() = runTest {
+    val rig = paired()
+    val changed = rig.core.newThread()
+    changed.edit("Ship it")
+    changed.start()
+    changed.edit("Ship it tomorrow")
+    rig.pass(2_000)
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null), changed.model.value.phase)
+    changed.close()
+    rig.restart()
+    rig.pass()
+
+    val left = rig.core.newThread()
+    left.start()
+    left.close()
+    rig.pass(2_000)
+    val back = rig.core.newThread()
+    assertEquals(LaunchPhase.Editing to "Ship it tomorrow", back.model.value.let { it.phase to it.text })
+    assertTrue(rig.launches().isEmpty())
   }
 
   @Test

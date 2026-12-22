@@ -114,6 +114,15 @@
     "options",
     "provider"
   ],
+  "workspacePreparation": [
+    "baseRef",
+    "branch",
+    "discoveredOptional",
+    "repositories",
+    "startFromOrigin",
+    "type",
+    "worktreePath"
+  ],
   "lineage": [
     "parentThreadId",
     "relationshipToParent",
@@ -1105,6 +1114,31 @@
     "scope",
     "warning"
   ],
+  "itemPushHooks": [
+    "branch",
+    "commands",
+    "files"
+  ],
+  "itemPushHookCommands": [
+    "command",
+    "name"
+  ],
+  "itemLinkedSender": [
+    "environmentId",
+    "threadId",
+    "title"
+  ],
+  "itemContext": [
+    "guest",
+    "records",
+    "version"
+  ],
+  "itemGuest": [
+    "guestMessageId",
+    "name",
+    "shareId",
+    "text"
+  ],
   "itemChanges": [
     "fileType",
     "mimeType",
@@ -1543,10 +1577,19 @@
   "approvalScopes": [
     "project"
   ],
+  "fullAccessOverrides": [
+    "ask_rule",
+    "provider_check"
+  ],
   "messageRoles": [
     "assistant",
     "system",
     "user"
+  ],
+  "workspaceStrategies": [
+    "existing_worktree",
+    "root",
+    "worktree"
   ],
   "capabilityTypes": [
     "live",

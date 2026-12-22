@@ -1,9 +1,17 @@
 package dev.deepu.fast.app.ui
 
+import dev.deepu.fast.app.actions.ActionWords
+import dev.deepu.fast.core.RunId
+import dev.deepu.fast.core.actions.ActionFailure
+import dev.deepu.fast.core.actions.ActionPhase
+import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.present.CallState
 import dev.deepu.fast.core.present.CompactionState
 import dev.deepu.fast.core.present.FeedLabel
 import dev.deepu.fast.core.present.Steps
+import dev.deepu.fast.core.present.ThreadHeader
+import dev.deepu.fast.core.present.ThreadWorkspace
 import dev.deepu.fast.core.present.WorkAction
 import kotlin.test.assertEquals
 import org.junit.Test
@@ -23,6 +31,30 @@ class WordsTest {
     assertEquals(WorkAction.entries.toSet(), GOLDEN.flatMap { (label, _) -> (label as? FeedLabel.Tally)?.let { listOfNotNull(it.first, it.second) }.orEmpty() }.map { it.action }.toSet())
     assertEquals(CallState.entries.toSet(), GOLDEN.mapNotNull { (label, _) -> (label as? FeedLabel.Command)?.state }.toSet())
     assertEquals(CompactionState.entries.toSet(), GOLDEN.mapNotNull { (label, _) -> (label as? FeedLabel.Compaction)?.state }.toSet())
+  }
+
+  @Test
+  fun whereAThreadRunsStartsWithItsWorkspaceAccessAndPlanAndNeverCallsAMissingWorktreeACheckout() {
+    val branch = "t3/a-branch-name-long-enough-to-fill-the-whole-line-on-a-phone"
+    val header = ThreadHeader("Fix it", "App", null, null, projectRoot = "/work/clients/app", branch = branch, workspace = ThreadWorkspace.WorktreeComing, runtime = RuntimeMode.FullAccess, plan = true)
+    assertEquals("New worktree · Full access · Plan · Studio · …/clients/app · $branch", Words.place(header, "Studio"))
+    assertEquals("Worktree not made · Full access", Words.place(ThreadHeader("", null, null, null, workspace = ThreadWorkspace.WorktreeMissing, runtime = RuntimeMode.FullAccess), null))
+    assertEquals(
+      "Worktree · Full access · Plan\nHost: Studio\nProject: /work/clients/app\nWorktree: /work/worktrees/app-1\nBranch: $branch",
+      Words.placeInFull(header.copy(workspace = ThreadWorkspace.Worktree, worktreePath = "/work/worktrees/app-1"), "Studio"),
+    )
+  }
+
+  @Test
+  fun aSetupRetryReadsRightWithAndWithoutAThreadTitle() {
+    val retry = ThreadCommand.RetrySetup(RunId("run-1"))
+    val refused = ActionPhase.Failed(ActionFailure.Refused, null)
+    assertEquals("Retrying setup of “Fix it”…", ActionWords.line(retry, "Fix it", ActionPhase.Sending))
+    assertEquals("Couldn't retry setup of “Fix it”. The host has no setup to run again here.", ActionWords.line(retry, "Fix it", refused))
+    for (title in listOf(null, " ")) {
+      assertEquals("Retrying setup…", ActionWords.line(retry, title, ActionPhase.Sending))
+      assertEquals("Couldn't retry setup. The host has no setup to run again here.", ActionWords.line(retry, title, refused))
+    }
   }
 
   private companion object {
@@ -96,6 +128,7 @@ class WordsTest {
         FeedLabel.Stock.Handoff to "Context handed off",
         FeedLabel.Stock.Fork to "Thread forked",
         FeedLabel.Stock.ThreadCreated to "Thread created",
+        FeedLabel.Stock.ThreadMoved to "Thread moved",
         FeedLabel.Stock.FeedbackRequest to "Feedback request",
         FeedLabel.Stock.MoveThread to "Move this thread",
         FeedLabel.Stock.LinkAccount to "Link account",

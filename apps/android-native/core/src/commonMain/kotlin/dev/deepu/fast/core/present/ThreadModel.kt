@@ -2,6 +2,9 @@ package dev.deepu.fast.core.present
 
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.RuntimeRequestId
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.PushHooks
+import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Timestamp
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.outbox.RequestShown
@@ -23,6 +26,7 @@ class ThreadModel internal constructor(
   val composer: ComposerModel,
   val operations: List<OperationModel>,
   val queue: QueueModel,
+  val setup: SetupModel?,
   internal val owner: Any,
   internal val proof: VisitProof?,
 ) {
@@ -33,7 +37,39 @@ class ThreadModel internal constructor(
 
 enum class ThreadStatus { Opening, Syncing, Current, Offline, Retrying, Paused, Recovering, Deleted, Forbidden, Failed, Unpaired }
 
-data class ThreadHeader(val title: String, val project: String?, val providerInstanceId: String?, val model: String?)
+/**
+ * Where the thread runs: [projectRoot] tells two projects with one title apart, [worktreePath] is the worktree's folder once
+ * there is one, and [runtime] and [plan] are how the host runs its next turn. Null fields are not known yet.
+ * [family] names the thread this one lives inside and the hidden children below it that wait on the user.
+ */
+data class ThreadHeader(
+  val title: String,
+  val project: String?,
+  val providerInstanceId: String?,
+  val model: String?,
+  val family: ThreadFamily = ThreadFamily.None,
+  val projectRoot: String? = null,
+  val branch: String? = null,
+  val workspace: ThreadWorkspace? = null,
+  val worktreePath: String? = null,
+  val runtime: RuntimeMode? = null,
+  val plan: Boolean = false,
+)
+
+enum class ThreadWorkspace {
+  /** The project's own folder. */
+  Checkout,
+
+  /** The thread asked for a worktree and the host is still making it. */
+  WorktreeComing,
+
+  /** The thread asked for a worktree and making it failed or was stopped. Nothing runs in the checkout instead. */
+  WorktreeMissing,
+
+  Worktree,
+}
+
+data class ProjectLabel(val title: String, val root: String)
 
 enum class OlderHistory { None, Available, Loading, Failed }
 
@@ -43,6 +79,29 @@ enum class OlderHistory { None, Available, Loading, Failed }
  */
 @ConsistentCopyVisibility
 data class StopControl internal constructor(val run: RunId, val startedAtEpochMs: Long?, val operation: OperationModel?, val unresponsive: Boolean = false)
+
+/**
+ * The workspace the host prepares for [run] before its agent starts. [worktree] is false when the host checks the project's own
+ * checkout. [endedAtEpochMs] is when this try failed or was stopped, so another try of the same run is told apart from it.
+ */
+data class SetupModel(val run: RunId, val stage: SetupStage, val worktree: Boolean, val endedAtEpochMs: Long? = null)
+
+enum class SetupStage {
+  Preparing,
+
+  /** The agent runs. The project's setup script may still be going, or may have failed. */
+  Started,
+
+  /** Preparing failed and the agent never ran. The host can try the same message again. */
+  Failed,
+
+  /** The user stopped it before the agent ran. The host can try the same message again. */
+  Stopped,
+  ;
+
+  val canRetry: Boolean
+    get() = this == Failed || this == Stopped
+}
 
 /** [releasesHeld] is how many held queued messages a send starts too: the host lets the held queue go with the next message the user sends. */
 @ConsistentCopyVisibility
@@ -62,9 +121,9 @@ data class QueueModel internal constructor(val messages: List<QueuedMessage>, va
   }
 }
 
-/** One queued message. [cancel] is the live request to take it out of the queue. */
+/** One queued message in its writer's own words. [author] is null for the user's own. [cancel] is the live request to take it out of the queue. */
 @ConsistentCopyVisibility
-data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val held: Boolean, val cancel: OperationModel?)
+data class QueuedMessage internal constructor(val run: RunId, val messageId: String, val text: String, val author: MessageAuthor?, val held: Boolean, val cancel: OperationModel?)
 
 enum class SendOffer { Send, Queue, Unavailable }
 
@@ -169,6 +228,9 @@ enum class Refusal {
   Unpaired,
   StaleDraft,
   Storage,
+
+  /** An earlier answer to the request went first, so this one was not sent. */
+  EarlierAnswer,
 }
 
 /**
@@ -195,6 +257,8 @@ class ApprovalCard internal constructor(
   val prompt: String?,
   val reason: String?,
   val appName: String?,
+  val pushHooks: PushHooks?,
+  val fullAccessOverride: FullAccessOverride?,
   val choices: List<ApprovalChoice>,
   val takesFeedback: Boolean,
   internal val shown: RequestShown,

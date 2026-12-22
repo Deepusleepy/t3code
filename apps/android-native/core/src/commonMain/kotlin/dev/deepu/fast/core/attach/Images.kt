@@ -37,12 +37,21 @@ fun interface ImageSource {
 /** What became of one pick or share. [noRoom] did not fit in the message; [notKept] found no draft to go to or could not be saved; [unusable] could not be read or breaks [ImageRules]. */
 data class Intake(val added: Int, val noRoom: Int, val notKept: Int, val unusable: Int) {
   companion object {
+    /** The user cleared the draft the images were for, so there is nothing to tell. */
+    val CLEARED = Intake(added = 0, noRoom = 0, notKept = 0, unusable = 0)
+
     fun nowhere(count: Int) = Intake(added = 0, noRoom = 0, notKept = count, unusable = 0)
   }
 }
 
+/**
+ * What this device knows of the images it stored for a composer. Before [Done] an empty list does not say there are none.
+ * [Failed] means it stopped trying until asked again; what it stored is kept and text may go without it.
+ */
+enum class StoredRead { Reading, Done, Failed }
+
 /** The images a composer or draft holds, in order, and how many more of a pick or share are still being made ready for it. */
-data class HeldImages(val images: List<LocalImage>, val preparing: Int) {
+data class HeldImages(val images: List<LocalImage>, val preparing: Int, val stored: StoredRead = StoredRead.Done) {
   /** How many more images fit beside these and those still being made ready. */
   val room: Int
     get() = (ImageRules.MAX_PER_MESSAGE - images.size - preparing).coerceAtLeast(0)
@@ -53,6 +62,7 @@ data class HeldImages(val images: List<LocalImage>, val preparing: Int) {
 
   companion object {
     val NONE = HeldImages(emptyList(), 0)
+    val LOADING = HeldImages(emptyList(), 0, StoredRead.Reading)
   }
 }
 
@@ -68,14 +78,19 @@ sealed interface ImageSlot {
   data class Sent(val env: EnvironmentId, val messageId: String) : ImageSlot
 }
 
-/** One image of a message as the transcript shows it: its place in the message and the host's id for it. */
-data class ImageRef(val messageId: String, val index: Int, val attachmentId: String)
+/**
+ * One image of a message as the transcript shows it: the host's id for it and what the host says it is. A host gives an
+ * upload a new id when a message takes it, so a copy this device sent is known by [sentAs], the place it had in the message
+ * as sent, until that new id is recorded. Null once anything about the message leaves that place in doubt.
+ */
+data class ImageRef(val messageId: String, val attachmentId: String, val name: String, val mimeType: String, val sizeBytes: Long, val sentAs: Int? = null)
 
 /** A file that shows an image. [thumbPath] is a small copy when this device made one. */
 data class ImageFile(val path: String, val thumbPath: String?)
 
 object ImageRules {
   const val LOCAL_PREFIX = "local-"
+  private const val UPLOAD_PREFIX = "pending-"
   const val WIRE_TYPE = "image"
   const val MAX_BYTES = 10L * 1024 * 1024
   const val MAX_PER_MESSAGE = 10
@@ -85,6 +100,9 @@ object ImageRules {
   val MIME_TYPES = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
 
   fun isLocal(id: String): Boolean = id.startsWith(LOCAL_PREFIX)
+
+  /** Whether the host will still give the image another id: it is not uploaded yet, or no message took the upload yet. */
+  fun isProvisional(id: String): Boolean = isLocal(id) || id.startsWith(UPLOAD_PREFIX)
 
   fun fitsOneMessage(images: List<LocalImage>): Boolean = images.sumOf { it.sizeBytes } <= MAX_TOTAL_BYTES
 

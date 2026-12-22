@@ -5,6 +5,7 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ShellStreamValue
@@ -32,6 +33,7 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -186,6 +188,95 @@ class ThreadListPresenterTest {
     val archived = shell.with("t1") { it.copy(archivedAt = Timestamp(now)) }.with("t2") { it.copy(deletedAt = Timestamp(now)) }
     assertEquals(listOf("t3"), presenter().present(archived, emptyList(), now).map { it.ref.threadId.value })
     assertTrue(presenter().present(null, emptyList(), now).isEmpty())
+  }
+
+  private fun JsonObject.childOf(parent: String, relation: String = "subagent"): JsonObject {
+    val lineage = JsonObject((this["lineage"] as JsonObject) + ("parentThreadId" to JsonPrimitive(parent)) + ("rootThreadId" to JsonPrimitive(parent)))
+    val kind: Pair<String, JsonElement> = if (relation == "sideChat") "sideChat" to JsonPrimitive(true) else "relationshipToParent" to JsonPrimitive(relation)
+    return JsonObject(this + ("lineage" to JsonObject(lineage + kind)))
+  }
+
+  private fun JsonObject.asking(kind: String): JsonObject =
+    JsonObject(this + ("pendingRuntimeRequest" to JsonObject(mapOf("id" to JsonPrimitive("rq-$kind"), "kind" to JsonPrimitive(kind), "createdAt" to JsonPrimitive("2026-12-15T08:00:00.000Z")))))
+
+  private fun JsonObject.field(key: String, value: String): JsonObject = JsonObject(this + (key to JsonPrimitive(value)))
+
+  private fun JsonObject.without(key: String): JsonObject = JsonObject(this + (key to JsonNull))
+
+  private fun statuses(change: (id: String, thread: JsonObject) -> JsonObject): Map<String, RowStatus> =
+    presenter().present(fromWire(change), emptyList(), now).associate { it.ref.threadId.value to it.status }
+
+  @Test
+  fun aParentShowsWhatItsHiddenChildAsksAsTheOfficialClientsRollItUp() {
+    assertEquals(RowStatus.Working, statuses { _, thread -> thread }["t1"])
+    assertEquals(mapOf("t1" to RowStatus.Approval, "t3" to RowStatus.Idle), statuses { id, thread -> if (id == "t2") thread.childOf("t1") else thread })
+    assertEquals(
+      RowStatus.Input,
+      statuses { id, thread -> if (id == "t2") thread.childOf("t3").asking("user_input") else if (id == "t3") thread.field("latestRunRequestedAt", "2026-12-15T08:30:00.000Z") else thread }["t3"],
+      "an idle coordinator that already ran after the question leaves it to the user",
+    )
+    assertEquals(
+      RowStatus.Idle,
+      statuses { id, thread -> if (id == "t2") thread.childOf("t3").asking("user_input") else thread }["t3"],
+      "the host is about to wake the coordinator to answer it",
+    )
+    assertEquals(RowStatus.Working, statuses { id, thread -> if (id == "t2") thread.childOf("t1").asking("user_input") else thread }["t1"], "a live coordinator answers its subagent")
+    assertEquals(RowStatus.Input, statuses { id, thread -> if (id == "t2") thread.childOf("t1", "sideChat").asking("user_input") else thread }["t1"], "a side chat asks its user directly")
+    assertEquals(RowStatus.Working, statuses { id, thread -> if (id == "t2") thread.childOf("t1").field("creationSource", "provider") else thread }["t1"], "a provider's own subagent asks on its parent")
+    assertEquals(RowStatus.Working, statuses { id, thread -> if (id == "t2") thread.childOf("t1").field("status", "idle") else thread }["t1"], "a request whose run ended can no longer be answered")
+  }
+
+  @Test
+  fun aParentRowFollowsItsChildWhenOnlyTheChildChanges() {
+    val asking = fromWire { id, thread -> if (id == "t2") thread.childOf("t1") else thread }
+    val presenter = presenter()
+    assertEquals(RowStatus.Approval, presenter.present(asking, emptyList(), now).row("t1").status)
+    val answered = asking.with("t2") { it.copy(pendingRequest = null) }
+    assertEquals(RowStatus.Working, presenter.present(answered, emptyList(), now).row("t1").status)
+    assertEquals(RowStatus.Approval, presenter.present(answered.with("t2") { asking.threads["t2"]!! }, emptyList(), now).row("t1").status)
+  }
+
+  @Test
+  fun aSnoozedParentWakesWhileItsChildAsksAndSleepsAgainOnceAnswered() {
+    val asking =
+      fromWire { id, thread -> if (id == "t2") thread.childOf("t1") else thread }
+        .with("t1") { it.copy(pendingRequest = null, snoozedAt = Timestamp(now - 60_000), snoozedUntil = Timestamp(now + 3_600_000)) }
+    val quiet = asking.with("t2") { it.copy(pendingRequest = null) }
+    val presenter = presenter()
+    val sections = listOf(quiet, asking, quiet).map { presenter.present(it, emptyList(), now).row("t1").section }
+    assertEquals(listOf(ThreadListSection.Snoozed, ThreadListSection.Active, ThreadListSection.Snoozed), sections)
+  }
+
+  @Test
+  fun aParentLeadsToTheExactChildThatAsksAndTheChildNamesItsParent() {
+    val asks = ChildAsks.of(fromWire { id, thread -> if (id == "t2") thread.childOf("t1") else thread }.threads)
+    val child = ThreadRef(env, ThreadId("t2"))
+    assertEquals(listOf(child to ChildAsk.Approval), asks.family(env, ThreadId("t1")).asking.map { it.ref to it.ask })
+    assertEquals(ThreadRef(env, ThreadId("t1")) to ChildKind.Subagent, asks.family(env, ThreadId("t2")).parent?.let { it.ref to it.kind })
+    assertEquals(ThreadFamily.None, asks.family(env, ThreadId("t3")))
+  }
+
+  @Test
+  fun aRowAndItsScreenAgreeOnWhatIsAskedBelowAnArchivedSubagent() {
+    val asks =
+      ChildAsks.of(
+        fromWire { id, thread ->
+          when (id) {
+            "t2" -> thread.childOf("t3")
+            "t3" -> thread.childOf("t1").field("archivedAt", "2026-12-15T08:00:00.000Z").without("pendingRuntimeRequest")
+            else -> thread
+          }
+        }.threads
+      )
+    for (thread in listOf("t1", "t3")) assertEquals(asks.of(ThreadId(thread)), asks.family(env, ThreadId(thread)).asking.singleOrNull()?.ask, thread)
+    assertNull(asks.of(ThreadId("t1")))
+  }
+
+  @Test
+  fun aFinishedSubagentsOldApprovalIsNotOfferedWhenItsBackgroundTaskNeedsTheUser() {
+    val asks = ChildAsks.of(fromWire { id, thread -> if (id == "t2") thread.childOf("t1") else thread }.with("t2") { it.copy(status = RunStatus.Completed, activityLive = false, backgroundTaskNeedsUser = true) }.threads)
+    assertEquals(ChildAsk.Input, asks.of(ThreadId("t1")))
+    assertEquals(listOf(ChildAsk.Input), asks.family(env, ThreadId("t1")).asking.map { it.ask })
   }
 
   @Test

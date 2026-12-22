@@ -8,6 +8,7 @@ import dev.deepu.fast.core.RuntimeRequestId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OlderSettled
 import dev.deepu.fast.core.domain.OptIn
@@ -27,6 +28,14 @@ import dev.deepu.fast.core.domain.ThreadGroup
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.Timestamp
+import dev.deepu.fast.core.domain.FullAccessOverride
+import dev.deepu.fast.core.domain.GuestAuthor
+import dev.deepu.fast.core.domain.LinkedSender
+import dev.deepu.fast.core.domain.MessageSender
+import dev.deepu.fast.core.domain.PushHookCommand
+import dev.deepu.fast.core.domain.PushHooks
+import dev.deepu.fast.core.domain.TurnItem
+import dev.deepu.fast.core.present.derive.TypedFeed
 import dev.deepu.fast.core.engine.blob.ModelBlobs
 import dev.deepu.fast.core.persist.Blob
 import dev.deepu.fast.core.persist.BlobFormatException
@@ -92,6 +101,34 @@ class ModelBlobsTest {
   @Test fun everyStepOfTheLiveWindowTraceComesBackTheSame() = everyStep("window-live")
 
   @Test
+  fun whoWroteAMessageAndWhatAnApprovalWouldRunComeBackTheSame() {
+    val state =
+      TypedFeed.inline(
+        """
+        {"runs": [{"id": "r1", "ordinal": 1, "status": "running", "startedAt": 0}],
+         "items": [
+          {"id": "i1", "runId": "r1", "type": "user_message", "messageId": "m1", "text": "Check", "createdBy": "agent", "creationSource": "mcp", "senderThreadId": "t5", "scheduledTaskId": "task1", "linkedSender": {"environmentId": "e2", "threadId": "t6", "title": "Planner"}, "context": {"version": 1, "guest": {"guestMessageId": "g1", "name": "Ana", "text": "hi"}, "records": []}},
+          {"id": "i2", "runId": "r1", "type": "approval_request", "requestId": "q1", "requestKind": "command", "prompt": "Push?", "fullAccessOverride": "provider_check", "pushHooks": {"branch": "main", "files": [".git/hooks/pre-push"], "commands": [{"name": "lint", "command": "pnpm lint"}]}}
+         ]}
+        """,
+      )
+    assertRoundTrips(state, "senders and approval context")
+    val items = ArrayList<TurnItem>().also { list -> state.items.forEach(list::add) }
+    val approval = items.filterIsInstance<TurnItem.ApprovalRequest>().single()
+    assertEquals(PushHooks("main", listOf(".git/hooks/pre-push"), listOf(PushHookCommand("lint", "pnpm lint"))), approval.pushHooks)
+    assertEquals(FullAccessOverride.ProviderCheck, approval.fullAccessOverride)
+    val sender = items.filterIsInstance<TurnItem.UserMessage>().single().sender
+    assertEquals(MessageSender(ThreadId("t5"), LinkedSender(EnvironmentId("e2"), ThreadId("t6"), "Planner"), "task1", GuestAuthor("Ana", "hi")), sender)
+  }
+
+  @Test
+  fun aRunThatPreparesAWorktreeComesBackAsOne() {
+    val state = TypedFeed.inline("""{"runs": [{"id": "r0", "ordinal": 1, "status": "interrupted", "workspacePreparation": {"type": "worktree", "baseRef": "main"}}, {"id": "r1", "ordinal": 2, "status": "running", "startedAt": 5}], "items": []}""")
+    val back = ModelBlobs.thread.decode(ModelBlobs.thread.encode(state))
+    assertEquals(listOf(true, false), listOf("r0", "r1").map { back.runs[it]!!.preparesWorktree })
+  }
+
+  @Test
   fun aHeavyThreadComesBackTheSame() {
     val plain = HeavyThread.plain()
     assertRoundTrips(decodeSnapshot(plain.toString()), "heavy plain")
@@ -122,7 +159,7 @@ class ModelBlobsTest {
         interactionMode = InteractionMode.Plan,
         branch = "fix/list",
         worktreePath = "/work/app-wt",
-        lineage = Lineage(ThreadId("t0"), ThreadId("t-root"), listed = true),
+        lineage = Lineage(ThreadId("t0"), ThreadId("t-root"), LineageKind.SideChat),
         latestRunId = RunId("r2"),
         activeRunId = RunId("r3"),
         status = RunStatus.Waiting,
@@ -133,9 +170,10 @@ class ModelBlobsTest {
         latestRunCompletedAtKnown = false,
         latestRunQuiet = true,
         activityRunStartedAt = at(6),
+        activityLive = false,
         lastError = "boom",
         lastErrorClass = "Provider",
-        pendingRequest = PendingRequest(RuntimeRequestId("q1"), RequestKind.McpElicitation, at(7)),
+        pendingRequest = PendingRequest(RuntimeRequestId("q1"), RequestKind.McpElicitation, at(7), userOnly = true),
         pendingGuestMessageCount = 2,
         preview = "last words",
         latestUserMessageAt = at(8),
@@ -158,6 +196,7 @@ class ModelBlobsTest {
         lastVisitedAt = at(16),
         deletedAt = at(17),
         delegatedFrom = true,
+        createdByProvider = true,
       )
     val older = OlderSettled(at(18), Seq(77), mapOf("p1" to 4, "p2" to 1), SettledCursor(at(19), ThreadId("t9")), LoadState.Failed("offline"))
     val state =
@@ -172,7 +211,7 @@ class ModelBlobsTest {
       listOf(
         "ShellState" to 5,
         "Project" to 7,
-        "ThreadSummary" to 45,
+        "ThreadSummary" to 47,
         "OlderSettled" to 5,
       ),
       listOf(state, project, thread, older).map { it::class.simpleName to fieldCount(it) },

@@ -21,13 +21,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import dev.deepu.fast.app.PerfMarks
+import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.FastColors
 import dev.deepu.fast.app.theme.Glyph
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.PerfMarks
-import dev.deepu.fast.app.nav.WarmHandles
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.present.RowStatus
@@ -38,6 +42,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class StatusLook(val glyph: Glyph, val label: String, val color: Color, val timed: Boolean)
 
 val LocalHostLabels = staticCompositionLocalOf<Map<EnvironmentId, String>> { emptyMap() }
+
+/** True while more than one host is paired, so a slim row names its host. */
+val LocalManyHosts = staticCompositionLocalOf { false }
 
 fun RowStatus.look(colors: FastColors, busy: Boolean = false): StatusLook? =
   when (this) {
@@ -90,6 +97,16 @@ fun Modifier.openGesture(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) 
       onTap = { onOpen(ref) },
     )
   }
+
+fun Modifier.opensThread(ref: ThreadRef, warm: WarmHandles, onOpen: (ThreadRef) -> Unit): Modifier =
+  semantics(mergeDescendants = true) {
+    role = Role.Button
+    onClick {
+      onOpen(ref)
+      true
+    }
+  }
+    .openGesture(ref, warm, onOpen)
 
 fun ThreadListRow.displayTitle(): String = title ?: previewText ?: "Unconfirmed message"
 
@@ -229,6 +246,11 @@ fun ThreadSlimRow(row: ThreadListRow, warm: WarmHandles, onOpen: (ThreadRef) -> 
     ProjectBadge(row.projectTitle, bg = colors.slimProjectBg, fg = colors.slimProjectFg)
     Txt(row.displayTitle(), type.body, colors.foregroundMuted, Modifier.weight(1f), maxLines = 1)
     if (row.pinned) Icon(Glyphs.Pin, colors.iconMuted, theme.size.iconTiny)
+    if (LocalManyHosts.current) {
+      val labels = LocalHostLabels.current
+      val env = labels[row.ref.environmentId] ?: row.environmentLabel
+      if (env != null) Txt(env, type.label, colors.foregroundTertiary, Modifier.widthIn(max = theme.size.providerLabelMax), maxLines = 1)
+    }
     val snoozedUntil = row.snoozedUntilEpochMs
     val mono = type.footnoteMonoTnum
     if (row.section == ThreadListSection.Snoozed && snoozedUntil != null) {

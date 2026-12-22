@@ -68,6 +68,7 @@ internal class SettledHost(private val host: FakeHost, private val recent: Int =
         "branch" to JsonNull,
         "worktreePath" to JsonNull,
         "lineage" to JsonObject(mapOf("parentThreadId" to JsonNull, "relationshipToParent" to JsonNull, "rootThreadId" to JsonPrimitive(id))),
+        "creationSource" to JsonPrimitive("web"),
         "latestRunId" to JsonNull,
         "activeRunId" to JsonNull,
         "status" to JsonPrimitive("idle"),

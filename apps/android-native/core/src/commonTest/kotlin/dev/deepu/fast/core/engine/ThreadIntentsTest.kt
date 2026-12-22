@@ -28,6 +28,7 @@ import kotlin.test.assertNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 class ThreadIntentsTest {
   private val trace = Golden.json("trace/lifecycle")
@@ -179,6 +180,25 @@ class ThreadIntentsTest {
     val unshown = through(113, without = 52)
     val blind = Departure.Control(ControlCommand.Respond(T1, rq1, ApprovalDecision.Accept, null), assertNotNull(RequestShown.of(unshown, rq1)))
     assertEquals(GateAnswer.Over(OverReason.PromptNotShown), ThreadGate.answer(view(unshown), blind, 7, Grant()), "a request with no card can never be approved")
+  }
+
+  @Test
+  fun aPushHooksApprovalAnsweredForOneBranchOrOverrideDoesNotGoForAnother() {
+    val pending = through(113)
+    fun hooks(branch: String) =
+      buildJsonObject {
+        put("branch", JsonPrimitive(branch))
+        put("files", JsonArray(listOf(JsonPrimitive(".git/hooks/pre-push"))))
+        put("commands", JsonArray(emptyList()))
+      }
+    fun asked(hooks: JsonObject?, override: String?) =
+      pending.then(event(52).replacing("event", "payload", "pushHooks", value = hooks).replacing("event", "payload", "fullAccessOverride", value = override?.let(::JsonPrimitive)).at(125))
+    val main = asked(hooks("main"), null)
+    val shown = assertNotNull(RequestShown.of(main, rq1))
+    assertNull(refusal(respond(shown), main, Freshness.Current))
+    assertEquals(Refusal.RequestChanged, refusal(respond(shown), asked(hooks("release"), null), Freshness.Current))
+    assertEquals(Refusal.RequestChanged, refusal(respond(shown), asked(hooks("main"), "ask_rule"), Freshness.Current))
+    assertEquals(Refusal.RequestChanged, refusal(respond(shown), asked(null, null), Freshness.Current))
   }
 
   @Test

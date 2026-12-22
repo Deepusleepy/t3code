@@ -40,6 +40,9 @@ interface NewThreadHandle {
 
   fun detach(id: String)
 
+  /** Tries again to read the draft's stored images after [NewThreadModel.imagesUnread] said that failed. */
+  fun retryImages()
+
   fun pickHost(environment: EnvironmentId)
 
   fun pickProject(pick: ProjectPick)
@@ -60,14 +63,19 @@ interface NewThreadHandle {
 
   /**
    * The Start tap. [seen] is the model the screen drew and [text] the field's text, read together at the tap. [text] becomes
-   * the draft's text; the launch goes out only while [seen] can start and shows exactly where it would go.
+   * the draft's text; the launch goes out only while [seen] can start and shows exactly where it would go. A tap while the draft's
+   * images are still being read waits for them: it starts exactly this when there are none the screen had not shown, and
+   * otherwise, or when the draft changes first, starts nothing and [NewThreadModel.phase] says why. Closing this handle drops it.
    */
   fun start(seen: NewThreadModel, text: String)
 
   /** Leaves a locked launch behind: new ids, the same text and picks, editable again. A thread the earlier launch made on the host stays there. */
   fun editAgain()
 
-  /** Throws the text away and starts over with new ids. Picks stay. Nothing happens while starting. */
+  /**
+   * Throws the text and images away and starts over with new ids. Picks stay. Nothing happens while starting. The draft is gone
+   * once the store took that; when it cannot, the draft stays whole and fails as [LaunchFailure.NotCleared].
+   */
   fun discard()
 
   /** Idempotent. After it every method is a no-op. */
@@ -97,6 +105,8 @@ data class NewThreadModel(
   val plan: Boolean,
   val workspaces: List<WorkspaceMode>,
   val workspace: WorkspaceMode,
+  /** Whether [workspace] is final. While the project's t3.json decides it and is still reading or could not be read, Start waits for it or a pick. */
+  val workspaceDefault: WorkspaceDefault,
   /** The stored draft text. A field takes it when it opens; it does not need to follow it after. */
   val text: String,
   /** The draft's images in the order they go; while locked, the launch's. */
@@ -105,6 +115,8 @@ data class NewThreadModel(
   val preparing: Int,
   /** Whether the picked host takes images. */
   val takesImages: Boolean,
+  /** This device could not read what images it stored for the draft. They are kept, Start goes without them, and [NewThreadHandle.retryImages] tries again. */
+  val imagesUnread: Boolean,
   /** Text that arrived while the launch is locked or starting. It becomes the next draft's text, or joins [text] on [NewThreadHandle.editAgain]. */
   val kept: String,
   /** How many images arrived while the launch is locked or starting. They join the next draft as [kept] does. */
@@ -117,7 +129,11 @@ data class NewThreadModel(
   val factsLive: Boolean,
 ) {
   val canStart: Boolean
-    get() = blockers.isEmpty() && phase != LaunchPhase.Starting
+    get() = blockers.isEmpty() && !phase.holdsDraft
+
+  /** The workspace to show as picked: none while [workspaceDefault] is not settled, since [workspace] is only a stand-in then. */
+  val settledWorkspace: WorkspaceMode?
+    get() = workspace.takeIf { workspaceDefault == WorkspaceDefault.Settled }
 }
 
 data class ProjectChoice(val pick: ProjectPick, val title: String, val path: String?, val isScratch: Boolean = false)
@@ -133,14 +149,25 @@ data class ModelPick(val instanceId: String, val model: String)
 
 enum class WorkspaceMode { Local, NewWorktree }
 
+enum class WorkspaceDefault { Settled, Reading, Unreadable }
+
 enum class StartBlocker {
   NoHost, HostOffline, NeedsPairing, NoProject, NoModel, RuntimeUnsupported, PlanUnsupported, WorkspaceUnsupported,
+
+  /** The project's t3.json names the workspace and is still being read. A workspace the user picks starts at once. */
+  WorkspaceDefaultReading,
+
+  /** The project's t3.json names the workspace and could not be read. A workspace the user picks starts. */
+  WorkspaceDefaultUnreadable,
 
   /** The draft holds images and the host does not take uploads. */
   ImagesUnsupported,
 
   /** Images of a pick or share are still being made ready for the draft. */
   ImagesPreparing,
+
+  /** The draft's images are being read from this device's storage. */
+  ImagesLoading,
 
   /** The draft's images together are past what a host takes in one message. */
   ImagesTooLarge,
@@ -157,12 +184,19 @@ sealed interface LaunchPhase {
 
   data object Starting : LaunchPhase
 
+  /** The draft is being cleared on this device. Until that ends it is still the draft. */
+  data object Clearing : LaunchPhase
+
   /** The host made the thread with the first message. The draft is already a fresh one. */
   data class Started(val ref: ThreadRef) : LaunchPhase
 
   /** [message] is the host's own words when it gave any. */
   data class Failed(val reason: LaunchFailure, val message: String?) : LaunchPhase
 }
+
+/** Whether the draft waits for this phase to end before anything can change it. */
+val LaunchPhase.holdsDraft: Boolean
+  get() = this == LaunchPhase.Starting || this == LaunchPhase.Clearing
 
 enum class LaunchFailure {
   /** Nothing left this device. */
@@ -173,6 +207,15 @@ enum class LaunchFailure {
 
   /** This device could not store the launch before sending it, so nothing was sent. */
   NotSaved,
+
+  /** This device could not clear the stored draft, so all of it is still there. */
+  NotCleared,
+
+  /** Start was tapped while the draft's images were being read, and there are some the screen had not shown. Nothing was sent. */
+  ImagesFound,
+
+  /** Start was tapped while the draft's images were being read, and they could not be. Nothing was sent. */
+  ImagesUnread,
 
   /** This device's grant may not start threads. */
   NotPermitted,

@@ -20,6 +20,7 @@ internal class HostThreads(
   patches: List<RowPatch>,
   private val live: Boolean,
   val countsStale: Boolean = false,
+  private val asks: AskFollower = AskFollower(),
 ) {
   val env: EnvironmentId = presenter.environment
 
@@ -33,14 +34,16 @@ internal class HostThreads(
   val frontier: String?
     get() = older?.takeIf { live && it.load !is LoadState.Failed }?.next?.let { ThreadListPresenter.settledKey(it.settledAt.epochMs, it.threadId?.value ?: AFTER_EVERY_ID) }
 
-  fun row(id: String, held: ThreadSummary?, asked: Set<String>?, nowMs: Long): ThreadListRow? {
+  fun childAsks(): ChildAsks = asks.at(state?.threads)
+
+  fun row(id: String, held: ThreadSummary?, asks: ChildAsks, nowMs: Long): ThreadListRow? {
     val mine = patches[id]
     val hidden = mine != null && mine.any { it.effect === RowEffect.Hide }
     val listed = held?.takeIf(ThreadListPresenter::isListed)
     val summary = if (hidden) null else listed ?: mine?.firstNotNullOfOrNull { (it.effect as? RowEffect.Show)?.summary }
     if (summary == null) return if (id in unsent) presenter.unsentOnly(ThreadId(id)) else null
     val project = state?.projects?.get(summary.projectId.value)?.title.orEmpty()
-    val row = presenter.row(summary, project, listed != null && id in unsent, nowMs, asked != null && id in asked)
+    val row = presenter.row(summary, project, listed != null && id in unsent, nowMs, asks.of(summary.id))
     if (mine == null) return row
     val title = mine.lastOrNull { it.effect is RowEffect.Title }?.let { (it.effect as RowEffect.Title).title } ?: row.title
     return row.copy(title = title, pending = mine.any { !it.accepted })
@@ -81,7 +84,7 @@ internal class Inbox private constructor(
   private val frontier: String?,
   val model: ThreadListModel,
 ) {
-  private class Seen(val host: HostThreads, val asked: Set<String>?, val olderHeld: Int)
+  private class Seen(val host: HostThreads, val asks: ChildAsks, val olderHeld: Int)
 
   /** When the next snooze ends, which changes its row with no word from the host. */
   val nextWakeAtMs: Long?
@@ -106,7 +109,7 @@ internal class Inbox private constructor(
     for (row in waking) {
       val from = seen.firstOrNull { it.host.env == row.ref.environmentId } ?: continue
       val id = row.ref.threadId.value
-      look.put(from.host.env, id, from.host.row(id, from.host.state?.threads?.get(id), from.asked, nowMs))
+      look.put(from.host.env, id, from.host.row(id, from.host.state?.threads?.get(id), from.asks, nowMs))
     }
     val frontier = current.mapNotNull { it.frontier }.minOrNull()
     val settled = look.sections[SETTLED]
@@ -131,26 +134,22 @@ internal class Inbox private constructor(
       replaced += host.env
       val threads = host.state?.threads
       val older = host.older
-      val asked = threads?.let(ThreadListPresenter::askedThroughChildren)
+      val asks = host.childAsks()
       var olderHeld = 0
       threads?.forEach { thread ->
         if (older != null && isOlderSettledThread(thread, older.before)) olderHeld++
-        host.row(thread.id.value, thread, asked, nowMs)?.let(fresh::add)
+        host.row(thread.id.value, thread, asks, nowMs)?.let(fresh::add)
       }
-      for (id in host.unsent + host.patches.keys) if (threads == null || id !in threads) host.row(id, null, asked, nowMs)?.let(fresh::add)
-      return Seen(host, asked, olderHeld)
+      for (id in host.unsent + host.patches.keys) if (threads == null || id !in threads) host.row(id, null, asks, nowMs)?.let(fresh::add)
+      return Seen(host, asks, olderHeld)
     }
 
     fun changed(prior: Seen, host: HostThreads): Seen? {
       val ids = host.changedSince(prior.host) ?: return null
       val before = prior.host.state?.threads
       val threads = host.state?.threads
-      var asked = prior.asked
-      if (threads != null && (asked != null || ids.any { threads[it]?.lineage?.listed == false })) {
-        asked = ThreadListPresenter.askedThroughChildren(threads)
-        ids += prior.asked.orEmpty() - asked.orEmpty()
-        ids += asked.orEmpty() - prior.asked.orEmpty()
-      }
+      val asks = host.childAsks()
+      ids += asks.movedSince(prior.asks)
       val cut = host.older?.before ?: Timestamp.None
       var olderHeld = prior.olderHeld
       for (id in ids) {
@@ -160,9 +159,9 @@ internal class Inbox private constructor(
           if (was != null && isOlderSettledThread(was, cut)) olderHeld--
           if (held != null && isOlderSettledThread(held, cut)) olderHeld++
         }
-        put(host.env, id, host.row(id, held, asked, nowMs))
+        put(host.env, id, host.row(id, held, asks, nowMs))
       }
-      return Seen(host, asked, olderHeld)
+      return Seen(host, asks, olderHeld)
     }
 
     fun put(env: EnvironmentId, id: String, row: ThreadListRow?) {

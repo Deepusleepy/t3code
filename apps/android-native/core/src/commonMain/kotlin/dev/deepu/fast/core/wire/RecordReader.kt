@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.wire
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.RunId
@@ -12,11 +13,16 @@ import dev.deepu.fast.core.domain.Checkpoint
 import dev.deepu.fast.core.domain.CheckpointFile
 import dev.deepu.fast.core.domain.Detail
 import dev.deepu.fast.core.domain.FileTotals
+import dev.deepu.fast.core.domain.GuestAuthor
 import dev.deepu.fast.core.domain.InteractionMode
 import dev.deepu.fast.core.domain.ItemStatus
 import dev.deepu.fast.core.domain.Lineage
+import dev.deepu.fast.core.domain.LineageKind
+import dev.deepu.fast.core.domain.LinkedSender
 import dev.deepu.fast.core.domain.Message
+import dev.deepu.fast.core.domain.MessageOrigin
 import dev.deepu.fast.core.domain.MessageRole
+import dev.deepu.fast.core.domain.MessageSender
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.Plan
 import dev.deepu.fast.core.domain.PlanKind
@@ -96,9 +102,12 @@ internal object WireTokens {
     )
   val interactionMode = Tokens(InteractionMode.Unknown, "default" to InteractionMode.Default, "plan" to InteractionMode.Plan)
   val settledOverride = Tokens(SettledOverride.Unknown, "active" to SettledOverride.Active, "settled" to SettledOverride.Settled)
+  val preparesWorktree = Tokens(false, "worktree" to true).ignoring("root", "existing_worktree")
   val image = Tokens(false, "image" to true).ignoring("file")
   val notLoaded = Tokens(false, "not_loaded" to true).ignoring("active", "archived", "closed", "error", "idle")
   val subagent = Tokens(false, "subagent" to true).ignoring("fork")
+  val byProvider = Tokens(false, "provider" to true).ignoring("web", "mobile", "mcp", "server")
+  val liveActivity = Tokens(false, "preparing" to true, "starting" to true, "running" to true, "waiting" to true)
 }
 
 internal enum class CapabilityType {
@@ -187,14 +196,23 @@ internal object RunKeys : KeyTable("run") {
   val completedAt = time("completedAt")
   val queuePosition = key("queuePosition")
   val queueHeld = key("queueHeld")
+  val workspacePreparation = key("workspacePreparation")
 
   init {
     skip(
       "activeAttemptId", "checkpointId", "contextHandoffId", "delegatedCompletion", "delegatedTaskId", "explicitQueue",
       "freshContext", "manualContinuationOfRunId", "modelSelection", "output", "outputSchema", "providerThreadId",
       "restartCancelledBackgroundWork", "restartContinuationOfRunId", "rootNodeId", "sourcePlanRef",
-      "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt", "workspacePreparation",
+      "steerWhenReadyRunId", "usageLimitContinuationOfRunId", "workStartedAt",
     )
+  }
+}
+
+internal object WorkspacePreparationKeys : KeyTable("workspacePreparation") {
+  val type = required("type")
+
+  init {
+    skip("baseRef", "branch", "discoveredOptional", "repositories", "startFromOrigin", "worktreePath")
   }
 }
 
@@ -222,12 +240,38 @@ internal object MessageKeys : KeyTable("message") {
   val threadId = required("threadId")
   val createdAt = time("createdAt")
   val updatedAt = time("updatedAt")
+  val createdBy = required("createdBy")
+  val creationSource = required("creationSource")
+  val senderThreadId = key("senderThreadId")
+  val linkedSender = key("linkedSender")
+  val scheduledTaskId = key("scheduledTaskId")
+  val context = key("context")
 
   init {
-    skip(
-      "context", "createdBy", "creationSource", "delegatedCompletion", "followsThreadSelection", "idleCompaction", "linkedSender",
-      "mediaSizes", "nodeId", "notification", "scheduledTaskId", "senderThreadId", "workflowScript",
-    )
+    skip("delegatedCompletion", "followsThreadSelection", "idleCompaction", "mediaSizes", "nodeId", "notification", "workflowScript")
+  }
+}
+
+internal object LinkedSenderKeys : KeyTable("linkedSender") {
+  val environmentId = required("environmentId")
+  val threadId = required("threadId")
+  val title = required("title")
+}
+
+internal object MessageContextKeys : KeyTable("messageContext") {
+  val guest = key("guest")
+
+  init {
+    skip("version", "records")
+  }
+}
+
+internal object GuestKeys : KeyTable("guest") {
+  val name = required("name")
+  val text = required("text")
+
+  init {
+    skip("guestMessageId", "shareId")
   }
 }
 
@@ -236,9 +280,10 @@ internal object AttachmentKeys : KeyTable("attachment") {
   val name = required("name")
   val mimeType = required("mimeType")
   val type = required("type")
+  val sizeBytes = required("sizeBytes")
 
   init {
-    skip("fullSizeBytes", "sizeBytes", "source")
+    skip("fullSizeBytes", "source")
   }
 }
 
@@ -339,8 +384,8 @@ internal object ProviderThreadKeys : KeyTable("providerThread") {
   }
 }
 
-internal class LineageRead(private val parent: ThreadId?, private val root: ThreadId?, private val listed: Boolean) {
-  fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, root ?: self ?: throw WireFault("missing lineage.rootThreadId"), listed)
+internal class LineageRead(private val parent: ThreadId?, private val root: ThreadId?, private val kind: LineageKind) {
+  fun rootedAt(self: ThreadId?): Lineage = Lineage(parent, root ?: self ?: throw WireFault("missing lineage.rootThreadId"), kind)
 }
 
 internal class RecordReader(val reader: JsonReader, val pool: StringPool, private val ids: Array<String?>?) {
@@ -460,16 +505,26 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
   fun lineage(keys: KeyTable, resolve: () -> String?): LineageRead {
     var parent: String? = null
     var root: String? = null
-    var listed = true
+    var subagent = false
+    var sideChat = false
+    var workflowStep = false
     reader.readMembers(keys) { key ->
       when (key) {
         LineageKeys.parentThreadId -> parent = resolve()
-        LineageKeys.relationshipToParent -> if (WireTokens.subagent.readOrNull(reader) == true) listed = false
+        LineageKeys.relationshipToParent -> subagent = WireTokens.subagent.readOrNull(reader) == true
         LineageKeys.rootThreadId -> root = resolve()
-        LineageKeys.sideChat, LineageKeys.workflowStep -> if (!reader.readNull() && reader.readBoolean()) listed = false
+        LineageKeys.sideChat -> sideChat = !reader.readNull() && reader.readBoolean()
+        LineageKeys.workflowStep -> workflowStep = !reader.readNull() && reader.readBoolean()
       }
     }
-    return LineageRead(parent?.let(::ThreadId), root?.let(::ThreadId), listed)
+    val kind =
+      when {
+        sideChat -> LineageKind.SideChat
+        subagent -> LineageKind.Subagent
+        workflowStep -> LineageKind.WorkflowStep
+        else -> LineageKind.Listed
+      }
+    return LineageRead(parent?.let(::ThreadId), root?.let(::ThreadId), kind)
   }
 
   fun run(): Run {
@@ -484,6 +539,7 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var completedAt = Timestamp.None
     var queuePosition = 0
     var queueHeld = false
+    var preparesWorktree = false
     r.readMembers(RunKeys) { key ->
       when (key) {
         RunKeys.id -> id = id()
@@ -497,9 +553,10 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         RunKeys.completedAt -> completedAt = r.readTimestamp()
         RunKeys.queuePosition -> queuePosition = if (r.readNull()) 0 else r.readCount().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         RunKeys.queueHeld -> queueHeld = r.readBoolean()
+        RunKeys.workspacePreparation -> r.readMembers(WorkspacePreparationKeys) { preparesWorktree = WireTokens.preparesWorktree.readFrom(r) }
       }
     }
-    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld)
+    return Run(RunId(id), ordinal, status, MessageId(userMessageId), providerInstanceId, requestedAt, startedAt, completedAt, queuePosition, queueHeld, preparesWorktree)
   }
 
   fun attempt(): Attempt {
@@ -529,6 +586,12 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
     var attachments: List<Attachment> = emptyList()
     var createdAt = Timestamp.None
     var updatedAt = Timestamp.None
+    var createdBy = ""
+    var creationSource = ""
+    var senderThreadId: String? = null
+    var linked: LinkedSender? = null
+    var scheduledTaskId: String? = null
+    var guest: GuestAuthor? = null
     r.readMembers(MessageKeys) { key ->
       when (key) {
         MessageKeys.id -> id = id()
@@ -540,9 +603,51 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
         MessageKeys.threadId -> ownerOfLastRecord = id()
         MessageKeys.createdAt -> createdAt = r.readTimestamp()
         MessageKeys.updatedAt -> updatedAt = r.readTimestamp()
+        MessageKeys.createdBy -> createdBy = pooled()
+        MessageKeys.creationSource -> creationSource = pooled()
+        MessageKeys.senderThreadId -> senderThreadId = idOrNull()
+        MessageKeys.linkedSender -> linked = linkedSenderOrNull()
+        MessageKeys.scheduledTaskId -> scheduledTaskId = idOrNull()
+        MessageKeys.context -> guest = contextGuestOrNull()
       }
     }
-    return Message(MessageId(id), runId?.let(::RunId), role, text, !streaming, attachments, createdAt, updatedAt)
+    val sender = MessageSender.of(senderThreadId, linked, scheduledTaskId, guest)
+    return Message(MessageId(id), runId?.let(::RunId), role, text, !streaming, attachments, createdAt, updatedAt, MessageOrigin.of(role, createdBy, creationSource, sender))
+  }
+
+  fun linkedSenderOrNull(): LinkedSender? {
+    val r = reader
+    if (r.readNull()) return null
+    var environmentId = ""
+    var threadId = ""
+    var title = ""
+    r.readMembers(LinkedSenderKeys) { key ->
+      when (key) {
+        LinkedSenderKeys.environmentId -> environmentId = id()
+        LinkedSenderKeys.threadId -> threadId = id()
+        LinkedSenderKeys.title -> title = r.readString()
+      }
+    }
+    return LinkedSender(EnvironmentId(environmentId), ThreadId(threadId), title)
+  }
+
+  fun contextGuestOrNull(): GuestAuthor? {
+    val r = reader
+    if (r.readNull()) return null
+    var guest: GuestAuthor? = null
+    r.readMembers(MessageContextKeys) {
+      if (r.readNull()) return@readMembers
+      var name = ""
+      var text = ""
+      r.readMembers(GuestKeys) { key ->
+        when (key) {
+          GuestKeys.name -> name = r.readString()
+          GuestKeys.text -> text = r.readString()
+        }
+      }
+      guest = GuestAuthor(name, text)
+    }
+    return guest
   }
 
   fun attachments(): List<Attachment> {
@@ -554,15 +659,17 @@ internal class RecordReader(val reader: JsonReader, val pool: StringPool, privat
       var name = ""
       var mimeType = ""
       var image = false
+      var sizeBytes = 0L
       r.readMembers(AttachmentKeys) { key ->
         when (key) {
           AttachmentKeys.id -> id = r.readString()
           AttachmentKeys.name -> name = r.readString()
           AttachmentKeys.mimeType -> mimeType = pooled()
           AttachmentKeys.type -> image = WireTokens.image.readFrom(r)
+          AttachmentKeys.sizeBytes -> sizeBytes = r.readLong()
         }
       }
-      (out ?: ArrayList<Attachment>().also { out = it }).add(Attachment(id, name, mimeType, image))
+      (out ?: ArrayList<Attachment>().also { out = it }).add(Attachment(id, name, mimeType, image, sizeBytes))
     }
     return out ?: emptyList()
   }

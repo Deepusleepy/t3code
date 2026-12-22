@@ -23,6 +23,7 @@ import dev.deepu.fast.core.outbox.ReceiptStatus
 import dev.deepu.fast.core.persist.BlobFormatException
 import dev.deepu.fast.core.persist.CacheChange
 import dev.deepu.fast.core.persist.StoredShell
+import dev.deepu.fast.core.present.AskFollower
 import dev.deepu.fast.core.present.HostThreads
 import dev.deepu.fast.core.present.RowPatch
 import dev.deepu.fast.core.present.ThreadListPresenter
@@ -75,9 +76,10 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
 
+  val asks = AskFollower()
   private val presenter = ThreadListPresenter(parts.owner.env, label)
   @Volatile
-  var threads = HostThreads(presenter, null, emptySet(), emptyList(), live = false)
+  var threads = HostThreads(presenter, null, emptySet(), emptyList(), live = false, asks = asks)
     private set
 
   private var unsent: Set<String> = emptySet()
@@ -299,7 +301,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   }
 
   private fun publishThreads() {
-    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, countsStale && subscription.isLive)
+    threads = HostThreads(presenter, published.value.state, unsent, patches, subscription.isLive, countsStale && subscription.isLive, asks)
     parts.threadsChanged()
   }
 

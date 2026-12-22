@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.domain
 
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ItemId
 import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.RunId
@@ -270,6 +271,29 @@ data class QuestionOption(val label: String, val description: String?, val value
 /** [projectScope]: choosing it remembers the approval for the whole project, a change to the host's settings. */
 data class ApprovalOption(val decision: String, val label: String?, val warning: String?, val projectScope: Boolean)
 
+/** The repository push hooks an approval would run: hook files, and hooks Git's configuration defines. */
+data class PushHooks(val branch: String, val files: List<String>, val commands: List<PushHookCommand>)
+
+data class PushHookCommand(val name: String, val command: String)
+
+/**
+ * Who besides the user wrote a user message: the agent of [thread] on this host, the agent of a thread on a
+ * [linked] host, the scheduled task [scheduledTaskId], or a [guest] whose own words the host keeps apart.
+ */
+data class MessageSender(val thread: ThreadId?, val linked: LinkedSender?, val scheduledTaskId: String?, val guest: GuestAuthor?) {
+  companion object {
+    fun of(thread: String?, linked: LinkedSender?, scheduledTaskId: String?, guest: GuestAuthor?): MessageSender? =
+      if (thread == null && linked == null && scheduledTaskId == null && guest == null) null else MessageSender(thread?.let(::ThreadId), linked, scheduledTaskId, guest)
+  }
+}
+
+data class LinkedSender(val environmentId: EnvironmentId, val threadId: ThreadId, val title: String)
+
+data class GuestAuthor(val name: String, val text: String)
+
+/** Why an approval reached a thread that runs with full access. */
+enum class FullAccessOverride { AskRule, ProviderCheck }
+
 /** What a change did to its one file, when the host says so. A move or delete has none. */
 enum class FileAction {
   Create,
@@ -330,7 +354,7 @@ sealed interface TurnItem {
     val text: String,
     private val extras: Extras?,
   ) : TurnItem {
-    private class Extras(val attachments: List<Attachment>, val createdBy: String, val creationSource: String, val modelSwitchTo: String?)
+    private class Extras(val attachments: List<Attachment>, val createdBy: String, val creationSource: String, val modelSwitchTo: String?, val sender: MessageSender?)
 
     constructor(
       header: ItemHeader,
@@ -342,6 +366,7 @@ sealed interface TurnItem {
       creationSource: String,
       freshContext: Boolean,
       modelSwitchTo: String?,
+      sender: MessageSender? = null,
     ) : this(
       packed = packFlags(inputIntent, freshContext, createdBy, creationSource),
       header = header,
@@ -351,10 +376,11 @@ sealed interface TurnItem {
         if (
           attachments.isNotEmpty() ||
             modelSwitchTo != null ||
+            sender != null ||
             createdByCode(createdBy) == CODE_OTHER ||
             creationSourceCode(creationSource) == CODE_OTHER
         ) {
-          Extras(attachments, createdBy, creationSource, modelSwitchTo)
+          Extras(attachments, createdBy, creationSource, modelSwitchTo, sender)
         } else {
           null
         },
@@ -396,6 +422,9 @@ sealed interface TurnItem {
     val modelSwitchTo: String?
       get() = extras?.modelSwitchTo
 
+    val sender: MessageSender?
+      get() = extras?.sender
+
     val isQueuedTurn: Boolean
       get() = inputIntent == InputIntent.QueuedTurn
 
@@ -409,7 +438,8 @@ sealed interface TurnItem {
       creationSource: String = this.creationSource,
       freshContext: Boolean = this.freshContext,
       modelSwitchTo: String? = this.modelSwitchTo,
-    ): UserMessage = UserMessage(header, messageId, text, attachments, inputIntent, createdBy, creationSource, freshContext, modelSwitchTo)
+      sender: MessageSender? = this.sender,
+    ): UserMessage = UserMessage(header, messageId, text, attachments, inputIntent, createdBy, creationSource, freshContext, modelSwitchTo, sender)
 
     override fun withHeader(header: ItemHeader) = UserMessage(packed, header, rawMessageId, text, extras)
 
@@ -424,6 +454,7 @@ sealed interface TurnItem {
           createdBy == other.createdBy &&
           creationSource == other.creationSource &&
           modelSwitchTo == other.modelSwitchTo &&
+          sender == other.sender &&
           attachments == other.attachments)
 
     override fun hashCode(): Int {
@@ -436,11 +467,12 @@ sealed interface TurnItem {
       result = 31 * result + creationSource.hashCode()
       result = 31 * result + freshContext.hashCode()
       result = 31 * result + (modelSwitchTo?.hashCode() ?: 0)
+      result = 31 * result + (sender?.hashCode() ?: 0)
       return result
     }
 
     override fun toString(): String =
-      "UserMessage(header=$header, messageId=$messageId, text=$text, attachments=$attachments, inputIntent=$inputIntent, createdBy=$createdBy, creationSource=$creationSource, freshContext=$freshContext, modelSwitchTo=$modelSwitchTo)"
+      "UserMessage(header=$header, messageId=$messageId, text=$text, attachments=$attachments, inputIntent=$inputIntent, createdBy=$createdBy, creationSource=$creationSource, freshContext=$freshContext, modelSwitchTo=$modelSwitchTo, sender=$sender)"
 
     private companion object {
       val INTENTS = InputIntent.entries
@@ -615,6 +647,8 @@ sealed interface TurnItem {
     val reason: String?,
     val appName: String?,
     val options: List<ApprovalOption>?,
+    val pushHooks: PushHooks? = null,
+    val fullAccessOverride: FullAccessOverride? = null,
   ) : TurnItem {
     override fun withHeader(header: ItemHeader) = copy(header = header)
   }

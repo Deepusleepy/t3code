@@ -17,7 +17,9 @@ import dev.deepu.fast.core.present.ActionKind
 import dev.deepu.fast.core.present.OperationModel
 import dev.deepu.fast.core.present.Operations
 import dev.deepu.fast.core.present.PresentStep
+import dev.deepu.fast.core.present.ProjectLabel
 import dev.deepu.fast.core.present.Refusal
+import dev.deepu.fast.core.present.ThreadFamily
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.VisitProof
@@ -107,7 +109,9 @@ internal sealed interface ThreadMessage {
 
   class Parsed(val key: String, val source: TextChunks, val doc: StreamingMarkdown?) : ThreadMessage
 
-  class Project(val title: String?) : ThreadMessage
+  class Project(val label: ProjectLabel?) : ThreadMessage
+
+  class Family(val family: ThreadFamily) : ThreadMessage
 
   data object Retained : ThreadMessage
 
@@ -141,7 +145,8 @@ private class VisitRefusal(val visit: Long, val model: OperationModel)
 internal class PreparedPaint(
   val state: ThreadState,
   val freshness: Freshness,
-  val project: String?,
+  val project: ProjectLabel?,
+  val family: ThreadFamily,
   val receipts: List<Receipt>,
   val modelOwner: Any,
   val presenter: ThreadPresenter,
@@ -154,7 +159,8 @@ internal class ThreadOwner(
   val thread: ThreadId,
   parts: EngineParts,
   private val outbox: Outbox,
-  initialProject: String? = null,
+  initialProject: ProjectLabel? = null,
+  initialFamily: ThreadFamily = ThreadFamily.None,
   private val initialFreshness: Freshness = Freshness.Stale(StaleReason.Paused),
   initialPaint: PreparedPaint? = null,
   sharedModelOwner: Any? = null,
@@ -177,7 +183,8 @@ internal class ThreadOwner(
   private var presentAsked = false
   private var paintArrived = false
   private var attachedOnce = false
-  private var project: String? = initialPaint?.project ?: initialProject
+  private var project: ProjectLabel? = initialPaint?.project ?: initialProject
+  private var family: ThreadFamily = initialPaint?.family ?: initialFamily
   private var threadReceipts: List<Receipt> = initialPaint?.receipts ?: emptyList()
   private var visitRefusals: List<VisitRefusal> = emptyList()
   private var refusals: List<OperationModel> = emptyList()
@@ -340,8 +347,12 @@ internal class ThreadOwner(
     post(ThreadMessage.Folds(toggled))
   }
 
-  fun project(title: String?) {
-    post(ThreadMessage.Project(title))
+  fun project(label: ProjectLabel?) {
+    post(ThreadMessage.Project(label))
+  }
+
+  fun family(family: ThreadFamily) {
+    post(ThreadMessage.Family(family))
   }
 
   fun retained() {
@@ -383,8 +394,13 @@ internal class ThreadOwner(
         }
       }
       is ThreadMessage.Project ->
-        if (message.title != project) {
-          project = message.title
+        if (message.label != project) {
+          project = message.label
+          presenter?.invalidate()
+        }
+      is ThreadMessage.Family ->
+        if (message.family != family) {
+          family = message.family
           presenter?.invalidate()
         }
       is ThreadMessage.Closed -> if (visitRefusals.any { it.visit <= message.visit }) showRefusals(visitRefusals.filter { it.visit > message.visit })
@@ -540,7 +556,7 @@ internal class ThreadOwner(
     val held = presenter ?: return
     val fast = allFast
     allFast = true
-    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, project, refusals)) {
+    when (val step = held.turn(published.value, changes, fast, inPlace && !paintJustShown, isLeased, threadReceipts, project, refusals, family)) {
       is PresentStep.Publish -> {
         publish(step.model)
         reportPresentedBytes(held, force = false)
@@ -606,7 +622,7 @@ internal class ThreadOwner(
 
   private fun adoptPrepared(prepared: PreparedPaint) {
     if (prepared.state.meta.id != thread || subscription.state != null || subscription.isGone) return
-    if (presenter != null || !isLeased || project != prepared.project || threadReceipts != prepared.receipts || prepared.modelOwner !== modelOwner) {
+    if (presenter != null || !isLeased || project != prepared.project || family != prepared.family || threadReceipts != prepared.receipts || prepared.modelOwner !== modelOwner) {
       showPaint(prepared.state)
       return
     }

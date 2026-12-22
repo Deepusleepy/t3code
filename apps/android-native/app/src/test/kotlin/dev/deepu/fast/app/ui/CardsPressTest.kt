@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
@@ -27,17 +28,28 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import dev.deepu.fast.app.corePlatform
 import dev.deepu.fast.app.coreScope
 import dev.deepu.fast.app.fakeSocketThread
 import dev.deepu.fast.app.nav.Route
 import dev.deepu.fast.app.nav.WarmHandles
+import dev.deepu.fast.app.newthread.NewThreadScreen
+import dev.deepu.fast.app.newthread.SharedText
 import dev.deepu.fast.app.theme.FastThemeProvider
 import dev.deepu.fast.app.thread.ThreadScreen
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.attach.HeldImages
+import dev.deepu.fast.core.attach.ImageSource
+import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.attach.PreparedImage
+import dev.deepu.fast.core.attach.StoredRead
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
@@ -46,25 +58,32 @@ import dev.deepu.fast.core.present.ApprovalCard
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
-import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Startup
 import dev.deepu.fast.core.runtime.T3Core
+import dev.deepu.fast.core.runtime.ThreadAction
 import dev.deepu.fast.core.runtime.ThreadHandle
 import java.io.File
+import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -89,7 +108,12 @@ class CardsPressTest {
   private val fontScale = mutableFloatStateOf(1f)
   private val restoration = StateRestorationTester(compose)
   private var away = false
+  private var newThread = false
+  private val store = GatedStore()
+  private val vault = InMemoryVault()
+  private var process: Job? = null
   private val returns = mutableIntStateOf(0)
+  private val openedThreads = ArrayList<ThreadRef>()
 
   private val screen: ThreadHandle
     get() = core.opened
@@ -103,31 +127,96 @@ class CardsPressTest {
       val shownOn = core
       FastThemeProvider {
         CompositionLocalProvider(LocalCompositionCountsForTests provides counts, LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)) {
-          ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {})
+          if (newThread) NewThreadScreen(shownOn, WarmHandles(shownOn), Route.NewThread("2"), SharedText(), {}, {})
+          else ThreadScreen(shownOn, WarmHandles(shownOn), Route.Thread("1", ref), mutableIntStateOf(0), null, {}, {}, {}, { openedThreads += it })
         }
       }
     }
   }
 
   private fun pairedCore(name: String): ScreenCore {
-    val dir = File(compose.activity.filesDir, name).apply { deleteRecursively() }
-    val core = ScreenCore(T3Core(corePlatform(dir, InMemoryVault(), host, host, scope, { "test" }, nowMs = ::realMs, elapsedMs = ::realMs)))
-    core.start()
-    core.lifecycle(AppLifecycle.Foreground)
-    runBlocking {
-      withTimeout(WAIT_MS) {
-        core.startup.first { it is Startup.Ready }
-        check(core.pair(world.pairingLink) is PairResult.Paired)
-      }
-    }
+    File(compose.activity.filesDir, name).deleteRecursively()
+    val core = startedCore(name)
+    runBlocking { withTimeout(WAIT_MS) { check(core.pair(world.pairingLink) is PairResult.Paired) } }
     return core
   }
+
+  private fun startedCore(name: String): ScreenCore {
+    val job = Job(scope.coroutineContext[Job]).also { process = it }
+    val core = ScreenCore(T3Core(corePlatform(File(compose.activity.filesDir, name), vault, host, host, CoroutineScope(scope.coroutineContext + job), { "test" }, nowMs = ::realMs, elapsedMs = ::realMs, driver = store)))
+    core.start()
+    core.lifecycle(AppLifecycle.Foreground)
+    runBlocking { withTimeout(WAIT_MS) { core.startup.first { it is Startup.Ready } } }
+    return core
+  }
+
+  /** The device's own database, whose reads of a composer's images can be held, and which can refuse to delete any. */
+  private class GatedStore(private val real: SQLiteDriver = AndroidSQLiteDriver()) : SQLiteDriver {
+    @Volatile var held: CountDownLatch? = null
+    @Volatile var refusesDeletes = false
+    val draftSaves = AtomicInteger()
+
+    override fun open(fileName: String): SQLiteConnection {
+      val connection = real.open(fileName)
+      return object : SQLiteConnection by connection {
+        override fun prepare(sql: String): SQLiteStatement {
+          val statement = connection.prepare(sql)
+          return object : SQLiteStatement by statement {
+            override fun step(): Boolean {
+              if (sql.startsWith("SELECT") && "FROM images WHERE kind = ?" in sql) held?.await()
+              if (refusesDeletes && sql.startsWith("DELETE FROM images")) throw IOException("disk full")
+              return statement.step().also { if (sql.startsWith("INSERT INTO launch_draft")) draftSaves.incrementAndGet() }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** New thread on a process that just started, whose stored draft is [text] and maybe a photo, with the read of its images held until [read]. */
+  private fun coldNewThread(text: String, photo: Boolean) {
+    leaveTheScreen()
+    core.newThread().apply {
+      edit(text)
+      if (photo) runBlocking { withTimeout(WAIT_MS) { check(attach(listOf(ImageSource { PreparedImage("photo", "thumb", "old.png", "image/png", 10, 4, 4) })).await().added == 1) } }
+      runBlocking { withTimeout(WAIT_MS) { model.first { it.canStart && it.images.isNotEmpty() == photo } } }
+      close()
+    }
+    val saves = store.draftSaves.get()
+    core.lifecycle(AppLifecycle.Background)
+    compose.waitUntil(WAIT_MS) { store.draftSaves.get() > saves }
+    runBlocking { process!!.cancelAndJoin() }
+    store.held = CountDownLatch(1)
+    core = startedCore("cards-press")
+    newThread = true
+    showTheScreen()
+    awaitNode(hasText("Start") and isEnabled())
+  }
+
+  private fun read() {
+    store.held!!.countDown()
+    store.held = null
+  }
+
+  private fun launches(): Int = synchronized(world) { world.launched.size }
 
   private class ScreenCore(private val core: T3Core) : T3Core by core {
     lateinit var opened: ThreadHandle
     var lateDrafts = false
+    var lateImages = false
 
-    override fun thread(ref: ThreadRef): ThreadHandle = core.thread(ref).let { if (lateDrafts) LateDraft(it) else it }.also { opened = it }
+    override fun thread(ref: ThreadRef): ThreadHandle =
+      core.thread(ref).let {
+        when {
+          lateDrafts -> LateDraft(it)
+          lateImages -> LateImages(it)
+          else -> it
+        }
+      }.also { opened = it }
+  }
+
+  private class LateImages(inner: ThreadHandle) : ThreadHandle by inner {
+    override val images = MutableStateFlow(HeldImages.LOADING)
   }
 
   private class LateDraft(private val inner: ThreadHandle) : ThreadHandle by inner {
@@ -224,7 +313,129 @@ class CardsPressTest {
   }
 
   @Test
+  fun aSendTappedWhileTheDraftsImagesAreReadGoesOnceWhenThereAreNone() {
+    core.lateImages = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("only words")
+    repeat(2) { compose.onNode(hasContentDescription("Send")).performClick() }
+    compose.waitForIdle()
+    assertEquals(emptyList(), texts())
+    showImages(HeldImages.NONE)
+    compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
+    compose.onNode(hasSetTextAction()).assert(hasText(""))
+    compose.waitForIdle()
+    assertEquals(listOf<String?>("only words"), texts())
+  }
+
+  @Test
+  fun aSendTappedWhileTheDraftsImagesAreReadSendsNothingWhenThereIsOneTheTextChangedOrTheScreenClosed() {
+    core.lateImages = true
+    reopenTheScreen()
+    val photo = LocalImage("local-1", "old.png", "image/png", 10, 4, 4, "photo", "thumb")
+    compose.onNode(hasSetTextAction()).performTextInput("words")
+    compose.onNode(hasContentDescription("Send")).performClick()
+    showImages(HeldImages(listOf(photo), 0))
+    awaitNode(hasText("This draft has images you had not seen yet", substring = true))
+    compose.onNode(hasContentDescription("Remove old.png")).assertExists()
+
+    showImages(HeldImages.LOADING)
+    compose.onNode(hasContentDescription("Send")).performClick()
+    compose.onNode(hasSetTextAction()).performTextInput(" and more ")
+    showImages(HeldImages.NONE)
+    awaitNode(hasText("changed just before it was sent", substring = true))
+
+    showImages(HeldImages.LOADING)
+    compose.onNode(hasContentDescription("Send")).performClick()
+    showImages(HeldImages(emptyList(), 0, StoredRead.Failed))
+    awaitNode(hasText("could not be read, so nothing was sent", substring = true))
+
+    showImages(HeldImages.LOADING)
+    compose.onNode(hasContentDescription("Send")).performClick()
+    val left = screen as LateImages
+    leaveTheScreen()
+    left.images.value = HeldImages.NONE
+    showTheScreen()
+    showImages(HeldImages.NONE)
+    compose.waitForIdle()
+    assertEquals(emptyList(), texts())
+  }
+
+  @Test
+  fun aTapWhileTheDraftsImagesAreStillReadQueuesOnceAndNeverStopsTheRunningAgent() {
+    onHost { world.ask(THREAD, emptyList()) }
+    awaitNode(hasContentDescription("Stop"))
+    core.lateImages = true
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).performTextInput("only words")
+    compose.onNode(hasContentDescription("Stop")).assertDoesNotExist()
+    compose.onNode(hasContentDescription("Queue message")).performClick()
+    showImages(HeldImages.NONE)
+    compose.waitUntil(WAIT_MS) { texts().isNotEmpty() }
+    compose.waitForIdle()
+    assertEquals(listOf<String?>("only words"), texts())
+    assertFalse(sent(INTERRUPT))
+  }
+
+  @Test
+  fun startTappedTwiceOnAColdStartWithOnlyWordsMakesOneThread() {
+    coldNewThread("only words", photo = false)
+    repeat(2) { compose.onNode(hasText("Start")).performClick() }
+    compose.waitForIdle()
+    assertEquals(0, launches())
+    read()
+    compose.waitUntil(WAIT_MS) { launches() > 0 }
+    compose.waitForIdle()
+    assertEquals(1, launches())
+  }
+
+  @Test
+  fun startTappedOnAColdStartWithAPhotoShowsItAndStartsNothing() {
+    coldNewThread("words", photo = true)
+    compose.onNode(hasText("Start")).performClick()
+    read()
+    awaitNode(hasText("This draft has images you had not seen yet", substring = true))
+    compose.onNode(hasContentDescription("Remove old.png")).assertExists()
+    assertEquals(0, launches())
+  }
+
+  @Test
+  fun startTappedOnAColdStartIsDroppedWhenTheScreenCloses() {
+    coldNewThread("only words", photo = false)
+    compose.onNode(hasText("Start")).performClick()
+    leaveTheScreen()
+    read()
+    showTheScreen()
+    runBlocking { withTimeout(WAIT_MS) { core.newThread().model.first { it.canStart } } }
+    compose.waitForIdle()
+    compose.onNode(hasSetTextAction()).assert(hasText("only words"))
+    assertEquals(0, launches())
+  }
+
+  @Test
+  fun clearOnAColdStartEmptiesTheDraftOrKeepsAllOfItAndSaysSo() {
+    coldNewThread("old words", photo = true)
+    store.refusesDeletes = true
+    compose.onNode(hasText("Clear")).performClick()
+    read()
+    awaitNode(hasText("This phone could not clear the draft", substring = true))
+    awaitNode(hasContentDescription("Remove old.png"))
+    compose.onNode(hasSetTextAction()).assert(hasText("old words"))
+
+    store.refusesDeletes = false
+    compose.onNode(hasText("Clear")).performClick()
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasContentDescription("Remove old.png") or hasText("old words")).fetchSemanticsNodes().isEmpty() }
+    compose.onNode(hasSetTextAction()).performTextInput("new words")
+    reopenTheScreen()
+    compose.onNode(hasSetTextAction()).assert(hasText("new words"))
+    compose.onNode(hasContentDescription("Remove old.png")).assertDoesNotExist()
+  }
+
+  private fun showImages(held: HeldImages) = compose.runOnIdle { (screen as LateImages).images.value = held }
+
+  @Test
   fun typingRecomposesNeitherTheComposerNorTheSendButton() {
+    awaitSettled()
+    runBlocking { withTimeout(WAIT_MS) { screen.images.first { it.stored == StoredRead.Done } } }
     compose.onNode(hasSetTextAction()).performTextInput("a")
     compose.waitForIdle()
     val before = counts["Composer"] to counts["SendButton"]
@@ -273,6 +484,187 @@ class CardsPressTest {
     compose.onNode(hasText("Allow")).performClick()
     awaitSent(RESPOND)
     assertEquals(listOf<String?>("rq-deploy"), synchronized(world) { world.ledger.committed.values.filter { it.string("type") == RESPOND }.map { it.string("requestId") } })
+  }
+
+  @Test
+  fun aSubagentsApprovalIsAnsweredFromItsParentAgainstTheSubagentsOwnRequest() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-old" to "Run ls?"))
+    }
+    awaitNode(hasText("Run ls?"))
+    onHost {
+      world.resolve(CHILD, "rq-old")
+      world.ask(CHILD, listOf("rq-new" to "Deploy to staging?"))
+    }
+    awaitNode(hasText("Deploy to staging?"))
+    compose.onNode(hasText("Run ls?")).assertDoesNotExist()
+    compose.onNode(hasText("Allow")).performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf<Pair<String?, String?>>(CHILD to "rq-new"), responses().map { it.string("threadId") to it.string("requestId") })
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+  }
+
+  @Test
+  fun everyCardSaysWhoseItIsWhenSubagentsAskToo() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-later" to "Run ls?"))
+    }
+    awaitNode(hasText("Approval from $CHILD_TITLE"))
+    onHost {
+      world.nest(EARLIER_CHILD, THREAD)
+      world.ask(EARLIER_CHILD, listOf("rq-earlier" to "Run ls?"))
+    }
+    awaitNode(hasText(EARLIER_CHILD_TITLE, substring = true))
+    compose.onNode(hasText("Approval from $CHILD_TITLE")).assertExists()
+
+    onHost { world.ask(THREAD, listOf("rq-own" to "Run ls?")) }
+    awaitNode(hasText("From this thread"))
+    awaitNode(hasText("Allow"))
+    compose.onNode(hasText("Approval from", substring = true)).assertDoesNotExist()
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+    onHost { world.resolve(THREAD, "rq-own") }
+
+    awaitNode(hasText("Approval from $CHILD_TITLE"))
+    awaitNode(hasText("Allow"))
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    compose.waitUntil(WAIT_MS) { count(RESPOND) == 2 }
+    assertEquals(listOf<String?>("rq-own", "rq-later"), responses().map { it.string("requestId") })
+  }
+
+  @Test
+  fun aDeclineAnotherDeviceBeatSaysSoInTheParentUntilDismissed() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-raced" to "Run ls?"))
+    }
+    awaitNode(hasText("Decline"))
+    onHost { world.resolveUnseen("rq-raced") }
+    compose.onNode(hasText("Decline")).performScrollTo().performClick()
+
+    val outcome = hasText("$CHILD_TITLE · Decision: Decline", substring = true)
+    awaitNode(outcome)
+    compose.waitUntil(WAIT_MS) { compose.onAllNodes(hasText("Allow")).fetchSemanticsNodes().isEmpty() }
+    reopenTheScreen()
+    compose.onNode(outcome).assertExists()
+    compose.onNode(hasText("Discard")).performScrollTo().performClick()
+    compose.waitForIdle()
+    compose.onNode(outcome).assertDoesNotExist()
+  }
+
+  @Test
+  fun anAnswerInAChildThatCanNoLongerBeReadCanBeDismissedFromTheParent() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-lost" to "Run ls?"))
+    }
+    awaitNode(hasText("Allow"))
+    onHost { world.revokeRead(CHILD) }
+    host.onClientWrite = { if (RESPOND in it) host.killAll() }
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    val line = hasText("$CHILD_TITLE · Decision: Allow", substring = true)
+    awaitNode(line)
+    compose.onNode(hasText("Dismiss")).performScrollTo().performClick()
+    compose.waitForIdle()
+    compose.onNode(line).assertDoesNotExist()
+  }
+
+  @Test
+  fun aRequestReplacedUnderTheTapSaysTheTapDidNotCount() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-swapped" to "Run ls?"))
+    }
+    awaitNode(hasText("Decline"))
+    val tap = compose.onNode(hasText("Decline")).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+    onHost { world.ask(CHILD, listOf("rq-swapped" to "Run rm -rf build?")) }
+    awaitNode(hasText("Run rm -rf build?"))
+    compose.runOnUiThread { tap() }
+
+    awaitNode(hasText("$CHILD_TITLE · Decision: Decline", substring = true))
+    compose.onNode(hasText("Run rm -rf build?")).assertExists()
+    assertFalse(sent(RESPOND))
+  }
+
+  @Test
+  fun aQueuedMessageNamesWhoWroteItAndShowsTheirOwnWords() {
+    onHost {
+      world.ask(THREAD, listOf("rq-busy" to "Run ls?"))
+      world.queue(THREAD, listOf("Message from guest Sam, sent by the owner:\n\nPlease add tests"), paused = false, author("""{"context": {"version": 1, "records": [], "guest": {"name": "Sam", "text": "Please add tests", "guestMessageId": "gm-1", "shareId": "s-1"}}}"""))
+      world.queue(THREAD, listOf("Rebase first"), paused = false, author("""{"createdBy": "agent", "creationSource": "mcp", "senderThreadId": "$CHILD"}"""))
+    }
+    fun assertNamed() {
+      awaitNode(hasText("Guest: Sam"))
+      compose.onNode(hasText("Please add tests")).assertExists()
+      compose.onNode(hasText("Message from guest", substring = true)).assertDoesNotExist()
+      compose.onNode(hasText("From $CHILD_TITLE")).assertExists()
+    }
+    assertNamed()
+    restoreOnAFreshCore()
+    assertNamed()
+  }
+
+  @Test
+  fun aSubagentsApprovalSaysItWaitsForTheConnectionWhileOffline() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-offline" to "Run ls?"))
+    }
+    awaitNode(hasText("Allow"))
+    host.refuseUpgrades = UNAVAILABLE
+    host.killAll()
+    awaitNode(hasText("Offline. You can answer once it reconnects."))
+    compose.onNode(hasText("Allow")).assertDoesNotExist()
+    host.refuseUpgrades = null
+    awaitNode(hasText("Allow"))
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w720dp-h360dp-land")
+  fun aSubagentsApprovalStaysWithinReachUnderFullListsInLandscape() {
+    onHost { world.ask(THREAD, listOf("rq-old" to "Run ls?")) }
+    val stale = runBlocking { withTimeout(WAIT_MS) { screen.model.first { model -> model.requests.any { it.answerable } } } }.requests.filterIsInstance<ApprovalCard>().single().choices.first()
+    onHost { world.resolve(THREAD, "rq-old") }
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.requests.isEmpty() } } }
+    repeat(OPERATIONS) { screen.act(ThreadAction.Respond(stale)) }
+    onHost {
+      world.queue(THREAD, (1..QUEUED).map { "queued $it" }, paused = true)
+      world.nest(CHILD, THREAD)
+      world.ask(CHILD, listOf("rq-reach" to "Run ls?"))
+    }
+    runBlocking { withTimeout(WAIT_MS) { screen.model.first { it.operations.size == OPERATIONS && it.queue.messages.size == QUEUED } } }
+    awaitNode(hasText("Allow"))
+
+    for (button in listOf(hasText("Allow"), hasText("Decline"))) {
+      compose.onNode(button).performScrollTo()
+      assertFullyShown(button)
+    }
+    compose.onNode(hasText("Allow")).performScrollTo().performClick()
+    awaitSent(RESPOND)
+    assertEquals(listOf<String?>("rq-reach"), responses().map { it.string("requestId") })
+  }
+
+  @Test
+  fun aSubagentsQuestionIsOneTapAwayFromItsParent() {
+    onHost {
+      world.nest(CHILD, THREAD)
+      world.askQuestions(CHILD, listOf("rq-a" to "Card A"))
+    }
+    val line = hasText(CHILD_TITLE, substring = true)
+    awaitNode(line)
+    compose.onNode(line).performSemanticsAction(SemanticsActions.OnClick)
+    assertEquals(listOf(ThreadRef(ref.environmentId, ThreadId(CHILD))), openedThreads)
+  }
+
+  @Test
+  fun aSubagentItsProviderRunsSaysWhoseItIsAndWhereItRunsAndOffersNoMessageField() {
+    onHost { world.nest(THREAD, CHILD, byProvider = true) }
+    awaitNode(hasText("This subagent takes no messages"))
+    awaitNode(hasText("Subagent of $CHILD_TITLE"))
+    compose.onNode(hasText("Checkout · Full access", substring = true)).assertExists()
+    compose.onNode(hasSetTextAction()).assertDoesNotExist()
   }
 
   @Test
@@ -483,6 +875,8 @@ class CardsPressTest {
     assertEquals(node.size.height.toFloat(), node.boundsInWindow.height, 1f, "the whole of it is on screen")
   }
 
+  private fun author(fields: String) = Json.parseToJsonElement(fields) as JsonObject
+
   private fun answerCardA() {
     awaitNode(hasText("Card A"))
     compose.onNode(hasText("web")).performScrollTo().performClick()
@@ -500,9 +894,17 @@ class CardsPressTest {
   }
 
   private fun reopenTheScreen() {
+    leaveTheScreen()
+    showTheScreen()
+  }
+
+  private fun leaveTheScreen() {
     away = true
     returns.intValue++
     compose.waitForIdle()
+  }
+
+  private fun showTheScreen() {
     away = false
     returns.intValue++
     compose.waitForIdle()
@@ -510,6 +912,12 @@ class CardsPressTest {
 
   private fun awaitStatus(match: (ThreadStatus) -> Boolean) {
     runBlocking { withTimeout(WAIT_MS) { screen.model.first { match(it.status) } } }
+  }
+
+  private fun awaitSettled() {
+    awaitStatus { it == ThreadStatus.Current }
+    compose.waitUntil(WAIT_MS) { core.facts.value[ref.environmentId]?.abilities != null }
+    compose.waitForIdle()
   }
 
   private fun feedbackField() = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasScrollAction()))
@@ -537,6 +945,10 @@ class CardsPressTest {
 
   private companion object {
     const val THREAD = "thread-3"
+    const val CHILD = "thread-4"
+    const val CHILD_TITLE = "Keep drafts"
+    const val EARLIER_CHILD = "thread-2"
+    const val EARLIER_CHILD_TITLE = "Fix scroll jump"
     const val RESPOND = "runtime-request.respond"
     const val INTERRUPT = "run.interrupt"
     const val CANCEL_QUEUED = "queued-run.cancel"

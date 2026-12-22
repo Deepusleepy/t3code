@@ -25,6 +25,13 @@ class CommandLedger(host: FakeHost, private val script: (ClientRequest) -> Reply
 
   fun kinds(): List<String?> = committed.values.map { it.string("text") ?: it.string("type") }
 
+  /** The host's reply to an answer whose request is no longer pending. The id stays rejected. */
+  fun refuseAnswered(request: ClientRequest): Reply.Fail {
+    val commandId = request.payload.string("commandId")!!
+    receipts[commandId] = Receipt(request.payload.string("threadId")!!, null, "Runtime request ${request.payload.string("requestId")} is resolved.")
+    return Reply.Fail(HostWire.dispatchFailure(commandId, request.payload.string("type")!!, "OrchestratorDispatchError", "Failed to dispatch orchestration V2 command"))
+  }
+
   private fun dispatch(request: ClientRequest): Reply {
     val command = request.payload
     val commandId = command.string("commandId")!!
@@ -54,7 +61,7 @@ class CommandLedger(host: FakeHost, private val script: (ClientRequest) -> Reply
   companion object {
     const val DISPATCH = "orchestration.dispatchCommand"
 
-    fun refusal(request: ClientRequest): Reply.Fail =
-      Reply.Fail(HostWire.dispatchFailure(request.payload.string("commandId")!!, request.payload.string("type")!!, "OrchestratorCommandRejectedError"))
+    fun refusal(request: ClientRequest, detail: String = "Command rejected"): Reply.Fail =
+      Reply.Fail(HostWire.dispatchFailure(request.payload.string("commandId")!!, request.payload.string("type")!!, "OrchestratorCommandRejectedError", detail))
   }
 }

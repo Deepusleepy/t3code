@@ -46,10 +46,15 @@ import dev.deepu.fast.core.outbox.Uploader
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.present.AskingChild
+import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.Inbox
+import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.ThreadStatus
+import dev.deepu.fast.core.setup.SetupProgress
+import dev.deepu.fast.core.setup.worktreeSetup
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
@@ -76,6 +81,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -150,6 +156,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
   private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
   private val threadActions = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ThreadActions(scope, ::actionHost, platform.newId, actionsState) }
+
+  private val answers = ChildAnswers(scope, platform.newId) { env -> hosts.value.byEnv[env]?.engine?.takeIf { startups.value is Startup.Ready } }
 
   override val startup: StateFlow<Startup> = startups.asStateFlow()
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
@@ -283,6 +291,15 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return LiveHandle(ref, lease, bind, engine.grantLease, platform.newId, stores.load()?.images) { factsByEnv.value[ref.environmentId]?.abilities?.attachments == true }
   }
 
+  override val childAnswers: StateFlow<List<ChildAnswer>>
+    get() = answers.answers
+
+  override fun childRequests(parent: ThreadRef, child: AskingChild): ChildRequests? = answers.open(parent, child)
+
+  override fun retryAnswer(answer: ChildAnswer) = answers.retry(answer)
+
+  override fun dismissAnswer(answer: ChildAnswer) = answers.dismiss(answer)
+
   override fun newThread(): NewThreadHandle {
     if (startups.value !is Startup.Ready) return EndedNewThread()
     return stores.load()?.launcher?.open() ?: EndedNewThread()
@@ -297,9 +314,17 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     hosts.value.byEnv[ref.environmentId]?.engine?.cancelPrefetch(ref.threadId)
   }
 
+  override fun threadTitle(ref: ThreadRef): String? =
+    hosts.value.byEnv[ref.environmentId]?.engine?.shell?.value?.state?.threads?.get(ref.threadId.value)?.let(ChildAsks::titleOf)
+
   override suspend fun imageFile(environment: EnvironmentId, ref: ImageRef): ImageFile? {
     val images = stores.load()?.images ?: return null
     return guarded { images.file(environment, ref) }
+  }
+
+  override suspend fun imageUnreadable(environment: EnvironmentId, ref: ImageRef) {
+    val images = stores.load()?.images ?: return
+    guarded { images.unreadable(environment, ref) }
   }
 
   private fun originOf(env: EnvironmentId): String? {
@@ -313,6 +338,11 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   override fun retryAction(id: ActionId) = threadActions.value.retry(id)
 
   override fun dismissAction(id: ActionId) = threadActions.value.dismiss(id)
+
+  override fun worktreeSetup(ref: ThreadRef, setups: Flow<SetupModel?>): Flow<SetupProgress?> {
+    val port = port(ref.environmentId) ?: return flowOf(null)
+    return worktreeSetup(port.sessions, ref.threadId, setups) { platform.onError(it) }.flowOn(platform.dispatchers.registry)
+  }
 
   override fun archived(environment: EnvironmentId): ArchivedHandle {
     if (startups.value !is Startup.Ready) return ClosedArchived(ArchivedState.Loading)
@@ -391,7 +421,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     stores.store(
       Stores(storage, drafts, feed, storesJob, images) {
         Launcher(
-          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim -> storage.user.saveLaunchDraft(draft, claim) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
+          storesScope, storage.launchDraftAtOpen, read?.mapTo(HashSet()) { it.owner.env }, { draft, claim, clears -> storage.user.saveLaunchDraft(draft, claim, clears) }, ::port, environments, facts, { env -> hosts.value.byEnv[env]?.engine?.shell },
           platform.newId, platform.bounds.draftSaveMs, platform.onError, images.launch,
         ) { env, thread, state -> hosts.value.byEnv[env]?.engine?.seedPaint(thread, state) }
       }
@@ -515,6 +545,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
       if (threadActions.isInitialized()) threadActions.value.forget(env)
+      answers.hostGone(env)
       swap(hosts.value.byEnv + (env to host))
       begin(host, held.storage)
       held.drafts.hostChanged(env)
@@ -583,6 +614,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val launch = launcher?.hostGone(env)
     hosts.value.byEnv[env]?.engine?.close()
     if (threadActions.isInitialized()) threadActions.value.forget(env)
+    answers.hostGone(env)
     swap(hosts.value.byEnv - env)
     held.storage.forgetHost(env, launch)
     guarded { held.images.forget(env) }
@@ -599,7 +631,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
           for (host in hosts.value.byEnv.values) {
             host.engine?.close()
             if (threadActions.isInitialized()) threadActions.value.forget(host.env)
+            guarded { held.images.forget(host.env) }
           }
+          answers.clear()
           swap(emptyMap())
           held.storage.fullReset(platform.fileExists, platform.blobs, platform.onError)
         } finally {
