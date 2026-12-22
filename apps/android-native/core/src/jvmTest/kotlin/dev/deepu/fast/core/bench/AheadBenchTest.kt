@@ -20,7 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * without reading likely threads ahead. Three threads move while the app is dead. The app starts, the
  * user looks at the list, presses the second most recent one for 80 ms and lets go: that is when the
  * clock starts. Both ways run against the same host state.
- * Run with `-Pbench=true -PbenchRounds=n --tests '*AheadBenchTest'`.
+ * Run with `-Pbench=true -PbenchRounds=n --tests '*AheadBenchTest'`. One round is a quick check of the
+ * easiest and the hardest setup, cold; from two on every setup runs, after a warmup.
  */
 class AheadBenchTest {
   private enum class Way(val title: String) {
@@ -31,7 +32,7 @@ class AheadBenchTest {
 
   private class Away(val title: String, val turns: Int, val toolsPerTurn: Int)
 
-  private class Setup(val profile: NetworkProfile, val hostName: String, val timesSlower: Int)
+  private class Setup(val profile: NetworkProfile, val hostName: String, val threadSnapshotMs: Long)
 
   private data class Case(val network: String, val host: String, val away: String, val way: Way)
 
@@ -55,24 +56,30 @@ class AheadBenchTest {
 
   private val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
   private val results = LinkedHashMap<Case, MutableList<Run>>()
+  private val failures = ArrayList<String>()
   private var told = 0
 
   @Test
   fun measureTapsAfterTimeAway() {
     val rounds = System.getProperty("fast.benchRounds")?.toIntOrNull() ?: 1
-    runBlocking { suite(SETUPS.first(), rounds = 1, record = false) }
-    for (setup in SETUPS) runBlocking { suite(setup, rounds, record = true) }
+    val quick = rounds == 1
+    if (!quick) runBlocking { suite(SETUPS.first(), rounds = 1, record = false) }
+    for (setup in if (quick) listOf(SETUPS.first(), SETUPS.last()) else SETUPS) runBlocking { suite(setup, rounds, record = true) }
     val report = report(rounds)
     File("build/bench").apply { mkdirs() }.resolve("ahead.txt").writeText(report)
     println(report)
+    assertEquals(emptyList(), failures)
   }
 
   private suspend fun suite(setup: Setup, rounds: Int, record: Boolean) {
-    SeededT3Server(simulateHostLatency = true, timesSlower = setup.timesSlower).use { server ->
+    SeededT3Server(simulateHostLatency = true, threadSnapshotMs = setup.threadSnapshotMs).use { server ->
       TcpShapingProxy(server.port, setup.profile).use { proxy ->
         val phones = listOf(false, true).associateWith { Phone(server, proxy, readsAhead = it) }
         try {
           for (phone in phones.values) phone.client().use { it.seed(SeedPlan(MOVING + STILL, emptyMap())) }
+          for (phone in phones.values) phone.catchUp()
+          server.awaitIdle(SEEDED_QUIET_MS)
+          server.visited.clear()
           repeat(rounds) {
             for (away in AWAYS) {
               suspend fun measure(way: Way, sentinel: String) {
@@ -86,6 +93,7 @@ class AheadBenchTest {
               phones.getValue(false).catchUp()
             }
           }
+          for (thread in server.visited - TAPPED.threadId.value) failures += "${setup.profile.name} ${setup.hostName}: $thread was marked as read and nobody opened it"
         } finally {
           for (phone in phones.values) phone.dir.deleteRecursively()
         }
@@ -119,8 +127,15 @@ class AheadBenchTest {
         it.open(TAPPED)
         it.awaitLive()
         it.awaitThreadLive(TAPPED)
-        it.release(TAPPED)
+        it.leave()
       }
+
+    /** The app goes behind another one, so what it holds is stored before the process dies. */
+    private suspend fun BenchClient.leave() {
+      release(TAPPED)
+      lifecycle(BenchLifecycle.Background)
+      delay(STORED_MS)
+    }
 
     suspend fun run(way: Way, sentinel: String): Run {
       server.resetStats()
@@ -137,7 +152,6 @@ class AheadBenchTest {
         val after = spent()
         val reads = server.stats().subscribes.filter { it.stream == "thread" }
         val listBytes = proxy.stats().rxWireBytes
-        assertEquals(0, server.stats().visitCommands, "reading ahead marks nothing as read")
 
         client.press(TAPPED, PRESS_MS)
         val upNs = System.nanoTime()
@@ -164,7 +178,7 @@ class AheadBenchTest {
             clientCpuMs = (after.cpuNs - before.cpuNs) / 1e6,
             clientAllocMb = (after.allocated - before.allocated) / 1e6,
           )
-        client.release(TAPPED)
+        client.leave()
         return run
       }
     }
@@ -225,12 +239,14 @@ class AheadBenchTest {
     val MOVING = listOf(ThreadRef(ENV, ThreadId("t-stale-small")), TAPPED, ThreadRef(ENV, ThreadId("t-stale-large")))
     val STILL = listOf(ThreadRef(ENV, ThreadId("t-approval")), ThreadRef(ENV, ThreadId("t-heavy-turn")))
     val SETUPS =
-      listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay).flatMap { listOf(Setup(it, "fast", timesSlower = 1), Setup(it, "slow", timesSlower = 9)) }
+      listOf(NetworkProfile.WifiLan, NetworkProfile.WanRelay).flatMap { listOf(Setup(it, "13 ms", 13), Setup(it, "200 ms", 200), Setup(it, "1 s", 1_000)) }
     /** Medians of 26.8 h of a real host's events. */
     val AWAYS = listOf(Away("1 min", turns = 4, toolsPerTurn = 8), Away("5 min", turns = 13, toolsPerTurn = 8), Away("1 h", turns = 32, toolsPerTurn = 15))
     const val PRESS_MS = 80L
+    const val STORED_MS = 250L
     const val LOOK_MS = 300L
     const val QUIET_MS = 60L
+    const val SEEDED_QUIET_MS = 1_000L
     const val READY_TIMEOUT_MS = 20_000L
   }
 }
