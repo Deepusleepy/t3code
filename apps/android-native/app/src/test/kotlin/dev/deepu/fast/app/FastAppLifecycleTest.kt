@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowCompat
 import dev.deepu.fast.core.runtime.AppLifecycle
@@ -19,6 +20,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -80,7 +82,8 @@ class FastAppLifecycleTest {
   fun networkMonitorReportsOfflineAndAvailableTransitions() {
     val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     val events = ArrayList<NetworkEvent>()
-    val monitor = NetworkMonitor(cm, events::add)
+    val metered = ArrayList<Boolean>()
+    val monitor = NetworkMonitor(cm, events::add, metered::add)
     monitor.start()
     try {
       val shadow = Shadows.shadowOf(cm)
@@ -92,6 +95,11 @@ class FastAppLifecycleTest {
       assertEquals(NetworkEvent.Unavailable, events.last())
       callback.onAvailable(active)
       assertEquals(NetworkEvent.Available, events.last())
+      val network = ShadowNetworkCapabilities.newInstance()
+      callback.onCapabilitiesChanged(active, network)
+      Shadows.shadowOf(network).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+      callback.onCapabilitiesChanged(active, network)
+      assertEquals(listOf(true, false), metered)
     } finally {
       monitor.stop()
     }

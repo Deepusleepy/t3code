@@ -111,6 +111,11 @@ internal sealed interface EngineMessage {
   class Visit(val owner: ThreadOwner, val request: VisitRequest) : EngineMessage
 
   data object ShellPublished : EngineMessage
+
+  class Listed(val moves: ListMoves) : EngineMessage
+
+  /** The thread's stream caught up, or stopped trying to. */
+  class Answered(val owner: ThreadOwner) : EngineMessage
 }
 
 internal class EngineParts(

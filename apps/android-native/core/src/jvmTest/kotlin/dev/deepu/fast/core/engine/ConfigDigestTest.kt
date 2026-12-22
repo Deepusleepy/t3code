@@ -7,6 +7,7 @@ import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.WireJson
 import dev.deepu.fast.core.persist.CountingDriver
 import dev.deepu.fast.core.persist.UserStore
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreRig
 import dev.deepu.fast.core.runtime.LinkStatus
@@ -428,17 +429,18 @@ class ConfigDigestTest {
 
     rig.core.lifecycle(AppLifecycle.Background)
     rig.pass(2_000)
+    val open = rig.ref(0).threadId.value
     val beforeResume = rig.host.requests.size
     rig.core.lifecycle(AppLifecycle.Foreground)
     rig.pass()
-    val resumeTags = rig.host.requests.drop(beforeResume).map { it.tag }.filter { it == SubscribeWire.THREAD || it == SubscribeWire.SHELL }
+    val resumeTags = rig.host.requests.drop(beforeResume).filter { it.tag == SubscribeWire.SHELL || it.payload.string("threadId") == open }.map { it.tag }
     assertEquals(listOf(SubscribeWire.THREAD, SubscribeWire.SHELL), resumeTags)
 
     val beforeReconnect = rig.host.requests.size
     rig.host.killAll()
     rig.pass(30_000)
     val reconnectReqs = rig.host.requests.drop(beforeReconnect)
-    val reconnectTags = reconnectReqs.map { it.tag }.filter { it == SubscribeWire.THREAD || it == SubscribeWire.SHELL }
+    val reconnectTags = reconnectReqs.filter { it.tag == SubscribeWire.SHELL || it.payload.string("threadId") == open }.map { it.tag }
     assertEquals(listOf(SubscribeWire.THREAD, SubscribeWire.SHELL), reconnectTags, "all=${reconnectReqs.map { "${it.connection}:${it.id}:${it.tag}" }}")
 
     screen.leave()

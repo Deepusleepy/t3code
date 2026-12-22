@@ -45,6 +45,7 @@ import kotlinx.coroutines.Delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -128,7 +129,58 @@ internal class HostThread(val id: ThreadId, private val snapshot: JsonObject, pr
   }
 }
 
-internal class HostShell(private val snapshot: JsonObject) {
+/** What the real host leaves out for a client that takes deltas: ShellStream.ts, applyShellStreamWireOptions. One for each stream. */
+internal class ListDeltas(private val nowMs: () -> Long) {
+  private class Sent(val thread: JsonObject, val atMs: Long)
+
+  private val sent = HashMap<String, Sent>()
+
+  fun of(values: List<JsonElement>): List<JsonElement> = values.mapNotNull { value -> delta(value as JsonObject) }
+
+  /** A resume names each thread once, by its last row. */
+  fun replayed(values: List<JsonElement>): List<JsonElement> {
+    val last = values.withIndex().mapNotNull { (index, value) -> threadOf(value as JsonObject)?.let { it.string("id") to index } }.toMap()
+    return of(values.filterIndexed { index, value -> threadOf(value as JsonObject)?.let { last[it.string("id")] == index } ?: true })
+  }
+
+  private fun threadOf(value: JsonObject): JsonObject? = if (value.string("kind") == "thread.updated") value.obj("thread") else null
+
+  private fun delta(value: JsonObject): JsonObject? {
+    if (value.string("kind") == "snapshot") {
+      sent.clear()
+      for (thread in value.obj("snapshot")!!["threads"] as? JsonArray ?: JsonArray(emptyList())) remember(thread as JsonObject)
+    }
+    if (value.string("kind") == "thread.removed") sent -= value.string("threadId")!!
+    val thread = threadOf(value) ?: return value
+    val id = thread.string("id")!!
+    if (value.string("location") != "active") {
+      sent -= id
+      return value
+    }
+    val before = sent[id]
+    val patch = before?.thread?.let { was -> if (was.keys.all(thread::containsKey)) thread.filter { (key, now) -> was[key] != now } else null }
+    if (before == null || patch == null || patch.size > MAX_PATCH_FIELDS) {
+      remember(thread)
+      return value
+    }
+    if (nowMs() - before.atMs < UNCHANGED_RESEND_MS && (patch.keys - "updatedAt").isEmpty()) return null
+    remember(thread)
+    val sequence = value.getValue("sequence")
+    if (patch.isEmpty()) return JsonObject(mapOf("kind" to JsonPrimitive("cursor"), "sequence" to sequence))
+    return JsonObject(mapOf("kind" to JsonPrimitive("thread.patched"), "sequence" to sequence, "location" to value.getValue("location"), "threadId" to JsonPrimitive(id), "patch" to JsonObject(patch)))
+  }
+
+  private fun remember(thread: JsonObject) {
+    sent[thread.string("id")!!] = Sent(thread, nowMs())
+  }
+
+  private companion object {
+    const val UNCHANGED_RESEND_MS = 5_000L
+    const val MAX_PATCH_FIELDS = 12
+  }
+}
+
+internal class HostShell(var snapshot: JsonObject, private val nowMs: () -> Long) {
   val happened = ArrayList<JsonObject>()
   val asks = ArrayList<Long?>()
 
@@ -139,7 +191,7 @@ internal class HostShell(private val snapshot: JsonObject) {
   var refusal: JsonObject? = null
 
   var answers = true
-  private val streams = ArrayList<HostStream>()
+  private val streams = LinkedHashMap<HostStream, ListDeltas>()
 
   fun subscribed(stream: HostStream) {
     val after = stream.request.payload.long("afterSequence")
@@ -149,10 +201,11 @@ internal class HostShell(private val snapshot: JsonObject) {
       stream.fail(error)
       return
     }
-    streams.removeAll { !it.open }
-    streams += stream
+    streams.keys.removeAll { !it.open }
+    val deltas = ListDeltas(nowMs)
+    streams[stream] = deltas
     val values = ArrayList<JsonElement>()
-    if (after == null) {
+    if (after == null || after > newest) {
       values += snapshot
       values += happened
     } else {
@@ -163,15 +216,17 @@ internal class HostShell(private val snapshot: JsonObject) {
         return
       }
     }
-    values += marker()
-    stream.emit(values)
+    stream.emit(deltas.replayed(values) + marker())
   }
+
+  private val newest: Long
+    get() = maxOf(happened.lastOrNull()?.long("sequence") ?: snapshot.obj("snapshot")!!.long("snapshotSequence")!!, through ?: 0)
 
   fun marker(): JsonObject = HostWire.shellSynchronized(through)
 
   fun happen(vararg events: JsonObject) {
     happened += events
-    for (stream in streams) if (stream.open) stream.emit(events.toList())
+    for ((stream, deltas) in streams) if (stream.open) deltas.of(events.toList()).takeIf { it.isNotEmpty() }?.let(stream::emit)
   }
 
   fun expected(): ShellState {
@@ -250,7 +305,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val temp = TempStorage()
   val driver = CountingDriver()
   val threads = LinkedHashMap<String, HostThread>()
-  val shell = HostShell(Golden.values("shell/snapshot").first())
+  val shell = HostShell(Golden.values("shell/snapshot").first()) { test.testScheduler.currentTime }
   var build = "0.9.0"
   var migration = 31
   var ackWindow: Int? = null
@@ -267,6 +322,10 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
   val portSubscribes = ArrayList<Pair<String, Boolean>>()
 
   var residents: Residents? = null
+  var ahead: AheadLane? = null
+
+  /** Round trip plus the host's own work for every thread subscribe. */
+  var threadAnswerMs = 0L
 
   var wallAheadMs = 0L
 
@@ -303,7 +362,15 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
         }
       stream.emit(event)
     }
-    host.onStream(SubscribeWire.THREAD) { stream -> threads.getValue(stream.request.payload.string("threadId")!!).subscribed(stream) }
+    host.onStream(SubscribeWire.THREAD) { stream ->
+      val thread = threads.getValue(stream.request.payload.string("threadId")!!)
+      if (threadAnswerMs == 0L) thread.subscribed(stream)
+      else
+        test.backgroundScope.launch(dispatcher) {
+          delay(threadAnswerMs)
+          if (stream.open) thread.subscribed(stream)
+        }
+    }
     host.onStream(SubscribeWire.SHELL) { stream -> shell.subscribed(stream) }
     host.onHttp { request -> pages(request) }
   }
@@ -366,6 +433,7 @@ internal class EngineRig(private val test: TestScope, val host: FakeHost = FakeH
           elapsedMs = elapsed,
           front = { front },
           network = { networkAvailable },
+          ahead = ahead,
           residents = residents ?: Residents(bounds) {},
           faults = { stream, fault -> faults += stream to fault },
           onError = errors::add,

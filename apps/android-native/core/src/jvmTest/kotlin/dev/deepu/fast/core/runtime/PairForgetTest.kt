@@ -5,6 +5,7 @@ import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.PreparedImage
 import dev.deepu.fast.core.auth.PairFailure
+import dev.deepu.fast.core.engine.AheadLimits
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.net.Blobs
@@ -92,8 +93,9 @@ class PairForgetTest {
     }
   }
 
-  private suspend fun TestScope.paired(both: Boolean = false): Rig {
+  private suspend fun TestScope.paired(both: Boolean = false, ahead: AheadLimits = AheadLimits()): Rig {
     val rig = Rig(this)
+    rig.core.ahead = ahead
     rig.core.start()
     rig.core.pair()
     if (both) assertIs<PairResult.Paired>(rig.core.core.pair(rig.awayWorld.pairingLink))
@@ -153,7 +155,7 @@ class PairForgetTest {
   }
 
   private suspend fun TestScope.pairedWithWork(): Rig {
-    val rig = paired(both = true)
+    val rig = paired(both = true, ahead = AheadLimits(threads = 0, threadsMetered = 0))
     rig.core.storeDraft(rig.core.ref(1), "Still mine")
     rig.core.core.share("shared", "Shared", emptyList())
     rig.core.pass(1_000)
