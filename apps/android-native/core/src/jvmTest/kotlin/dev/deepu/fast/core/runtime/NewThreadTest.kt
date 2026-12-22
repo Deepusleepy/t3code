@@ -15,6 +15,7 @@ import dev.deepu.fast.core.newthread.NewThreadModel
 import dev.deepu.fast.core.newthread.ProjectPick
 import dev.deepu.fast.core.newthread.StartBlocker
 import dev.deepu.fast.core.newthread.UnsentState
+import dev.deepu.fast.core.newthread.WorkspaceMode
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
 import kotlin.test.Test
@@ -25,6 +26,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NewThreadTest {
@@ -435,5 +437,82 @@ class NewThreadTest {
     assertTrue(checkNotNull(rig.core.share("share-1", "Keep me", emptyList())).saved)
     rig.pass()
     assertEquals(listOf("Keep me"), rig.core.unsent.value.map { it.line })
+  }
+
+  private fun CoreRig.startedInWorktree(text: String): NewThreadHandle {
+    val handle = core.newThread()
+    handle.pickProject(APP)
+    handle.edit(text)
+    until(handle) { StartBlocker.BranchesReading !in it.blockers }
+    handle.start()
+    until(handle) { it.phase != LaunchPhase.Starting }
+    return handle
+  }
+
+  private fun ClientRequest.workspace(): JsonObject = payload["workspaceStrategy"] as JsonObject
+
+  @Test
+  fun eachKindOfProjectStartsWhereItsHostAcceptsIt() = runTest {
+    val rig = paired()
+    rig.world.startsInWorktree = true
+    rig.host.killAll()
+    rig.pass(5_000)
+    rig.world.git.init("/work/project-app", listOf("fix/scroll", "main"), remote = listOf("main"))
+    val git = rig.startedInWorktree("A repository")
+    assertIs<LaunchPhase.Started>(git.model.value.phase)
+    assertEquals(listOf("worktree", "main", "true"), rig.launches().last().workspace().let { listOf(it.string("type"), it.string("baseRef"), it["startFromOrigin"].toString()) })
+
+    rig.world.git.init("/work/project-app/api", listOf("api-main"), default = "api-main")
+    assertIs<LaunchPhase.Started>(rig.startedInWorktree("A repository that holds another").model.value.phase)
+    assertEquals("main", rig.launches().last().workspace().string("baseRef"))
+
+    rig.world.git.init("/work/project-app", branches = emptyList())
+    val fresh = rig.startedInWorktree("A repository without a commit")
+    assertEquals(LaunchPhase.Editing to setOf(StartBlocker.NoCommits), fresh.model.value.let { it.phase to it.blockers })
+
+    rig.world.git.remove("/work/project-app")
+    val before = rig.launches().size
+    assertIs<LaunchPhase.Started>(rig.startedInWorktree("A folder with only another repository inside").model.value.phase)
+    assertEquals(listOf("root"), rig.launches().drop(before).map { it.workspace().string("type") })
+  }
+
+  @Test
+  fun aBranchThatIsGoneIsSaidAndTheDraftStartsOnceAnotherIsPicked() = runTest {
+    val rig = paired()
+    rig.world.git.init("/work/project-app", listOf("main", "old"))
+    val handle = rig.core.newThread()
+    handle.pickProject(APP)
+    handle.edit("Continue the old work")
+    handle.pickBase("old")
+    rig.pass(1_000)
+    rig.world.git.init("/work/project-app", listOf("main"))
+    handle.start()
+    val refused = rig.until(handle) { it.phase is LaunchPhase.Failed }
+    assertEquals(LaunchPhase.Failed(LaunchFailure.BaseRefused, "old") to "Continue the old work", refused.phase to refused.text)
+    assertFalse(refused.locked)
+    handle.pickBase("main")
+    handle.start()
+    assertIs<LaunchPhase.Started>(rig.until(handle) { it.phase is LaunchPhase.Started }.phase)
+    assertEquals(1, rig.world.launched.size)
+  }
+
+  @Test
+  fun aPickedBranchIsStillPickedAfterTheAppWasKilled() = runTest {
+    val rig = paired()
+    rig.world.git.init("/work/project-app", listOf("main", "release/2"))
+    val first = rig.core.newThread()
+    first.pickProject(APP)
+    first.pickBase("release/2")
+    first.edit("Backport")
+    rig.pass(1_000)
+    rig.kill()
+    rig.start()
+    rig.settle()
+    val again = rig.core.newThread(first.draft).model.value
+    assertEquals(Triple("Backport", WorkspaceMode.NewWorktree, "release/2"), Triple(again.text, again.workspace, again.base))
+  }
+
+  private companion object {
+    val APP = ProjectPick.Existing(ProjectId("project-app"))
   }
 }

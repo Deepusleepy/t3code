@@ -60,7 +60,7 @@ class NewThreadBenchTest {
     val hosts = listOf(EnvironmentModel(env, "Bench", "http://bench.local:3773", LinkStatus.Online))
     val facts = busyFacts(env)
     val shell = busyShell(projects = 300, threads = 5_000)
-    val draft = Draft(null, null, null, null, null, null, null, "Fix the flaky test in the list", ThreadId("t-new"), "c-new", MessageId("m-new"), null)
+    val draft = Draft(null, null, null, null, null, null, null, null, "Fix the flaky test in the list", ThreadId("t-new"), "c-new", MessageId("m-new"), null)
     val first = NewThreadPresenter.present(draft, LaunchPhase.Editing, hosts, facts, ShellIndex.of(shell), HeldImages.NONE)
     assertEquals(301, first.projects.size)
     assertEquals(ProjectPick.Scratch, first.projects.last().pick)

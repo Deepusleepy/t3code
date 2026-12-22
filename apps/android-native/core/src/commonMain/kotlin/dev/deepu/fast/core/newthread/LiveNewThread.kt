@@ -44,16 +44,17 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
 
   override fun pickHost(environment: EnvironmentId) {
     if (!writes || !held.state.value.isOpen) return
-    change { if (it.environment == environment) it else held.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null, needsHost = false)) }
+    change { if (it.environment == environment) it else held.holdingShownProject(it.copy(environment = environment, project = null, model = null, workspace = null, base = null, needsHost = false)) }
     launcher.startsAt(environment, held.state.value.draft.project)
   }
 
   override fun pickProject(pick: ProjectPick) {
     val host = models.value.host
-    change { it.copy(environment = host, project = pick) }
+    val shown = models.value.project
+    change { it.copy(environment = host, project = pick, base = if (pick == shown) it.base else null) }
     if (!writes || !held.state.value.isOpen) return
     launcher.startsAt(host, pick)
-    launcher.files.readAgain(host, pick)
+    launcher.readAgain(host, pick)
   }
 
   override fun pickModel(pick: ModelPick) {
@@ -66,6 +67,14 @@ internal class LiveNewThread(private val launcher: Launcher, private val held: L
   override fun pickPlan(on: Boolean) = change { it.copy(environment = it.environment ?: models.value.host, plan = on) }
 
   override fun pickWorkspace(mode: WorkspaceMode) = change { it.copy(environment = it.environment ?: models.value.host, workspace = mode) }
+
+  override fun pickBase(name: String) = change { it.copy(environment = it.environment ?: models.value.host, project = it.project ?: models.value.project, workspace = WorkspaceMode.NewWorktree, base = name) }
+
+  override fun findBranches(query: String): Deferred<List<Branch>?> {
+    val shown = models.value
+    val root = shown.projects.firstOrNull { it.pick == shown.project }?.path
+    return if (writes && shown.host != null && root != null) launcher.findBranches(shown.host, root, query) else CompletableDeferred(null)
+  }
 
   override fun edit(text: String) = change { NewThreadPresenter.edited(it, models.value, text) }
 
@@ -118,7 +127,7 @@ internal class EndedNewThread(override val draft: String) : NewThreadHandle {
     MutableStateFlow(
       NewThreadModel(
         hosts = emptyList(), host = null, projects = emptyList(), project = null, providers = emptyList(), model = null, runtimes = emptyList(), runtime = RuntimeMode.FullAccess,
-        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, workspaceDefault = WorkspaceDefault.Settled, text = "", arrived = "", images = emptyList(), preparing = 0,
+        canPlan = false, plan = false, workspaces = listOf(WorkspaceMode.Local), workspace = WorkspaceMode.Local, workspaceDefault = WorkspaceDefault.Settled, base = null, baseFromRemote = false, branches = emptyList(), hasMoreBranches = false, text = "", arrived = "", images = emptyList(), preparing = 0,
         takesImages = false, imagesUnread = false, unsaved = false, locked = false, phase = LaunchPhase.Editing, blockers = setOf(StartBlocker.NoHost), factsLive = false, elsewhere = false,
       )
     ).asStateFlow()
@@ -142,6 +151,10 @@ internal class EndedNewThread(override val draft: String) : NewThreadHandle {
   override fun pickPlan(on: Boolean) = Unit
 
   override fun pickWorkspace(mode: WorkspaceMode) = Unit
+
+  override fun pickBase(name: String) = Unit
+
+  override fun findBranches(query: String): Deferred<List<Branch>?> = CompletableDeferred(null)
 
   override fun edit(text: String) = Unit
 

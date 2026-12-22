@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.StateFlow
  * A draft is open in one place. Opening it again somewhere else ends this handle: [NewThreadModel.elsewhere] says so and every
  * method is a no-op from then on.
  *
+ * A new worktree starts from the branch the user picked, or else from the one the official apps take: the repository's default
+ * branch, or the current one when it names none. The host lists its branches when the draft opens, and Start waits for that.
+ *
  * Once the draft holds text or an image, the host and project the screen shows are held: another host coming online or
  * projects reordering never moves it, and a host or project that goes away leaves it waiting for a pick. Model, access, Plan
  * first and workspace are the user's picks or else the host's current defaults. A pick the host stops offering is never
@@ -61,6 +64,12 @@ interface NewThreadHandle {
   fun pickPlan(on: Boolean)
 
   fun pickWorkspace(mode: WorkspaceMode)
+
+  /** Starts the new worktree from the branch [name]. */
+  fun pickBase(name: String)
+
+  /** The project's branches whose name matches [query], or null when the host could not say. Cancelling it gives the question up. */
+  fun findBranches(query: String): Deferred<List<Branch>?>
 
   /** The field's text, saved as the draft. */
   fun edit(text: String)
@@ -111,6 +120,13 @@ data class NewThreadModel(
   val workspace: WorkspaceMode,
   /** Whether [workspace] is final. While the project's t3.json decides it and is still reading or could not be read, Start waits for it or a pick. */
   val workspaceDefault: WorkspaceDefault,
+  /** The branch a new worktree starts from. Null while [workspace] is not one, or while none is known; [blockers] says why. */
+  val base: String?,
+  /** Whether the worktree starts from the remote's newest state of [base]. */
+  val baseFromRemote: Boolean,
+  /** The branches to offer, [base] among them, the current and the default one first. [NewThreadHandle.findBranches] finds others when [hasMoreBranches]. */
+  val branches: List<Branch>,
+  val hasMoreBranches: Boolean,
   /** The draft's text. A field takes it when it opens; after that only [arrived] adds to it. */
   val text: String,
   /** Text another app shared while the field was open, already stored after [text]. [NewThreadHandle.takeArrived] hands it to the field. */
@@ -166,6 +182,18 @@ enum class StartBlocker {
 
   /** The project's t3.json names the workspace and could not be read. A workspace the user picks starts. */
   WorkspaceDefaultUnreadable,
+
+  /** The host is still listing the branches a new worktree could start from. A branch the user picks starts at once. */
+  BranchesReading,
+
+  /** The host did not list its branches, or not in time. Picking the project again asks once more. */
+  BranchesUnreadable,
+
+  /** The repository has no commit a new worktree could start from. */
+  NoCommits,
+
+  /** The repository names no default branch and has none checked out, so the user has to pick one. */
+  NoBase,
 
   /** The draft holds images and the host does not take uploads. */
   ImagesUnsupported,
@@ -226,6 +254,9 @@ enum class LaunchFailure {
 
   /** The host answered no and proved it made nothing. The draft is open again, and trying it again never makes a second thread. */
   Refused,
+
+  /** The host cannot start a worktree from the branch the phase's message names, and made nothing. The draft is open again. */
+  BaseRefused,
 
   /**
    * It left and no answer came, or the app stopped while it was out, or the host answered with an error that does not prove it

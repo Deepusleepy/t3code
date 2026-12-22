@@ -162,6 +162,7 @@ internal fun stateWords(state: UnsentState): String =
         LaunchFailure.ImagesUnread -> "Its images could not be read"
         LaunchFailure.NotPermitted -> "This phone may not start threads here"
         LaunchFailure.Refused -> state.message ?: "The host said no"
+        LaunchFailure.BaseRefused -> "Its branch is gone. Pick another one"
         LaunchFailure.Unconfirmed -> if (state.message != null) "May have started. Retry never starts it twice" else "No answer. Retry never starts it twice"
         LaunchFailure.Unreadable -> "The host's answer could not be read"
         LaunchFailure.ImageRefused -> "The host did not take an image"

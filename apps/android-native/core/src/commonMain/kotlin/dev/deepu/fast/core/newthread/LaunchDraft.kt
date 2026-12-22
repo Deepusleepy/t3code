@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.newthread
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.attach.HeldImages
@@ -175,30 +176,32 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       val shells = selected.flatMapLatest { (id, views, sessions) ->
         combine(views ?: flowOf(null), sessions ?: flowOf(null)) { view, session -> HostShell(id, view?.state, session) }
       }.distinctUntilChanged { a, b -> a.environment == b.environment && a.state === b.state && a.session === b.session }
-      val extras = combine(launcher.files.all, launcher.files.visits, images.tray, saveFailed) { files, visit, tray, unsaved -> Extras(files, visit, tray, unsaved) }
+      val extras = combine(launcher.files.all, launcher.branches.all, launcher.visits, images.tray, saveFailed) { files, branches, visit, tray, unsaved -> Extras(files, branches, visit, tray, unsaved) }
       combine(states, hosts, launcher.facts, shells, extras) { now, all, known, held, extra ->
         val host = NewThreadPresenter.hostOf(now.draft, all)
         if (host?.id != held.environment || states.value !== now) return@combine null
         val hostFacts = host?.let { known[it.id] }
-        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, launcher.indexOf(held.state), host?.let { extra.files[it.id] }.orEmpty())
+        val resolved = NewThreadPresenter.resolve(now.draft, all, hostFacts, launcher.indexOf(held.state), host?.let { extra.files[it.id] }.orEmpty(), host?.let { extra.branches[it.id] }.orEmpty())
         val model = NewThreadPresenter.show(now, all, hostFacts, resolved, extra.tray, extra.unsaved, screen)
         if (states.value !== now) return@combine null
         target.value = model
         val project = resolved.project as? ProjectPick.Existing
-        if (host == null || project == null || resolved.fileRoot == null || held.session == null) null
-        else FileRequest(host.id, project.id, resolved.fileRoot, held.session, extra.visit)
+        if (host == null || project == null || resolved.root == null || held.session == null) null
+        else ProjectRequest(host.id, project.id, resolved.root, held.session, extra.visit, resolved.asksFile)
       }.distinctUntilChanged().collect { request ->
-        if (request != null) with(launcher.files) { read(request) }
+        if (request == null) return@collect
+        with(launcher.branches) { read(request) }
+        if (request.asksFile) with(launcher.files) { read(request) }
       }
     }
 
   private class HostShell(val environment: EnvironmentId?, val state: ShellState?, val session: SessionPort?)
 
-  private class Extras(val files: Map<EnvironmentId, Map<dev.deepu.fast.core.ProjectId, FileRead>>, val visit: Int, val tray: HeldImages, val unsaved: Boolean)
+  private class Extras(val files: Map<EnvironmentId, Map<ProjectId, ProjectRead<FileAnswer>>>, val branches: Map<EnvironmentId, Map<ProjectId, ProjectRead<BranchAnswer>>>, val visit: Int, val tray: HeldImages, val unsaved: Boolean)
 
   private fun resolve(draft: Draft): Resolved {
     val host = NewThreadPresenter.hostOf(draft, launcher.hosts.value)?.id
-    return NewThreadPresenter.resolve(draft, launcher.hosts.value, factsOf(host), launcher.indexOf(host?.let { launcher.shellOf(it)?.value?.state }), launcher.files.of(host))
+    return NewThreadPresenter.resolve(draft, launcher.hosts.value, factsOf(host), launcher.indexOf(host?.let { launcher.shellOf(it)?.value?.state }), launcher.files.of(host), launcher.branches.of(host))
   }
 
   private fun factsOf(host: EnvironmentId?): HostFacts? = host?.let { launcher.facts.value[it] }
@@ -429,7 +432,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   }
 
   /**
-   * A forgotten host takes its project, model and workspace, any launch locked to it and any attempt starting on it. Text,
+   * A forgotten host takes its project, model, workspace and branch, any launch locked to it and any attempt starting on it. Text,
    * images, access and Plan first stay as an editable draft that waits for the user to pick another host. [leaving] is what was
    * stored with the removal.
    */
@@ -446,7 +449,7 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
   private fun without(now: State, environment: EnvironmentId): State? {
     val draft = now.draft
     if (now.gone || draft.unread != null || now.phase is LaunchPhase.Started || (draft.environment != environment && now.attempt?.environment != environment)) return null
-    val next = draft.copy(environment = null, project = null, model = null, lastModel = null, workspace = null, sent = null, needsHost = holdsWork(now))
+    val next = draft.copy(environment = null, project = null, model = null, lastModel = null, workspace = null, base = null, sent = null, needsHost = holdsWork(now))
     return now.to(if (now.attempt != null || draft.sent != null || draft.tried) launcher.fresh(next) else next, LaunchPhase.Editing)
   }
 
@@ -576,14 +579,18 @@ internal class LaunchDraft(val id: String, first: State, private val storedImage
       when {
         now.draft.sent == null -> now.to(phase = phase)
         error != null && error.provesNothingStarted(sentBefore, now.draft.tried) ->
-          now.to(now.draft.copy(sent = null, commandId = launcher.newId(), tried = true), LaunchPhase.Failed(LaunchFailure.Refused, error.words))
+          now.to(now.draft.copy(sent = null, commandId = launcher.newId(), tried = true), refused(error, now.draft.sent))
         error != null -> now.to(phase = LaunchPhase.Failed(LaunchFailure.Unconfirmed, error.words.orEmpty()))
         !sentBefore && (outcome is Outcome.Offline || outcome is Outcome.NotPermitted) -> now.to(now.draft.copy(sent = null), phase)
         else -> now.to(phase = phase)
       }
     } ?: return
+    if (error?.refusesBase == true) launcher.visit()
     persist()
   }
+
+  private fun refused(error: LaunchError, sent: LaunchThread): LaunchPhase =
+    if (error.refusesBase) LaunchPhase.Failed(LaunchFailure.BaseRefused, sent.workspaceStrategy.baseRef) else LaunchPhase.Failed(LaunchFailure.Refused, error.words)
 
   private inline fun end(attempt: Attempt, next: (State) -> State): State? = move { now -> if (now.attempt !== attempt) null else next(now) }
 

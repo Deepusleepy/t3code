@@ -32,6 +32,9 @@ import dev.deepu.fast.core.lane.HostPort
 import dev.deepu.fast.core.lane.wire.HostConfig
 import dev.deepu.fast.core.lane.wire.InteractionMode as WireInteractionMode
 import dev.deepu.fast.core.lane.wire.LaunchThread
+import dev.deepu.fast.core.lane.wire.BranchList
+import dev.deepu.fast.core.lane.wire.BranchQuery
+import dev.deepu.fast.core.lane.wire.BranchRef
 import dev.deepu.fast.core.lane.wire.ReadProjectFile
 import dev.deepu.fast.core.lane.wire.RuntimeMode as WireRuntimeMode
 import dev.deepu.fast.core.lane.wire.WorkspaceKind
@@ -84,6 +87,7 @@ class LauncherTest {
     val calls = ArrayList<Calls>()
     var scratch: suspend () -> String = { """{"projectId":"p-scratch-${id.value}"}""" }
     var file: suspend () -> String = { """{"relativePath":"t3.json","contents":"","byteLength":0,"truncated":false,"exists":false}""" }
+    var branches: suspend (BranchQuery) -> String = { branchList("main" to "current default") }
     var launched: suspend (String) -> String = { payload -> """{"threadId":"${LaunchThread.read(JsonReader(payload)).threadId!!.value}","resumed":false}""" }
 
     override val info: Deferred<ServerInfo> = CompletableDeferred()
@@ -98,6 +102,7 @@ class LauncherTest {
         when (tag) {
           "projects.ensureScratch" -> scratch()
           "projects.readFile" -> file()
+          "vcs.listRefs" -> branches(BranchQuery.read(JsonReader(payload)))
           "orchestration.launchThread" -> launched(payload)
           else -> error("unexpected $tag")
         }
@@ -109,6 +114,8 @@ class LauncherTest {
     override fun close() = Unit
 
     fun roots() = calls.filter { it.tag == "projects.readFile" }.map { ReadProjectFile.read(JsonReader(it.payload)).cwd }
+
+    fun branchQueries() = calls.filter { it.tag == "vcs.listRefs" }.map { BranchQuery.read(JsonReader(it.payload)) }
 
     fun launches(): List<LaunchThread> = calls.filter { it.tag == "orchestration.launchThread" }.map { LaunchThread.read(JsonReader(it.payload)) }
   }
@@ -321,7 +328,7 @@ class LauncherTest {
   @Test
   fun aLaunchThisBuildCannotReadIsShownWithItsWordsAndNeverChangedOnlyThrownAway() = runTest {
     val launch = """{"commandIdV9":"c","initialMessage":{"text":"Precious words","more":[1]},"other":{}}"""
-    val row = StoredLaunchDraft("d1", a.value, "p1", false, null, null, null, null, null, "", "t-1", "c-1", "m-1", launch, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
+    val row = StoredLaunchDraft("d1", a.value, "p1", false, null, null, null, null, null, null, "", "t-1", "c-1", "m-1", launch, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
     val rig = Rig(this, mapOf(a to LinkStatus.Online), stored = listOf(row))
     rig.pass(5_000)
     assertEquals(UnsentState.Unreadable("Precious words"), rig.unsent.value.single().state)
@@ -842,7 +849,7 @@ class LauncherTest {
     first.edit("Refactor in a worktree")
     first.close()
     rig.pass(1_000)
-    rig.facts { it.copy(abilities = it.abilities.copy(worktreeWithoutBaseRef = false)) }
+    port.branches = { noRepository() }
     val handle = rig.launcher.open(first.draft)
     rig.pass()
     val seen = handle.model.value
@@ -870,7 +877,9 @@ class LauncherTest {
     val seen = handle.model.value
     assertEquals(WorkspaceMode.NewWorktree, seen.workspace)
     assertTrue(seen.canStart)
-    rig.facts { it.copy(abilities = it.abilities.copy(worktreeWithoutBaseRef = false)) }
+    rig.ports.getValue(a).branches = { noRepository() }
+    rig.launcher.visit()
+    runCurrent()
     startAsShown(handle, seen, "Refactor in a worktree")
     rig.pass()
     assertTrue(rig.ports.getValue(a).launches().isEmpty())
@@ -1119,6 +1128,207 @@ class LauncherTest {
     handle.start()
     runCurrent()
     assertEquals(listOf(WorkspaceKind.Worktree), port.launches().map { it.workspaceStrategy.type })
+  }
+
+  private fun TestScope.worktreeRig(settings: String = "{}", shell: ShellState = repoShell, stored: List<StoredLaunchDraft> = emptyList()) =
+    Rig(this, mapOf(a to LinkStatus.Online), stored = stored, shell = shell, config = configWith(settings = settings))
+
+  @Test
+  fun aNewWorktreeStartsWhereTheOfficialAppsStartItAndFromTheRemoteAsTheSettingsSay() = runTest {
+    suspend fun TestScope.started(settings: String, list: String): Pair<String?, Boolean?> {
+      val rig = worktreeRig(settings)
+      val port = rig.ports.getValue(a)
+      port.branches = { list }
+      val handle = rig.launcher.open()
+      handle.edit("Work apart")
+      runCurrent()
+      val shown = handle.model.value
+      assertEquals(WorkspaceMode.NewWorktree to emptySet(), shown.workspace to shown.blockers)
+      handle.start()
+      runCurrent()
+      val sent = port.launches().single().workspaceStrategy
+      assertEquals(WorkspaceKind.Worktree to shown.base, sent.type to sent.baseRef)
+      return sent.baseRef to sent.startFromOrigin
+    }
+    val both = branchList("fix/scroll" to "current", "main" to "default", "old" to "")
+    assertEquals("main" to true, started("{}", both), "the default branch before the current one")
+    assertEquals("main" to null, started("""{"newWorktreesStartFromOrigin":false}""", both), "the computer's setting")
+    assertEquals("main" to null, started("""{"projectSettingsOverrides":{"p-repo":{"newWorktreesStartFromOrigin":false}}}""", both), "the project's own setting")
+    assertEquals("main" to true, started("""{"newWorktreesStartFromOrigin":false,"projectSettingsOverrides":{"p-repo":{"newWorktreesStartFromOrigin":true}}}""", both), "the project's wins")
+    assertEquals("origin/main" to true, started("{}", branchList("fix/scroll" to "current", "origin/main" to "default remote")), "a default only the remote has")
+    assertEquals("fix/scroll" to true, started("{}", branchList("fix/scroll" to "current", "old" to "")), "no default branch")
+  }
+
+  @Test
+  fun aRepositoryWithoutCommitsOrWithoutAnObviousBranchSaysSoAndWaitsForAPick() = runTest {
+    val rig = worktreeRig()
+    val port = rig.ports.getValue(a)
+    port.branches = { branchList() }
+    val fresh = rig.launcher.open()
+    fresh.edit("Keep me")
+    runCurrent()
+    assertEquals(setOf(StartBlocker.NoCommits), fresh.model.value.blockers)
+    fresh.start()
+    runCurrent()
+    assertEquals(emptyList(), port.launches())
+    fresh.pickWorkspace(WorkspaceMode.Local)
+    assertEquals(emptySet(), fresh.model.value.blockers)
+    port.branches = { branchList("one" to "", "two" to "") }
+    val detached = rig.launcher.open()
+    detached.edit("Keep me too")
+    runCurrent()
+    assertEquals(setOf(StartBlocker.NoBase), detached.model.value.blockers)
+    detached.pickBase("two")
+    detached.start()
+    runCurrent()
+    assertEquals("two", port.launches().single().workspaceStrategy.baseRef)
+  }
+
+  @Test
+  fun aFolderThatIsNoRepositoryStartsInItsFolderAndAnUnknownOneIsNotGuessed() = runTest {
+    val unknown = repoShell.copy(projects = repoShell.projects.put(repo.value, repoShell.projects[repo.value]!!.copy(repositoryIdentity = null)))
+    val rig = worktreeRig(shell = unknown)
+    val port = rig.ports.getValue(a)
+    val reply = CompletableDeferred<String>()
+    port.branches = { reply.await() }
+    val handle = rig.launcher.open()
+    handle.edit("Where does this go?")
+    runCurrent()
+    assertEquals(setOf(StartBlocker.BranchesReading), handle.model.value.blockers)
+    reply.complete(noRepository())
+    runCurrent()
+    assertEquals(Triple(WorkspaceMode.Local, listOf(WorkspaceMode.Local), null), handle.model.value.let { Triple(it.workspace, it.workspaces, it.base) })
+    handle.start()
+    runCurrent()
+    assertEquals(WorkspaceKind.Root, port.launches().single().workspaceStrategy.type)
+  }
+
+  @Test
+  fun aRepositoryTheProjectListDoesNotNameAsOneStillOffersAWorktree() = runTest {
+    val unknown = repoShell.copy(projects = repoShell.projects.put(repo.value, repoShell.projects[repo.value]!!.copy(repositoryIdentity = null)))
+    val rig = worktreeRig("""{"defaultThreadEnvMode":"local"}""", unknown)
+    val handle = rig.launcher.open()
+    runCurrent()
+    assertEquals(WorkspaceMode.Local to listOf(WorkspaceMode.Local, WorkspaceMode.NewWorktree), handle.model.value.let { it.workspace to it.workspaces })
+  }
+
+  @Test
+  fun slowBranchesHoldStartOnlyBrieflyAndALateAnswerStillCounts() = runTest {
+    val rig = worktreeRig()
+    val port = rig.ports.getValue(a)
+    val reply = CompletableDeferred<String>()
+    port.branches = { reply.await() }
+    val handle = rig.launcher.open()
+    handle.edit("In a hurry")
+    runCurrent()
+    assertEquals(setOf(StartBlocker.BranchesReading), handle.model.value.blockers)
+    rig.pass(5_001)
+    assertEquals(setOf(StartBlocker.BranchesUnreadable), handle.model.value.blockers)
+    reply.complete(branchList("main" to "current default"))
+    runCurrent()
+    assertEquals(emptySet<StartBlocker>() to "main", handle.model.value.let { it.blockers to it.base })
+  }
+
+  @Test
+  fun branchesAreAskedForOncePerOpenedDraftAndTheLastAnswerIsThereAtOnceTheNextTime() = runTest {
+    val rig = worktreeRig()
+    val port = rig.ports.getValue(a)
+    rig.pass(10_000)
+    assertEquals(0, port.calls.size, "nothing before a draft opens")
+    val first = rig.launcher.open()
+    rig.pass(10_000)
+    first.edit("Typing asks nothing")
+    rig.pass(10_000)
+    assertEquals(listOf(BranchQuery("/work/app", null, 30)), port.branchQueries())
+    first.close()
+    port.branches = { CompletableDeferred<String>().await() }
+    val next = rig.launcher.open()
+    assertEquals("main", next.model.value.base)
+    rig.pass(10_000)
+    assertEquals("main" to emptySet(), next.model.value.let { it.base to it.blockers - StartBlocker.EmptyMessage })
+    assertEquals(2, port.branchQueries().size)
+  }
+
+  @Test
+  fun aFailedBranchReadIsTriedAgainWhenTheProjectIsPickedAgain() = runTest {
+    val rig = worktreeRig()
+    val port = rig.ports.getValue(a)
+    port.branches = { throw ReplyTimeout("vcs.listRefs") }
+    val handle = rig.launcher.open()
+    handle.edit("Keep this draft")
+    runCurrent()
+    assertEquals(setOf(StartBlocker.BranchesUnreadable), handle.model.value.blockers)
+    port.branches = { branchList("main" to "default") }
+    handle.pickProject(ProjectPick.Existing(repo))
+    runCurrent()
+    assertEquals(Triple("Keep this draft", "main", emptySet<StartBlocker>()), handle.model.value.let { Triple(it.text, it.base, it.blockers) })
+  }
+
+  @Test
+  fun aPickedBranchStaysWithItsDraftThroughAKillAndStartsWithoutTheList() = runTest {
+    val rig = worktreeRig("""{"defaultThreadEnvMode":"local"}""")
+    val handle = rig.launcher.open()
+    runCurrent()
+    handle.pickBase("release/2")
+    handle.edit("Backport the fix")
+    rig.pass(1_000)
+    assertEquals(WorkspaceMode.NewWorktree to listOf("release/2", "main"), handle.model.value.let { it.workspace to it.branches.map(Branch::name) })
+    val again = worktreeRig("""{"defaultThreadEnvMode":"local"}""", stored = listOf(rig.disk.drafts.getValue(handle.draft)))
+    again.ports.getValue(a).branches = { CompletableDeferred<String>().await() }
+    val restored = again.launcher.open(handle.draft)
+    runCurrent()
+    assertEquals("release/2" to emptySet(), restored.model.value.let { it.base to it.blockers })
+    restored.start()
+    runCurrent()
+    assertEquals("release/2", again.ports.getValue(a).launches().single().workspaceStrategy.baseRef)
+  }
+
+  @Test
+  fun aBaseThatMovedAfterItWasDrawnSendsNothing() = runTest {
+    val rig = worktreeRig()
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    handle.edit("From main")
+    runCurrent()
+    val seen = handle.model.value
+    port.branches = { branchList("trunk" to "current default") }
+    rig.launcher.visit()
+    runCurrent()
+    startAsShown(handle, seen, "From main")
+    runCurrent()
+    assertEquals(LaunchPhase.Failed(LaunchFailure.Changed, null) to "trunk", handle.model.value.let { it.phase to it.base })
+    assertEquals(emptyList(), port.launches())
+  }
+
+  @Test
+  fun anotherProjectDoesNotKeepThePickedBranch() = runTest {
+    val other = ProjectId("p-other")
+    val rig = worktreeRig(shell = repoShell.copy(projects = repoShell.projects.put(other.value, Project(other, "Other", "/work/other", RawJson("{}"), Timestamp(0), Timestamp(0)))))
+    val handle = rig.launcher.open()
+    runCurrent()
+    handle.pickBase("release/2")
+    handle.pickProject(ProjectPick.Existing(repo))
+    assertEquals("release/2", handle.model.value.base)
+    handle.pickProject(ProjectPick.Existing(other))
+    runCurrent()
+    assertEquals("main", handle.model.value.base)
+  }
+
+  @Test
+  fun branchesAreFoundByNameOnTheHostOfTheProjectShown() = runTest {
+    val rig = worktreeRig()
+    val port = rig.ports.getValue(a)
+    val handle = rig.launcher.open()
+    runCurrent()
+    port.branches = { branchList("fix/scroll" to "") }
+    val found = handle.findBranches("scroll")
+    runCurrent()
+    assertEquals(listOf(Branch("fix/scroll")), found.await())
+    assertEquals(BranchQuery("/work/app", "scroll", 30), port.branchQueries().last())
+    port.branches = { throw ReplyTimeout("vcs.listRefs") }
+    val lost = handle.findBranches("scroll")
+    runCurrent()
+    assertNull(lost.await())
   }
 
   private fun projectFile(contents: String, truncated: Boolean = false): String =
@@ -1421,7 +1631,7 @@ class LauncherTest {
   }
 
   private fun row(id: String, sent: String? = null, runtime: String? = null, text: String = "Words") =
-    StoredLaunchDraft(id, a.value, "p1", false, null, null, runtime, null, null, text, "t-1", "c-1", "m-1", sent, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
+    StoredLaunchDraft(id, a.value, "p1", false, null, null, runtime, null, null, null, text, "t-1", "c-1", "m-1", sent, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
 
   @Test
   fun aStoredLaunchWithDamagedImagesOrAnotherDraftsIdsOpensAsUnreadableAndIsNeverSent() = runTest {
@@ -1587,3 +1797,9 @@ class LauncherTest {
     assertEquals("Shared" to false, rig.unsent.value.single().let { it.line to it.unsaved })
   }
 }
+
+/** A `vcs.listRefs` answer with each branch and what it is: `current`, `default`, `remote`. */
+private fun branchList(vararg branches: Pair<String, String>): String =
+  StringBuilder().also { out -> BranchList(branches.map { (name, traits) -> BranchRef(name, "current" in traits, "default" in traits, "remote" in traits) }, isRepo = true, hasPrimaryRemote = true).write(out) }.toString()
+
+private fun noRepository(): String = StringBuilder().also { BranchList(emptyList(), isRepo = false, hasPrimaryRemote = false).write(it) }.toString()

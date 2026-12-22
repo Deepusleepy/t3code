@@ -95,11 +95,13 @@ export const config = {
     defaultModelSelection: { instanceId: "codex", model: "gpt-5.4" },
     defaultRuntimeMode: "auto-accept-edits",
     defaultThreadEnvMode: "worktree",
+    newWorktreesStartFromOrigin: true,
     projectSettingsOverrides: {
       "p-docs": {
         defaultModelSelection: null,
         defaultRuntimeMode: "approval-required",
         defaultThreadEnvMode: "local",
+        newWorktreesStartFromOrigin: false,
         providerInstances: { claude: { enabled: true }, codex: { enabled: false } },
       },
       "p-api": { defaultModelSelection: { instanceId: "claude", model: "opus" } },

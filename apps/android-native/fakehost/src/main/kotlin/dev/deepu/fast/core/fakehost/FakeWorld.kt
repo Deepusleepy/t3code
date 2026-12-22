@@ -114,11 +114,17 @@ class FakeWorld(
   /** The name discovery gives the host. A pairing after a change stores the new one. */
   @Volatile var label: String = LABEL
 
+  /** Whether the host's settings start new threads in a new worktree. */
+  @Volatile var startsInWorktree = false
+
   /** Images clients put on this host, and the routes that take and serve them. */
   val attachments = FakeAttachments(this, System::currentTimeMillis)
 
   /** What stands in the projects' folders on this host. */
   val files = FakeFiles(this, attachments)
+
+  /** Which of those folders are Git repositories, and their branches. */
+  val git = FakeGit(this)
 
   init {
     for ((index, title) in TITLES.withIndex()) {
@@ -138,6 +144,7 @@ class FakeWorld(
     host.onCall(LAUNCH) { request -> launchScript?.invoke(request) ?: launchThread(request.payload) }
     attachments.register(host)
     files.register(host)
+    git.register(host)
   }
 
   /** Threads launched so far, by the command id that made each. A repeat of a command id made none. */
@@ -151,6 +158,7 @@ class FakeWorld(
         return@synchronized if (made in deletedThreads) launchError(input, "resolve-project", str("Project identity changed.")) else launchReply(made, resumed = true)
       }
       refusedLaunches[commandId]?.let { why -> return@synchronized launchError(input, "create-thread", cause("OrchestratorCommandPreviouslyRejectedError", why)) }
+      git.refusal("/work/${input.string("projectId")}", input["workspaceStrategy"] as JsonObject)?.let { (name, why) -> return@synchronized launchError(input, name, why) }
       launchRefusal?.let { why ->
         refusedLaunches[commandId] = why
         return@synchronized launchError(input, "create-thread", cause("OrchestratorCommandRejectedError", why))
@@ -179,6 +187,12 @@ class FakeWorld(
       obj("_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(commandId), "projectId" to str(input.string("projectId")!!), "message" to str("Failed to launch thread"), "cause" to failed, *more)
     )
   }
+
+  /** A check that failed before the host made anything, as upstream wraps it. */
+  private fun launchError(input: JsonObject, name: String, why: String): Reply =
+    Reply.Fail(
+      obj("_tag" to str("OrchestrationV2ThreadLaunchError"), "commandId" to str(input.string("commandId")!!), "projectId" to str(input.string("projectId")!!), "message" to str(why), "cause" to cause(name, why))
+    )
 
   private fun cause(name: String, message: String): JsonObject = obj("name" to str(name), "message" to str(message))
 
@@ -254,7 +268,7 @@ class FakeWorld(
         obj(
           "defaultModelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")),
           "defaultRuntimeMode" to str("full-access"),
-          "defaultThreadEnvMode" to str("local"),
+          "defaultThreadEnvMode" to str(if (startsInWorktree) "worktree" else "local"),
         ),
       "directEndpoints" to JsonArray(listOf(obj("kind" to str("lan"), "httpBaseUrl" to str(ORIGIN)))),
       "threadResumeCompletionMarker" to JsonPrimitive(true),
