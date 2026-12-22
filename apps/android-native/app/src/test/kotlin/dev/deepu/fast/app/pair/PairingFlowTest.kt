@@ -21,6 +21,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
@@ -280,6 +281,18 @@ class PairingFlowTest {
     tap("Type it instead")
     pasteAndPair()
     compose.waitUntil(WAIT_MS) { core.environments.value.isNotEmpty() }
+  }
+
+  @Test
+  fun aKnownAddressCanBeClearedAndWrittenAgain() {
+    pairNow()
+    shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true)
+    compose.runOnIdle { pairings.begin(AWAY) }
+    compose.setContent { FastThemeProvider { PairScreen(pairings, core.environments.value, { null }, onBack = null) } }
+    compose.onNode(hasContentDescription("Address")).assertTextEquals(AWAY)
+    compose.onNode(hasContentDescription("Address")).performTextClearance()
+    compose.onNode(hasContentDescription("Address")).performTextInput(FakeWorld.ORIGIN)
+    compose.onNode(hasContentDescription("Address")).assertTextEquals(FakeWorld.ORIGIN)
   }
 
   @Test

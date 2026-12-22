@@ -55,6 +55,7 @@ class Pairings(private val core: T3Core, private val scope: CoroutineScope) {
     if (attempt != null) return
     clear()
     address.setTextAndPlaceCursorAtEnd(knownAddress)
+    typing = knownAddress.isNotEmpty()
   }
 
   /** Fills the form from [link] and pairs nothing. */

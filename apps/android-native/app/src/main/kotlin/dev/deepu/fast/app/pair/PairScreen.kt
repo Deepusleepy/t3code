@@ -99,7 +99,7 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
   val attempt = pairings.attempt
   val busy = attempt != null
   val destination by remember(pairings) { derivedStateOf { Origin.parse(pairings.address.text.toString())?.takeIf { it.scheme == "http" || it.scheme == "https" } } }
-  val writes = pairings.typing || (pairings.source == null && (!scans || pairings.address.text.isNotEmpty() || pairings.error != null))
+  val writes = pairings.typing || (pairings.source == null && (!scans || pairings.error != null))
   when (pairings.source) {
     Pairings.Source.Link -> {
       Txt("Pair with this host?", type.headlineBold, colors.foreground)
@@ -111,7 +111,7 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
     }
     null ->
       Txt(
-        "On your computer, open T3 Code, then Settings › Sharing & access. Turn on Network access and tap Create link.${if (scans) " Then scan the code it shows." else " Or run t3 pair."}",
+        "On your computer, open T3 Code, then Settings › Sharing & access. Turn on Network access and tap Create link, or run t3 pair.${if (scans) " Then scan the code it shows." else ""}",
         type.footnote,
         colors.foregroundMuted,
       )
@@ -164,7 +164,7 @@ private fun Form(pairings: Pairings, environments: List<EnvironmentModel>, route
     onClick = pairings::pair,
   )
   if (pairings.source != null && !busy) {
-    if (scans) FastButton("Scan again", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
+    if (scans) FastButton(if (pairings.source == Pairings.Source.Scan) "Scan again" else "Scan QR code", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.scanning = true })
     if (!writes) FastButton("Edit", ButtonTone.Secondary, modifier = Modifier.fillMaxWidth(), onClick = { pairings.typing = true })
   }
   if (attempt != null) {
