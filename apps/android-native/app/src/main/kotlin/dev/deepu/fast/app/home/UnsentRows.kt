@@ -6,7 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -68,6 +70,7 @@ fun LazyListScope.unsentRows(rows: List<UnsentThread>, unsent: UnsentThreads) {
   if (rows.isEmpty()) return
   item(key = "unsent", contentType = "unsent-title") { DividerHeader("Not started") }
   items(rows, key = { "unsent:${it.draft}" }, contentType = { "unsent" }) { UnsentRow(it, unsent) }
+  item(key = "unsent-end", contentType = "unsent-end") { Spacer(Modifier.height(Fast.space.listTop)) }
 }
 
 @Composable
