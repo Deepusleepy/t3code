@@ -134,7 +134,7 @@ internal class PerfMarksFrames(private val view: View) : ViewTreeObserver.OnPreD
 }
 
 @Composable
-internal fun rememberPerfMarksFrames(): PerfMarksFrames {
+private fun rememberPerfMarksFrames(): PerfMarksFrames {
   val view = LocalView.current
   val frames = remember(view) { PerfMarksFrames(view) }
   DisposableEffect(frames) {
@@ -142,6 +142,24 @@ internal fun rememberPerfMarksFrames(): PerfMarksFrames {
     onDispose { view.viewTreeObserver.removeOnPreDrawListener(frames) }
   }
   return frames
+}
+
+/**
+ * Takes each model as it is drawn and marks the ones not drawn before. It is a plain function so that
+ * no type of this file is part of a signature in a shipping build.
+ */
+@Composable
+internal fun rememberPerfMarksThread(handle: ThreadHandle): (ThreadModel) -> Unit {
+  val frames = rememberPerfMarksFrames()
+  return remember(handle, frames) {
+    var last: ThreadModel? = null
+    fun drawn(model: ThreadModel) {
+      if (last === model) return
+      last = model
+      PerfMarks.threadDrawn(frames, handle.ref, model)
+    }
+    ::drawn
+  }
 }
 
 /** Names every publication of [handle]'s model from off the main thread. Its caller asks for `BENCH_BUILD`. */
