@@ -145,7 +145,7 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
       `- Tap to the first model, open and Back in a row: ${spread(opens.flatMap((each) => each.firstMs as number[]))}`,
       ...push.map((each) => {
         const delays = each.delaysMs as number[];
-        return `- Host stored a message to model drawn, chat open: ${spread(delays)}. ${delays.length} of ${String(each.messages)} messages measured, the others were replaced before they were drawn. The clocks agree to ${Number(each.clockErrorMs).toFixed(1)} ms.`;
+        return `- Host stored a message to model drawn, chat open: ${spread(delays)}. ${delays.length} of ${String(each.messages)} messages measured${delays.length === each.messages ? "" : ", the others were replaced before they were drawn"}. The clocks agree to ${Number(each.clockErrorMs).toFixed(1)} ms.`;
       }),
     ].join("\n"),
   );
@@ -167,7 +167,7 @@ export function report(plan: Plan, results: ReadonlyArray<Result>): string {
   const flings = results.filter((result) => typeof result.totalP99 === "number");
   if (flings.length)
     parts.push(
-      `## Frames\n\n${table(
+      `## Frames\n\nFrom when the system wanted a frame to when it was finished. A frame over the limit is late, but not always one that was dropped.\n\n${table(
         [
           "Case",
           "Frames",

@@ -322,6 +322,7 @@ export class Phone {
     this.logcat?.kill();
     const uid = /uid:(\d+)/.exec(await this.shell(`pm list packages -U ${this.pkg}`))?.[1];
     if (!uid) throw new Error(`${this.pkg} is not installed`);
+    const sinceUs = Number(await this.shell("echo $EPOCHREALTIME")) * 1e6;
     const logcat = NodeChildProcess.spawn(
       "adb",
       ["-s", this.serial, "logcat", "-b", "main", `--uid=${uid}`].concat([
@@ -346,8 +347,8 @@ export class Phone {
         NodeFS.appendFileSync(NodePath.join(this.out, "marks.txt"), `${marks.join("\n")}\n`);
       for (const line of marks) {
         const match = /^\s*(\d+)\.(\d{6})\s+(.*)$/.exec(line);
-        if (match)
-          this.lines.push({ atUs: Number(match[1]) * 1e6 + Number(match[2]), text: match[3]! });
+        const atUs = Number(match?.[1]) * 1e6 + Number(match?.[2]);
+        if (atUs >= sinceUs) this.lines.push({ atUs, text: match![3]! });
       }
     });
   }
