@@ -45,6 +45,7 @@ class PairForgetTest {
     val awayWorld = FakeWorld(awayHost, scope.backgroundScope, environment = "env-away", origin = AWAY)
     val exchanges = ArrayList<String>()
     var before: suspend (url: String) -> Unit = {}
+    var answered: suspend (url: String) -> Unit = {}
     var purges = true
 
     init {
@@ -55,7 +56,7 @@ class PairForgetTest {
       core.http = HttpTransport { request ->
         if (request.url.endsWith("/oauth/token")) exchanges += request.url
         before(request.url)
-        hostOf(request.url).execute(request)
+        hostOf(request.url).execute(request).also { answered(request.url) }
       }
       core.sockets = WireSocketFactory { url, headers, listener -> hostOf(url).open(url, headers, listener) }
     }
@@ -296,7 +297,7 @@ class PairForgetTest {
       val rig = paired()
       val saved = CompletableDeferred<Unit>()
       val answer = CompletableDeferred<Unit>()
-      rig.before = { url ->
+      rig.answered = { url ->
         if (url == "$AWAY/oauth/token") {
           answer.await()
           rig.core.vault.holdAfterWrite = saved
