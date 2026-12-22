@@ -117,7 +117,7 @@ class ThreadActionsTest {
   }
 
   @Test
-  fun aRenameShowsAtOnceMarkedPendingAndNeverFlicksBack() = runTest {
+  fun aRenameShowsAtOnceAndNeverFlicksBack() = runTest {
     val rig = paired()
     val ref = rig.ref(1)
     val seen = lists(rig)
@@ -125,7 +125,7 @@ class ThreadActionsTest {
     assertNull(rig.core.perform(ref, ThreadCommand.Rename("  Fix scroll jump ")))
     assertNotNull(rig.core.perform(ref, ThreadCommand.Rename("Scroll fix, take two")))
     rig.settle()
-    assertEquals("Scroll fix, take two" to true, rig.row(ref)?.let { it.title to it.pending })
+    assertEquals("Scroll fix, take two" to false, rig.row(ref)?.let { it.title to it.pending })
     rig.pass(100)
     assertEquals("Scroll fix, take two" to false, rig.row(ref)?.let { it.title to it.pending })
     rig.pass(5_000)
@@ -144,22 +144,22 @@ class ThreadActionsTest {
     rig.host.refuseUpgrades = 503
     rig.host.killAll()
     rig.pass()
-    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Archive))
+    val id = assertNotNull(rig.core.perform(ref, ThreadCommand.Rename("Scroll fix")))
     rig.settle()
-    assertNull(rig.row(ref))
+    assertEquals("Scroll fix", rig.row(ref)?.title)
     rig.pass(11_000)
     assertEquals(ActionPhase.Failed(ActionFailure.Offline, null), rig.core.actions.value.of(id)?.phase)
-    assertNotNull(rig.row(ref))
+    assertEquals("Fix scroll jump", rig.row(ref)?.title)
     val commandId = rig.core.actions.value.of(id)!!.commandId
     rig.host.refuseUpgrades = null
     rig.core.retryAction(id)
     rig.settle()
-    assertNull(rig.row(ref))
+    assertEquals("Scroll fix", rig.row(ref)?.title)
     rig.pass(11_000)
     assertNull(rig.core.actions.value.of(id))
-    assertNull(rig.row(ref))
+    assertEquals("Scroll fix", rig.row(ref)?.title)
     assertEquals(listOf(commandId), rig.host.requestsFor(CommandLedger.DISPATCH).map { it.payload.string("commandId") }.filter { it == commandId })
-    assertEquals(listOf("thread.archive"), rig.committed())
+    assertEquals(listOf("thread.metadata.update"), rig.committed())
   }
 
   @Test
@@ -215,7 +215,7 @@ class ThreadActionsTest {
     assertNotNull(rig.core.perform(ref, ThreadCommand.Unarchive))
     rig.settle()
     assertEquals(emptyList(), archived.model.value.rows)
-    assertEquals("Fix scroll jump" to true, rig.row(ref)?.let { it.title to it.pending })
+    assertEquals("Fix scroll jump" to false, rig.row(ref)?.let { it.title to it.pending })
     rig.pass(100)
     assertEquals(emptyList(), archived.model.value.rows)
     assertEquals(false, rig.row(ref)?.pending)
@@ -239,7 +239,7 @@ class ThreadActionsTest {
     assertEquals(emptyList(), archived.model.value.rows)
     rig.core.perform(rig.ref(3), ThreadCommand.Archive)
     rig.settle()
-    assertEquals(listOf("Keep drafts" to true), archived.model.value.rows.map { it.title to it.pending })
+    assertEquals(listOf("Keep drafts" to false), archived.model.value.rows.map { it.title to it.pending })
     rig.pass()
     assertEquals(listOf("Keep drafts" to false), archived.model.value.rows.map { it.title to it.pending })
     archived.close()

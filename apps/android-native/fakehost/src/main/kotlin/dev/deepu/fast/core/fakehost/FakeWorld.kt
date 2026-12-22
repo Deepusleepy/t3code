@@ -51,7 +51,23 @@ class FakeWorld(
     var lastText = ""
     var parent: String? = null
     var byProvider = false
+    var place = Place()
+    var touchedAt: String? = null
+
+    val completedAt: String?
+      get() = updatedAt.takeIf { activeRun == null && runs.lastOrNull()?.string("status") != "preparing" }
   }
+
+  private data class Place(
+    val settledOverride: String? = null,
+    val settledAt: String? = null,
+    val unsettledAt: String? = null,
+    val snoozedUntil: String? = null,
+    val snoozedAt: String? = null,
+    val pinnedAt: String? = null,
+    val pinOrderKey: String? = null,
+    val activeOrderKey: String? = null,
+  )
 
   private val threads = LinkedHashMap<String, World>()
   private val threadStreams = ArrayList<Pair<String, HostStream>>()
@@ -224,7 +240,7 @@ class FakeWorld(
       } else {
         val touched = LinkedHashMap<String, Long>()
         for ((at, id) in shellLog) if (at > after) touched[id] = at
-        for ((id, at) in touched) values += threads[id]?.let { threadUpdated(it, at) } ?: threadRemoved(id, at)
+        for ((id, at) in touched.entries.sortedBy { it.value }) values += threads[id]?.let { threadUpdated(it, at) } ?: threadRemoved(id, at)
       }
       values += HostWire.shellSynchronized(sequence)
       stream.emit(values)
@@ -261,9 +277,13 @@ class FakeWorld(
         "prepared-run.retry" -> prepare(world, command.string("runId") ?: return, error = null)
         "runtime-request.respond" -> answered(world, command.string("requestId") ?: return)
         "thread.visit" -> {
-          world.lastVisitedAt = command.string("visitedAt") ?: world.lastVisitedAt
+          val at = command.string("visitedAt") ?: return
+          if (world.lastVisitedAt.let { it != null && Instant.parse(it) >= Instant.parse(at) }) return
+          world.lastVisitedAt = at
+          record(world, "thread.visit-recorded", obj("lastVisitedAt" to str(at)))
           shellChanged(world)
         }
+        "thread.settle", "thread.unsettle", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin", "thread.active.reorder", "thread.mark-unread" -> place(world, command)
         "thread.archive" -> {
           world.archivedAt = now()
           shellChanged(world)
@@ -285,6 +305,67 @@ class FakeWorld(
           for (stream in shellStreams) stream.emit(listOf(threadRemoved(world.id, sequence)))
         }
       }
+    }
+  }
+
+  /** Another device does [type] to [threadId], with [fields] as its command carries them. */
+  fun elsewhere(threadId: String, type: String, vararg fields: Pair<String, String?>) =
+    command(JsonObject(mapOf("type" to str(type), "threadId" to str(threadId)) + fields.associate { (name, value) -> name to (value?.let(::str) ?: JsonNull) }))
+
+  private fun place(world: World, command: JsonObject) {
+    val now = now()
+    val held = world.place
+    val next =
+      when (command.string("type")) {
+        "thread.settle" -> {
+          val already = held.settledOverride == "settled" && held.settledAt != null && held.pinnedAt == null
+          Place(settledOverride = "settled", settledAt = if (already) held.settledAt else command.string("settledAt") ?: now, unsettledAt = held.unsettledAt.takeIf { held.activeOrderKey == null })
+        }
+        "thread.unsettle" -> held.copy(settledOverride = "active", settledAt = null, unsettledAt = if (held.settledOverride == "active") held.unsettledAt else if ("restoreUnsettledAt" in command) command.string("restoreUnsettledAt") else now)
+        "thread.snooze" -> held.copy(snoozedUntil = command.string("snoozedUntil"), snoozedAt = now)
+        "thread.unsnooze" -> held.copy(snoozedUntil = null, snoozedAt = null)
+        "thread.pin" ->
+          held.copy(
+            pinnedAt = held.pinnedAt ?: now, pinOrderKey = if (held.pinnedAt == null) command.string("orderKey") else held.pinOrderKey, snoozedUntil = null, snoozedAt = null,
+            settledOverride = if (held.settledOverride == "settled") "active" else held.settledOverride, settledAt = null, unsettledAt = if (held.settledOverride == "settled") now else held.unsettledAt,
+          )
+        "thread.unpin" -> held.copy(pinnedAt = null, pinOrderKey = null)
+        "thread.active.reorder" -> held.copy(activeOrderKey = command.string("orderKey"))
+        else -> held
+      }
+    if (command.string("type") == "thread.mark-unread") world.lastVisitedAt = world.completedAt?.let { Instant.parse(it).minusMillis(1).toString() } ?: world.lastVisitedAt
+    else if (next != held) world.touchedAt = now
+    world.place = next
+    if (command.string("type") == "thread.mark-unread") record(world, "thread.marked-unread", threadOf(world))
+    shellChanged(world)
+  }
+
+  /** Why the host will not move [world] as [command] asks, as its planner says it. */
+  private fun blocked(world: World, command: JsonObject): String? {
+    val type = command.string("type") ?: return null
+    val id = world.id
+    val pending = world.requests.filter { it.string("status") == "pending" }
+    val working = world.completedAt == null
+    return when {
+      type == "thread.archive" -> if (world.archivedAt != null) "Thread $id is already archived." else null
+      type == "thread.unarchive" -> if (world.archivedAt == null) "Thread $id is not archived." else null
+      type !in PLACES -> null
+      world.archivedAt != null -> "Thread $id is archived."
+      type == "thread.settle" ->
+        when {
+          pending.isNotEmpty() -> "Thread $id is waiting on an approval or question. Answer it before settling."
+          working -> "Thread $id is still running. Stop it before settling."
+          command.string("expectedLatestRunId").let { it != null && it != world.runs.lastOrNull()?.string("id") } -> "Thread $id has a newer run."
+          else -> null
+        }
+      type == "thread.snooze" ->
+        when {
+          !Instant.parse(command.string("snoozedUntil")).isAfter(Instant.parse(time(LIVE_OFFSET_MS + clock * 1_000))) -> "Thread $id snooze wake time ${command.string("snoozedUntil")} is not in the future."
+          pending.any { it.string("kind") != "user_input" } -> "Thread $id is waiting on an approval."
+          else -> null
+        }
+      type == "thread.active.reorder" -> if (world.place.pinnedAt != null || world.place.settledOverride == "settled") "Thread $id is not in the active list." else null
+      else -> null
     }
   }
 
@@ -524,6 +605,7 @@ class FakeWorld(
 
   private fun refused(request: ClientRequest): Reply.Fail? =
     synchronized(this) {
+      threads[request.payload.string("threadId")]?.let { blocked(it, request.payload) }?.let { return ledger.refuseWhilePlanning(request, it) }
       val id = request.payload.string("requestId") ?: return null
       if (refusedOnce.remove(id)) return CommandLedger.refusal(request)
       if (!settledUnseen.remove(id)) return null
@@ -658,9 +740,10 @@ class FakeWorld(
       "latestUserMessageAt" to str(world.updatedAt), "latestUserAuthoredMessageAt" to str(world.updatedAt),
       "hasActionableProposedPlan" to JsonPrimitive(false), "pendingBackgroundTasks" to JsonArray(emptyList()), "providerInstanceHistory" to JsonArray(emptyList()),
       "goal" to JsonNull, "itemCount" to JsonPrimitive(world.items.size), "visibleItemCount" to JsonPrimitive(world.items.size),
-      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to (world.archivedAt?.let(::str) ?: JsonNull), "settledOverride" to JsonNull, "settledAt" to JsonNull,
-      "unsettledAt" to JsonNull, "snoozedUntil" to JsonNull, "snoozedAt" to JsonNull, "limitRecovery" to JsonNull, "pinnedAt" to JsonNull,
-      "autoSettleDisabledAt" to JsonNull, "pinOrderKey" to JsonNull, "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull),
+      "createdAt" to str(BASE_TIME), "updatedAt" to str(maxOf(world.updatedAt, world.touchedAt ?: world.updatedAt)), "archivedAt" to orNull(world.archivedAt),
+      "settledOverride" to orNull(world.place.settledOverride), "settledAt" to orNull(world.place.settledAt), "unsettledAt" to orNull(world.place.unsettledAt),
+      "snoozedUntil" to orNull(world.place.snoozedUntil), "snoozedAt" to orNull(world.place.snoozedAt), "limitRecovery" to JsonNull, "pinnedAt" to orNull(world.place.pinnedAt),
+      "autoSettleDisabledAt" to JsonNull, "pinOrderKey" to orNull(world.place.pinOrderKey), "activeOrderKey" to orNull(world.place.activeOrderKey), "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull),
       "opens" to JsonNull, "titleRegeneration" to JsonNull, "lastTitleRegeneration" to JsonNull, "deletedAt" to JsonNull,
     )
   }
@@ -670,23 +753,24 @@ class FakeWorld(
     val visible = items.mapIndexed { index, item ->
       obj("position" to JsonPrimitive(index), "visibility" to str("local"), "sourceThreadId" to str(world.id), "sourceItemId" to item.getValue("id"), "item" to item)
     }
-    val thread =
-      obj(
-        "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to str("codex"),
-        "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")), "runtimeMode" to str("full-access"), "interactionMode" to str("default"),
-        "branch" to str("main"), "worktreePath" to JsonNull, "activeProviderThreadId" to JsonNull,
-        "lineage" to lineage(world),
-        "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
-        "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
-      )
     return obj(
-      "thread" to thread, "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
+      "thread" to threadOf(world), "runs" to JsonArray(world.runs.toList()), "attempts" to EMPTY, "nodes" to EMPTY, "subagents" to EMPTY,
       "providerSessions" to EMPTY, "providerThreads" to EMPTY, "providerTurns" to EMPTY, "runtimeRequests" to JsonArray(world.requests.toList()),
       "messages" to JsonArray(world.messages.toList()), "plans" to EMPTY, "turnItems" to JsonArray(items),
       "checkpointScopes" to EMPTY, "checkpoints" to EMPTY, "contextHandoffs" to EMPTY, "contextTransfers" to EMPTY,
       "visibleTurnItems" to JsonArray(visible), "updatedAt" to str(world.updatedAt),
     )
   }
+
+  private fun threadOf(world: World): JsonObject =
+    obj(
+      "id" to str(world.id), "projectId" to str(world.projectId), "title" to str(world.title), "providerInstanceId" to str("codex"),
+      "modelSelection" to obj("instanceId" to str("codex"), "model" to str("gpt-5.4")), "runtimeMode" to str("full-access"), "interactionMode" to str("default"),
+      "branch" to str("main"), "worktreePath" to JsonNull, "activeProviderThreadId" to JsonNull,
+      "lineage" to lineage(world),
+      "createdAt" to str(BASE_TIME), "updatedAt" to str(world.updatedAt), "archivedAt" to JsonNull, "settledAt" to JsonNull, "settledOverride" to JsonNull,
+      "lastVisitedAt" to (world.lastVisitedAt?.let(::str) ?: JsonNull), "deletedAt" to JsonNull,
+    )
 
   private fun snapshot(world: World): JsonObject =
     obj(
@@ -746,7 +830,11 @@ class FakeWorld(
 
     private fun time(offsetMs: Long): String = Instant.ofEpochMilli(BASE_MS + offsetMs).toString()
 
+    private val PLACES = setOf("thread.settle", "thread.unsettle", "thread.snooze", "thread.unsnooze", "thread.pin", "thread.unpin", "thread.active.reorder", "thread.mark-unread")
+
     private fun str(value: String) = JsonPrimitive(value)
+
+    private fun orNull(value: String?): JsonElement = value?.let(::JsonPrimitive) ?: JsonNull
 
     private fun provider(instanceId: String, driver: String, name: String, enabled: Boolean, models: List<JsonObject>) =
       obj(

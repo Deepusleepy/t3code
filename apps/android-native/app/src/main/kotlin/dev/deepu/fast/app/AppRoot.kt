@@ -269,7 +269,6 @@ fun FastAppRoot(core: T3Core, pairings: Pairings, fronts: IntState, launches: St
             autoSend = pendingSend?.takeIf { it.thread == route.ref }?.text,
             onAutoSendConsumed = { if (pendingSend?.thread == route.ref) pendingSend = null },
             onBack = pop,
-            onOpenUnsupported = openUnsupported,
             onOpenThread = openThread,
           )
         is Route.NewThread ->
@@ -385,9 +384,9 @@ private fun StartupFailed(reason: StartupFailure, onRetry: () -> Unit, onReset: 
 
 @Composable
 private fun HostNotPairedScreen(onPair: () -> Unit, onBack: () -> Unit) {
-  Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
+  Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
     AppBar(title = "Thread unavailable", subtitle = null, onBack = onBack)
-    Box(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen).windowInsetsPadding(WindowInsets.navigationBars)) {
+    Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
       EmptyState(
         "Host not paired",
         "This link opens a thread on a host that is not paired with this phone. Pair that host and the thread opens.",

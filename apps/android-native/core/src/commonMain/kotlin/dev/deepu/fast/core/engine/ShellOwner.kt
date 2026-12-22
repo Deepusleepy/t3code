@@ -72,18 +72,17 @@ internal class OlderAsk(val gen: Long, val session: SessionPort) {
 internal val Receipt.isUnsent: Boolean
   get() = kind is OperationKind.Message && status != ReceiptStatus.Echoed && status != ReceiptStatus.Accepted
 
-internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
+internal class ShellOwner(parts: EngineParts, label: String?, private var patches: List<RowPatch> = emptyList()) : StreamActor<ShellState, ShellStreamValue, ShellMessage>(ShellSpec, parts) {
   private val published = MutableStateFlow(ShellView(0, null, ViewSource.Live, Freshness.Stale(StaleReason.Paused)))
   val view: StateFlow<ShellView> = published.asStateFlow()
 
   val asks = AskFollower()
   private val presenter = ThreadListPresenter(parts.owner.env, label)
   @Volatile
-  var threads = HostThreads(presenter, null, emptySet(), emptyList(), live = false, asks = asks)
+  var threads = HostThreads(presenter, null, emptySet(), patches, live = false, asks = asks)
     private set
 
   private var unsent: Set<String> = emptySet()
-  private var patches: List<RowPatch> = emptyList()
   private var olderAsk: OlderAsk? = null
   private val paged = HashSet<String>()
   private val touched = HashMap<String, ThreadSummary?>()

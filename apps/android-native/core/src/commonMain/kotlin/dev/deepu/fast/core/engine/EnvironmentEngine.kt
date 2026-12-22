@@ -96,6 +96,8 @@ class EngineConfig internal constructor(
   internal val network: () -> Boolean = { true },
   /** Called on any thread after [EnvironmentEngine.hostThreads] changed. */
   internal val threadsChanged: () -> Unit = {},
+  /** The user's changes to threads that the host does not have yet, for the first list this engine shows. */
+  internal val patches: List<RowPatch> = emptyList(),
 )
 
 /** A hold on one thread from touch-down. While any lease is held the thread stays resident and subscribed. */
@@ -281,7 +283,7 @@ private constructor(
       config.owner, forms, AttemptIds(), config.limits, bounds, config.nowMs, config.faults, config.onError,
       config.elapsedMs, config.front, CoroutineScope(config.scope.coroutineContext + job), config.dispatchers, config.storage, config.fills, config.grant, config.threadsChanged,
     ) { message -> mailbox.post(Call.FromOwner(message)) }
-  private val shellOwner = ShellOwner(parts, config.label)
+  private val shellOwner = ShellOwner(parts, config.label, config.patches)
   private val wire =
     Link(
       config.connector, bounds, config.elapsedMs, scope, config.network(),
@@ -347,6 +349,11 @@ private constructor(
   internal fun recountOlderSettled() = shellOwner.recount()
 
   internal fun rowPatches(read: () -> List<RowPatch>) = shellOwner.rowPatches(read)
+
+  /** Keeps an open screen of [thread] from marking it read again. The next open does. */
+  internal fun leaveUnread(thread: ThreadId) {
+    threads.load()?.get(thread)?.leaveUnread()
+  }
 
   /** The local outcome of every message and control of this grant. */
   val receipts: StateFlow<Map<OperationId, Receipt>>

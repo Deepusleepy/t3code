@@ -1,0 +1,304 @@
+package dev.deepu.fast.app.home
+
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import dev.deepu.fast.app.actions.leadGlyph
+import dev.deepu.fast.app.theme.FastColors
+import dev.deepu.fast.app.theme.Glyphs
+import dev.deepu.fast.app.theme.LocalFastTheme
+import dev.deepu.fast.app.theme.drawGlyph
+import dev.deepu.fast.core.ThreadRef
+import dev.deepu.fast.core.actions.ThreadChoices
+import dev.deepu.fast.core.actions.ThreadCommand
+import dev.deepu.fast.core.present.ThreadListRow
+import dev.deepu.fast.core.runtime.T3Core
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** What swiping a row does: left gives its lead action, right opens the snooze times. */
+class RowSwipes(private val core: T3Core, private val shown: ShownThreads, private val onSnooze: (ThreadRef) -> Unit) {
+  fun choices(row: ThreadListRow): ThreadChoices? = if (row.onHost) core.choices(row.ref) else null
+
+  fun hold(holder: Any) = shown.hold(holder)
+
+  fun release(holder: Any, reset: () -> Unit) = shown.release(holder, reset)
+
+  fun perform(row: ThreadListRow, command: ThreadCommand) = core.perform(row.ref, command)
+
+  fun snooze(row: ThreadListRow) = onSnooze(row.ref)
+
+  /** Asks for a snooze that no host would take, so the note says what is in its way. */
+  fun sayWhyNot(row: ThreadListRow) = core.perform(row.ref, ThreadCommand.Snooze(0))
+
+  /** Waits, for as long as a gap in the list may stand, until the list has [row] somewhere else. */
+  suspend fun moved(row: ThreadListRow) {
+    withTimeoutOrNull(MOVE_WAIT_MS) { core.threads.first { it.rowOf(row.ref)?.section != row.section } }
+  }
+
+  private companion object {
+    const val MOVE_WAIT_MS = 400L
+  }
+}
+
+fun Modifier.swipes(row: ThreadListRow, swipes: RowSwipes): Modifier = this then RowSwipeElement(row, swipes)
+
+private data class RowSwipeElement(val row: ThreadListRow, val swipes: RowSwipes) : ModifierNodeElement<RowSwipeNode>() {
+  override fun create() = RowSwipeNode(row, swipes)
+
+  override fun update(node: RowSwipeNode) = node.update(row, swipes)
+
+  override fun InspectorInfo.inspectableProperties() {
+    name = "swipes"
+  }
+}
+
+/**
+ * One row under a finger. Until a drag starts it only listens. While it moves, only the row's own layer changes, so a frame of
+ * a drag measures, places and records nothing.
+ */
+private class RowSwipeNode(private var row: ThreadListRow, private var swipes: RowSwipes) :
+  DelegatingNode(), LayoutModifierNode, DrawModifierNode, CompositionLocalConsumerModifierNode {
+  private var active by mutableStateOf(false)
+  private var offset by mutableFloatStateOf(0f)
+  private var closed by mutableFloatStateOf(0f)
+  private var leaving = false
+  private var settling: Job? = null
+  private var choices: ThreadChoices? = null
+
+  /** Whether letting go now does something. */
+  private var armed by mutableStateOf(false)
+  private var width = 0
+
+  init {
+    delegate(SuspendingPointerInputModifierNode { awaitEachGesture { drag() } })
+  }
+
+  fun update(row: ThreadListRow, swipes: RowSwipes) {
+    val other = row.ref != this.row.ref
+    if (other || swipes !== this.swipes) letGo()
+    this.row = row
+    this.swipes = swipes
+  }
+
+  override fun onDetach() = letGo()
+
+  private fun letGo() {
+    settling?.cancel()
+    settling = null
+    if (active) finish()
+  }
+
+  private fun finish() = swipes.release(this) {
+    offset = 0f
+    closed = 0f
+    armed = false
+    leaving = false
+    choices = null
+    active = false
+  }
+
+  private suspend fun AwaitPointerEventScope.drag() {
+    val down = awaitFirstDown(requireUnconsumed = false)
+    if (leaving) return
+    val slop = viewConfiguration.touchSlop
+    val tracker = VelocityTracker()
+    tracker.addPointerInputChange(down)
+    var total = Offset.Zero
+    var dragging = false
+    var pull = 0f
+    while (true) {
+      val event = awaitPointerEvent()
+      val change = event.changes.firstOrNull { it.id == down.id } ?: break
+      if (leaving) return
+      if (!change.pressed) {
+        if (dragging) {
+          val calledOff = change.isConsumed
+          change.consume()
+          tracker.addPointerInputChange(change)
+          if (calledOff) springBack() else released(pull, tracker.calculateVelocity().x)
+        }
+        return
+      }
+      if (!dragging && change.isConsumed) return
+      tracker.addPointerInputChange(change)
+      val moved = change.positionChange()
+      if (!dragging) {
+        total += moved
+        if (total.getDistance() <= slop) continue
+        if (abs(total.x) <= slop || abs(total.x) <= abs(total.y) * SIDEWAYS) {
+          if (abs(total.y) > slop) return
+          continue
+        }
+        if (!start()) return
+        dragging = true
+        pull = offset + total.x - if (total.x > 0f) slop else -slop
+      } else {
+        pull += moved.x
+      }
+      change.consume()
+      follow(pull)
+    }
+    if (dragging) springBack()
+  }
+
+  private fun start(): Boolean {
+    settling?.cancel()
+    val now = swipes.choices(row) ?: return false
+    choices = now
+    swipes.hold(this)
+    active = true
+    return true
+  }
+
+  private fun reach(): Float = with(requireDensity()) { maxOf(96.dp.toPx(), width * 0.4f) }
+
+  private fun blocked(pull: Float): Boolean = choices.let { it != null && if (pull < 0f) it.leadBlock != null else it.snoozeBlock != null }
+
+  private fun allows(pull: Float): Boolean = pull <= 0f || choices?.snooze == true
+
+  private fun follow(pull: Float) {
+    offset = if (!allows(pull) || blocked(pull)) pull * RESISTED else pull
+    val arm = allows(pull) && abs(pull) >= reach()
+    if (arm == armed) return
+    armed = arm
+    val feedback =
+      when {
+        Build.VERSION.SDK_INT < 34 -> HapticFeedbackConstants.CLOCK_TICK
+        arm -> HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+        else -> HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE
+      }
+    currentValueOf(LocalView).performHapticFeedback(feedback)
+  }
+
+  private fun released(pull: Float, velocity: Float) {
+    val flung = velocity * pull > 0f && abs(velocity) > FLINGS * currentValueOf(LocalViewConfiguration).minimumFlingVelocity && abs(pull) > reach() * FLUNG_REACH
+    val lead = choices?.lead
+    if (!allows(pull) || !(armed || flung) || lead == null) return springBack()
+    if (pull > 0f) {
+      val blocked = blocked(pull)
+      springBack()
+      if (blocked) swipes.sayWhyNot(row) else swipes.snooze(row)
+      return
+    }
+    val blocked = blocked(pull)
+    if (swipes.perform(row, lead) == null || blocked) return springBack()
+    leave(velocity)
+  }
+
+  private fun springBack() {
+    val from = offset
+    settling = coroutineScope.launch {
+      Animatable(from).animateTo(0f, spring(dampingRatio = 1f, stiffness = 700f)) { offset = value }
+      finish()
+    }
+  }
+
+  private fun leave(velocity: Float) {
+    leaving = true
+    val from = offset
+    val to = -width.toFloat()
+    val speed = maxOf(abs(velocity), with(requireDensity()) { 2400.dp.toPx() })
+    val flight = ((from - to) / speed * 1000f).roundToInt().coerceIn(120, 260)
+    settling = coroutineScope.launch {
+      Animatable(from).animateTo(to, tween(flight, easing = LinearOutSlowInEasing)) { offset = value }
+      Animatable(0f).animateTo(1f, tween(CLOSE_MS, easing = CLOSE)) { closed = value }
+      swipes.moved(row)
+      finish()
+    }
+  }
+
+  override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+    val placeable = measurable.measure(constraints)
+    width = placeable.width
+    return layout(placeable.width, (placeable.height * (1f - closed)).roundToInt()) {
+      if (active) placeable.placeWithLayer(0, 0) { translationX = offset } else placeable.place(0, 0)
+    }
+  }
+
+  override fun ContentDrawScope.draw() {
+    if (!active) return drawContent()
+    val at = offset
+    if (at != 0f) {
+      if (closed > 0f) clipRect { this@draw.pill(at) } else pill(at)
+    }
+    if (closed == 0f) drawContent()
+  }
+
+  private fun ContentDrawScope.pill(at: Float) {
+    val known = choices?.takeIf { allows(at) } ?: return
+    val colors = currentValueOf(LocalFastTheme).colors
+    val edge = 4.dp.toPx()
+    val gap = 6.dp.toPx()
+    val inset = 4.dp.toPx()
+    val wide = abs(at) - edge - gap
+    val high = size.height - 2 * inset
+    if (wide <= 0f || high <= 0f) return
+    val left = if (at < 0f) size.width - edge - wide else edge
+    val radius = minOf(16.dp.toPx(), wide / 2, high / 2)
+    drawRoundRect(if (blocked(at)) colors.groupedCard else fill(known.lead, at, colors), Offset(left, inset), Size(wide, high), CornerRadius(radius))
+    val icon = 20.dp.toPx()
+    val shown = icon * if (armed) 1f else 0.8f
+    if (wide < icon + gap || high < icon) return
+    translate(left + (wide - shown) / 2, inset + (high - shown) / 2) {
+      drawGlyph(if (at < 0f) leadGlyph(known.lead) else Glyphs.Clock, if (blocked(at)) colors.foregroundMuted else colors.screen, shown)
+    }
+  }
+
+  private fun fill(lead: ThreadCommand, at: Float, colors: FastColors) =
+    when {
+      at > 0f -> colors.statusIndigo
+      lead == ThreadCommand.Settle -> colors.statusDone
+      else -> colors.statusSky
+    }
+
+  private companion object {
+    const val SIDEWAYS = 1.15f
+    const val RESISTED = 0.15f
+    const val FLINGS = 4f
+    const val FLUNG_REACH = 0.35f
+    const val CLOSE_MS = 220
+    val CLOSE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+  }
+}

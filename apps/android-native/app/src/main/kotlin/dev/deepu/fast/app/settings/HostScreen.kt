@@ -68,9 +68,9 @@ fun HostScreen(core: T3Core, environment: EnvironmentId, onBack: () -> Unit, onP
   }
   val model = environments.firstOrNull { it.id == environment }
   if (model == null) {
-    Column(Modifier.fillMaxSize().background(Fast.colors.header)) {
+    Column(Modifier.fillMaxSize().background(Fast.colors.screen)) {
       AppBar(title = "Host", subtitle = null, onBack = onBack)
-      Box(Modifier.weight(1f).fillMaxWidth().background(Fast.colors.screen)) {
+      Box(Modifier.weight(1f).fillMaxWidth()) {
         if (forgetting) {
           EmptyState("Removing host", "Deleting what it left on this phone.", Modifier.align(Alignment.Center))
         } else if (result == ForgetResult.Unfinished) {

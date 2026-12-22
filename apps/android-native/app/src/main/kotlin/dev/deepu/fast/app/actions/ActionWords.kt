@@ -11,40 +11,84 @@ object ActionWords {
 
   fun line(command: ThreadCommand, title: String?, phase: ActionPhase): String =
     when (phase) {
-      ActionPhase.Sending -> sending(command) + named(command, title) + "…"
-      is ActionPhase.Failed -> "Couldn't " + verb(command) + named(command, title) + ". " + reason(command, phase)
+      ActionPhase.Sending -> doing(command, title) + "…"
+      ActionPhase.Waiting -> doing(command, title) + " once the host is back"
+      is ActionPhase.Failed -> "Couldn't " + toDo(command, title) + ". " + reason(command, phase)
       is ActionPhase.Stopped -> stopped(phase)
     }
 
-  fun done(command: ThreadCommand, title: String?): String =
-    when (command) {
-      ThreadCommand.Archive -> "Archived" + quoted(title)
-      ThreadCommand.Unarchive -> "Restored" + quoted(title)
-      ThreadCommand.Delete -> "Deleted" + quoted(title)
-      is ThreadCommand.Rename -> "Renamed to “${command.title}”"
-      is ThreadCommand.ForceStop -> "Force stopped"
-      is ThreadCommand.RetrySetup -> "Setting up again"
+  /** [until] reads on after "Snoozed", such as "until 18:00". */
+  fun done(command: ThreadCommand, title: String?, until: String? = null, waits: Boolean = false): String {
+    val named = quoted(title)
+    val done =
+      when (command) {
+        ThreadCommand.Settle -> "Settled$named"
+        ThreadCommand.Unsettle -> "Back in the list$named"
+        is ThreadCommand.Snooze -> "Snoozed$named" + if (until == null) "" else " $until"
+        ThreadCommand.Wake -> "Woke$named"
+        ThreadCommand.Pin -> "Pinned$named"
+        ThreadCommand.Unpin -> "Unpinned$named"
+        ThreadCommand.MarkUnread -> "Marked$named unread"
+        ThreadCommand.Archive -> "Archived$named"
+        ThreadCommand.Unarchive -> "Restored$named"
+        is ThreadCommand.Undo -> "Undone$named"
+        ThreadCommand.Delete -> "Deleted$named"
+        is ThreadCommand.Rename -> "Renamed to “${command.title}”"
+        is ThreadCommand.ForceStop -> "Force stopped"
+        is ThreadCommand.RetrySetup -> "Setting up again"
+      }
+    return if (waits) "$done. The host gets it once it is back." else done
+  }
+
+  /** Why the menu cannot offer something now. */
+  fun block(reason: ActionFailure?): String? =
+    when (reason) {
+      null -> null
+      ActionFailure.Working -> "Stop it first"
+      ActionFailure.AsksYou -> "Answer it first"
+      ActionFailure.Unsent -> "Your message has not gone out yet"
+      else -> "Not now"
     }
 
-  private fun sending(command: ThreadCommand): String =
-    when (command) {
-      ThreadCommand.Archive -> "Archiving"
-      ThreadCommand.Unarchive -> "Restoring"
-      ThreadCommand.Delete -> "Deleting"
-      is ThreadCommand.Rename -> "Renaming"
-      is ThreadCommand.ForceStop -> "Force stopping"
-      is ThreadCommand.RetrySetup -> "Retrying setup"
+  private fun doing(command: ThreadCommand, title: String?): String {
+    val named = quoted(title)
+    return when (command) {
+      ThreadCommand.Settle -> "Settling$named"
+      ThreadCommand.Unsettle -> "Un-settling$named"
+      is ThreadCommand.Snooze -> "Snoozing$named"
+      ThreadCommand.Wake -> "Waking$named"
+      ThreadCommand.Pin -> "Pinning$named"
+      ThreadCommand.Unpin -> "Unpinning$named"
+      ThreadCommand.MarkUnread -> "Marking$named unread"
+      ThreadCommand.Archive -> "Archiving$named"
+      ThreadCommand.Unarchive -> "Restoring$named"
+      is ThreadCommand.Undo -> "Undoing$named"
+      ThreadCommand.Delete -> "Deleting$named"
+      is ThreadCommand.Rename -> "Renaming$named"
+      is ThreadCommand.ForceStop -> "Force stopping$named"
+      is ThreadCommand.RetrySetup -> "Retrying setup" + of(title)
     }
+  }
 
-  private fun verb(command: ThreadCommand): String =
-    when (command) {
-      ThreadCommand.Archive -> "archive"
-      ThreadCommand.Unarchive -> "restore"
-      ThreadCommand.Delete -> "delete"
-      is ThreadCommand.Rename -> "rename"
-      is ThreadCommand.ForceStop -> "force stop"
-      is ThreadCommand.RetrySetup -> "retry setup"
+  private fun toDo(command: ThreadCommand, title: String?): String {
+    val named = quoted(title)
+    return when (command) {
+      ThreadCommand.Settle -> "settle$named"
+      ThreadCommand.Unsettle -> "un-settle$named"
+      is ThreadCommand.Snooze -> "snooze$named"
+      ThreadCommand.Wake -> "wake$named"
+      ThreadCommand.Pin -> "pin$named"
+      ThreadCommand.Unpin -> "unpin$named"
+      ThreadCommand.MarkUnread -> "mark$named unread"
+      ThreadCommand.Archive -> "archive$named"
+      ThreadCommand.Unarchive -> "restore$named"
+      is ThreadCommand.Undo -> "undo ${doing(command.of, title).replaceFirstChar(Char::lowercase)}"
+      ThreadCommand.Delete -> "delete$named"
+      is ThreadCommand.Rename -> "rename$named"
+      is ThreadCommand.ForceStop -> "force stop$named"
+      is ThreadCommand.RetrySetup -> "retry setup" + of(title)
     }
+  }
 
   private fun reason(command: ThreadCommand, failed: ActionPhase.Failed): String =
     when (failed.reason) {
@@ -54,6 +98,11 @@ object ActionWords {
       ActionFailure.NotPermitted -> "Pair this device again to do that."
       ActionFailure.Unsupported -> "This host doesn't offer it."
       ActionFailure.Unreadable -> "The host's answer couldn't be read."
+      ActionFailure.Working -> "It is still working, so stop it first."
+      ActionFailure.AsksYou -> "It is waiting for your answer."
+      ActionFailure.Unsent -> "Your message to it has not gone out yet."
+      ActionFailure.TimePassed -> "That time has already passed."
+      ActionFailure.MovedOn -> "It changed on the host before this got there, so it was left as it is."
     }
 
   private fun stopped(stopped: ActionPhase.Stopped): String =
@@ -70,7 +119,7 @@ object ActionWords {
       StopOutcome.Other -> "Turn stopped."
     }
 
-  private fun named(command: ThreadCommand, title: String?): String = if (command is ThreadCommand.RetrySetup && !title.isNullOrBlank()) " of" + quoted(title) else quoted(title)
+  private fun of(title: String?): String = if (title.isNullOrBlank()) "" else " of" + quoted(title)
 
   private fun quoted(title: String?): String = if (title.isNullOrBlank()) "" else " “$title”"
 }

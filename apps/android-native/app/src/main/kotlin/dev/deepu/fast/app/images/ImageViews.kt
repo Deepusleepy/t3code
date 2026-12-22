@@ -45,7 +45,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.deepu.fast.app.theme.Fast
 import dev.deepu.fast.app.theme.Glyphs
 import dev.deepu.fast.app.theme.Icon
-import dev.deepu.fast.app.ui.PressFade
+import dev.deepu.fast.app.ui.Pressable
 import dev.deepu.fast.app.ui.Txt
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.EnvironmentId
@@ -107,7 +107,7 @@ fun ImageTray(images: List<LocalImage>, preparing: Int, onRemove: (String) -> Un
       key(image.id) {
         Box {
           ImageThumb("local/${image.id}", TRAY_CELL, image.name, onTap = { viewing = image.id }) { image.thumbPath }
-          PressFade(onClick = { onRemove(image.id) }, modifier = Modifier.align(Alignment.TopEnd).size(theme.size.iconSmall * 2), label = "Remove ${image.name}") {
+          Pressable(onClick = { onRemove(image.id) }, modifier = Modifier.align(Alignment.TopEnd).size(theme.size.iconSmall * 2), label = "Remove ${image.name}") {
             Box(Modifier.size(theme.size.iconSmall + 4.dp).background(theme.colors.floatingFill, theme.radius.bubbleShape), contentAlignment = Alignment.Center) {
               Icon(Glyphs.Close, theme.colors.foreground, theme.size.iconSmall)
             }
@@ -210,7 +210,7 @@ fun ImageViewer(path: suspend () -> String?, onClose: () -> Unit, onUnreadable: 
           contentScale = ContentScale.Fit,
         )
       }
-      PressFade(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(Fast.space.unit * 8), label = "Close") {
+      Pressable(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(Fast.space.unit * 8), label = "Close") {
         Icon(Glyphs.Close, Color.White, Fast.size.icon)
       }
     }

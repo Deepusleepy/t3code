@@ -121,37 +121,42 @@ internal class LiveArchived(
       RowEffect.Hide -> threads.remove(thread)
       is RowEffect.Title -> threads[thread]?.let { threads[thread] = it.copy(title = effect.title) }
       is RowEffect.Show -> threads[thread] = effect.summary
+      is RowEffect.Change -> threads[thread]?.let { threads[thread] = effect.on(it) }
     }
   }
 
   private fun present(base: Base, actions: ActionsModel): ArchivedModel {
     val now = nowMs()
     val effects = HashMap<String, MutableList<RowEffect>>()
+    val waiting = HashSet<String>()
     for (pending in actions.pending) {
       val effect = pending.archive ?: continue
       if (pending.env != env) continue
       effects.getOrPut(pending.thread.value) { ArrayList(1) }.add(effect)
+      if (pending.patch?.marked == true) waiting += pending.thread.value
     }
     val rows = ArrayList<Pair<Long, ThreadListRow>>(base.threads.size + effects.size)
     for (summary in base.threads.values) {
       val mine = effects.remove(summary.id.value)
-      if (mine != null && mine.any { it === RowEffect.Hide }) continue
-      rows += archivedAt(summary) to rowOf(summary, base, now, mine)
+      if (mine != null && mine.takeAway()) continue
+      rows += archivedAt(summary) to rowOf(summary, base, now, mine, summary.id.value in waiting)
     }
     for ((_, mine) in effects) {
-      if (mine.any { it === RowEffect.Hide }) continue
+      if (mine.takeAway()) continue
       val summary = mine.firstNotNullOfOrNull { (it as? RowEffect.Show)?.summary } ?: continue
-      rows += archivedAt(summary) to rowOf(summary, base, now, mine)
+      rows += archivedAt(summary) to rowOf(summary, base, now, mine, summary.id.value in waiting)
     }
     rows.sortByDescending { it.first }
     return ArchivedModel(rows.map { it.second }, base.state, base.message)
   }
 
-  private fun rowOf(summary: ThreadSummary, base: Base, now: Long, mine: List<RowEffect>?): ThreadListRow {
+  private fun List<RowEffect>.takeAway(): Boolean = lastOrNull { it === RowEffect.Hide || it is RowEffect.Show } === RowEffect.Hide
+
+  private fun rowOf(summary: ThreadSummary, base: Base, now: Long, mine: List<RowEffect>?, waiting: Boolean): ThreadListRow {
     val row = presenter.rowOf(summary, base.projects[summary.projectId.value].orEmpty(), now)
     if (mine == null) return row
     val title = mine.lastOrNull { it is RowEffect.Title }?.let { (it as RowEffect.Title).title } ?: row.title
-    return row.copy(title = title, pending = true)
+    return row.copy(title = title, pending = waiting)
   }
 
   private fun archivedAt(summary: ThreadSummary): Long = summary.archivedAt.msOrNull() ?: Long.MAX_VALUE

@@ -106,6 +106,7 @@ private constructor(
   startupFacts: Map<EnvironmentId, String>,
   startupConfigCaches: Map<EnvironmentId, String>,
   startupLaunchDraft: StoredLaunchDraft?,
+  startupThreadActions: List<Blob>,
 ) {
   companion object {
     /**
@@ -157,7 +158,7 @@ private constructor(
           runCatching { user.close() }.exceptionOrNull()?.let(failure::addSuppressed)
           throw failure
         }
-      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDraft)
+      return Storage(driver, paths, files, vault, newCredentialKey, user, cache, events, startup.staged, startup.operations, startup.facts, startup.configCaches, startup.launchDraft, startup.threadActions)
     }
 
     private suspend fun closeQuietly(failure: Throwable, close: suspend () -> Unit) {
@@ -213,6 +214,7 @@ private constructor(
   private val startupOperations = AtomicReference(startupOperations)
   private val startupFacts = AtomicReference(startupFacts)
   private val startupConfigCaches = AtomicReference(startupConfigCaches)
+  private val startupThreadActions = AtomicReference(startupThreadActions)
 
   /** Revisions for every cache change of this process. */
   val cacheRevisions = CacheRevisions()
@@ -222,6 +224,8 @@ private constructor(
   internal fun takeFactsReadAtOpen(): Map<EnvironmentId, String> = startupFacts.exchange(emptyMap())
 
   internal fun takeConfigCachesReadAtOpen(): Map<EnvironmentId, String> = startupConfigCaches.exchange(emptyMap())
+
+  internal fun takeThreadActionsReadAtOpen(): List<Blob> = startupThreadActions.exchange(emptyList())
 
   /** The launch draft as user.db held it at open. */
   internal val launchDraftAtOpen: StoredLaunchDraft? = startupLaunchDraft

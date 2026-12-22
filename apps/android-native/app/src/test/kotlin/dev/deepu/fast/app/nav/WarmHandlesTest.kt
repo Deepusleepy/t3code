@@ -11,6 +11,7 @@ import dev.deepu.fast.core.ThreadId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionId
 import dev.deepu.fast.core.actions.ActionsModel
+import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageRef
@@ -204,6 +205,10 @@ class WarmHandlesTest {
       get() = error("not read")
 
     override fun perform(ref: ThreadRef, command: ThreadCommand) = error("not called")
+
+    override fun undo(id: ActionId): ActionId? = unused()
+
+    override fun choices(ref: ThreadRef): ThreadChoices? = unused()
 
     override fun retryAction(id: ActionId) = error("not called")
 

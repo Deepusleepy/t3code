@@ -4,12 +4,16 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.actions.ActionHost
 import dev.deepu.fast.core.actions.ActionId
+import dev.deepu.fast.core.actions.ActionShelf
+import dev.deepu.fast.core.actions.ActionState
 import dev.deepu.fast.core.actions.ActionsModel
 import dev.deepu.fast.core.actions.ArchivedHandle
 import dev.deepu.fast.core.actions.ArchivedState
 import dev.deepu.fast.core.actions.ClosedArchived
+import dev.deepu.fast.core.actions.KeptActions
 import dev.deepu.fast.core.actions.LiveArchived
 import dev.deepu.fast.core.actions.ThreadActions
+import dev.deepu.fast.core.actions.ThreadChoices
 import dev.deepu.fast.core.actions.ThreadCommand
 import dev.deepu.fast.core.attach.ImageFile
 import dev.deepu.fast.core.attach.ImageRef
@@ -50,6 +54,7 @@ import dev.deepu.fast.core.persist.CredentialRef
 import dev.deepu.fast.core.persist.Registration
 import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
+import dev.deepu.fast.core.persist.UserStore
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsks
 import dev.deepu.fast.core.present.Inbox
@@ -174,7 +179,26 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
   private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
   private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
-  private val threadActions = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ThreadActions(scope, ::actionHost, platform.newId, actionsState) }
+  private val threadActions = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { ThreadActions(scope, ::actionHost, platform.newId, platform.nowMs, ::firstPinKey, Shelf(), actionsState) }
+
+  /** Writes in the order it is told, so an action that ends at once never outlives its own row. */
+  private inner class Shelf : ActionShelf {
+    private val writes = Channel<suspend (UserStore) -> Unit>(Channel.UNLIMITED)
+
+    init {
+      scope.launch { for (write in writes) stores.load()?.storage?.user?.let { guarded { write(it) } } }
+    }
+
+    override fun keep(action: ActionState) {
+      writes.trySend { it.keepThreadAction(action.id.value, action.ref.environmentId, KeptActions.encode(action)) }
+    }
+
+    override fun drop(id: ActionId) {
+      writes.trySend { it.dropThreadAction(id.value) }
+    }
+  }
+
+  private fun firstPinKey(): String? = engines.mapNotNull { it.hostThreads.firstPinKey() }.minOrNull()
 
   private val answers = ChildAnswers(scope, platform.newId) { env -> hosts.value.byEnv[env]?.engine?.takeIf { startups.value is Startup.Ready } }
 
@@ -368,6 +392,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override fun perform(ref: ThreadRef, command: ThreadCommand): ActionId? = threadActions.value.perform(ref, command)
 
+  override fun undo(id: ActionId): ActionId? = threadActions.value.undo(id)
+
+  override fun choices(ref: ThreadRef): ThreadChoices? = threadActions.value.choices(ref)
+
   override fun retryAction(id: ActionId) = threadActions.value.retry(id)
 
   override fun dismissAction(id: ActionId) = threadActions.value.dismiss(id)
@@ -459,6 +487,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         null
       }
     val registrations = read.orEmpty()
+    val kept = storage.takeThreadActionsReadAtOpen().mapNotNull { blob -> guarded { KeptActions.decode(blob) } }
+    if (kept.isNotEmpty()) threadActions.value.restore(kept)
     val drafts = Drafts(storage.user, storesScope, platform.bounds.draftSaveMs, ::grantOf, platform.onError)
     val feed = CacheFeed(storage.cacheEvents, storesScope)
     val images = ImageService({ storage.user }, platform.blobs, ::port, ::originOf, storesScope, platform.nowMs, platform.newId, platform.onError)
@@ -490,6 +520,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     startups.value = Startup.Ready
     startObserving()
     for (host in installed) begin(host, storage, factsAtOpen, firstFrame)
+    for (env in kept.mapTo(LinkedHashSet()) { it.ref.environmentId }) threadActions.value.resume(env)
     storesScope.launch {
       warm.join()
       guarded { storage.releaseAbandoned() }
@@ -543,6 +574,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             network = networkAvailable::load,
             uploader = images?.uploader(env) ?: Uploader.NONE,
             threadsChanged = { listNews.trySend(Unit) },
+            patches = actionsState.value.listPatches(env),
           )
         )
       Host(env, registration.label, registration.origin, engine, auth, routes, configMemory, storedConfigCache, MutableStateFlow(registration.nickname))
@@ -617,9 +649,9 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
         held.storage.register(env, descriptor.label, attempt.origin.value, EnvironmentDescriptor.encodeJson(descriptor), platform.nowMs(), staged)
       val host = install(registration, held.storage, held.feed)
       held.drafts.open(env)
-      if (threadActions.isInitialized()) threadActions.value.forget(env)
       answers.hostGone(env)
       swap(hosts.value.byEnv + (env to host))
+      if (threadActions.isInitialized()) threadActions.value.resume(env)
       begin(host, held.storage)
       held.drafts.hostChanged(env)
       done = true
@@ -647,6 +679,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val host = install(registration, held.storage, held.feed)
     held.drafts.open(env)
     swap(hosts.value.byEnv + (env to host))
+    if (threadActions.isInitialized()) threadActions.value.resume(env)
     begin(host, held.storage)
     held.drafts.hostChanged(env)
   }
