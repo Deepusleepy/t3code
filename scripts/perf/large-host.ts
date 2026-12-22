@@ -218,7 +218,7 @@ class Host {
         .prepare(
           `SELECT message.message_id AS id, message.role, message.run_id AS runId, run.status AS runStatus, length(json_extract(message.payload_json, '$.text')) AS length
            FROM orchestration_v2_projection_messages message LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = message.run_id
-           WHERE message.thread_id = ? ORDER BY message.created_at DESC, message.rowid DESC LIMIT ?`,
+           WHERE message.thread_id = ? ORDER BY run.ordinal IS NULL DESC, run.ordinal DESC, message.created_at DESC, message.rowid DESC LIMIT ?`,
         )
         .all(threadId, count) as Array<{
         id: string;

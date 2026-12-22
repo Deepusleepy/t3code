@@ -88,7 +88,12 @@ function traceFacts(directory: string, traceProcessor: string): string | null {
       .slice(1)
       .map((line) => [
         NodePath.basename(name, ".pftrace"),
-        ...line.split(",").map((cell) => cell.replaceAll('"', "").replace("[NULL]", "-")),
+        ...line.match(/"[^"]*"|[^,]+/g)!.map((cell) =>
+          cell
+            .replaceAll('"', "")
+            .replace("[NULL]", "-")
+            .replace(/^-?\d+\.\d+$/, (number) => Number(number).toFixed(2)),
+        ),
       ]),
   );
   return table(["Trace", "What", "Name", "Count", "Worst ms", "Median ms", "Total ms"], rows);
@@ -107,7 +112,7 @@ function report(dir: string, earlier: string, traceProcessor: string): string {
 
   const failed = results.filter((result) => !result.ok);
   parts.push(
-    `## Failures\n\n${failed.length ? failed.map((each) => `- ${each.case} #${each.rep}: ${each.reason}`).join("\n") : "None. Every screen ended with exactly what the host has."}`,
+    `## Failures\n\n${failed.length ? failed.map((each) => `- ${each.case} #${each.rep}: ${each.reason?.split("\n")[0]}`).join("\n") : "None. Every screen ended with exactly what the host has."}`,
   );
 
   parts.push(
