@@ -5,6 +5,7 @@ import dev.deepu.fast.core.attach.HeldImages
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.evidence.EvidenceHandle
 import dev.deepu.fast.core.outbox.AnswerValue
 import dev.deepu.fast.core.persist.OperationId
 import dev.deepu.fast.core.present.ApprovalChoice
@@ -15,6 +16,7 @@ import dev.deepu.fast.core.present.QueueModel
 import dev.deepu.fast.core.present.QueuedMessage
 import dev.deepu.fast.core.present.StopControl
 import dev.deepu.fast.core.present.ThreadModel
+import dev.deepu.fast.core.present.WorkEntry
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.StateFlow
 
@@ -77,6 +79,9 @@ interface ThreadHandle {
 
   /** A frame that shows [model] has been drawn. Once per model, and once more after each return to the front. */
   fun presented(model: ThreadModel)
+
+  /** The body behind [entry], asked of the host only now. Null when the entry has none or the handle is closed. Close it when the entry closes. */
+  fun evidence(entry: WorkEntry): EvidenceHandle? = null
 
   /** Idempotent. After it every method is a no-op, and [send] and [claim] return null. */
   fun close()

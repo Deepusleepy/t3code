@@ -20,6 +20,7 @@ export const ids: Record<string, string> = {
   messageId: "MessageId",
   environmentId: "EnvironmentId",
   sharedWithThreadIds: "ThreadId",
+  itemId: "ItemId",
 };
 
 export const enums: Record<string, string> = {
@@ -277,6 +278,7 @@ export const types: Record<string, TypePick> = {
       "environment.capabilities.threadSettlement",
       "environment.capabilities.threadSnooze",
       "environment.capabilities.threadForceStop",
+      "environment.capabilities.commandOutputStreaming",
       "homeDirectory",
       "scratchWorkspaceRoot",
       "providers[].instanceId",
@@ -382,6 +384,28 @@ export const types: Record<string, TypePick> = {
       fileRevision: "182044-1798012800000",
     },
   },
+  TurnItemQuery: {
+    schema: ["orchestration.getTurnItem", "payload"],
+    fields: ["threadId", "itemId", "revision"],
+    seed: { threadId: "t1", itemId: "i1", revision: "2026-12-15T08:00:00.000Z" },
+  },
+  TurnItemAnswer: {
+    schema: ["orchestration.getTurnItem", "success"],
+    fields: ["item"],
+    as: { item: "raw" },
+    seed: "turnItem",
+  },
+  CommandOutputQuery: {
+    schema: ["orchestration.subscribeCommandOutput", "payload"],
+    fields: ["threadId", "itemId"],
+    seed: { threadId: "t1", itemId: "i1" },
+  },
+  CommandOutputFrame: {
+    schema: ["orchestration.subscribeCommandOutput", "success"],
+    fields: ["kind", "text", "truncated", "running"],
+    as: { kind: "string" },
+    seed: { kind: "append", text: "\u001b[32m✓\u001b[0m 12 passed\r\n", truncated: true, running: true },
+  },
 };
 
 export type RpcPick = { tag: string; payload: string | null; success: string };
@@ -442,4 +466,5 @@ export const rpcs: Record<string, RpcPick> = {
     payload: "ReadProjectFile",
     success: "ProjectFile",
   },
+  getTurnItem: { tag: "orchestration.getTurnItem", payload: "TurnItemQuery", success: "TurnItemAnswer" },
 };

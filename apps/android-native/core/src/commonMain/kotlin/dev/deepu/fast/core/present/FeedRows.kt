@@ -5,7 +5,9 @@ import dev.deepu.fast.core.MessageId
 import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.RunId
 import dev.deepu.fast.core.ThreadId
+import dev.deepu.fast.core.domain.RawJson
 import dev.deepu.fast.core.domain.TextChunks
+import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.markdown.MdBlock
 
 /**
@@ -74,6 +76,15 @@ class AssistantMessageRow private constructor(
 
   internal val hasDefaultKey: Boolean
     get() = customKey == null
+
+  private class Planned(val pieces: List<ReplyPiece>?)
+
+  private var planned: Planned? = null
+
+  /** How the finished reply splits into list items; null when it draws as one. Worked out once per row. */
+  val pieces: List<ReplyPiece>?
+    get() =
+      (planned ?: Planned(if (streaming) null else ReplyPieces.of(text, blocks)).also { planned = it }).pieces
 
   internal fun withBlocks(blocks: List<MdBlock>?): AssistantMessageRow =
     if (this.blocks === blocks) this else AssistantMessageRow(keyOrFold, messageId, text, blocks, streaming)
@@ -286,7 +297,33 @@ data class WorkEntry(
   val live: Boolean,
   val failed: Boolean,
   val exitCode: Int?,
+  /** What the entry can show when opened; null when its label says everything. */
+  val evidence: EvidenceRef? = null,
 )
+
+/**
+ * The body behind a work entry. [revision] changes whenever the body may have changed. [fetches]: the
+ * phone lacks the body and asks the host on open. [running]: the item is still producing output.
+ * [source]: the thread the item was made in, which a fork's inherited rows do not share with their thread.
+ */
+data class EvidenceRef(
+  val kind: EvidenceKind,
+  internal val updatedAtMs: Long,
+  val fetches: Boolean,
+  val running: Boolean,
+  internal val local: RawJson? = null,
+  internal val source: ThreadId? = null,
+) {
+  val revision: String
+    get() = if (running) LIVE else if (updatedAtMs < 0) SETTLED else isoInstant(updatedAtMs)
+
+  internal companion object {
+    const val LIVE = "live"
+    const val SETTLED = "settled"
+  }
+}
+
+enum class EvidenceKind { Command, FileChange, FileSearch, WebSearch, Tool }
 
 enum class WorkKind { Command, Edit, Read, Search, Web, Agent, Tool, Warning, Alert, Message, Reasoning }
 

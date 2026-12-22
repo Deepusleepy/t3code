@@ -32,6 +32,7 @@ class FakeWorld(
   longThreads: Int = 1,
   private val answers: List<String> = ANSWERS,
 ) {
+  var streamsCommandOutput = false
   val pairingLink = "$origin/pair#token=$CODE"
 
   private class World(val id: String, val projectId: String, var title: String) {
@@ -183,7 +184,7 @@ class FakeWorld(
       "environment" to
         obj(
           "environmentId" to str(environment), "label" to str(label), "serverVersion" to str("0.9.0"), "databaseMigration" to JsonPrimitive(31),
-          "capabilities" to obj("threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(attachments.enabled)),
+          "capabilities" to obj("threadForceStop" to JsonPrimitive(true), "threadSnooze" to JsonPrimitive(true), "attachmentUploads" to JsonPrimitive(attachments.enabled), "commandOutputStreaming" to JsonPrimitive(streamsCommandOutput)),
         ),
       "homeDirectory" to str("/Users/fake"),
       "providers" to

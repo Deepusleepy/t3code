@@ -65,6 +65,28 @@ internal class HostPort(
   suspend fun <P, R> callOn(session: SessionPort, rpc: Rpc<P, R>, payload: P): Outcome<R> =
     send(rpc, rpc.encode(payload), resends = 0, sentBefore = false, bound = session)
 
+  /**
+   * The next live session that is not [after], however long it takes. [delayed] is told once when it
+   * takes longer than a request would wait; `true` means the host turned this grant away.
+   */
+  suspend fun nextSession(after: SessionPort?, delayed: (refused: Boolean) -> Unit): SessionPort {
+    session(after)?.let { return it }
+    delayed(refused)
+    return sessions.first { it != null && it !== after && !it.ended.isCompleted }!!
+  }
+
+  private suspend fun session(after: SessionPort? = null): SessionPort? {
+    fun usable(session: SessionPort?) = session?.takeUnless { it === after || it.ended.isCompleted }
+    usable(sessions.value)?.let { return it }
+    hurry()
+    return withTimeoutOrNull(waitMs) {
+      sessions.combine(link) { session, state -> usable(session) to state }.first { (session, state) -> session != null || state.givesUp() }.first
+    }
+  }
+
+  private val refused: Boolean
+    get() = link.value == LinkState.Unauthorized
+
   suspend fun <P, R> command(rpc: CommandRpc<P, R>, payload: P, sentBefore: Boolean = false): Outcome<R> = send(rpc, rpc.encode(payload), resends = 1, sentBefore)
 
   private suspend fun <R> send(rpc: Rpc<*, R>, text: String, resends: Int, sentBefore: Boolean, bound: SessionPort? = null): Outcome<R> {
@@ -77,7 +99,7 @@ internal class HostPort(
         bound ?: session()
           ?: return when {
             mayHaveLeft -> Outcome.Unconfirmed
-            link.value == LinkState.Unauthorized -> Outcome.NotPermitted
+            refused -> Outcome.NotPermitted
             else -> Outcome.Offline
           }
       try {
@@ -97,14 +119,6 @@ internal class HostPort(
       } catch (fault: WireFault) {
         return Outcome.Unreadable(fault.message.orEmpty())
       }
-    }
-  }
-
-  private suspend fun session(): SessionPort? {
-    sessions.value?.let { if (!it.ended.isCompleted) return it }
-    hurry()
-    return withTimeoutOrNull(waitMs) {
-      sessions.combine(link) { session, state -> session?.takeUnless { it.ended.isCompleted } to state }.first { (session, state) -> session != null || state.givesUp() }.first
     }
   }
 
