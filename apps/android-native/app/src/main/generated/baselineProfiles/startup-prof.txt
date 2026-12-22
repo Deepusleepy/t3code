@@ -9879,16 +9879,10 @@ SPLdev/deepu/fast/app/FastApp$$ExternalSyntheticLambda1;->invoke()Ljava/lang/Obj
 Ldev/deepu/fast/app/FastApp$Companion;
 SPLdev/deepu/fast/app/FastApp$Companion;-><init>()V
 SPLdev/deepu/fast/app/FastApp$Companion;-><init>(Lkotlin/jvm/internal/DefaultConstructorMarker;)V
-Ldev/deepu/fast/app/FastApp$onCreate$1;
-SPLdev/deepu/fast/app/FastApp$onCreate$1;-><init>(Ljava/lang/Object;)V
-SPLdev/deepu/fast/app/FastApp$onCreate$1;->invoke(Ldev/deepu/fast/core/runtime/AppLifecycle;)V
-SPLdev/deepu/fast/app/FastApp$onCreate$1;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
 Ldev/deepu/fast/app/FastApp$onCreate$3;
 SPLdev/deepu/fast/app/FastApp$onCreate$3;-><init>(Ldev/deepu/fast/app/FastApp;Ldev/deepu/fast/core/runtime/T3Core;Lkotlin/coroutines/Continuation;)V
 SPLdev/deepu/fast/app/FastApp$onCreate$3;->create(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Lkotlin/coroutines/Continuation;
 SPLdev/deepu/fast/app/FastApp$onCreate$3;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;
-Ldev/deepu/fast/app/FastApp$onCreate$3$1;
-SPLdev/deepu/fast/app/FastApp$onCreate$3$1;-><init>(Ljava/lang/Object;)V
 Ldev/deepu/fast/app/LaunchRequest;
 SPLdev/deepu/fast/app/LaunchRequest;-><clinit>()V
 SPLdev/deepu/fast/app/LaunchRequest;-><init>(JLdev/deepu/fast/core/ThreadRef;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/util/List;)V
@@ -9976,7 +9970,6 @@ SPLdev/deepu/fast/app/PlatformKt;->$r8$lambda$37_XDfoyv2kmtectNC-gRFCjjB8(Ljava/
 SPLdev/deepu/fast/app/PlatformKt;->$r8$lambda$KhyJ5HOjfLFOJcY446iIM1xGTtw(Landroid/app/Application;)Ljava/lang/String;
 SPLdev/deepu/fast/app/PlatformKt;->$r8$lambda$eol0S_OTSvyr4RnE6fIzFjWqmUM()Ljava/lang/String;
 SPLdev/deepu/fast/app/PlatformKt;-><clinit>()V
-SPLdev/deepu/fast/app/PlatformKt;->benchSockets(Ldev/deepu/fast/core/net/WireSocketFactory;)Ldev/deepu/fast/core/net/WireSocketFactory;
 SPLdev/deepu/fast/app/PlatformKt;->corePlatform$default(Ljava/io/File;Ldev/deepu/fast/core/persist/SecretVault;Ldev/deepu/fast/core/net/WireSocketFactory;Ldev/deepu/fast/core/net/HttpTransport;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Ldev/deepu/fast/core/auth/ProofKeys;Ldev/deepu/fast/core/net/Blobs;Landroidx/sqlite/SQLiteDriver;ILjava/lang/Object;)Ldev/deepu/fast/core/runtime/CorePlatform;
 SPLdev/deepu/fast/app/PlatformKt;->corePlatform$lambda$1(Ljava/lang/String;)Z
 SPLdev/deepu/fast/app/PlatformKt;->corePlatform$lambda$2()Ljava/lang/String;
@@ -10018,7 +10011,6 @@ SPLdev/deepu/fast/app/PlatformKt$realCore$1;->getEnvironments()Lkotlinx/coroutin
 SPLdev/deepu/fast/app/PlatformKt$realCore$1;->getStartup()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/app/PlatformKt$realCore$1;->getThreads()Lkotlinx/coroutines/flow/StateFlow;
 SPLdev/deepu/fast/app/PlatformKt$realCore$1;->lifecycle(Ldev/deepu/fast/core/runtime/AppLifecycle;)V
-PLdev/deepu/fast/app/PlatformKt$realCore$1;->settledDemand(I)V
 SPLdev/deepu/fast/app/PlatformKt$realCore$1;->start(Lkotlinx/coroutines/Deferred;)V
 Ldev/deepu/fast/app/PlatformKt$realCore$core$2;
 SPLdev/deepu/fast/app/PlatformKt$realCore$core$2;-><init>(Ljava/lang/Object;)V
