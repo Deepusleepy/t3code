@@ -22,6 +22,9 @@ import dev.deepu.fast.core.files.FileLinks
 private const val CODE = "file-code"
 private const val URL = "file-url"
 
+/** Compose throws when a screen reader reads an element with 32 of them. */
+private const val MAX_ACTIONS = 31
+
 internal fun AnnotatedString.Builder.addFileCode(code: String, start: Int, end: Int) = addStringAnnotation(CODE, code, start, end)
 
 internal fun AnnotatedString.Builder.addFileUrl(url: String, start: Int, end: Int) = addStringAnnotation(URL, url, start, end)
@@ -39,7 +42,9 @@ private class LaidOut {
 }
 
 private fun AnnotatedString.files(start: Int, end: Int): List<FileLink> =
-  getStringAnnotations(CODE, start, end).mapNotNull { FileLinks.ofCode(it.item) } + getStringAnnotations(URL, start, end).mapNotNull { FileLinks.ofUrl(it.item) }
+  (getStringAnnotations(CODE, start, end) + getStringAnnotations(URL, start, end)).sortedBy { it.start }.mapNotNull { if (it.tag == CODE) FileLinks.ofCode(it.item) else FileLinks.ofUrl(it.item) }
+
+private fun FileLink.words() = if (line == null) "Open $path" else "Open $path, line $line"
 
 /** Text whose files open on a tap. One listener serves them all, because Compose's own links cost an element each and a reply can name hundreds. */
 @Composable
@@ -61,7 +66,7 @@ internal fun FileLinkText(text: AnnotatedString, style: TextStyle, color: ColorP
           openFile(file)
         }
       }
-      .semantics { customActions = text.files(0, text.length).map { file -> CustomAccessibilityAction("Open ${file.path}") { openFile(file); true } } },
+      .semantics { customActions = text.files(0, text.length).distinct().take(MAX_ACTIONS).map { file -> CustomAccessibilityAction(file.words()) { openFile(file); true } } },
     style = style,
     color = color,
     onTextLayout = { laid.layout = it },

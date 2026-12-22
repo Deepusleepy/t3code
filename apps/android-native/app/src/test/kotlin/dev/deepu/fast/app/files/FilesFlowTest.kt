@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.hasContentDescription
@@ -200,6 +201,23 @@ class FilesFlowTest {
   }
 
   @Test
+  fun aQuoteNamesTheWholePathWhileTheThreadsFolderCannotBeConfirmed() {
+    openFiles()
+    openFile("package.json")
+    page("\"demo\"").performTouchInput { tapRow(1) }
+    waitFor("Line 2")
+    host.refuseUpgrades = 502
+    host.killAll()
+    compose.waitUntil(WAIT_MS) { runBlocking { core.folderOf(core.threads.value.rows.first().ref).first()?.isConfirmed == false } }
+    tap("Quote")
+    compose.waitUntil(WAIT_MS) { !shows("Line 2") }
+    back()
+    waitFor("package.json")
+    back()
+    waitFor("`$ROOT/package.json:2`", substring = true)
+  }
+
+  @Test
   fun aScrollThatStartsOnARowReadsNothing() {
     openFiles()
     val row = compose.onNode(hasScrollToNodeAction())
@@ -341,6 +359,20 @@ class FilesFlowTest {
     for (x in listOf(0.05f, 0.5f, 0.95f)) both.performTouchInput { down(Offset(width * x, height / 2f)); up() }
     compose.waitForIdle()
     assertEquals(listOf(FileLink("src/feed/FeedList.tsx", 10, 12), FileLink("src/a.ts", 7), FileLink("src/first.ts", 1), FileLink("src/second.ts", 2)), opened)
+  }
+
+  @Test
+  fun aScreenReaderCanReadAReplyThatNamesHundredsOfFiles() {
+    val blocks = MarkdownParser.parse((1..200).joinToString(", ") { "`src/f$it.ts:$it`" })
+    compose.setContent {
+      FastThemeProvider(dark = false) {
+        CompositionLocalProvider(LocalFileLinks provides {}) { MarkdownBlocks(blocks, LightTheme.assistantMd) }
+      }
+    }
+    val reply = compose.onNode(hasText("src/f1.ts", substring = true)).fetchSemanticsNode()
+    val actions = (reply.root as ViewRootForTest).view.accessibilityNodeProvider.createAccessibilityNodeInfo(reply.id)!!.actionList.mapNotNull { it.label?.toString() }.filter { it.startsWith("Open ") }
+    assertEquals("Open src/f1.ts, line 1", actions.first())
+    assertEquals(31, actions.size)
   }
 
   private fun copied() = compose.activity.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text.toString()

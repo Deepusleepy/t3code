@@ -154,7 +154,7 @@ class WorkspaceFilesTest {
     assertEquals(ROOT, seen.last()?.root)
     rig.core.world.move(rig.core.ref(0).threadId.value, "/work/trees/a")
     rig.core.pass()
-    assertEquals(listOf(ROOT, "/work/trees/a"), seen.map { it?.root })
+    assertEquals(listOf(ROOT, "/work/trees/a"), seen.mapNotNull { it?.root }.distinct())
   }
 
   @Test

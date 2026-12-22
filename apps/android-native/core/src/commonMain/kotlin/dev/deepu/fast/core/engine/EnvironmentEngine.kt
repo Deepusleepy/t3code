@@ -851,7 +851,7 @@ private constructor(
     shell.map { view ->
       val summary = view.state?.threads?.get(thread.value) ?: return@map null
       val project = view.state.projects[summary.projectId.value]
-      (summary.worktreePath ?: project?.workspaceRoot)?.let { ThreadFolder(it, project?.title, summary.branch) }
+      (summary.worktreePath ?: project?.workspaceRoot)?.let { ThreadFolder(it, project?.title, summary.branch, isConfirmed = view.freshness == Freshness.Current) }
     }
 
   private fun familyOf(thread: ThreadId): ThreadFamily = shellOwner.asks.at(shellOwner.view.value.state?.threads).family(config.owner.env, thread)

@@ -38,8 +38,8 @@ interface WorkspaceFiles {
   fun close()
 }
 
-/** The folder a thread works in now: its worktree, or its project's own folder. */
-data class ThreadFolder(val root: String, val project: String?, val branch: String?)
+/** The folder a thread works in: its worktree, or its project's own folder. While not [isConfirmed] the host may have moved it since. */
+data class ThreadFolder(val root: String, val project: String?, val branch: String?, val isConfirmed: Boolean = false)
 
 data class FileEntry(val path: String, val isFolder: Boolean, val ignored: Boolean = false) {
   val name: String

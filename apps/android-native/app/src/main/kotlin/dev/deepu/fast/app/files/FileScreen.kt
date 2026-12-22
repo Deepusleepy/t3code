@@ -303,10 +303,11 @@ private fun SelectionBar(core: T3Core, workspace: Workspace, path: String, marks
     }
     BarWord("Share") { onShare(selected.text(marks.source)) }
     BarWord(if (selected is Selected.Lines) "Quote" else "Quote $lineWords") {
-      val quote = quoteOf(path, marks.source, lines.first, lines.last) ?: return@BarWord tell(context, "That is too long for one message. Select fewer lines.")
       scope.launch(Dispatchers.Main.immediate) {
         val folder = core.folderOf(workspace.ref).first()
         if (folder != null && folder.root != workspace.root) return@launch tell(context, "Not quoted. This thread works in another folder now.")
+        val named = if (folder?.isConfirmed == true) path else FileLinks.absolute(workspace.root, path)
+        val quote = quoteOf(named, marks.source, lines.first, lines.last) ?: return@launch tell(context, "That is too long for one message. Select fewer lines.")
         if (!core.addToDraft(workspace.ref, quote)) return@launch tell(context, "This host is no longer paired.")
         tell(context, "Quoted in your message")
         clear()
