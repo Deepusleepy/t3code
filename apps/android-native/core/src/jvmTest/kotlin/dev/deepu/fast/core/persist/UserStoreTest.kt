@@ -268,7 +268,7 @@ class UserStoreTest {
   fun theOneDraftOfTheLastFormatIsStillThereWithItsPicksAndImages() = runTest {
     val held = fromOneDraft("'e1', 'p1', 0, 'codex', 'gpt', 'ApprovalRequired', 1, 'NewWorktree', 'Half a thought', 't-1', 'c-1', 'm-1', NULL, 'codex', 'gpt-last', 0", "" to "i1", "kept" to "i2")
     val draft = held.drafts.single()
-    assertEquals(StoredLaunchDraft("t-1", "e1", "p1", false, "codex", "gpt", "ApprovalRequired", true, "NewWorktree", "Half a thought", "t-1", "c-1", "m-1", null, needsHost = false, tried = false, thrown = false, touchedAtMs = draft.touchedAtMs, images = 2), draft)
+    assertEquals(StoredLaunchDraft("t-1", "e1", "p1", false, "codex", "gpt", "ApprovalRequired", true, "NewWorktree", null, "Half a thought", "t-1", "c-1", "m-1", null, needsHost = false, tried = false, thrown = false, touchedAtMs = draft.touchedAtMs, images = 2), draft)
     assertEquals(listOf("i1", "i2"), held.images["t-1"])
     assertEquals(StoredLaunchLast("e1", "p1", false, "codex", "gpt-last"), held.last)
   }
@@ -303,7 +303,7 @@ class UserStoreTest {
     val temp = TempStorage()
     UserStore.openUser(BundledSQLiteDriver(), temp.paths.user, UserStore.migrations.takeWhile { it.version <= 12 }).close()
     val user = UserStore.open(BundledSQLiteDriver(), temp.paths.user, StandardTestDispatcher(testScheduler)).first
-    fun draft(id: String, atMs: Long) = StoredLaunchDraft(id, null, null, false, null, null, null, null, null, "Text", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = atMs)
+    fun draft(id: String, atMs: Long) = StoredLaunchDraft(id, null, null, false, null, null, null, null, null, null, "Text", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = atMs)
     fun image(id: String) = LocalImage(id, "$id.png", "image/png", 1, 1, 1, "own/$id", "own/$id.thumb")
     assertNull(user.shared("s1"))
     user.saveLaunchDraft(draft("d1", 5), setOf("s1"))

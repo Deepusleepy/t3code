@@ -65,6 +65,8 @@ internal object PlainRpcs {
   private object ListEntriesRpc { val rpc = Rpc("projects.listEntries", ListEntriesQuery::write, EntryList::read) }
   val searchEntries get() = SearchEntriesRpc.rpc
   private object SearchEntriesRpc { val rpc = Rpc("projects.searchEntries", SearchEntriesQuery::write, FoundEntries::read) }
+  val listBranches get() = ListBranchesRpc.rpc
+  private object ListBranchesRpc { val rpc = Rpc("vcs.listRefs", BranchQuery::write, BranchList::read) }
   val readProjectFile get() = ReadProjectFileRpc.rpc
   private object ReadProjectFileRpc { val rpc = Rpc("projects.readFile", ReadProjectFile::write, ProjectFile::read) }
   val getTurnItem get() = GetTurnItemRpc.rpc
@@ -1369,6 +1371,144 @@ internal data class ScratchProject(
     }
   }
 }
+internal data class BranchQuery(
+  val cwd: String,
+  val query: String? = null,
+  val limit: Long? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("cwd"); JsonWriter.quote(out, cwd)
+    if (query != null) { out.key("query"); JsonWriter.quote(out, query) }
+    if (limit != null) { out.key("limit"); out.append(limit) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): BranchQuery {
+      var cwd: String? = null
+      var query: String? = null
+      var limit: Long? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> cwd = r.readString()
+          1 -> query = if (r.readNull()) null else r.readString()
+          2 -> limit = if (r.readNull()) null else r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      return BranchQuery(
+        cwd = cwd ?: r.fail("missing BranchQuery.cwd"),
+        query = query,
+        limit = limit,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("BranchQuery") {
+    init {
+      key("cwd")
+      key("query")
+      key("limit")
+    }
+  }
+}
+internal data class BranchRef(
+  val name: String,
+  val current: Boolean,
+  val isDefault: Boolean,
+  val isRemote: Boolean? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("name"); JsonWriter.quote(out, name)
+    out.key("current"); out.append(current)
+    out.key("isDefault"); out.append(isDefault)
+    if (isRemote != null) { out.key("isRemote"); out.append(isRemote) }
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): BranchRef {
+      var name: String? = null
+      var current: Boolean? = null
+      var isDefault: Boolean? = null
+      var isRemote: Boolean? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> name = r.readString()
+          1 -> current = r.readBoolean()
+          2 -> isDefault = r.readBoolean()
+          3 -> isRemote = if (r.readNull()) null else r.readBoolean()
+          else -> r.skipValue()
+        }
+      }
+      return BranchRef(
+        name = name ?: r.fail("missing BranchRef.name"),
+        current = current ?: r.fail("missing BranchRef.current"),
+        isDefault = isDefault ?: r.fail("missing BranchRef.isDefault"),
+        isRemote = isRemote,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("BranchRef") {
+    init {
+      key("name")
+      key("current")
+      key("isDefault")
+      key("isRemote")
+    }
+  }
+}
+internal data class BranchList(
+  val refs: List<BranchRef>,
+  val isRepo: Boolean,
+  val hasPrimaryRemote: Boolean,
+  val nextCursor: Long? = null,
+) {
+  fun write(out: StringBuilder) {
+    out.append('{')
+    out.key("refs"); out.writeList(refs) { it.write(out) }
+    out.key("isRepo"); out.append(isRepo)
+    out.key("hasPrimaryRemote"); out.append(hasPrimaryRemote)
+    out.key("nextCursor"); if (nextCursor == null) out.append("null") else out.append(nextCursor)
+    out.append('}')
+  }
+
+  companion object {
+    fun read(r: JsonReader): BranchList {
+      var refs: List<BranchRef>? = null
+      var isRepo: Boolean? = null
+      var hasPrimaryRemote: Boolean? = null
+      var nextCursor: Long? = null
+      r.readMembers(Keys) { key ->
+        when (key) {
+          0 -> refs = r.readList { if (r.isObject()) add(BranchRef.read(r)) else r.skipValue() }
+          1 -> isRepo = r.readBoolean()
+          2 -> hasPrimaryRemote = r.readBoolean()
+          3 -> nextCursor = if (r.readNull()) null else r.readLong()
+          else -> r.skipValue()
+        }
+      }
+      return BranchList(
+        refs = refs ?: r.fail("missing BranchList.refs"),
+        isRepo = isRepo ?: r.fail("missing BranchList.isRepo"),
+        hasPrimaryRemote = hasPrimaryRemote ?: r.fail("missing BranchList.hasPrimaryRemote"),
+        nextCursor = nextCursor,
+      )
+    }
+  }
+
+  private object Keys : KeyTable("BranchList") {
+    init {
+      key("refs")
+      key("isRepo")
+      key("hasPrimaryRemote")
+      key("nextCursor")
+    }
+  }
+}
 internal data class ReadProjectFile(
   val cwd: String,
   val relativePath: String,
@@ -1660,7 +1800,6 @@ internal data class FoundEntries(
 internal data class HostCapabilities(
   val accessTokenRenewal: Boolean? = null,
   val attachmentUploads: Boolean? = null,
-  val worktreeLaunchWithoutBaseRef: Boolean? = null,
   val threadSettlement: Boolean? = null,
   val threadSnooze: Boolean? = null,
   val threadForceStop: Boolean? = null,
@@ -1670,7 +1809,6 @@ internal data class HostCapabilities(
     out.append('{')
     if (accessTokenRenewal != null) { out.key("accessTokenRenewal"); out.append(accessTokenRenewal) }
     if (attachmentUploads != null) { out.key("attachmentUploads"); out.append(attachmentUploads) }
-    if (worktreeLaunchWithoutBaseRef != null) { out.key("worktreeLaunchWithoutBaseRef"); out.append(worktreeLaunchWithoutBaseRef) }
     if (threadSettlement != null) { out.key("threadSettlement"); out.append(threadSettlement) }
     if (threadSnooze != null) { out.key("threadSnooze"); out.append(threadSnooze) }
     if (threadForceStop != null) { out.key("threadForceStop"); out.append(threadForceStop) }
@@ -1682,7 +1820,6 @@ internal data class HostCapabilities(
     fun read(r: JsonReader): HostCapabilities {
       var accessTokenRenewal: Boolean? = null
       var attachmentUploads: Boolean? = null
-      var worktreeLaunchWithoutBaseRef: Boolean? = null
       var threadSettlement: Boolean? = null
       var threadSnooze: Boolean? = null
       var threadForceStop: Boolean? = null
@@ -1691,18 +1828,16 @@ internal data class HostCapabilities(
         when (key) {
           0 -> accessTokenRenewal = if (r.readNull()) null else r.readBoolean()
           1 -> attachmentUploads = if (r.readNull()) null else r.readBoolean()
-          2 -> worktreeLaunchWithoutBaseRef = if (r.readNull()) null else r.readBoolean()
-          3 -> threadSettlement = if (r.readNull()) null else r.readBoolean()
-          4 -> threadSnooze = if (r.readNull()) null else r.readBoolean()
-          5 -> threadForceStop = if (r.readNull()) null else r.readBoolean()
-          6 -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
+          2 -> threadSettlement = if (r.readNull()) null else r.readBoolean()
+          3 -> threadSnooze = if (r.readNull()) null else r.readBoolean()
+          4 -> threadForceStop = if (r.readNull()) null else r.readBoolean()
+          5 -> commandOutputStreaming = if (r.readNull()) null else r.readBoolean()
           else -> r.skipValue()
         }
       }
       return HostCapabilities(
         accessTokenRenewal = accessTokenRenewal,
         attachmentUploads = attachmentUploads,
-        worktreeLaunchWithoutBaseRef = worktreeLaunchWithoutBaseRef,
         threadSettlement = threadSettlement,
         threadSnooze = threadSnooze,
         threadForceStop = threadForceStop,
@@ -1715,7 +1850,6 @@ internal data class HostCapabilities(
     init {
       key("accessTokenRenewal")
       key("attachmentUploads")
-      key("worktreeLaunchWithoutBaseRef")
       key("threadSettlement")
       key("threadSnooze")
       key("threadForceStop")
@@ -1967,6 +2101,7 @@ internal data class ProjectOverrides(
   val defaultModelSelection: Present<ModelPick>? = null,
   val defaultRuntimeMode: RuntimeMode? = null,
   val defaultThreadEnvMode: String? = null,
+  val newWorktreesStartFromOrigin: Boolean? = null,
   val providerInstances: Map<String, ProjectProvider> = emptyMap(),
 ) {
   fun write(out: StringBuilder) {
@@ -1974,6 +2109,7 @@ internal data class ProjectOverrides(
     if (defaultModelSelection != null) { out.key("defaultModelSelection"); val held = defaultModelSelection.value; if (held == null) out.append("null") else held.write(out) }
     if (defaultRuntimeMode != null) { out.key("defaultRuntimeMode"); JsonWriter.quote(out, defaultRuntimeMode.wire) }
     if (defaultThreadEnvMode != null) { out.key("defaultThreadEnvMode"); JsonWriter.quote(out, defaultThreadEnvMode) }
+    if (newWorktreesStartFromOrigin != null) { out.key("newWorktreesStartFromOrigin"); out.append(newWorktreesStartFromOrigin) }
     if (providerInstances.isNotEmpty()) { out.key("providerInstances"); out.writeMap(providerInstances) { it.write(out) } }
     out.append('}')
   }
@@ -1983,13 +2119,15 @@ internal data class ProjectOverrides(
       var defaultModelSelection: Present<ModelPick>? = null
       var defaultRuntimeMode: RuntimeMode? = null
       var defaultThreadEnvMode: String? = null
+      var newWorktreesStartFromOrigin: Boolean? = null
       var providerInstances: Map<String, ProjectProvider> = emptyMap()
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> defaultModelSelection = Present(if (r.readNull()) null else ModelPick.read(r))
           1 -> defaultRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
           2 -> defaultThreadEnvMode = if (r.readNull()) null else r.readString()
-          3 -> providerInstances = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectProvider.read(r)) else r.skipValue() }
+          3 -> newWorktreesStartFromOrigin = if (r.readNull()) null else r.readBoolean()
+          4 -> providerInstances = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectProvider.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
@@ -1997,6 +2135,7 @@ internal data class ProjectOverrides(
         defaultModelSelection = defaultModelSelection,
         defaultRuntimeMode = defaultRuntimeMode,
         defaultThreadEnvMode = defaultThreadEnvMode,
+        newWorktreesStartFromOrigin = newWorktreesStartFromOrigin,
         providerInstances = providerInstances,
       )
     }
@@ -2007,6 +2146,7 @@ internal data class ProjectOverrides(
       key("defaultModelSelection")
       key("defaultRuntimeMode")
       key("defaultThreadEnvMode")
+      key("newWorktreesStartFromOrigin")
       key("providerInstances")
     }
   }
@@ -2015,6 +2155,7 @@ internal data class HostSettings(
   val defaultModelSelection: ModelPick? = null,
   val defaultRuntimeMode: RuntimeMode? = null,
   val defaultThreadEnvMode: String? = null,
+  val newWorktreesStartFromOrigin: Boolean? = null,
   val projectSettingsOverrides: Map<String, ProjectOverrides> = emptyMap(),
 ) {
   fun write(out: StringBuilder) {
@@ -2022,6 +2163,7 @@ internal data class HostSettings(
     if (defaultModelSelection != null) { out.key("defaultModelSelection"); defaultModelSelection.write(out) }
     if (defaultRuntimeMode != null) { out.key("defaultRuntimeMode"); JsonWriter.quote(out, defaultRuntimeMode.wire) }
     if (defaultThreadEnvMode != null) { out.key("defaultThreadEnvMode"); JsonWriter.quote(out, defaultThreadEnvMode) }
+    if (newWorktreesStartFromOrigin != null) { out.key("newWorktreesStartFromOrigin"); out.append(newWorktreesStartFromOrigin) }
     if (projectSettingsOverrides.isNotEmpty()) { out.key("projectSettingsOverrides"); out.writeMap(projectSettingsOverrides) { it.write(out) } }
     out.append('}')
   }
@@ -2031,13 +2173,15 @@ internal data class HostSettings(
       var defaultModelSelection: ModelPick? = null
       var defaultRuntimeMode: RuntimeMode? = null
       var defaultThreadEnvMode: String? = null
+      var newWorktreesStartFromOrigin: Boolean? = null
       var projectSettingsOverrides: Map<String, ProjectOverrides> = emptyMap()
       r.readMembers(Keys) { key ->
         when (key) {
           0 -> defaultModelSelection = if (r.readNull()) null else ModelPick.read(r)
           1 -> defaultRuntimeMode = if (r.readNull()) null else RuntimeMode.read(r)
           2 -> defaultThreadEnvMode = if (r.readNull()) null else r.readString()
-          3 -> projectSettingsOverrides = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectOverrides.read(r)) else r.skipValue() }
+          3 -> newWorktreesStartFromOrigin = if (r.readNull()) null else r.readBoolean()
+          4 -> projectSettingsOverrides = if (r.readNull()) emptyMap() else r.readMap { name -> if (r.isObject()) put(name, ProjectOverrides.read(r)) else r.skipValue() }
           else -> r.skipValue()
         }
       }
@@ -2045,6 +2189,7 @@ internal data class HostSettings(
         defaultModelSelection = defaultModelSelection,
         defaultRuntimeMode = defaultRuntimeMode,
         defaultThreadEnvMode = defaultThreadEnvMode,
+        newWorktreesStartFromOrigin = newWorktreesStartFromOrigin,
         projectSettingsOverrides = projectSettingsOverrides,
       )
     }
@@ -2055,6 +2200,7 @@ internal data class HostSettings(
       key("defaultModelSelection")
       key("defaultRuntimeMode")
       key("defaultThreadEnvMode")
+      key("newWorktreesStartFromOrigin")
       key("projectSettingsOverrides")
     }
   }

@@ -30,6 +30,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -38,6 +40,7 @@ import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.deepu.fast.app.files.LineField
 import dev.deepu.fast.app.images.ImageTray
 import dev.deepu.fast.app.images.LocalPictures
 import dev.deepu.fast.app.images.UnreadImages
@@ -81,6 +85,7 @@ import dev.deepu.fast.app.ui.copyToClipboard
 import dev.deepu.fast.app.ui.tap
 import dev.deepu.fast.core.attach.ImageRules
 import dev.deepu.fast.core.domain.RuntimeMode
+import dev.deepu.fast.core.newthread.Branch
 import dev.deepu.fast.core.newthread.LaunchFailure
 import dev.deepu.fast.core.newthread.LaunchPhase
 import dev.deepu.fast.core.newthread.ModelPick
@@ -92,6 +97,8 @@ import dev.deepu.fast.core.newthread.WorkspaceMode
 import dev.deepu.fast.core.newthread.holdsDraft
 import dev.deepu.fast.core.newthread.joinWritten
 import dev.deepu.fast.core.runtime.T3Core
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -222,6 +229,10 @@ private fun NewThreadContent(
           workspaces = model.workspaces,
           workspace = model.workspace,
           settledWorkspace = model.settledWorkspace,
+          base = model.base,
+          baseFromRemote = model.baseFromRemote,
+          branches = model.branches,
+          hasMoreBranches = model.hasMoreBranches,
           enabled = enabled,
           handle = handle,
           modifier = Modifier.weight(1f).widthIn(max = theme.size.readableMaxWidth).fillMaxWidth().background(colors.screen),
@@ -322,9 +333,9 @@ private fun StartLine(model: NewThreadModel, onFull: () -> Unit) {
   val pick = model.model ?: return
   val host = model.hosts.firstOrNull { it.id == model.host }?.label ?: return
   val runs = model.providers.firstOrNull { it.instanceId == pick.instanceId }?.modelFor(pick.model)?.let { it.shortLabel ?: it.label } ?: pick.model
-  val how = listOfNotNull(host, runs, "Plan first".takeIf { model.plan }, "New worktree".takeIf { model.settledWorkspace == WorkspaceMode.NewWorktree })
-  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, onClickLabel = "Change", role = Role.Button, onClick = onFull).padding(vertical = theme.space.unit)) {
-    Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+  val how = listOfNotNull(host, runs, "Plan first".takeIf { model.plan }, ("New worktree" + model.base?.let { " from $it" }.orEmpty()).takeIf { model.settledWorkspace == WorkspaceMode.NewWorktree })
+  Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, onClickLabel = "Change", role = Role.Button, onClick = onFull).padding(vertical = theme.space.unit), verticalAlignment = Alignment.Bottom) {
+    Txt(how.joinToString(" · "), theme.type.footnote, colors.foregroundMuted, Modifier.weight(1f, fill = false), maxLines = 2)
     Txt(" · ", theme.type.footnote, colors.foregroundMuted, maxLines = 1)
     val isFull = model.runtime == RuntimeMode.FullAccess
     Txt(if (model.runtime == RuntimeMode.Unknown) "Unknown access" else Words.access(model.runtime), if (isFull) theme.type.footnoteBold else theme.type.footnote, if (isFull) colors.foreground else colors.foregroundMuted, maxLines = 1)
@@ -441,6 +452,10 @@ private fun NewThreadPickers(
   workspaces: List<WorkspaceMode>,
   workspace: WorkspaceMode,
   settledWorkspace: WorkspaceMode?,
+  base: String?,
+  baseFromRemote: Boolean,
+  branches: List<Branch>,
+  hasMoreBranches: Boolean,
   enabled: Boolean,
   handle: NewThreadHandle,
   modifier: Modifier,
@@ -483,8 +498,59 @@ private fun NewThreadPickers(
         }
       }
     }
+    if (settledWorkspace == WorkspaceMode.NewWorktree && branches.isNotEmpty()) key(host, project) { BranchPicker(base, baseFromRemote, branches, hasMoreBranches, enabled, handle) }
   }
 }
+
+/** Where the new worktree starts. A repository with many branches also gets a search, which its host answers. */
+@Composable
+private fun BranchPicker(base: String?, fromRemote: Boolean, branches: List<Branch>, hasMore: Boolean, enabled: Boolean, handle: NewThreadHandle) {
+  val theme = Fast.theme
+  val query = rememberTextFieldState()
+  var search by remember { mutableStateOf<BranchSearch>(BranchSearch.None) }
+  LaunchedEffect(handle) {
+    snapshotFlow { query.text.trim().toString() }.collectLatest { asked ->
+      if (asked.isEmpty()) {
+        search = BranchSearch.None
+        return@collectLatest
+      }
+      delay(SEARCH_PAUSE_MS)
+      val question = handle.findBranches(asked)
+      try {
+        search = question.await()?.let(BranchSearch::Found) ?: BranchSearch.Failed
+      } finally {
+        question.cancel()
+      }
+    }
+  }
+  val shown = (search as? BranchSearch.Found)?.branches ?: branches
+  Column(verticalArrangement = Arrangement.spacedBy(theme.space.unit * 1.5f)) {
+    Section("Start from") {
+      for (each in shown) {
+        Choice(each.name + if (each.isCurrent) " · current" else if (each.isDefault) " · default" else "", each.name == base, enabled) {
+          handle.pickBase(each.name)
+          query.clearText()
+        }
+      }
+    }
+    if (search == BranchSearch.Failed) Txt("The host could not search its branches.", theme.type.footnote, theme.colors.foregroundMuted)
+    if (shown.isEmpty()) Txt("No branch has that in its name.", theme.type.footnote, theme.colors.foregroundMuted)
+    if (hasMore || branches.size > FEW_BRANCHES) LineField(query, "Search branches", glyph = Glyphs.Search)
+    if (fromRemote) Txt("Starts from the remote's newest commits.", theme.type.footnote, theme.colors.foregroundMuted)
+  }
+}
+
+private sealed interface BranchSearch {
+  data object None : BranchSearch
+
+  data object Failed : BranchSearch
+
+  data class Found(val branches: List<Branch>) : BranchSearch
+}
+
+private const val SEARCH_PAUSE_MS = 200L
+private const val FEW_BRANCHES = 8
+private val CHOICE_MAX_WIDTH = 280.dp
 
 @Composable
 private fun Section(title: String, choices: @Composable () -> Unit) {
@@ -530,6 +596,7 @@ private fun Choice(label: String, selected: Boolean, enabled: Boolean, onClick: 
     label = label,
     modifier =
       Modifier.semantics { this.selected = selected }
+        .widthIn(max = CHOICE_MAX_WIDTH)
         .heightIn(min = theme.size.buttonMinHeight)
         .background(if (selected) colors.primary else colors.card, shape)
         .border(theme.size.hairline, if (selected) colors.primary else colors.border, shape)
@@ -571,6 +638,7 @@ private fun failureText(failure: LaunchPhase.Failed): String =
     LaunchFailure.ImagesUnread -> "This draft's images could not be read, so nothing was sent. Tap Start again to send only your text."
     LaunchFailure.NotPermitted -> "This device may not start threads on this host. Pair it again."
     LaunchFailure.Refused -> (failure.message ?: "The host refused to start the thread.") + " Change it, or tap Start to try again."
+    LaunchFailure.BaseRefused -> failure.message?.let { "The host has no branch $it to start from, so pick another one." } ?: "The host needs a branch to start from, so pick one."
     LaunchFailure.Unconfirmed ->
       if (failure.message != null) "The host answered with an error, but the thread may already be running. Retry sends the same request, so it never runs twice."
       else "No answer came. The thread may already exist. Retry sends the same request, so it is never made twice."
@@ -593,6 +661,10 @@ private fun blockerText(model: NewThreadModel): String? {
     StartBlocker.WorkspaceUnsupported -> "New worktree isn't available for this project now. Pick a workspace to start."
     StartBlocker.WorkspaceDefaultReading -> "Checking where this project starts threads. Pick a workspace to start now."
     StartBlocker.WorkspaceDefaultUnreadable -> "Couldn't read this project's t3.json to learn where threads start. Pick a workspace to start, or tap the project to read it again."
+    StartBlocker.BranchesReading -> "Reading this project's branches…"
+    StartBlocker.BranchesUnreadable -> "Couldn't read this project's branches, so tap the project to try again or start in its folder."
+    StartBlocker.NoCommits -> "This project has no commits for a new worktree to start from, so start in its folder."
+    StartBlocker.NoBase -> "Pick the branch the new worktree starts from."
     StartBlocker.ImagesUnsupported -> "This host does not take images. Remove them or pick another host."
     StartBlocker.ImagesPreparing -> if (model.preparing == 1) "Preparing an image…" else "Preparing ${model.preparing} images…"
     StartBlocker.ImagesTooLarge -> "These images are over 80 MB together. Remove some to start."

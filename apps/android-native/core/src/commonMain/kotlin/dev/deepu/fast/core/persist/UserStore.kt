@@ -74,6 +74,8 @@ data class StoredLaunchDraft(
   val runtime: String?,
   val plan: Boolean?,
   val workspace: String?,
+  /** The branch the user picked for a new worktree to start from. */
+  val base: String?,
   val text: String,
   val threadId: String,
   val commandId: String,
@@ -245,6 +247,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         ),
         Migration(12, listOf("CREATE TABLE kept_actions(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, env TEXT NOT NULL, action BLOB NOT NULL)")),
         Migration(13, manyLaunchDrafts()),
+        Migration(14, listOf("ALTER TABLE launch_drafts ADD COLUMN base TEXT")),
       )
 
     private const val NEXT_GEN = "next_gen"
@@ -799,13 +802,13 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
 
   private fun Sql.storeLaunchDraft(draft: StoredLaunchDraft) =
     exec(
-      "INSERT OR REPLACE INTO launch_drafts($LAUNCH_DRAFT_COLUMNS) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO launch_drafts($LAUNCH_DRAFT_COLUMNS, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       draft.id, draft.environment, draft.project, draft.scratch, draft.instanceId, draft.model, draft.runtime, draft.plan, draft.workspace, draft.text,
-      draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.needsHost, draft.tried, draft.thrown, draft.touchedAtMs,
+      draft.threadId, draft.commandId, draft.messageId, draft.sent, draft.needsHost, draft.tried, draft.thrown, draft.touchedAtMs, draft.base,
     )
 
   private fun Sql.launchDrafts(): List<StoredLaunchDraft> =
-    query("SELECT $LAUNCH_DRAFT_COLUMNS, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id) FROM launch_drafts ORDER BY touched_at, id") { row ->
+    query("SELECT $LAUNCH_DRAFT_COLUMNS, base, (SELECT COUNT(*) FROM images WHERE kind = $LAUNCH AND env IS NULL AND key = launch_drafts.id) FROM launch_drafts ORDER BY touched_at, id") { row ->
       StoredLaunchDraft(
         id = row.getText(0),
         environment = row.text(1),
@@ -816,6 +819,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         runtime = row.text(6),
         plan = row.long(7)?.let { it != 0L },
         workspace = row.text(8),
+        base = row.text(18),
         text = row.getText(9),
         threadId = row.getText(10),
         commandId = row.getText(11),
@@ -825,7 +829,7 @@ class UserStore private constructor(private val sql: Sql, private val dispatcher
         tried = row.getLong(15) != 0L,
         thrown = row.getLong(16) != 0L,
         touchedAtMs = row.getLong(17),
-        images = row.getLong(18).toInt(),
+        images = row.getLong(19).toInt(),
       )
     }
 

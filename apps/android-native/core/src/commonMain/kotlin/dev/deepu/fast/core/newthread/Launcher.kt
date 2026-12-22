@@ -17,7 +17,11 @@ import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.engine.ShellView
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.lane.HostPort
+import dev.deepu.fast.core.lane.Outcome
+import dev.deepu.fast.core.lane.wire.BranchQuery
 import dev.deepu.fast.core.lane.wire.LaunchThread
+import dev.deepu.fast.core.lane.wire.PlainRpcs
+import dev.deepu.fast.core.lane.wire.ReadProjectFile
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.persist.LaunchClaim
 import dev.deepu.fast.core.persist.StoredLaunchDraft
@@ -32,11 +36,13 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -95,7 +101,24 @@ internal class Launcher(
   /** Shares whose draft was started or thrown away in this run. What was still missing of them is not wanted any more. */
   private val over = MutableStateFlow<Set<String>>(emptySet())
 
-  val files = ProjectFiles(port)
+  private val visited = MutableStateFlow(0)
+
+  /** Counts what makes a project worth asking about again: a draft opening, the user picking a project whose read failed, and a host turning a branch down. */
+  val visits: StateFlow<Int> = visited.asStateFlow()
+
+  /** What each project's t3.json asks for. */
+  val files =
+    ProjectReads(scope, port, visits, FileAnswer.Reading, FileAnswer.Failed) { session, root ->
+      val read = callOn(session, PlainRpcs.readProjectFile, ReadProjectFile(cwd = root, relativePath = PROJECT_FILE, allowMissing = true))
+      if (read is Outcome.Ok) workspaceAskedBy(read.value) else FileAnswer.Failed
+    }
+
+  /** The branches of each project's repository. */
+  val branches =
+    ProjectReads<BranchAnswer>(scope, port, visits, BranchAnswer.Reading, BranchAnswer.Failed, lasts = { it != BranchAnswer.NoRepository }) { session, root ->
+      val read = callOn(session, PlainRpcs.listBranches, BranchQuery(cwd = root, limit = BRANCHES_SHOWN))
+      if (read is Outcome.Ok) read.value.answer() else BranchAnswer.Failed
+    }
 
   init {
     val held = stored.map { row -> restored(row, registered).let { now -> LaunchDraft(row.id, now, row.images, stored = now.draft.environment?.value == row.environment, this, scope) } }
@@ -167,6 +190,20 @@ internal class Launcher(
     return if (alike.size > 1) folderOf(project.workspaceRoot, alike) else null
   }
 
+  fun visit() = visited.update { it + 1 }
+
+  /** Asks about the project [pick] again when an answer about it failed. Good answers stand. */
+  fun readAgain(environment: EnvironmentId?, pick: ProjectPick) {
+    val project = (pick as? ProjectPick.Existing)?.id ?: return
+    if (files.hasFailed(environment, project) || branches.hasFailed(environment, project)) visit()
+  }
+
+  fun findBranches(environment: EnvironmentId, root: String, query: String): Deferred<List<Branch>?> =
+    scope.async {
+      val found = port(environment)?.call(PlainRpcs.listBranches, BranchQuery(root, query, BRANCHES_SHOWN))
+      if (found is Outcome.Ok) found.value.branches() else null
+    }
+
   private fun find(id: String): LaunchDraft? = drafts.value.firstOrNull { it.id == id }
 
   private fun add(draft: LaunchDraft): LaunchDraft {
@@ -179,7 +216,7 @@ internal class Launcher(
 
   private fun blank(id: String): LaunchDraft {
     val place = lasts.value
-    val draft = Draft(place.environment, place.project, null, place.model, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null, touchedAtMs = nowMs())
+    val draft = Draft(place.environment, place.project, null, place.model, null, null, null, null, "", ThreadId(newId()), newId(), MessageId(newId()), null, touchedAtMs = nowMs())
     return LaunchDraft(id, LaunchDraft.State(draft, LaunchPhase.Editing), 0, stored = false, this, scope)
   }
 
@@ -191,7 +228,7 @@ internal class Launcher(
 
   /** Opens the draft [id], taking it from wherever else it is open, or an empty one in the place the last thread was made when there is no such draft. */
   fun open(id: String? = null): NewThreadHandle {
-    files.visit()
+    visit()
     val wanted = id ?: newId()
     while (true) {
       val draft = find(wanted) ?: add(blank(wanted))
@@ -255,7 +292,7 @@ internal class Launcher(
 
   /** What the launch of [draft] did not take, as a draft of its own in the same place. */
   fun restOf(draft: Draft): Pair<String, Draft> =
-    newId() to fresh(draft).copy(model = null, runtime = null, plan = null, workspace = null, text = "", sent = null, touchedAtMs = nowMs())
+    newId() to fresh(draft).copy(model = null, runtime = null, plan = null, workspace = null, base = null, text = "", sent = null, touchedAtMs = nowMs())
 
   /** Takes in the draft [id] the store just made with [images] images. */
   fun adopt(id: String, draft: Draft, images: Int) {
@@ -303,6 +340,7 @@ internal class Launcher(
 
   fun hostGone(environment: EnvironmentId, leaving: List<LaunchDraft.Leaving>) {
     files.forget(environment)
+    branches.forget(environment)
     lasts.update { if (it.environment == environment) Last(null, null, null) else it }
     for (draft in drafts.value) draft.hostGone(environment, leaving.firstOrNull { it.draft === draft })
   }
@@ -347,6 +385,7 @@ internal class Launcher(
         runtime = stored.runtime?.let { name -> RuntimeMode.entries.firstOrNull { it.name == name } ?: RuntimeMode.Unknown },
         plan = stored.plan,
         workspace = stored.workspace?.let { name -> WorkspaceMode.entries.firstOrNull { it.name == name } },
+        base = stored.base,
         text = stored.text.ifBlank { sent?.initialMessage?.text ?: unread?.let(::writtenIn) ?: stored.text },
         threadId = ThreadId(stored.threadId),
         commandId = stored.commandId,
@@ -364,7 +403,7 @@ internal class Launcher(
         else -> LaunchPhase.Editing
       }
     val lost = unread == null && draft.environment != null && registered != null && draft.environment !in registered
-    val kept = if (lost) fresh(draft).copy(environment = null, project = null, model = null, lastModel = null, workspace = null, sent = null, needsHost = true) else draft
+    val kept = if (lost) fresh(draft).copy(environment = null, project = null, model = null, lastModel = null, workspace = null, base = null, sent = null, needsHost = true) else draft
     return LaunchDraft.State(kept, if (lost) LaunchPhase.Editing else phase, thrown = stored.thrown)
   }
 
@@ -388,6 +427,7 @@ internal class Launcher(
       runtime = draft.runtime?.name,
       plan = draft.plan,
       workspace = draft.workspace?.name,
+      base = draft.base,
       text = text,
       threadId = draft.threadId.value,
       commandId = draft.commandId,

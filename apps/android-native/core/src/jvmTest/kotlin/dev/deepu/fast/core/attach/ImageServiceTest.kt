@@ -383,7 +383,7 @@ class ImageServiceTest {
   }
 
   private fun draft(id: String) =
-    StoredLaunchDraft(id, null, null, false, null, null, null, null, null, "", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
+    StoredLaunchDraft(id, null, null, false, null, null, null, null, null, null, "", "t-$id", "c-$id", "m-$id", null, needsHost = false, tried = false, thrown = false, touchedAtMs = 1)
 
   @Test
   fun nothingFetchedBeforeAForgetIsShownKeptOrReadByTheNextPairing() = runTest {

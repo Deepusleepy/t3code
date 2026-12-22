@@ -2,11 +2,13 @@ package dev.deepu.fast.app.newthread
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -16,6 +18,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -34,6 +37,7 @@ import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
 import dev.deepu.fast.core.fakehost.InMemoryVault
 import dev.deepu.fast.core.fakehost.Reply
+import dev.deepu.fast.core.net.string
 import dev.deepu.fast.core.newthread.Shared
 import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.PairResult
@@ -47,6 +51,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -313,6 +318,39 @@ class NewThreadFlowTest {
     compose.onNode(hasText(SHARE_STUCK)).assertDoesNotExist()
   }
 
+  @Test
+  fun aHostThatStartsThreadsInWorktreesTakesOneTapFromTheSheet() {
+    world.startsInWorktree = true
+    for (each in PROJECTS) world.git.init(each, listOf("fix/scroll", "main"))
+    show()
+    compose.onNode(NEW_THREAD).performClick()
+    compose.onNode(FIELD).performTextInput("Work apart")
+    await(hasText("New worktree from main", substring = true))
+    await(START)
+    compose.onNode(START).performClick()
+    until { world.launched.size == 1 }
+    assertEquals("main", (host.requestsFor(FakeWorld.LAUNCH).single().payload["workspaceStrategy"] as JsonObject).string("baseRef"))
+  }
+
+  @Test
+  fun aBranchFoundOnThePageIsWhereTheWorktreeStarts() {
+    for (each in PROJECTS) world.git.init(each, listOf("fix/scroll", "main") + List(60) { "topic/$it" })
+    show()
+    compose.onNode(NEW_THREAD).performTouchInput { longClick() }
+    compose.onNode(FIELD).performTextInput("Start here")
+    await(hasText("New worktree"))
+    compose.onNode(hasText("New worktree")).performSemanticsAction(SemanticsActions.OnClick)
+    await(hasText("main · default"))
+    compose.onNode(hasText("fix/scroll · current")).assertExists()
+    compose.onNode(hasContentDescription("Search branches")).performScrollTo().performTextInput("topic/59")
+    await(hasText("topic/59") and hasClickAction() and !hasSetTextAction())
+    compose.onNode(hasText("topic/59") and hasClickAction() and !hasSetTextAction()).performClick()
+    await(START)
+    compose.onNode(START).performClick()
+    until { world.launched.size == 1 }
+    assertEquals("topic/59", (host.requestsFor(FakeWorld.LAUNCH).single().payload["workspaceStrategy"] as JsonObject).string("baseRef"))
+  }
+
   private fun write(text: String) {
     compose.onNode(NEW_THREAD).performClick()
     compose.onNode(FIELD).performTextInput(text)
@@ -357,6 +395,7 @@ class NewThreadFlowTest {
     }
 
   private companion object {
+    val PROJECTS = listOf("/work/project-app", "/work/project-site")
     val NEW_THREAD = hasContentDescription("New thread")
     val FIELD = hasSetTextAction()
     val START = hasText("Start") and isEnabled()

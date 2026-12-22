@@ -7,6 +7,8 @@ import dev.deepu.fast.core.wire.readMembers
 
 internal const val PROJECT_FILE = "t3.json"
 
+internal enum class FileAnswer { Reading, Local, Worktree, Failed }
+
 /**
  * Where a project's t3.json asks new threads to start. A missing file, or one without the setting, means the checkout; one cut
  * short or unreadable is no answer and [FileAnswer.Failed]. T3 Code reads the file leniently, with comments and trailing commas.

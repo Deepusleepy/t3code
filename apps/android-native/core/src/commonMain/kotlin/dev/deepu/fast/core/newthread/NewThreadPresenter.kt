@@ -41,6 +41,8 @@ internal data class Draft(
   val runtime: RuntimeMode?,
   val plan: Boolean?,
   val workspace: WorkspaceMode?,
+  /** The branch a new worktree starts from, when the user picked one. */
+  val base: String?,
   val text: String,
   val threadId: ThreadId,
   val commandId: String,
@@ -56,7 +58,7 @@ internal data class Draft(
 ) {
   /** Whether the user chose how it runs. Where it runs and its model are remembered for the next draft instead. */
   val hasPicks: Boolean
-    get() = runtime != null || plan != null || workspace != null
+    get() = runtime != null || plan != null || workspace != null || base != null
 }
 
 /** The shortest end of [path] no other of [paths] ends in, or all of it. */
@@ -207,10 +209,18 @@ internal class Resolved(
   val workspaces: List<WorkspaceMode>,
   /** Choices the user holds that the host no longer offers. They are never swapped for another; Start waits for a new pick. */
   val unsupported: Set<StartBlocker>,
-  /** The root of the project whose t3.json sets the workspace, when neither the project nor the host does. */
-  val fileRoot: String? = null,
+  /** The folder of the project an editable draft is for, when it has one worth asking its host about. */
+  val root: String? = null,
+  /** Whether the project's t3.json sets the workspace, since neither the project nor the host does. */
+  val asksFile: Boolean = false,
   val workspaceDefault: WorkspaceDefault = WorkspaceDefault.Settled,
+  val base: Base = Base(),
+  val branches: List<Branch> = emptyList(),
+  val hasMoreBranches: Boolean = false,
 )
+
+/** Where a new worktree starts. [asksRemote] is what the settings say; [fromRemote] is false too when there is no remote to ask. [blocker] is why there is no [name]. */
+internal class Base(val name: String? = null, val asksRemote: Boolean = false, val fromRemote: Boolean = false, val blocker: StartBlocker? = null)
 
 internal object NewThreadPresenter {
   private val ALL_RUNTIMES = listOf(RuntimeMode.ApprovalRequired, RuntimeMode.AutoAcceptEdits, RuntimeMode.Auto, RuntimeMode.FullAccess)
@@ -246,7 +256,9 @@ internal object NewThreadPresenter {
       seen.model == resolved.model &&
       seen.runtime == resolved.runtime &&
       seen.plan == resolved.plan &&
-      seen.workspace == resolved.workspace
+      seen.workspace == resolved.workspace &&
+      seen.base == resolved.base.name &&
+      seen.baseFromRemote == resolved.base.fromRemote
 
   fun present(
     draft: Draft,
@@ -255,8 +267,9 @@ internal object NewThreadPresenter {
     facts: HostFacts?,
     index: ShellIndex?,
     images: HeldImages,
-    files: Map<ProjectId, FileRead> = emptyMap(),
-  ): NewThreadModel = show(LaunchDraft.State(draft, phase), hosts, facts, resolve(draft, hosts, facts, index, files), images, unsaved = false, screen = null)
+    files: Map<ProjectId, ProjectRead<FileAnswer>> = emptyMap(),
+    branches: Map<ProjectId, ProjectRead<BranchAnswer>> = emptyMap(),
+  ): NewThreadModel = show(LaunchDraft.State(draft, phase), hosts, facts, resolve(draft, hosts, facts, index, files, branches), images, unsaved = false, screen = null)
 
   fun show(now: LaunchDraft.State, hosts: List<EnvironmentModel>, facts: HostFacts?, resolved: Resolved, images: HeldImages, unsaved: Boolean, screen: Any?): NewThreadModel {
     val draft = now.draft
@@ -274,6 +287,10 @@ internal object NewThreadPresenter {
       workspaces = resolved.workspaces,
       workspace = resolved.workspace,
       workspaceDefault = resolved.workspaceDefault,
+      base = resolved.base.name,
+      baseFromRemote = resolved.base.fromRemote,
+      branches = resolved.branches,
+      hasMoreBranches = resolved.hasMoreBranches,
       text = draft.text,
       arrived = now.arrived,
       images = images.images,
@@ -315,10 +332,11 @@ internal object NewThreadPresenter {
    * What a launch would send. Each choice the draft leaves open follows the official app: access is the project's own
    * default, else the host's, within the administrator's limit; the model is the project's own default, else the host's,
    * else the one last picked on this device, never a legacy model; the workspace is the project's own default, else the
-   * host's, else what [files], each project's t3.json, asks for. A thread already in the project never sets what the next
+   * host's, else what [files], each project's t3.json, asks for; a new worktree starts from the repository's default branch in
+   * [branches], else its current one, and a project counts as a repository until its host says otherwise. A thread already in the project never sets what the next
    * one starts with.
    */
-  fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead> = emptyMap()): Resolved {
+  fun resolve(draft: Draft, hosts: List<EnvironmentModel>, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, ProjectRead<FileAnswer>> = emptyMap(), branches: Map<ProjectId, ProjectRead<BranchAnswer>> = emptyMap()): Resolved {
     val host = hostOf(draft, hosts)
     val projectChoices = choices(index, facts)
     val sent = draft.sent
@@ -339,8 +357,10 @@ internal object NewThreadPresenter {
         providers = providers,
         provider = provider,
         runtimes = runtimesOf(provider, ceiling),
-        workspaces = workspacesOf(project, facts, index),
+        workspaces = if (index?.isRepository(sent.projectId) == true || sent.workspaceStrategy.type == WorkspaceKind.Worktree) LOCAL_AND_WORKTREE else LOCAL_ONLY,
         unsupported = emptySet(),
+        base = sent.workspaceStrategy.let { Base(it.baseRef, it.startFromOrigin == true, it.startFromOrigin == true) },
+        branches = listOfNotNull(sent.workspaceStrategy.baseRef?.let { Branch(it) }),
       )
     }
     val chosen = choiceOf(draft.project, projectChoices)
@@ -352,10 +372,11 @@ internal object NewThreadPresenter {
     val provider = if (model != null) providers.firstOrNull { it.instanceId == model.instanceId } else null
     val runtimes = runtimesOf(provider, ceiling)
     val runtime = draft.runtime?.takeIf { it == RuntimeMode.Unknown || allows(ceiling, it) } ?: defaultRuntime(own?.runtimeMode ?: facts?.defaults?.runtimeMode, ceiling, offeredRuntimes(provider))
-    val workspaces = workspacesOf(project, facts, index)
-    val worktreeOffered = WorkspaceMode.NewWorktree in workspaces
-    val followsDefaults = draft.workspace == null && worktreeOffered && chosen?.isScratch == false
-    val fileRoot = chosen?.path?.takeIf { followsDefaults && it.isNotEmpty() && own?.worktree == null && facts?.defaults?.worktree == null }
+    val root = chosen?.path?.takeIf { existing != null && !chosen.isScratch && it.isNotEmpty() }
+    val listed = existing?.let { branches[it] }?.takeIf { it.root == root }?.answer
+    val mayBeRepository = root != null && listed != BranchAnswer.NoRepository
+    val followsDefaults = draft.workspace == null && mayBeRepository
+    val asksFile = followsDefaults && own?.worktree == null && facts?.defaults?.worktree == null
     val answer = if (followsDefaults) workspaceByDefault(existing, chosen?.path, own, facts, index, files) else FileAnswer.Local
     val workspace = draft.workspace ?: if (answer == FileAnswer.Worktree) WorkspaceMode.NewWorktree else WorkspaceMode.Local
     val workspaceDefault =
@@ -364,9 +385,27 @@ internal object NewThreadPresenter {
         FileAnswer.Failed -> WorkspaceDefault.Unreadable
         FileAnswer.Local, FileAnswer.Worktree -> WorkspaceDefault.Settled
       }
+    val knownRepository = mayBeRepository && (listed is BranchAnswer.Repository || index?.isRepository(existing!!) == true)
+    val workspaces = if (knownRepository || (mayBeRepository && workspace == WorkspaceMode.NewWorktree)) LOCAL_AND_WORKTREE else LOCAL_ONLY
+    val base = if (workspace == WorkspaceMode.NewWorktree && mayBeRepository) baseOf(draft.base, listed, own?.fromRemote ?: facts?.defaults?.fromRemote ?: true) else Base()
+    val repository = listed as? BranchAnswer.Repository
+    val offered = repository?.branches.orEmpty().let { all -> if (base.name == null || all.any { it.name == base.name }) all else listOf(Branch(base.name)) + all }
     val plan = draft.plan == true
     val unsupported = unsupportedOf(runtime in runtimes, !plan || provider == null || provider.offersPlanMode, workspace in workspaces)
-    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, fileRoot, workspaceDefault)
+    return Resolved(host, project, model, runtime, plan, workspace, projectChoices, providers, provider, runtimes, workspaces, unsupported, root, asksFile, workspaceDefault, base, offered, repository?.hasMore == true)
+  }
+
+  private fun baseOf(picked: String?, listed: BranchAnswer?, asksRemote: Boolean): Base {
+    val repository = listed as? BranchAnswer.Repository
+    val name = picked ?: repository?.base?.name
+    val blocker =
+      when {
+        name != null -> null
+        repository == null -> if (listed == BranchAnswer.Failed) StartBlocker.BranchesUnreadable else StartBlocker.BranchesReading
+        repository.branches.isEmpty() -> StartBlocker.NoCommits
+        else -> StartBlocker.NoBase
+      }
+    return Base(name, asksRemote, asksRemote && name != null && repository?.hasRemote != false, blocker)
   }
 
   private fun unsupportedOf(runtime: Boolean, plan: Boolean, workspace: Boolean): Set<StartBlocker> {
@@ -390,7 +429,9 @@ internal object NewThreadPresenter {
       modelSelection = WireModelPick(model = model.model, instanceId = model.instanceId),
       runtimeMode = wireRuntime(resolved.runtime),
       interactionMode = if (resolved.plan) WireInteractionMode.Plan else WireInteractionMode.Default,
-      workspaceStrategy = LaunchWorkspace(if (resolved.workspace == WorkspaceMode.NewWorktree) WorkspaceKind.Worktree else WorkspaceKind.Root),
+      workspaceStrategy =
+        if (resolved.workspace == WorkspaceMode.NewWorktree) LaunchWorkspace(WorkspaceKind.Worktree, baseRef = resolved.base.name, startFromOrigin = true.takeIf { resolved.base.asksRemote })
+        else LaunchWorkspace(WorkspaceKind.Root),
       creationSource = CreationSource.Mobile,
       threadId = draft.threadId,
       generateTitle = true,
@@ -472,7 +513,7 @@ internal object NewThreadPresenter {
    * [root] answers. A host default of a worktree leaves a project the host made in its new-projects folder local until its
    * first thread. Scratch is always local.
    */
-  private fun workspaceByDefault(project: ProjectId?, root: String?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, FileRead>): FileAnswer {
+  private fun workspaceByDefault(project: ProjectId?, root: String?, own: ProjectDefaults?, facts: HostFacts?, index: ShellIndex?, files: Map<ProjectId, ProjectRead<FileAnswer>>): FileAnswer {
     if (project == null || facts == null) return FileAnswer.Local
     own?.worktree?.let { return if (it) FileAnswer.Worktree else FileAnswer.Local }
     val host = facts.defaults.worktree
@@ -514,12 +555,6 @@ internal object NewThreadPresenter {
     return modes.filter { it != RuntimeMode.Unknown }.ifEmpty { ALL_RUNTIMES }
   }
 
-  private fun workspacesOf(project: ProjectPick?, facts: HostFacts?, index: ShellIndex?): List<WorkspaceMode> {
-    val existing = project as? ProjectPick.Existing ?: return LOCAL_ONLY
-    val isRepository = index?.isRepository(existing.id) == true
-    return if (isRepository && facts?.abilities?.worktreeWithoutBaseRef == true) LOCAL_AND_WORKTREE else LOCAL_ONLY
-  }
-
   private fun blockers(resolved: Resolved, empty: Boolean, imageBlockers: Set<StartBlocker>): Set<StartBlocker> {
     val hostBlocker =
       when (resolved.host?.link) {
@@ -536,9 +571,11 @@ internal object NewThreadPresenter {
         WorkspaceDefault.Reading -> StartBlocker.WorkspaceDefaultReading
         WorkspaceDefault.Unreadable -> StartBlocker.WorkspaceDefaultUnreadable
       }
-    if (hostBlocker == null && !noProject && !noModel && unsettled == null && imageBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
+    val noBase = resolved.base.blocker.takeIf { unsettled == null && StartBlocker.WorkspaceUnsupported !in resolved.unsupported }
+    if (hostBlocker == null && !noProject && !noModel && unsettled == null && noBase == null && imageBlockers.isEmpty() && resolved.unsupported.isEmpty()) return if (empty) EMPTY_MESSAGE_ONLY else emptySet()
     val out = HashSet<StartBlocker>(resolved.unsupported)
     if (unsettled != null) out += unsettled
+    if (noBase != null) out += noBase
     if (hostBlocker != null) out += hostBlocker
     if (noProject) out += StartBlocker.NoProject
     if (noModel) out += StartBlocker.NoModel

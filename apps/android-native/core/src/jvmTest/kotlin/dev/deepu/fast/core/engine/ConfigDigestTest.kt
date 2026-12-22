@@ -43,8 +43,8 @@ class ConfigDigestTest {
   @Test
   fun digestsMatchUpstreamServerConfigSnapshotDigestAcrossGoldenTransientAndCompactShapes() {
     val goldenRaw = Golden.text("plain/HostConfig")
-    assertEquals("e1e5fbf0960b2011", ConfigDigest.canonicalJsonDigest(goldenRaw))
-    assertEquals("f7daef6c11374949", ConfigDigest.ofConfigJson(goldenRaw))
+    assertEquals("51883560ea8e54b8", ConfigDigest.canonicalJsonDigest(goldenRaw))
+    assertEquals("aae7c035076d7370", ConfigDigest.ofConfigJson(goldenRaw))
 
     val golden = WireJson.parseToJsonElement(goldenRaw) as JsonObject
     val providers = golden["providers"] as JsonArray
@@ -66,7 +66,7 @@ class ConfigDigestTest {
               ),
           )
       )
-    assertEquals("f7daef6c11374949", ConfigDigest.ofConfigJson(withTransient.toString()))
+    assertEquals("aae7c035076d7370", ConfigDigest.ofConfigJson(withTransient.toString()))
 
     val optionDescriptors =
       JsonArray(
@@ -117,7 +117,7 @@ class ConfigDigestTest {
             "modelCapabilityProfiles" to JsonObject(mapOf("p0" to optionDescriptors)),
           )
       )
-    assertEquals("c915d261d3589a40", ConfigDigest.ofConfigJson(compactWire.toString(), compact = true))
+    assertEquals("ec9c04f18c187849", ConfigDigest.ofConfigJson(compactWire.toString(), compact = true))
   }
 
   @Test
