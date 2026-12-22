@@ -28,6 +28,7 @@ import dev.deepu.fast.core.auth.PairingTransport
 import dev.deepu.fast.core.auth.Proofs
 import dev.deepu.fast.core.auth.SessionAuthority
 import dev.deepu.fast.core.auth.allows
+import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.engine.CacheFeed
 import dev.deepu.fast.core.engine.ConfigMemory
 import dev.deepu.fast.core.engine.EngineConfig
@@ -51,10 +52,9 @@ import dev.deepu.fast.core.persist.Storage
 import dev.deepu.fast.core.persist.StoredOperation
 import dev.deepu.fast.core.present.AskingChild
 import dev.deepu.fast.core.present.ChildAsks
-import dev.deepu.fast.core.present.Revisions
+import dev.deepu.fast.core.present.Inbox
 import dev.deepu.fast.core.present.SetupModel
 import dev.deepu.fast.core.present.ThreadListModel
-import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadPresenter
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.setup.SetupProgress
@@ -68,17 +68,22 @@ import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -88,6 +93,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalAtomicApi::class)
 internal class Host(
@@ -161,7 +167,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   internal val residents = Residents(platform.bounds) { owner -> hosts.value.byEnv[owner.env]?.engine?.takeIf { it.owner == owner }?.shed() }
   private val hosts = MutableStateFlow(Hosts(0, emptyMap()))
   private val startups = MutableStateFlow<Startup>(Startup.Loading)
-  private val lists = MutableStateFlow(ThreadListModel(Revisions.next(), emptyList()))
+  private val inbox = AtomicReference(Inbox.empty())
+  private val lists = MutableStateFlow(inbox.load().model)
+  private val listNews = Channel<Unit>(Channel.CONFLATED)
+  @Volatile private var settledWanted = 0
   private val models = MutableStateFlow<List<EnvironmentModel>>(emptyList())
   private val factsByEnv = MutableStateFlow<Map<EnvironmentId, HostFacts>>(emptyMap())
   private val actionsState = MutableStateFlow(ActionsModel(emptyList(), emptyList()))
@@ -171,7 +180,20 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   override val startup: StateFlow<Startup> = startups.asStateFlow()
   override val environments: StateFlow<List<EnvironmentModel>> = models.asStateFlow()
-  override val threads: StateFlow<ThreadListModel> = lists.asStateFlow()
+  override val threads: StateFlow<ThreadListModel> =
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    object : StateFlow<ThreadListModel> {
+      override val value: ThreadListModel
+        get() = lookAtThreads()
+
+      override val replayCache: List<ThreadListModel>
+        get() = listOf(value)
+
+      override suspend fun collect(collector: FlowCollector<ThreadListModel>): Nothing {
+        lookAtThreads()
+        lists.collect(collector)
+      }
+    }
   override val facts: StateFlow<Map<EnvironmentId, HostFacts>> = factsByEnv.asStateFlow()
   override val actions: StateFlow<ActionsModel> = actionsState.asStateFlow()
 
@@ -184,8 +206,42 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
   private fun startObserving() {
     if (observing) return
     observing = true
-    scope.launch { hosts.flatMapLatest(::merged).collect { (generation, rows) -> if (generation == hosts.value.generation) publish(rows) } }
+    scope.launch { lists.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { watched -> if (watched) keepThreadsCurrent() } }
     scope.launch { hosts.flatMapLatest(::linked).collect { (generation, list) -> if (generation == hosts.value.generation) models.value = list } }
+  }
+
+  private suspend fun keepThreadsCurrent(): Nothing {
+    while (true) {
+      lookAtThreads()
+      val wakeAt = inbox.load().nextWakeAtMs
+      if (wakeAt == null) listNews.receive() else withTimeoutOrNull(wakeAt - platform.nowMs()) { listNews.receive() }
+    }
+  }
+
+  /** Brings the list up to what the hosts hold now. It runs only for someone who reads the list, on the thread that reads it. */
+  private fun lookAtThreads(): ThreadListModel {
+    while (true) {
+      val before = inbox.load()
+      val byEnv = hosts.value.byEnv
+      val hosts = byEnv.values.mapNotNull { it.engine?.hostThreads }
+      val now = before.next(hosts, platform.nowMs())
+      if (now !== before) {
+        if (!inbox.compareAndSet(before, now)) continue
+        lists.update { if (it.revision < now.model.revision) now.model else it }
+        for (host in hosts) if (host.countsUnsure) byEnv[host.env]?.engine?.recountOlderSettled()
+      }
+      for (host in now.hostsToPage(settledWanted)) host.older?.next?.let { byEnv[host.env]?.engine?.readOlderSettled(it) }
+      return now.model
+    }
+  }
+
+  override fun settledDemand(visibleCount: Int) {
+    settledWanted = visibleCount
+    listNews.trySend(Unit)
+  }
+
+  override fun retryOlderSettled() {
+    for (engine in engines) engine.hostThreads.older?.let { older -> if (older.load is LoadState.Failed) older.next?.let(engine::readOlderSettled) }
   }
 
   override fun start(firstFrame: Deferred<Unit>?) {
@@ -486,6 +542,7 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
             grant = grant,
             network = networkAvailable::load,
             uploader = images?.uploader(env) ?: Uploader.NONE,
+            threadsChanged = { listNews.trySend(Unit) },
           )
         )
       Host(env, registration.label, registration.origin, engine, auth, routes, configMemory, storedConfigCache, MutableStateFlow(registration.nickname))
@@ -698,14 +755,8 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     }
     hosts.value = next
     if (before.isNotEmpty()) factsByEnv.update { all -> all.filterKeys { byEnv[it] === before[it] } }
-    publish(merge(byEnv.values.mapNotNull { it.engine?.list?.value?.rows }))
+    listNews.trySend(Unit)
     models.value = byEnv.values.map { model(it, it.engine?.link?.value) }
-  }
-
-  private fun merged(next: Hosts): Flow<Pair<Long, List<ThreadListRow>>> {
-    val engines = next.byEnv.values.mapNotNull { it.engine }
-    if (engines.isEmpty()) return flowOf(next.generation to emptyList())
-    return combine(engines.map { it.list }) { each -> next.generation to merge(each.map { it.rows }) }
   }
 
   private fun linked(next: Hosts): Flow<Pair<Long, List<EnvironmentModel>>> {
@@ -713,12 +764,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     val changes = all.flatMap { listOfNotNull(it.engine?.link, it.routes?.model, it.nickname) }
     if (changes.isEmpty()) return flowOf(next.generation to all.map { model(it, null) })
     return combine(changes) { _ -> next.generation to all.map { model(it, it.engine?.link?.value) } }
-  }
-
-  private fun publish(rows: List<ThreadListRow>) {
-    val current = lists.value.rows
-    if (rows === current || rows == current) return
-    lists.value = ThreadListModel(Revisions.next(), rows)
   }
 
   private fun ended(ref: ThreadRef, status: ThreadStatus): ThreadHandle = EndedHandle(ref, ThreadPresenter.unbound(status))
@@ -735,15 +780,6 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
 
   private companion object {
     val LAUNCH_SLOTS = listOf(ImageSlot.Launch, ImageSlot.Kept)
-    val ORDER = compareBy<ThreadListRow>({ it.section.ordinal }, { it.sortKey })
-
-    fun merge(each: List<List<ThreadListRow>>): List<ThreadListRow> =
-      when (each.size) {
-        0 -> emptyList()
-        1 -> each[0]
-        else -> each.flatten().sortedWith(ORDER)
-      }
-
     fun model(host: Host, link: LinkState?): EnvironmentModel {
       val session = host.auth?.session ?: SessionModel.Renewing
       val routes = host.routes?.model?.value

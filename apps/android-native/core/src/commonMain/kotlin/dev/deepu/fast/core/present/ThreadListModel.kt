@@ -4,11 +4,20 @@ import dev.deepu.fast.core.ProjectId
 import dev.deepu.fast.core.ThreadRef
 
 /** The thread list across every paired host, sorted by section and then by sort key. Two models are equal when they are the same revision. */
-class ThreadListModel internal constructor(val revision: Long, val rows: List<ThreadListRow>) {
+class ThreadListModel internal constructor(val revision: Long, private val sections: List<List<ThreadListRow>>, val shelf: SettledShelf) {
+  val rows: List<ThreadListRow> by lazy(LazyThreadSafetyMode.PUBLICATION) { sections.flatten() }
+
+  fun section(section: ThreadListSection): List<ThreadListRow> = sections[section.ordinal]
+
+  fun rowOf(ref: ThreadRef): ThreadListRow? = sections.firstNotNullOfOrNull { rows -> rows.firstOrNull { it.ref == ref } }
+
   override fun equals(other: Any?): Boolean = other is ThreadListModel && other.revision == revision
 
   override fun hashCode(): Int = revision.hashCode()
 }
+
+/** The Settled shelf as a whole. [total] counts the threads the hosts still hold back, beside the ones in the section. */
+data class SettledShelf(val total: Int, val loading: Boolean, val failed: Boolean)
 
 enum class ThreadListSection { Unsent, Pinned, Active, Working, Snoozed, Settled }
 

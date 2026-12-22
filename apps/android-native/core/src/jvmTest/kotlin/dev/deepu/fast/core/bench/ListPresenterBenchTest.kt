@@ -7,9 +7,9 @@ import dev.deepu.fast.core.domain.ShellState
 import dev.deepu.fast.core.domain.ThreadSummary
 import dev.deepu.fast.core.present.RowEffect
 import dev.deepu.fast.core.present.RowPatch
-import dev.deepu.fast.core.present.ThreadListPresenter
 import dev.deepu.fast.core.reduce.ShellReducer
 import dev.deepu.fast.core.reduce.ShellReduction
+import dev.deepu.fast.core.testing.SoloInbox
 import dev.deepu.fast.core.testing.shellValues
 import java.io.File
 import java.lang.management.ManagementFactory
@@ -54,17 +54,17 @@ class ListPresenterBenchTest {
         RowPatch(ThreadId(ids[2]), RowEffect.Title("Renamed"), null),
         RowPatch(ThreadId(ids[3]), RowEffect.Hide, Seq(state.cursor.value + 1)),
       )
-    assertEquals(THREADS - 2, ThreadListPresenter(env, "Dev").present(state, emptyList(), NOW, patches).size)
+    assertEquals(THREADS - 2, SoloInbox(env, "Dev").present(state, emptyList(), NOW, patches).size)
 
     for ((label, with) in listOf("list cold $THREADS rows" to emptyList(), "list cold $THREADS rows, 3 pending actions" to patches)) {
-      repeat(WARMUP) { ThreadListPresenter(env, "Dev").present(state, emptyList(), NOW, with) }
+      repeat(WARMUP) { SoloInbox(env, "Dev").present(state, emptyList(), NOW, with) }
       val samples = ArrayList<Sample>()
-      repeat(SAMPLES) { samples += measure { ThreadListPresenter(env, "Dev").present(state, emptyList(), NOW, with).size.toLong() } }
+      repeat(SAMPLES) { samples += measure { SoloInbox(env, "Dev").present(state, emptyList(), NOW, with).size.toLong() } }
       report(label, samples)
     }
 
     for ((label, with) in listOf("list warm nudge $THREADS rows" to { emptyList<RowPatch>() }, "list warm nudge, 3 pending actions" to { patches.toList() })) {
-      val presenter = ThreadListPresenter(env, "Dev")
+      val presenter = SoloInbox(env, "Dev")
       repeat(WARMUP) { presenter.present(state, emptyList(), NOW, with()) }
       val samples = ArrayList<Sample>()
       repeat(SAMPLES) { samples += measure { presenter.present(state, emptyList(), NOW, with()).size.toLong() } }
@@ -72,7 +72,7 @@ class ListPresenterBenchTest {
     }
 
     run {
-      val presenter = ThreadListPresenter(env, "Dev")
+      val presenter = SoloInbox(env, "Dev")
       var step = 0
       repeat(WARMUP) { presenter.present(state, emptyList(), NOW, if (step++ % 2 == 0) patches else emptyList()) }
       val samples = ArrayList<Sample>()

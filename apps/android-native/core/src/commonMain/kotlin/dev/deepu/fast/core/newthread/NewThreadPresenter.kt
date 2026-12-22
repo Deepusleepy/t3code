@@ -112,6 +112,7 @@ internal class ShellIndex(
       var repos: HashSet<String>? = null
       var i = 0
       shell.projects.forEach { project ->
+        if (project.archivedAt.isPresent) return@forEach
         projects[i] = project
         val pid = project.id.value
         val threadMs = latestByProject[pid]?.updatedAt?.epochMs ?: Long.MIN_VALUE
@@ -122,6 +123,7 @@ internal class ShellIndex(
         }
         i++
       }
+      if (i == 0) return ShellIndex(emptyList(), latestByProject.keys, emptySet(), settledCounts)
       sortDescending(projects, times, 0, i - 1)
       val ordered = ArrayList<Project>(i)
       for (k in 0 until i) ordered.add(projects[k]!!)

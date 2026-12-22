@@ -9,12 +9,6 @@ import dev.deepu.fast.core.engine.EngineBounds
 import dev.deepu.fast.core.engine.EngineDispatchers
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
-import dev.deepu.fast.core.net.HttpRequest
-import dev.deepu.fast.core.net.HttpResponse
-import dev.deepu.fast.core.net.HttpTransport
-import dev.deepu.fast.core.net.WireListener
-import dev.deepu.fast.core.net.WireSocket
-import dev.deepu.fast.core.net.WireSocketFactory
 import dev.deepu.fast.core.persist.JvmDatabaseFiles
 import dev.deepu.fast.core.persist.MemoryVault
 import dev.deepu.fast.core.persist.StorageDispatchers
@@ -25,6 +19,7 @@ import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
 import dev.deepu.fast.core.runtime.CoreDispatchers
 import dev.deepu.fast.core.runtime.CorePlatform
+import dev.deepu.fast.core.runtime.HostRouter
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.ScreenScript
@@ -90,7 +85,7 @@ class RetentionBenchTest {
       ORIGINS.mapIndexed { index, origin ->
         FakeWorld(hosts.getValue(origin), backgroundScope, longRows = ROWS, environment = "retention-$index", origin = origin, longThreads = HOST_THREADS, answers = ANSWERS)
       }
-    val router = Router(hosts)
+    val router = HostRouter(hosts)
     val temp = TempStorage()
     val dispatcher = StandardTestDispatcher(testScheduler)
     val errors = ArrayList<Throwable>()
@@ -171,17 +166,6 @@ class RetentionBenchTest {
       Thread.sleep(50)
     }
     return runtime.totalMemory() - runtime.freeMemory()
-  }
-
-  private class Router(private val hosts: Map<String, FakeHost>) : WireSocketFactory, HttpTransport {
-    private fun hostOf(url: String): FakeHost {
-      val authority = url.substringAfter("://").substringBefore('/')
-      return hosts.entries.first { it.key.substringAfter("://") == authority }.value
-    }
-
-    override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket = hostOf(url).open(url, headers, listener)
-
-    override suspend fun execute(request: HttpRequest): HttpResponse = hostOf(request.url).execute(request)
   }
 
   private companion object {

@@ -1212,6 +1212,7 @@ class SeededT3Server(
           if (thread["settledAt"] != null && thread["settledAt"] != JsonNull) settledAll.add(thread)
           else selectedActive.add(thread)
         }
+        settledAll.sortWith(compareByDescending<JsonObject> { it.string("settledAt") ?: "" }.thenBy { it.string("id") ?: "" })
         val keptSettled = if (omitOlderSettled) settledAll.take(25) else settledAll
         val omittedSettled = if (omitOlderSettled && settledAll.size > 25) settledAll.drop(25) else emptyList()
         selectedActive.addAll(keptSettled)
@@ -1230,12 +1231,13 @@ class SeededT3Server(
           )
         if (!compactShell) snapMap["archivedThreads"] = JsonArray(emptyList())
         if (omitOlderSettled && omittedSettled.isNotEmpty()) {
+          val beforeIso = keptSettled.lastOrNull()?.string("settledAt") ?: "2026-12-10T00:00:00.000Z"
           snapMap["olderSettled"] =
             JsonObject(
               mapOf(
-                "totalCount" to JsonPrimitive(omittedSettled.size),
+                "before" to JsonPrimitive(beforeIso),
+                "asOfSequence" to JsonPrimitive(currentSeq),
                 "counts" to JsonArray(olderCounts),
-                "cutoffAt" to JsonPrimitive(keptSettled.last().string("settledAt") ?: "2026-12-10T00:00:00.000Z"),
               )
             )
         }
@@ -1265,22 +1267,47 @@ class SeededT3Server(
   private fun handleOlderSettled(input: JsonObject): JsonObject {
     val compactShell = input.bool("compactShell") == true
     val compactIds = input.bool("compactIds") == true
-    val offset = input.long("offset")?.toInt() ?: 0
-    val limit = (input.long("limit")?.toInt() ?: 25).coerceIn(1, 100)
-    val settledAll =
+    val before = input.obj("before")
+    val beforeSettledAt = before?.string("settledAt")
+    val beforeThreadId = before?.string("threadId")
+    val projectFilter = (input["projectIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }?.toSet()?.takeIf { it.isNotEmpty() }
+    val limit = (input.long("limit")?.toInt() ?: 25).coerceIn(0, 100)
+    val (seq, matching, allBefore) =
       synchronized(this) {
-        activeThreads.values.filter {
-          it.obj("lineage")?.string("relationshipToParent") != "subagent" && it["settledAt"] != null && it["settledAt"] != JsonNull
-        }.drop(25)
+        val settled =
+          activeThreads.values
+            .filter {
+              it.obj("lineage")?.string("relationshipToParent") != "subagent" &&
+                it["settledAt"] != null &&
+                it["settledAt"] != JsonNull &&
+                (projectFilter == null || it.string("projectId") in projectFilter)
+            }
+            .sortedWith(compareByDescending<JsonObject> { it.string("settledAt") ?: "" }.thenBy { it.string("id") ?: "" })
+        val olderThanCut =
+          if (beforeSettledAt == null) settled
+          else settled.filter { (it.string("settledAt") ?: "") < beforeSettledAt }
+        val belowCursor =
+          if (beforeSettledAt == null) settled
+          else
+            settled.filter { row ->
+              val sa = row.string("settledAt") ?: ""
+              val id = row.string("id") ?: ""
+              sa < beforeSettledAt || (beforeThreadId != null && sa == beforeSettledAt && id > beforeThreadId)
+            }
+        Triple(appSequence, belowCursor.take(limit), olderThanCut)
       }
-    val page = settledAll.drop(offset).take(limit).map { if (compactShell) compactThreadShell(it) else it }
-    val hasMore = offset + page.size < settledAll.size
+    val page = matching.map { if (compactShell) compactThreadShell(it) else it }
+    val counts =
+      if (limit > 0) emptyList()
+      else allBefore.groupingBy { it.string("projectId")!! }.eachCount().entries.map { (pid, c) ->
+        JsonObject(mapOf("projectId" to JsonPrimitive(pid), "count" to JsonPrimitive(c)))
+      }
     var container =
       JsonObject(
         mapOf(
+          "snapshotSequence" to JsonPrimitive(seq),
           "threads" to JsonArray(page),
-          "hasMore" to JsonPrimitive(hasMore),
-          "nextOffset" to JsonPrimitive(offset + page.size),
+          "counts" to JsonArray(counts),
         )
       )
     var ids: List<String>? = null
@@ -1413,7 +1440,7 @@ class SeededT3Server(
             "updatedAt" to JsonPrimitive(t.updatedAt),
             "archivedAt" to JsonNull,
             "settledAt" to (row?.get("settledAt") ?: JsonNull),
-            "settledOverride" to JsonNull,
+            "settledOverride" to (row?.get("settledOverride") ?: JsonNull),
             "lastVisitedAt" to (t.lastVisitedAt?.let(::JsonPrimitive) ?: row?.get("lastVisitedAt") ?: JsonNull),
             "deletedAt" to JsonNull,
           )
@@ -1795,6 +1822,9 @@ class SeededT3Server(
     ((container["olderSettled"] as? JsonObject)?.get("counts") as? JsonArray)?.forEach { c ->
       observe((c as? JsonObject)?.get("projectId"))
     }
+    (container["counts"] as? JsonArray)?.forEach { c ->
+      observe((c as? JsonObject)?.get("projectId"))
+    }
 
     val ids = ArrayList<String>()
     val index = HashMap<String, Int>()
@@ -1842,6 +1872,9 @@ class SeededT3Server(
         om["counts"] = JsonArray(arr.map { c -> if (c is JsonObject && "projectId" in c) JsonObject(c + ("projectId" to ref(c["projectId"]!!))) else c })
       }
       out["olderSettled"] = JsonObject(om)
+    }
+    (out["counts"] as? JsonArray)?.let { arr ->
+      out["counts"] = JsonArray(arr.map { c -> if (c is JsonObject && "projectId" in c) JsonObject(c + ("projectId" to ref(c["projectId"]!!))) else c })
     }
     return JsonObject(out) to ids
   }
@@ -1917,7 +1950,7 @@ class SeededT3Server(
         "createdAt" to JsonPrimitive(createdAt),
         "updatedAt" to JsonPrimitive(updatedAt),
         "archivedAt" to (archivedAt?.let(::JsonPrimitive) ?: JsonNull),
-        "settledOverride" to JsonNull,
+        "settledOverride" to (if (settledAt != null) JsonPrimitive("settled") else JsonNull),
         "settledAt" to (settledAt?.let(::JsonPrimitive) ?: JsonNull),
         "unsettledAt" to JsonNull,
         "snoozedUntil" to JsonNull,

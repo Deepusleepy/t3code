@@ -9,6 +9,7 @@ import dev.deepu.fast.core.domain.Lineage
 import dev.deepu.fast.core.domain.LineageKind
 import dev.deepu.fast.core.domain.LoadState
 import dev.deepu.fast.core.domain.OlderSettled
+import dev.deepu.fast.core.domain.OlderSettledPage
 import dev.deepu.fast.core.domain.OptIn
 import dev.deepu.fast.core.domain.PendingRequest
 import dev.deepu.fast.core.domain.Project
@@ -18,6 +19,7 @@ import dev.deepu.fast.core.domain.RequestKind
 import dev.deepu.fast.core.domain.RunStatus
 import dev.deepu.fast.core.domain.RuntimeMode
 import dev.deepu.fast.core.domain.Seq
+import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.SettledOverride
 import dev.deepu.fast.core.domain.ShellLocation
 import dev.deepu.fast.core.domain.ShellStreamValue
@@ -77,6 +79,14 @@ internal object SettledCountKeys : KeyTable("settledCount") {
   val count = required("count")
 }
 
+internal object OlderSettledPageKeys : KeyTable("olderSettledPage") {
+  val snapshotSequence = required("snapshotSequence")
+  val threads = required("threads")
+  val counts = required("counts")
+  val compactShell = key("compactShell")
+  val ids = key("ids")
+}
+
 internal object ShellThreadKeys : KeyTable("thread") {
   val id = required("id")
   val projectId = required("projectId")
@@ -112,21 +122,23 @@ internal object ShellThreadKeys : KeyTable("thread") {
   val settledOverride = required("settledOverride")
   val unsettledAt = key("unsettledAt")
   val snoozedUntil = key("snoozedUntil")
+  val snoozedAt = key("snoozedAt")
   val pinnedAt = key("pinnedAt")
   val pinOrderKey = key("pinOrderKey")
   val activeOrderKey = key("activeOrderKey")
   val group = key("group")
   val lastVisitedAt = key("lastVisitedAt")
   val deletedAt = time("deletedAt")
+  val delegatedFrom = key("delegatedFrom")
   val creationSource = required("creationSource")
   val activityRunStatus = key("activityRunStatus")
 
   init {
     skip(
-      "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "delegatedFrom", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
+      "activeOrderAt", "activeProviderThreadId", "autoSettleDisabledAt", "branchPullRequest", "createdBy", "forkedFrom", "goal", "handoff", "handoffBlocked", "hasActionableProposedPlan", "historyOrigin", "issues",
       "lastErrorCode", "lastTitleRegeneration", "latestRunBackgroundWake", "latestRunStopRequested", "latestUserAuthoredMessageAt",
       "limitRecovery", "linkOrigin", "linkedPullRequest", "opens", "providerInstanceHistory", "pullRequests", "runningSubagentCount",
-      "snoozedAt", "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
+      "tags", "titleRegeneration", "toolOverrides", "usageLimitResetAt", "visibleItemCount", "workflowRun",
     )
   }
 }
@@ -152,10 +164,11 @@ internal object VisibleMessageKeys : KeyTable("latestVisibleMessage") {
 
 internal object BackgroundTaskKeys : KeyTable("backgroundTask") {
   val needsUserAction = key("needsUserAction")
+  val needsUserActionAt = key("needsUserActionAt")
 
   init {
     skip(
-      "awaited", "childThreadId", "command", "description", "itemId", "kind", "nativeItemId", "needsUserActionAt", "parentTaskId",
+      "awaited", "childThreadId", "command", "description", "itemId", "kind", "nativeItemId", "parentTaskId",
       "providerInstanceId", "runId", "sourceThreadId", "taskId",
     )
   }
@@ -177,10 +190,11 @@ internal object ProjectKeys : KeyTable("project") {
   val repositoryIdentity = key("repositoryIdentity")
   val createdAt = time("createdAt")
   val updatedAt = time("updatedAt")
+  val archivedAt = key("archivedAt")
 
   init {
     skip(
-      "archivedAt", "autoPull", "defaultModelSelection", "defaultThreadEnvMode", "faviconPath", "hasCustomTitle", "pinnedAt",
+      "autoPull", "defaultModelSelection", "defaultThreadEnvMode", "faviconPath", "hasCustomTitle", "pinnedAt",
       "projectIcon", "scripts", "trackedFolders",
     )
   }
@@ -468,6 +482,44 @@ class ShellStreamCodec {
     }
   }
 
+  /** Decodes an `orchestration.getOlderSettledThreads` reply in `text[start, end)`. */
+  fun decodeOlderSettledPage(text: String, start: Int = 0, end: Int = text.length): OlderSettledPage {
+    val r = reader
+    r.reset(text, start, end)
+    try {
+      var compact = false
+      r.prescan(OlderSettledPageKeys) { key ->
+        when (key) {
+          OlderSettledPageKeys.compactShell -> compact = r.readBoolean()
+          OlderSettledPageKeys.ids -> if (r.isArray()) ids = RecordReader.idTable(r)
+        }
+        false
+      }
+      var sequence = Seq.None
+      val threads = ArrayList<ThreadSummary>()
+      val counts = LinkedHashMap<String, Int>()
+      r.beginObject()
+      while (true) {
+        when (r.nextKey(OlderSettledPageKeys)) {
+          JsonReader.END -> break
+          OlderSettledPageKeys.snapshotSequence -> sequence = Seq(r.readCount())
+          OlderSettledPageKeys.threads -> {
+            r.beginArray()
+            while (r.nextElement()) threads.add(thread(compact).summary(compact))
+          }
+          OlderSettledPageKeys.counts -> readCounts(counts)
+          else -> r.skipValue()
+        }
+      }
+      r.expectEnd()
+      if (!sequence.isKnown) throw WireFault("older settled page without snapshotSequence")
+      return OlderSettledPage(sequence, threads, counts)
+    } finally {
+      ids = null
+      r.release()
+    }
+  }
+
   private class Container(
     val compact: Boolean,
     val sequence: Seq,
@@ -522,23 +574,26 @@ class ShellStreamCodec {
       when (key) {
         OlderSettledKeys.before -> before = r.readTimestamp()
         OlderSettledKeys.asOfSequence -> asOf = Seq(r.readCount())
-        OlderSettledKeys.counts -> {
-          r.beginArray()
-          while (r.nextElement()) {
-            var projectId = ""
-            var count = 0
-            r.readMembers(SettledCountKeys) { member ->
-              when (member) {
-                SettledCountKeys.projectId -> projectId = interned() ?: r.fail("null project id")
-                SettledCountKeys.count -> count = r.readIndex()
-              }
-            }
-            counts[projectId] = count
-          }
-        }
+        OlderSettledKeys.counts -> readCounts(counts)
       }
     }
-    return OlderSettled(before, asOf, counts, null, LoadState.Idle)
+    return OlderSettled(before, asOf, counts, SettledCursor(before, null), LoadState.Idle)
+  }
+
+  private fun readCounts(counts: MutableMap<String, Int>) {
+    val r = reader
+    r.beginArray()
+    while (r.nextElement()) {
+      var projectId = ""
+      var count = 0
+      r.readMembers(SettledCountKeys) { member ->
+        when (member) {
+          SettledCountKeys.projectId -> projectId = interned() ?: r.fail("null project id")
+          SettledCountKeys.count -> count = r.readIndex()
+        }
+      }
+      counts[projectId] = count
+    }
   }
 
   private fun project(): Project {
@@ -549,6 +604,7 @@ class ShellStreamCodec {
     var identity: RawJson? = null
     var createdAt = Timestamp.None
     var updatedAt = Timestamp.None
+    var archivedAt = Timestamp.None
     r.readMembers(ProjectKeys) { key ->
       when (key) {
         ProjectKeys.id -> id = interned() ?: r.fail("null project id")
@@ -557,9 +613,10 @@ class ShellStreamCodec {
         ProjectKeys.repositoryIdentity -> identity = if (r.readNull()) null else RawJson(r.readRaw())
         ProjectKeys.createdAt -> createdAt = r.readTimestamp()
         ProjectKeys.updatedAt -> updatedAt = r.readTimestamp()
+        ProjectKeys.archivedAt -> archivedAt = r.readTimestamp()
       }
     }
-    return Project(ProjectId(id), title, workspaceRoot, identity, createdAt, updatedAt.orElse(createdAt))
+    return Project(ProjectId(id), title, workspaceRoot, identity, createdAt, updatedAt.orElse(createdAt), archivedAt)
   }
 
   private inner class Row(var patchOf: ThreadId?) : ThreadPatch {
@@ -600,15 +657,18 @@ class ShellStreamCodec {
     var settledOverride: SettledOverride? = null
     var unsettledAt: Timestamp = Timestamp.None
     var snoozedUntil: Timestamp = Timestamp.None
+    var snoozedAt: Timestamp = Timestamp.None
     var pinnedAt: Timestamp = Timestamp.None
     var pinOrderKey: String? = null
     var activeOrderKey: String? = null
     var group: ThreadGroup? = null
     var lastVisitedAt: Timestamp = Timestamp.None
     var deletedAt: Timestamp = Timestamp.None
+    var delegatedFrom: Boolean = false
     var model: String? = null
     var backgroundTaskCount = 0
     var backgroundTaskNeedsUser = false
+    var backgroundTaskNeedsUserAt: Timestamp = Timestamp.None
 
     fun reset() {
       patchOf = null
@@ -649,15 +709,18 @@ class ShellStreamCodec {
       settledOverride = null
       unsettledAt = Timestamp.None
       snoozedUntil = Timestamp.None
+      snoozedAt = Timestamp.None
       pinnedAt = Timestamp.None
       pinOrderKey = null
       activeOrderKey = null
       group = null
       lastVisitedAt = Timestamp.None
       deletedAt = Timestamp.None
+      delegatedFrom = false
       model = null
       backgroundTaskCount = 0
       backgroundTaskNeedsUser = false
+      backgroundTaskNeedsUserAt = Timestamp.None
     }
 
     override fun has(field: ThreadField) = present and field.bit != 0L
@@ -696,6 +759,7 @@ class ShellStreamCodec {
         latestUserMessageAt = latestUserMessageAt,
         backgroundTaskCount = backgroundTaskCount,
         backgroundTaskNeedsUser = backgroundTaskNeedsUser,
+        backgroundTaskNeedsUserAt = backgroundTaskNeedsUserAt,
         itemCount = itemCount,
         createdAt = createdAt,
         updatedAt = if (has(ThreadField.UpdatedAt)) updatedAt else settledAt.orElse(createdAt),
@@ -704,12 +768,14 @@ class ShellStreamCodec {
         settledOverride = settledOverride,
         unsettledAt = unsettledAt,
         snoozedUntil = snoozedUntil,
+        snoozedAt = snoozedAt,
         pinnedAt = pinnedAt,
         pinOrderKey = pinOrderKey,
         activeOrderKey = activeOrderKey,
         group = group,
         lastVisitedAt = lastVisitedAt,
         deletedAt = deletedAt,
+        delegatedFrom = delegatedFrom,
         createdByProvider = createdByProvider,
       )
     }
@@ -744,6 +810,7 @@ class ShellStreamCodec {
         latestUserMessageAt = if (has(ThreadField.LatestUserMessageAt)) latestUserMessageAt else base.latestUserMessageAt,
         backgroundTaskCount = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskCount else base.backgroundTaskCount,
         backgroundTaskNeedsUser = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskNeedsUser else base.backgroundTaskNeedsUser,
+        backgroundTaskNeedsUserAt = if (has(ThreadField.PendingBackgroundTasks)) backgroundTaskNeedsUserAt else base.backgroundTaskNeedsUserAt,
         itemCount = if (has(ThreadField.ItemCount)) itemCount else base.itemCount,
         createdAt = if (has(ThreadField.CreatedAt)) createdAt else base.createdAt,
         updatedAt = if (has(ThreadField.UpdatedAt)) updatedAt else base.updatedAt,
@@ -752,12 +819,14 @@ class ShellStreamCodec {
         settledOverride = if (has(ThreadField.SettledOverride)) settledOverride else base.settledOverride,
         unsettledAt = if (has(ThreadField.UnsettledAt)) unsettledAt else base.unsettledAt,
         snoozedUntil = if (has(ThreadField.SnoozedUntil)) snoozedUntil else base.snoozedUntil,
+        snoozedAt = if (has(ThreadField.SnoozedAt)) snoozedAt else base.snoozedAt,
         pinnedAt = if (has(ThreadField.PinnedAt)) pinnedAt else base.pinnedAt,
         pinOrderKey = if (has(ThreadField.PinOrderKey)) pinOrderKey else base.pinOrderKey,
         activeOrderKey = if (has(ThreadField.ActiveOrderKey)) activeOrderKey else base.activeOrderKey,
         group = if (has(ThreadField.Group)) group else base.group,
         lastVisitedAt = if (has(ThreadField.LastVisitedAt)) lastVisitedAt else base.lastVisitedAt,
         deletedAt = if (has(ThreadField.DeletedAt)) deletedAt else base.deletedAt,
+        delegatedFrom = if (has(ThreadField.DelegatedFrom)) delegatedFrom else base.delegatedFrom,
         latestRunCompletedAtKnown = has(ThreadField.LatestRunCompletedAt) || base.latestRunCompletedAtKnown,
       )
 
@@ -819,6 +888,7 @@ class ShellStreamCodec {
           ShellThreadKeys.settledOverride -> ThreadField.SettledOverride.also { row.settledOverride = WireTokens.settledOverride.readOrNull(r) }
           ShellThreadKeys.unsettledAt -> ThreadField.UnsettledAt.also { row.unsettledAt = r.readTimestamp() }
           ShellThreadKeys.snoozedUntil -> ThreadField.SnoozedUntil.also { row.snoozedUntil = r.readTimestamp() }
+          ShellThreadKeys.snoozedAt -> ThreadField.SnoozedAt.also { row.snoozedAt = r.readTimestamp() }
           ShellThreadKeys.pinnedAt -> ThreadField.PinnedAt.also { row.pinnedAt = r.readTimestamp() }
           ShellThreadKeys.pinOrderKey -> ThreadField.PinOrderKey.also { row.pinOrderKey = r.readStringOrNull() }
           ShellThreadKeys.activeOrderKey -> ThreadField.ActiveOrderKey.also { row.activeOrderKey = r.readStringOrNull() }
@@ -826,7 +896,8 @@ class ShellStreamCodec {
           ShellThreadKeys.lastVisitedAt -> ThreadField.LastVisitedAt.also { row.lastVisitedAt = r.readTimestamp() }
           ShellThreadKeys.creationSource -> ThreadField.CreationSource.also { row.createdByProvider = WireTokens.byProvider.readFrom(r) }
           ShellThreadKeys.activityRunStatus -> ThreadField.ActivityRunStatus.also { row.activityLive = WireTokens.liveActivity.readOrNull(r) == true }
-          else -> ThreadField.DeletedAt.also { row.deletedAt = r.readTimestamp() }
+          ShellThreadKeys.deletedAt -> ThreadField.DeletedAt.also { row.deletedAt = r.readTimestamp() }
+          else -> ThreadField.DelegatedFrom.also { row.delegatedFrom = if (r.readNull()) false else { r.skipValue(); true } }
         }
       row.present = row.present or field.bit
     }
@@ -876,10 +947,25 @@ class ShellStreamCodec {
     val r = reader
     row.backgroundTaskCount = 0
     row.backgroundTaskNeedsUser = false
+    row.backgroundTaskNeedsUserAt = Timestamp.None
     r.beginArray()
     while (r.nextElement()) {
       row.backgroundTaskCount++
-      r.readMembers(BackgroundTaskKeys) { if (!r.readNull() && r.readBoolean()) row.backgroundTaskNeedsUser = true }
+      var needsUser = false
+      var needsUserAt = Timestamp.None
+      r.readMembers(BackgroundTaskKeys) { key ->
+        when (key) {
+          BackgroundTaskKeys.needsUserAction -> if (!r.readNull() && r.readBoolean()) needsUser = true
+          BackgroundTaskKeys.needsUserActionAt -> needsUserAt = r.readTimestamp()
+        }
+      }
+      if (needsUser) {
+        row.backgroundTaskNeedsUser = true
+        if (needsUserAt.isPresent) {
+          val cur = row.backgroundTaskNeedsUserAt
+          if (!cur.isPresent || needsUserAt.epochMs > cur.epochMs) row.backgroundTaskNeedsUserAt = needsUserAt
+        }
+      }
     }
   }
 
