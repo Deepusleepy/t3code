@@ -738,7 +738,7 @@ async function attempt(each: Case, rep: number) {
       stop.signal.throwIfAborted();
       if (error instanceof NotInFront) throw error;
       paired = false;
-      if (error instanceof CableGone || !(await phone.connected())) {
+      if (error instanceof CableGone || phone.logEnded() || !(await phone.connected())) {
         if (++cables > 3) throw error;
         await cableBack();
         continue;

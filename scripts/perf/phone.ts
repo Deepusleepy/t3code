@@ -211,6 +211,7 @@ export class Phone {
     const seen = await this.shell(
       `${FRONT}; ${this.isFrontIn(orHome)} echo yes;; *) echo no;; esac`,
     );
+    if (seen !== "yes" && seen !== "no") throw new CableGone("the phone's answer was cut off");
     return seen === "yes";
   }
 
@@ -220,7 +221,8 @@ export class Phone {
       `${FRONT}; ${this.isFrontIn(orHome)} ${command}; echo; echo SENT;; *) echo AWAY;; esac`,
       limitMs,
     );
-    if (!answer.endsWith("SENT"))
+    if (!/(SENT|AWAY)$/.test(answer)) throw new CableGone("the phone's answer was cut off");
+    if (answer.endsWith("AWAY"))
       throw new NotInFront("something else came to the front, so nothing was touched");
     return answer.slice(0, -"SENT".length).trim();
   }
@@ -355,8 +357,11 @@ export class Phone {
 
   /** The log ends with the cable, also when it was out for a moment only. */
   mustHaveLog() {
-    if (this.logcat && (this.logcat.exitCode !== null || this.logcat.signalCode !== null))
-      throw new CableGone("the log stopped");
+    if (this.logEnded()) throw new CableGone("the log stopped");
+  }
+
+  logEnded() {
+    return !!this.logcat && (this.logcat.exitCode !== null || this.logcat.signalCode !== null);
   }
 
   async waitFor(pattern: RegExp, from: number, limitMs: number): Promise<LogLine | null> {
