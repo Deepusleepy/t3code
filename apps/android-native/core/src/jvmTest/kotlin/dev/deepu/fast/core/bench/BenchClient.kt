@@ -231,6 +231,8 @@ internal class BenchClient(
     core.environments.await("${host.value} online=$online") { all -> all.any { it.id == host && (it.link == LinkStatus.Online) == online } }
   }
 
+  fun shownModels(ref: ThreadRef): Flow<ThreadModel>? = screens[ref]?.script?.handle?.model
+
   suspend fun awaitThread(ref: ThreadRef, what: String, shown: (ThreadModel) -> Boolean): ThreadModel =
     screen(ref).script.handle.model.await("${ref.threadId.value} $what", done = shown)
 

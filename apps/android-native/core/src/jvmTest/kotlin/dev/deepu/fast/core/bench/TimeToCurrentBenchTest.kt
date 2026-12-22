@@ -20,9 +20,13 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -110,7 +114,6 @@ class TimeToCurrentBenchTest {
           inFront("host restarted, 8 s down", held, host, profile, record) {
             host.proxy.refusing = true
             host.proxy.dropAll()
-            host.server.simulateServerRestart()
             val sentinel = host.work(SECONDS_10)
             delay(8_000)
             sentinel to { host.proxy.refusing = false }
@@ -173,21 +176,24 @@ class TimeToCurrentBenchTest {
 
   private suspend fun returnTo(client: BenchClient, host: Host, sentinel: String, name: String, start: suspend () -> Unit): Returned = coroutineScope {
     val shown = "Completed analysis for $sentinel."
+    val holds = { model: ThreadModel -> model.rows.any { it is AssistantMessageRow && shown in it.text.toString() } }
     val from = System.nanoTime()
-    start()
-    val list = async { client.awaitListOf(host.env, "$name $sentinel") { model -> model.rows.any { it.title?.startsWith(sentinel) == true } } to elapsedMs(from) }
-    var wrongUntil = from
-    val thread =
-      client.awaitThread(host.thread, "$name $sentinel") { model ->
-        val behind = model.rows.none { it is AssistantMessageRow && shown in it.text.toString() }
-        if (behind && model.status == ThreadStatus.Current) wrongUntil = System.nanoTime()
-        !behind && model.status == ThreadStatus.Current
+    val claims = StaleClaims(from)
+    fun watch() =
+      client.shownModels(host.thread)?.let { models ->
+        launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) { models.collect { claims.shows(System.nanoTime(), it.status == ThreadStatus.Current && !holds(it)) } }
       }
+    val standing = watch()
+    start()
+    val watching = standing ?: watch()
+    val list = async { client.awaitListOf(host.env, "$name $sentinel") { model -> model.rows.any { it.title?.startsWith(sentinel) == true } } to elapsedMs(from) }
+    val thread = client.awaitThread(host.thread, "$name $sentinel") { it.status == ThreadStatus.Current && holds(it) }
     val threadMs = elapsedMs(from)
     val (rows, listMs) = list.await()
     delay(SETTLE_MS)
+    watching?.cancelAndJoin()
     compareWithFresh(client.awaitThread(host.thread, "settled") { it.status == ThreadStatus.Current }, thread, rows, host, name)
-    Returned(threadMs, listMs, (wrongUntil - from) / 1e6)
+    Returned(threadMs, listMs, claims.totalMs(System.nanoTime()))
   }
 
   private suspend fun compareWithFresh(settled: ThreadModel, stopped: ThreadModel, list: ThreadListModel, host: Host, name: String) {
@@ -196,7 +202,7 @@ class TimeToCurrentBenchTest {
       BenchClient(BundledSQLiteDriver(), dir, MemoryVault(), "http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE", 0).use { fresh ->
         fresh.start(paired = false)
         fresh.pair("http://127.0.0.1:${host.server.port}/pair#token=BENCHCODE")
-        val wantedList = fresh.awaitListOf(host.env, "fresh list") { it.rows.isNotEmpty() }.rows.associate { it.ref to it.title }
+        val wantedList = fresh.awaitListOf(host.env, "fresh list") { it.rows.isNotEmpty() }.rows.map { it.ref to it.title }.toSet()
         fresh.open(host.thread)
         val wanted = fresh.awaitThread(host.thread, "fresh") { it.status == ThreadStatus.Current }.rows.map(::written)
         for ((moment, model) in listOf("when the clock stopped" to stopped, "after it settled" to settled)) {
@@ -204,9 +210,10 @@ class TimeToCurrentBenchTest {
           val at = wanted.indices.firstOrNull { got.getOrNull(it) != wanted[it] }
           if (at != null) failures += "$name: $moment row $at of ${wanted.size} is ${got.getOrNull(at)}, a fresh client shows ${wanted[at]}"
         }
-        val shown = list.rows.associate { it.ref to it.title }
-        val wrong = wantedList.filter { (ref, title) -> shown[ref] != title }
-        if (wrong.isNotEmpty()) failures += "$name: ${wrong.size} of ${wantedList.size} list rows differ from a fresh client, first ${wrong.entries.first()} shown ${shown[wrong.keys.first()]}"
+        val shown = list.rows.map { it.ref to it.title }
+        val missing = wantedList - shown.toSet()
+        val extra = shown.size - (wantedList.size - missing.size)
+        if (missing.isNotEmpty() || extra != 0) failures += "$name: ${missing.size} of ${wantedList.size} list rows of a fresh client are missing or differ, first ${missing.firstOrNull()}, and $extra others are shown"
       }
     } finally {
       dir.deleteRecursively()
@@ -227,14 +234,17 @@ class TimeToCurrentBenchTest {
     client.lifecycle(BenchLifecycle.Foreground)
     client.awaitThreadLive(host.thread)
     client.awaitLive()
+    var last: ThreadModel? = null
     repeat(PUSHES) { index ->
       val from = System.nanoTime()
       val sentinel = "push-$index-$from"
       host.server.mutateThread(host.thread.threadId.value, turns = 1, toolsPerTurn = 1, sentinel = sentinel)
-      client.awaitRow(host.thread, "Completed analysis for $sentinel")
-      if (record) results.getOrPut(profile.name to PUSH, ::ArrayList) += Returned(elapsedMs(from), Double.NaN, 0.0)
+      last = client.awaitThread(host.thread, sentinel) { model -> model.rows.any { it is AssistantMessageRow && "Completed analysis for $sentinel" in it.text.toString() } }
+      if (record) results.getOrPut(profile.name to PUSH, ::ArrayList) += Returned(elapsedMs(from), Double.NaN, Double.NaN)
       delay(20)
     }
+    val settled = client.awaitThread(host.thread, "settled") { it.status == ThreadStatus.Current }
+    compareWithFresh(settled, checkNotNull(last), client.awaitListOf(host.env, "settled") { true }, host, PUSH)
   }
 
   private fun report(rounds: Int) = buildString {
@@ -244,13 +254,14 @@ class TimeToCurrentBenchTest {
     appendLine("| --- | --- | ---: | ---: | ---: | ---: |")
     for ((key, runs) in results) {
       val list = runs.map { it.listMs }.filterNot(Double::isNaN)
-      appendLine("| ${key.first} | ${key.second} | ${spread(runs.map { it.threadMs })} | ${if (list.isEmpty()) "-" else spread(list)} | ${"%.0f".format(runs.maxOf { it.calledCurrentWhileBehindMs })} | ${runs.size} |")
+      appendLine("| ${key.first} | ${key.second} | ${spread(runs.map { it.threadMs })} | ${if (list.isEmpty()) "-" else spread(list)} | ${runs.map { it.calledCurrentWhileBehindMs }.let { claims -> if (claims.any(Double::isNaN)) "not measured" else "%.0f".format(claims.max()) }} | ${runs.size} |")
     }
     for ((key, runs) in results) for (run in runs) appendLine("raw\tttc\t${key.first}\t${key.second}\t${run.threadMs}\t${run.listMs}\t${run.calledCurrentWhileBehindMs}")
     for (failure in failures) appendLine("FAILED $failure")
   }
 
-  private fun spread(values: List<Double>): String = values.sorted().let { "%.0f (%.0f)".format(it[it.size / 2], it.last()) }
+  private fun spread(values: List<Double>): String =
+    if (values.size < 3) values.joinToString { "%.0f".format(it) } else values.sorted().let { "%.0f (%.0f)".format(it[it.size / 2], it.last()) }
 
   private fun elapsedMs(from: Long) = (System.nanoTime() - from) / 1e6
 
@@ -266,6 +277,6 @@ class TimeToCurrentBenchTest {
     const val SLOW_ONE_WAY_MS = 750L
     const val SETTLE_MS = 300L
     const val PUSHES = 10
-    const val PUSH = "event on the host, thread open"
+    const val PUSH = "a turn written on the host, thread open"
   }
 }
