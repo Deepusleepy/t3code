@@ -299,18 +299,24 @@ fun DividerHeader(label: String) {
 }
 
 @Composable
-fun ShowMoreFooter(count: Int, onClick: () -> Unit) {
+fun ShowMoreFooter(count: Int, loading: Boolean = false, failed: Boolean = false, onClick: () -> Unit) {
   val theme = Fast.theme
+  val label =
+    when {
+      loading -> "Loading older threads…"
+      failed -> "Couldn't load older threads · Retry"
+      else -> "Show $count more"
+    }
   Row(
     Modifier
       .fillMaxWidth()
       .heightIn(min = theme.size.touch)
-      .tap(onClick = onClick)
+      .then(if (loading) Modifier else Modifier.tap(onClick = onClick))
       .padding(horizontal = theme.space.unit * 5),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(theme.space.unit * 2.5f),
   ) {
-    Icon(Glyphs.ChevronDown, theme.colors.foregroundMuted, theme.size.iconCode)
-    Txt("Show $count more", theme.type.footnote, theme.colors.foregroundMuted, maxLines = 1)
+    Icon(if (failed) Glyphs.AlertCircle else Glyphs.ChevronDown, theme.colors.foregroundMuted, theme.size.iconCode)
+    Txt(label, theme.type.footnote, theme.colors.foregroundMuted, maxLines = 1)
   }
 }

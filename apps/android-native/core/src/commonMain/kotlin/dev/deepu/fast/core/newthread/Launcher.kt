@@ -507,6 +507,11 @@ internal class Launcher(
         is UploadOutcome.Refused -> return null.also { finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.ImageRefused, uploaded.reason), left = false) }
       }
     if (states.value.attempt !== attempt) return null
+    val currentShell = shell(attempt.environment)?.value?.state
+    if (resolved.project is ProjectPick.Existing && currentShell?.projects?.get(projectId.value)?.archivedAt?.isPresent == true) {
+      finish(attempt, draft, LaunchPhase.Failed(LaunchFailure.Changed, null), left = false)
+      return null
+    }
     val built = NewThreadPresenter.launchOf(draft, resolved, projectId, attachments) ?: return null.also { finish(attempt, draft, LaunchPhase.Editing, left = false) }
     val locked = draft.copy(environment = attempt.environment, revision = draft.revision + 1, text = "", sent = built)
     end(attempt) { now -> State(locked, LaunchPhase.Starting, attempt, now.incoming) } ?: return null

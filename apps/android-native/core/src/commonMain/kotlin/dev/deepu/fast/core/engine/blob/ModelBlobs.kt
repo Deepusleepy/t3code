@@ -30,7 +30,7 @@ import dev.deepu.fast.core.persist.BlobReader
  * [shown] is stored with the user's decisions, not in the cache, so it has its own [SHOWN_FORMAT].
  */
 object ModelBlobs {
-  const val FORMAT = 6
+  const val FORMAT = 7
   const val SHOWN_FORMAT = 4
 
   val thread: BlobCodec<ThreadState> =
@@ -160,9 +160,10 @@ internal object ShellBlob {
     out.opt(project.repositoryIdentity?.text)
     out.time(project.createdAt)
     out.time(project.updatedAt)
+    out.time(project.archivedAt)
   }
 
-  private fun project(input: In): Project = Project(ProjectId(input.id()), input.str(), input.str(), input.opt()?.let(::RawJson), input.time(), input.time())
+  private fun project(input: In): Project = Project(ProjectId(input.id()), input.str(), input.str(), input.opt()?.let(::RawJson), input.time(), input.time(), input.time())
 
   private fun summary(out: Out, thread: ThreadSummary) {
     out.id(thread.id.value)
@@ -202,6 +203,7 @@ internal object ShellBlob {
     out.time(thread.latestUserMessageAt)
     out.int(thread.backgroundTaskCount)
     out.bool(thread.backgroundTaskNeedsUser)
+    out.time(thread.backgroundTaskNeedsUserAt)
     out.int(thread.itemCount)
     out.time(thread.createdAt)
     out.time(thread.updatedAt)
@@ -210,6 +212,7 @@ internal object ShellBlob {
     ThreadBlob.settledOverride(out, thread.settledOverride)
     out.time(thread.unsettledAt)
     out.time(thread.snoozedUntil)
+    out.time(thread.snoozedAt)
     out.time(thread.pinnedAt)
     out.opt(thread.pinOrderKey)
     out.opt(thread.activeOrderKey)
@@ -221,6 +224,7 @@ internal object ShellBlob {
     }
     out.time(thread.lastVisitedAt)
     out.time(thread.deletedAt)
+    out.bool(thread.delegatedFrom)
   }
 
   private fun summary(input: In): ThreadSummary =
@@ -255,6 +259,7 @@ internal object ShellBlob {
       latestUserMessageAt = input.time(),
       backgroundTaskCount = input.int(),
       backgroundTaskNeedsUser = input.bool(),
+      backgroundTaskNeedsUserAt = input.time(),
       itemCount = input.int(),
       createdAt = input.time(),
       updatedAt = input.time(),
@@ -263,11 +268,13 @@ internal object ShellBlob {
       settledOverride = ThreadBlob.settledOverride(input),
       unsettledAt = input.time(),
       snoozedUntil = input.time(),
+      snoozedAt = input.time(),
       pinnedAt = input.time(),
       pinOrderKey = input.opt(),
       activeOrderKey = input.opt(),
       group = if (input.bool()) ThreadGroup(input.optId(), input.opt()) else null,
       lastVisitedAt = input.time(),
       deletedAt = input.time(),
+      delegatedFrom = input.bool(),
     )
 }

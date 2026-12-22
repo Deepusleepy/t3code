@@ -202,6 +202,51 @@ class LauncherTest {
     }
   }
 
+  @Test
+  fun anArchivedProjectIsNeverOfferedOrDefaultedAndAStrandedDraftStaysRecoverable() = runTest {
+    val snapshotJson =
+      """{"kind":"snapshot","snapshot":{"schemaVersion":2,"snapshotSequence":10,"projects":[""" +
+        """{"id":"p-archived","title":"Old Repo","workspaceRoot":"/work/old","repositoryIdentity":null,"createdAt":"2026-12-15T01:00:00.000Z","updatedAt":"2026-12-15T09:00:00.000Z","archivedAt":"2026-12-15T08:30:00.000Z"},""" +
+        """{"id":"p-live","title":"Live Repo","workspaceRoot":"/work/live","repositoryIdentity":null,"createdAt":"2026-12-15T01:00:00.000Z","updatedAt":"2026-12-15T02:00:00.000Z","archivedAt":null},""" +
+        """{"id":"p-backup","title":"Backup Repo","workspaceRoot":"/work/backup","repositoryIdentity":null,"createdAt":"2026-12-15T01:00:00.000Z","updatedAt":"2026-12-15T01:30:00.000Z","archivedAt":null}""" +
+        """],"threads":[],"archivedThreads":[]}}"""
+    val initial =
+      (dev.deepu.fast.core.reduce.ShellReducer.reduce(null, dev.deepu.fast.core.wire.ShellStreamCodec().decode(snapshotJson)) as dev.deepu.fast.core.reduce.ShellReduction.Applied).state
+    val rig = Rig(this, mapOf(a to LinkStatus.Online), shell = initial)
+    val handle = rig.launcher.open()
+    rig.pass()
+    val ids = handle.model.value.projects.map { it.pick }
+    assertFalse(ProjectPick.Existing(ProjectId("p-archived")) in ids, "archived project must not be offered")
+    assertEquals(ProjectPick.Existing(ProjectId("p-live")), handle.model.value.project)
+
+    handle.edit("Keep my work")
+    rig.pass()
+    assertEquals(ProjectPick.Existing(ProjectId("p-live")), handle.model.value.project)
+
+    val archivedUpdateJson =
+      """{"kind":"project.updated","sequence":11,"project":{"id":"p-live","title":"Live Repo","workspaceRoot":"/work/live","repositoryIdentity":null,"createdAt":"2026-12-15T01:00:00.000Z","updatedAt":"2026-12-15T09:30:00.000Z","archivedAt":"2026-12-15T09:30:00.000Z"}}"""
+    val afterArchive =
+      (dev.deepu.fast.core.reduce.ShellReducer.reduce(initial, dev.deepu.fast.core.wire.ShellStreamCodec().decode(archivedUpdateJson)) as dev.deepu.fast.core.reduce.ShellReduction.Applied).state
+    rig.shells!!.value = ShellView(2, afterArchive, ViewSource.Live, Freshness.Current)
+    rig.pass()
+    assertFalse(ProjectPick.Existing(ProjectId("p-live")) in handle.model.value.projects.map { it.pick })
+    assertEquals(null, handle.model.value.project)
+    assertTrue(StartBlocker.NoProject in handle.model.value.blockers)
+    assertEquals("Keep my work", handle.model.value.text)
+    handle.start()
+    rig.pass()
+    assertEquals(emptyList(), rig.ports.getValue(a).launches())
+
+    handle.pickProject(ProjectPick.Existing(ProjectId("p-backup")))
+    rig.pass()
+    assertEquals(emptySet(), handle.model.value.blockers)
+    handle.start()
+    rig.pass()
+    assertIs<LaunchPhase.Started>(handle.model.value.phase)
+    assertEquals(ProjectId("p-backup"), rig.ports.getValue(a).launches().single().projectId)
+    assertEquals("Keep my work", rig.ports.getValue(a).launches().single().initialMessage?.text)
+  }
+
   private companion object {
     val IMAGE = LocalImage("local-1", "a.png", "image/png", 10, 4, 4, "own/a.png", "own/a.png.thumb")
   }
