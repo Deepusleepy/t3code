@@ -112,7 +112,7 @@ What reading likely threads ahead gives a tap, and what it costs someone who nev
 - The host takes 13, 200 or 1,000 ms to answer with a whole thread.
 - The columns before the tap are the cost of a tap that never comes: thread reads, bytes, client CPU and client allocation.
 - The case fails when a thread nobody opened is marked as read.
-- Without `-PbenchRounds` greater than 1 only the fast LAN host and the slow relay host run.
+- Without `-PbenchRounds` greater than 1 only the fast LAN host runs, so the gates stay short.
 - `AheadPaceBenchTest` prints the pacing on a virtual clock, without the phone's own work.
 - Run it at normal or plain `nice` priority. Under `taskpolicy -c utility` macOS wakes timers up to 140 ms late.
 

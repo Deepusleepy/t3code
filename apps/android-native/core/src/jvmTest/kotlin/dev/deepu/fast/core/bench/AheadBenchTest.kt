@@ -67,7 +67,7 @@ class AheadBenchTest {
 
   @Test fun relayWithAFastHost() = measure(NetworkProfile.WanRelay, FAST)
 
-  @Test fun relayWithASlowHost() = measure(NetworkProfile.WanRelay, SLOW, quick = true)
+  @Test fun relayWithASlowHost() = measure(NetworkProfile.WanRelay, SLOW)
 
   @Test fun relayWithAStrugglingHost() = measure(NetworkProfile.WanRelay, STRUGGLING)
 
