@@ -43,6 +43,7 @@ tasks.withType<Test>().configureEach {
     filter.excludeTestsMatching("*SyncBenchmarkTest")
   }
   if (providers.gradleProperty("bench").isPresent) {
+    systemProperty("fast.benchRounds", providers.gradleProperty("benchRounds").getOrElse("1"))
     outputs.upToDateWhen { false }
   } else {
     filter.excludeTestsMatching("*PerfTest")

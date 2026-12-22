@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.bench
 
 import androidx.sqlite.SQLiteDriver
+import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.ThreadRef
 import dev.deepu.fast.core.auth.SealedProofKeys
 import dev.deepu.fast.core.engine.EngineBounds
@@ -11,6 +12,8 @@ import dev.deepu.fast.core.persist.SecretVault
 import dev.deepu.fast.core.persist.StoragePaths
 import dev.deepu.fast.core.present.AssistantMessageRow
 import dev.deepu.fast.core.present.OlderHistory
+import dev.deepu.fast.core.present.ThreadListModel
+import dev.deepu.fast.core.present.ThreadListRow
 import dev.deepu.fast.core.present.ThreadModel
 import dev.deepu.fast.core.present.ThreadStatus
 import dev.deepu.fast.core.present.UserMessageRow
@@ -18,6 +21,7 @@ import dev.deepu.fast.core.runtime.AppLifecycle
 import dev.deepu.fast.core.runtime.CoreDispatchers
 import dev.deepu.fast.core.runtime.CorePlatform
 import dev.deepu.fast.core.runtime.LinkStatus
+import dev.deepu.fast.core.runtime.NetworkEvent
 import dev.deepu.fast.core.runtime.PairResult
 import dev.deepu.fast.core.runtime.Registry
 import dev.deepu.fast.core.runtime.ScreenScript
@@ -28,6 +32,7 @@ import dev.deepu.fast.core.runtime.production
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 import kotlin.test.assertIs
 import kotlinx.coroutines.CoroutineScope
@@ -40,11 +45,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class BenchLifecycle { Foreground, Background }
 
@@ -58,11 +66,13 @@ internal class BenchClient(
   vault: SecretVault,
   private val pairUrl: String,
   wallClockOffsetMs: Long,
+  bounds: EngineBounds = EngineBounds(),
 ) : AutoCloseable {
   private val ui = Dispatchers.Default.limitedParallelism(1)
   private val scope = CoroutineScope(SupervisorJob())
   private val transport = OkHttpTransport.noDelay()
   val errors: MutableList<Throwable> = java.util.Collections.synchronizedList(ArrayList())
+  private val skippedMs = AtomicLong(0)
   private val core: T3Core =
     T3Core(
       CorePlatform(
@@ -76,12 +86,12 @@ internal class BenchClient(
         http = transport,
         scope = scope,
         dispatchers = CoreDispatchers.production(),
-        nowMs = { System.currentTimeMillis() + wallClockOffsetMs },
-        elapsedMs = { System.nanoTime() / 1_000_000L },
+        nowMs = { System.currentTimeMillis() + wallClockOffsetMs + skippedMs.get() },
+        elapsedMs = { System.nanoTime() / 1_000_000L + skippedMs.get() },
         newId = { UUID.randomUUID().toString() },
         onError = { errors += it },
         appBuild = { "test" },
-        bounds = EngineBounds(),
+        bounds = bounds,
       )
     )
   private val screens = ConcurrentHashMap<ThreadRef, Screen>()
@@ -115,10 +125,10 @@ internal class BenchClient(
     delay(250)
   }
 
-  suspend fun start() {
+  suspend fun start(paired: Boolean = true) {
     core.start()
     core.startup.await("ready") { it is Startup.Ready }
-    core.threads.await("first paint") { it.rows.isNotEmpty() }
+    if (paired) core.threads.await("first paint") { it.rows.isNotEmpty() }
   }
 
   suspend fun awaitOnline() {
@@ -207,6 +217,31 @@ internal class BenchClient(
     val script = ScreenScript(handle, CoroutineScope(scope.coroutineContext + ui), recording = false, inFront = inFront) { stamps.tryEmit(System.nanoTime()) }
     screens[ref] = Screen(script, stamps)
     handle.model.await("${ref.threadId.value} first paint") { it.rows.isNotEmpty() }
+  }
+
+  /** Both clocks jump, as they do for a process that was away for [ms]. Timers already running do not. */
+  fun skip(ms: Long) {
+    skippedMs.addAndGet(ms)
+  }
+
+  fun network(event: NetworkEvent) = core.network(event)
+
+  suspend fun pair(url: String): EnvironmentId = assertIs<PairResult.Paired>(core.pair(url)).environment
+
+  suspend fun awaitLink(host: EnvironmentId, online: Boolean) {
+    core.environments.await("${host.value} online=$online") { all -> all.any { it.id == host && (it.link == LinkStatus.Online) == online } }
+  }
+
+  fun shownModels(ref: ThreadRef): Flow<ThreadModel>? = screens[ref]?.script?.handle?.model
+
+  suspend fun awaitThread(ref: ThreadRef, what: String, shown: (ThreadModel) -> Boolean): ThreadModel =
+    screen(ref).script.handle.model.await("${ref.threadId.value} $what", done = shown)
+
+  suspend fun awaitListOf(host: EnvironmentId, what: String, shown: (List<ThreadListRow>) -> Boolean): List<ThreadListRow> {
+    val engine = (core as Registry).engines.first { it.owner.env == host }
+    return withTimeoutOrNull(TIMEOUT_MS) {
+      combine(engine.shell, core.threads) { shell, list -> list.rows.filter { it.ref.environmentId == host }.takeIf { shell.freshness == Freshness.Current && shown(it) } }.filterNotNull().first()
+    } ?: error("timed out waiting for the list of ${host.value}: $what; freshness ${engine.shell.value.freshness}; errors $errors")
   }
 
   suspend fun awaitThreadLive(ref: ThreadRef) {
@@ -303,7 +338,7 @@ internal class BenchClient(
   }
 
   private companion object {
-    const val TIMEOUT_MS = 15_000L
+    const val TIMEOUT_MS = 30_000L
     const val WARM_AFTER_MS = 30L
   }
 }
