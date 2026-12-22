@@ -22,15 +22,16 @@ interface Blobs {
   /** The bytes of the file at [path], or null when it cannot be read. */
   suspend fun read(path: String): ByteArray? = null
 
-  suspend fun delete(path: String)
+  /** True when no file is left at [path]. */
+  suspend fun delete(path: String): Boolean
 
-  /** Deletes every download whose name starts with [prefix]. */
-  suspend fun purge(prefix: String)
+  /** Deletes every download whose name starts with [prefix]. True when none is left, false when that cannot be told. */
+  suspend fun purge(prefix: String): Boolean
 
   /** Deletes every file of this device's own images that [keep] does not name, and every unfinished download, older than [olderThanMs]. */
   suspend fun sweep(keep: Set<String>, olderThanMs: Long)
 
-  /** Deletes every image file, this device's own and those fetched from hosts. True when none is left. */
+  /** Deletes every image file, this device's own and those fetched from hosts. True when none is left, false when that cannot be told. */
   suspend fun clear(): Boolean
 
   companion object {
@@ -46,9 +47,9 @@ interface Blobs {
 
         override suspend fun exists(path: String): Boolean = false
 
-        override suspend fun delete(path: String) = Unit
+        override suspend fun delete(path: String): Boolean = true
 
-        override suspend fun purge(prefix: String) = Unit
+        override suspend fun purge(prefix: String): Boolean = true
 
         override suspend fun sweep(keep: Set<String>, olderThanMs: Long) = Unit
 

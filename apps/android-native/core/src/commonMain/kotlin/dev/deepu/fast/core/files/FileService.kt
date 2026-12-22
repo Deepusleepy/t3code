@@ -52,6 +52,7 @@ import kotlinx.coroutines.withContext
 internal class FileService(
   private val port: (EnvironmentId) -> HostPort?,
   private val origin: (EnvironmentId) -> String?,
+  private val addedAtMs: suspend (EnvironmentId) -> Long?,
   private val blobs: Blobs,
   private val scope: CoroutineScope,
   private val background: CoroutineDispatcher,
@@ -295,7 +296,8 @@ internal class FileService(
           is Answer.Not -> return url
           is Answer.Got -> url.value
         }
-      val name = cachePrefix(path) + ImageService.safe(asset.fileRevision ?: asset.relativeUrl.hashCode().toString())
+      val added = addedAtMs(env) ?: return Answer.Not(FileProblem.Offline)
+      val name = pictureName(added, path) + ImageService.safe(asset.fileRevision ?: asset.relativeUrl.hashCode().toString())
       val outside = !FileLinks.isInside(path)
       blobs.cached(name)?.let { return Answer.Got(FileContent.Picture(it, outside)) }
       return when (val file = download(asset, PICTURE_BYTES)) {
@@ -326,7 +328,7 @@ internal class FileService(
       }
     }
 
-    private fun cachePrefix(path: String): String = "${ImageService.safe(env.value)}_file_${pathHash("${workspace.root}\n$path")}_"
+    private fun pictureName(added: Long, path: String): String = "${ImageService.fetchedPrefix(env, added)}file_${pathHash("${workspace.root}\n$path")}_"
 
     private fun keep(path: String, content: FileContent) {
       shelf.files.update { it + (path to Held(content, clock.incrementAndFetch(), elapsedMs())) }

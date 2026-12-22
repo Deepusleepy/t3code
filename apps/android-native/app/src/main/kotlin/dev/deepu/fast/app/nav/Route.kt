@@ -8,7 +8,8 @@ import dev.deepu.fast.core.files.Workspace
 sealed interface Route {
   val id: String
 
-  data class Pair(override val id: String, val link: String? = null) : Route
+  /** The pairing form. [thread] is the link it was opened for, waiting right below it. */
+  data class Pair(override val id: String, val thread: ThreadRef? = null) : Route
 
   data class Home(override val id: String) : Route
 
@@ -18,9 +19,11 @@ sealed interface Route {
 
   data class Unsupported(override val id: String, val title: String) : Route
 
-  data class HostNotPaired(override val id: String) : Route
+  /** A link to [thread], whose host is not paired yet. */
+  data class HostNotPaired(override val id: String, val thread: ThreadRef) : Route
 
   data class Archived(override val id: String) : Route
+
   data class Settings(override val id: String) : Route
 
   data class Host(override val id: String, val environment: EnvironmentId) : Route
@@ -33,45 +36,48 @@ sealed interface Route {
   data class File(override val id: String, val workspace: Workspace, val path: String, val project: String?, val line: Int? = null, val endLine: Int? = null) : Route
 
   companion object {
-    private const val SEP = '\u001F'
-
-    fun encode(route: Route): String =
+    /** [route] as separate fields, so an id restores exactly whatever characters it holds. */
+    fun encode(route: Route): List<String> =
       when (route) {
-        is Pair -> listOfNotNull("pair", route.id, route.link)
+        is Pair -> listOfNotNull("pair", route.id, route.thread?.environmentId?.value, route.thread?.threadId?.value)
         is Home -> listOf("home", route.id)
         is Thread -> listOf("thread", route.id, route.ref.environmentId.value, route.ref.threadId.value)
         is NewThread -> listOf("new-thread", route.id)
         is Unsupported -> listOf("unsupported", route.id, route.title)
-        is HostNotPaired -> listOf("host-not-paired", route.id)
+        is HostNotPaired -> listOf("host-not-paired", route.id, route.thread.environmentId.value, route.thread.threadId.value)
         is Archived -> listOf("archived", route.id)
         is Settings -> listOf("settings", route.id)
         is Host -> listOf("host", route.id, route.environment.value)
         is Licenses -> listOf("licenses", route.id)
-        is Files -> listOf("files", route.id) + parts(route.workspace) + listOf(route.project.orEmpty(), route.branch.orEmpty())
-        is File -> listOf("file", route.id) + parts(route.workspace) + listOf(route.path, route.project.orEmpty(), route.line?.toString().orEmpty(), route.endLine?.toString().orEmpty())
-      }.joinToString(SEP.toString())
+        is Files -> listOf("files", route.id) + fieldsOf(route.workspace) + listOf(route.project.orEmpty(), route.branch.orEmpty())
+        is File -> listOf("file", route.id) + fieldsOf(route.workspace) + listOf(route.path, route.project.orEmpty(), route.line?.toString().orEmpty(), route.endLine?.toString().orEmpty())
+      }
 
-    fun decode(raw: String): Route {
-      val parts = raw.split(SEP)
-      return when (parts[0]) {
-        "pair" -> Pair(parts[1], parts.getOrNull(2))
-        "home" -> Home(parts[1])
-        "thread" -> Thread(parts[1], ThreadRef(EnvironmentId(parts[2]), ThreadId(parts[3])))
-        "new-thread" -> NewThread(parts[1])
-        "unsupported" -> Unsupported(parts[1], parts[2])
-        "host-not-paired" -> HostNotPaired(parts[1])
-        "archived" -> Archived(parts[1])
-        "settings" -> Settings(parts[1])
-        "host" -> Host(parts[1], EnvironmentId(parts[2]))
-        "licenses" -> Licenses(parts[1])
-        "files" -> Files(parts[1], workspace(parts), parts[5].ifEmpty { null }, parts[6].ifEmpty { null })
-        "file" -> File(parts[1], workspace(parts), parts[5], parts[6].ifEmpty { null }, parts[7].toIntOrNull(), parts[8].toIntOrNull())
-        else -> Home(parts.getOrElse(1) { "0" })
+    /** Null for a route this build did not write, such as one an earlier build saved before an update. */
+    fun decode(fields: List<String>): Route? {
+      val id = fields.getOrNull(1) ?: return null
+      val given = fields.drop(2)
+      return when (fields[0]) {
+        "pair" -> if (given.isEmpty()) Pair(id) else threadOf(given)?.let { Pair(id, it) }
+        "home" -> Home(id)
+        "thread" -> threadOf(given)?.let { Thread(id, it) }
+        "new-thread" -> NewThread(id)
+        "unsupported" -> given.singleOrNull()?.let { Unsupported(id, it) }
+        "host-not-paired" -> threadOf(given)?.let { HostNotPaired(id, it) }
+        "archived" -> Archived(id)
+        "settings" -> Settings(id)
+        "host" -> given.singleOrNull()?.let { Host(id, EnvironmentId(it)) }
+        "licenses" -> Licenses(id)
+        "files" -> if (given.size == 5) Files(id, workspaceOf(given), given[3].ifEmpty { null }, given[4].ifEmpty { null }) else null
+        "file" -> if (given.size == 7) File(id, workspaceOf(given), given[3], given[4].ifEmpty { null }, given[5].toIntOrNull(), given[6].toIntOrNull()) else null
+        else -> null
       }
     }
 
-    private fun parts(workspace: Workspace) = listOf(workspace.environment.value, workspace.thread.value, workspace.root)
+    private fun threadOf(fields: List<String>): ThreadRef? = if (fields.size == 2) ThreadRef(EnvironmentId(fields[0]), ThreadId(fields[1])) else null
 
-    private fun workspace(parts: List<String>) = Workspace(EnvironmentId(parts[2]), ThreadId(parts[3]), parts[4])
+    private fun fieldsOf(workspace: Workspace) = listOf(workspace.environment.value, workspace.thread.value, workspace.root)
+
+    private fun workspaceOf(fields: List<String>) = Workspace(EnvironmentId(fields[0]), ThreadId(fields[1]), fields[2])
   }
 }

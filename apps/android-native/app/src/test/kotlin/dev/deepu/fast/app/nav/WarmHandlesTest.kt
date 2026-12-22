@@ -17,6 +17,7 @@ import dev.deepu.fast.core.attach.ImageRef
 import dev.deepu.fast.core.attach.ImageSource
 import dev.deepu.fast.core.attach.Intake
 import dev.deepu.fast.core.attach.LocalImage
+import dev.deepu.fast.core.auth.PairingTarget
 import dev.deepu.fast.core.facts.HostFacts
 import dev.deepu.fast.core.files.Workspace
 import dev.deepu.fast.core.persist.OperationId
@@ -244,9 +245,11 @@ class WarmHandlesTest {
 
     override fun thread(ref: ThreadRef): ThreadHandle = CountingHandle(ref).also { opened += it }
 
-    override suspend fun pair(link: String): PairResult = error("not called")
+    override suspend fun pair(target: PairingTarget): PairResult = error("not called")
 
-    override suspend fun forget(environment: EnvironmentId) = Unit
+    override suspend fun forget(environment: EnvironmentId) = error("not called")
+
+    override suspend fun finishForgetting() = error("not called")
 
     override suspend fun reset() = Unit
 
