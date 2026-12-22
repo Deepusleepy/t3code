@@ -175,7 +175,7 @@ internal class HostRoutes(
       if (saved.size == 1) {
         dial(attempt, saved.single(), false, ackWindow)
       } else {
-        race(attempt, if (saved.first().origin == first) saved else saved.sortedBy { it.origin != first }, ackWindow)
+        race(attempt, saved.sortedWith(compareBy({ it.state == RouteState.WrongHost }, { it.origin != first })), ackWindow)
       }
       val won = attempt.winner.load() ?: throw ConnectFailure(if (attempt.foundNobody) ConnectFailureKind.Unreachable else ConnectFailureKind.Declined)
       currentCoroutineContext().ensureActive()
@@ -195,6 +195,7 @@ internal class HostRoutes(
             mark(won.origin.value, RouteState.Active)
             remember(won.origin.value)
           }
+          held.load() === won -> mark(won.origin.value, RouteState.Unreachable)
         }
       }
       return won.session

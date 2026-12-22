@@ -146,7 +146,7 @@ class EngineReconnectTest {
       rig.pass(5)
     }
     assertEquals(pings, rig.pings())
-    rig.pass(2_000)
+    rig.pass(5_000)
     repeat(10) { rig.engine.touched() }
     rig.pass(10)
     assertEquals(pings + 1, rig.pings())
@@ -178,6 +178,21 @@ class EngineReconnectTest {
     assertEquals(1, rig.host.connections.count { it.open })
     assertEquals(Freshness.Current, lease.view.value.freshness)
     assertEquals(LinkState.Online, rig.engine.link.value)
+  }
+
+  @Test
+  fun aFarAwayHostThatAnswersAtItsUsualPaceIsNeverDialledTwice() = runTest {
+    val rig = EngineRig(this)
+    rig.host.latencyMs = 120
+    rig.thread(lifecycle, through = 60)
+    rig.start()
+    rig.engine.lease(T1)
+    rig.pass(5_000)
+    repeat(20) {
+      rig.engine.touched()
+      rig.pass(3_000)
+    }
+    assertEquals(1, rig.host.connections.size)
   }
 
   @Test

@@ -30,8 +30,9 @@ data class EngineBounds(
   val probeMs: Long = 1_500,
   /** As [probeMs], for a session whose streams are still loading, where one large frame on a slow network holds back every answer. */
   val loadingProbeMs: Long = 5_000,
-  /** An unanswered check dials a spare session after this, about as long as a phone's radio takes to wake. */
+  /** An unanswered check dials a spare session after twice the time the host last took to answer, within these two. The least is about what a phone's radio takes to wake. */
   val spareAfterMs: Long = 150,
+  val spareAfterMostMs: Long = 500,
   /** A touch checks a session the host was not heard on for this long. */
   val touchQuietMs: Long = 1_000,
   /** A session in front is checked after this silence. A live host says something every 20 s, so a healthy session costs no ping. */

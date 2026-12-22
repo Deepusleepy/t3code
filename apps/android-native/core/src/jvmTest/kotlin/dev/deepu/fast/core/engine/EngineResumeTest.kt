@@ -88,7 +88,7 @@ class EngineResumeTest {
   }
 
   @Test
-  fun aSocketThatDiedInTheBackgroundFailsItsProbeAndIsReplacedAtOnce() = runTest {
+  fun aSocketThatDiedInTheBackgroundIsReplacedAsSoonAsAnotherOpens() = runTest {
     val (rig, thread, lease) = opened()
     rig.background()
     rig.pass(1_000)
@@ -98,9 +98,9 @@ class EngineResumeTest {
     assertEquals(60, lease.view.value.live().cursor.value)
     assertEquals(LinkState.Online, rig.engine.link.value)
     rig.foreground()
-    rig.pass(rig.bounds.probeMs - 100)
+    rig.pass(rig.bounds.spareAfterMs - 10)
     assertEquals(1, rig.host.connections.size)
-    rig.pass(200)
+    rig.pass(30)
     assertEquals(2, rig.host.connections.size)
     assertFalse(rig.host.connections[0].open)
     assertEquals(Freshness.Current, lease.view.value.freshness)
@@ -495,7 +495,8 @@ class EngineResumeTest {
       rig.restart()
       rig.disk.holding = true
       rig.pass(500)
-      assertEquals(LinkState.Online, rig.engine.link.value, ordering)
+      assertEquals(if (ordering == "socket, disk, answer") LinkState.Connecting else LinkState.Online, rig.engine.link.value, ordering)
+      assertTrue(rig.host.connections.last().open, ordering)
       if (ordering == "socket lost, socket, disk") {
         rig.host.killAll()
         rig.pass(5_000)

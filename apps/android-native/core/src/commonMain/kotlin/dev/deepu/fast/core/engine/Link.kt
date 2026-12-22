@@ -78,6 +78,8 @@ internal class Link(
   @Volatile private var held: SessionPort? = null
   @Volatile private var dialledAtMs = 0L
   @Volatile private var checkEvenWhileLoading = false
+  private val touchPending = AtomicBoolean(false)
+  private var answersInMs = 0L
   @Volatile private var unowned: SessionPort? = null
 
   val isRunning: Boolean
@@ -132,7 +134,7 @@ internal class Link(
     val now = nowMs()
     if (session == null) {
       if (now - dialledAtMs >= bounds.retryMs) hurried.trySend(Unit)
-    } else if (now - session.heardAtMs >= bounds.touchQuietMs) {
+    } else if (now - session.heardAtMs >= bounds.touchQuietMs && touchPending.compareAndSet(expectedValue = false, newValue = true)) {
       checks.trySend(Unit)
     }
   }
@@ -224,6 +226,7 @@ internal class Link(
   private suspend fun hold(first: SessionPort): String? {
     var session = first
     var proven = false
+    var askedAtMs = nowMs()
     begin(session)
     try {
       while (true) {
@@ -233,11 +236,14 @@ internal class Link(
           News.Proven -> {
             proven = true
             if (session.info.isCancelled) return "the host did not prove who it is"
+            answersInMs = nowMs() - askedAtMs
             published.value = LinkState.Online
           }
           News.Silent -> if (inFront && nowMs() - session.heardAtMs >= bounds.silentMs) checks.trySend(Unit)
-          News.CheckAsked ->
-            when (val checked = check(session)) {
+          News.CheckAsked -> {
+            val checked = check(session)
+            touchPending.store(false)
+            when (checked) {
               Checked.Alive -> Unit
               Checked.Dead -> {
                 abandon(session)
@@ -247,9 +253,11 @@ internal class Link(
                 abandon(session)
                 session = checked.session
                 proven = false
+                askedAtMs = nowMs()
                 begin(session)
               }
             }
+          }
         }
       }
     } finally {
@@ -259,6 +267,7 @@ internal class Link(
 
   private fun begin(session: SessionPort) {
     held = session
+    touchPending.store(false)
     unowned = null
     events.up(session)
   }
@@ -287,8 +296,10 @@ internal class Link(
     val afterAbsence = checkEvenWhileLoading
     checkEvenWhileLoading = false
     if (session.isLoading && !afterAbsence) return@coroutineScope if (session.probe(bounds.loadingProbeMs)) Checked.Alive else Checked.Dead
-    val answer = async { session.probe(bounds.probeMs) }
-    when (withTimeoutOrNull(bounds.spareAfterMs) { answer.await() }) {
+    val askedAtMs = nowMs()
+    val answer = async { session.probe(bounds.probeMs).also { alive -> if (alive) answersInMs = nowMs() - askedAtMs } }
+    val spareAfterMs = (2 * answersInMs).coerceIn(bounds.spareAfterMs, bounds.spareAfterMostMs)
+    when (withTimeoutOrNull(spareAfterMs) { answer.await() }) {
       true -> return@coroutineScope Checked.Alive
       false -> return@coroutineScope Checked.Dead
       null -> Unit

@@ -208,7 +208,7 @@ class EngineIntentTest {
     rig.start()
     val lease = rig.engine.lease(T1)
     rig.pass(1_000)
-    rig.host.refuseUpgrades = 503
+    rig.host.refuseUpgrades = 426
     rig.host.killAll()
     rig.pass(100)
     val steer = lease.send("faster", SendMode.Steer(r1), 1)

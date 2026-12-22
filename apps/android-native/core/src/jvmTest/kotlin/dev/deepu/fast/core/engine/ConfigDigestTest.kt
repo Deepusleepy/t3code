@@ -191,7 +191,7 @@ class ConfigDigestTest {
     rig.pair()
     rig.pass()
     assertEquals(RouteState.WrongHost, rig.core.host(env)!!.model.value.routes.single().state)
-    assertEquals(0, rig.host.requestsFor(SubscribeWire.SHELL).size)
+    assertEquals(null, rig.core.facts.value[env])
   }
 
   @Test
