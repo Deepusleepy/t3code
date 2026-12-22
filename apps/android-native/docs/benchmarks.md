@@ -101,6 +101,20 @@ How long the app shows something older than the host has. `core/build/bench/time
 
 On a device, `scripts/perf/phone-hour.ts` on the `perf/harness-2` branch measures the same thing to the drawn frame.
 
+### Taps after time away (`-PcoreOnly -Pbench=true :core:jvmTest --tests '*AheadBenchTest'`)
+
+What reading likely threads ahead gives a tap, and what it costs someone who never makes one. `core/build/bench/ahead-<network>-<ms>.txt` holds one table for each network and host.
+
+- Agents work in three threads while the app is closed for 1, 5 or 60 minutes. That time is simulated by the amount of work, not by waiting. The app starts again on the list, and a finger rests 80 ms on the second most recent thread.
+- Each case runs three ways: never reading ahead, tapping once the read is done, and tapping the moment the list is live.
+- **First frame newest** counts the taps whose first model held everything the host had. **Newest ms** and **Current ms** run from the finger lifting.
+- The host takes 13, 200 or 1,000 ms to answer with a whole thread.
+- The columns before the tap are the cost of a tap that never comes: thread reads, bytes, client CPU and client allocation.
+- The case fails when a thread nobody opened is marked as read.
+- Without `-PbenchRounds` greater than 1 only the fast LAN host and the slow relay host run.
+- `AheadPaceBenchTest` prints the pacing on a virtual clock, without the phone's own work.
+- Run it at normal or plain `nice` priority. Under `taskpolicy -c utility` macOS wakes timers up to 140 ms late.
+
 ## Bench marks
 
 `-PbenchBuild=true` builds log `T3Perf` marks and add sections to the system trace: touch, app in front, socket, subscribe, first answer, probe, each published and drawn model with a hash of what it held, and each list item's composition and measure. All of it lives in `PerfMarks.kt`. `verifyReleaseHasNoPerfMarks` fails a shipping build in which any of it survives R8.
