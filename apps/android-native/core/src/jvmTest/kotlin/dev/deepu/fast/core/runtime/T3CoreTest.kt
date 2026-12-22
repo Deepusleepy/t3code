@@ -354,6 +354,21 @@ class T3CoreTest {
   }
 
   @Test
+  fun aThreadStopsSayingCurrentAsSoonAsTheNetworkGoesOrChanges() = runTest {
+    val rig = paired()
+    val screen = rig.screen(rig.ref(0))
+    rig.pass()
+    for (event in listOf(NetworkEvent.Available, NetworkEvent.Unavailable)) {
+      screen.assertStatus(ThreadStatus.Current)
+      rig.core.network(event)
+      rig.settle()
+      assertFalse(screen.model.status == ThreadStatus.Current, "$event left the thread saying it is current")
+      rig.pass(1_000)
+    }
+    screen.assertStatus(ThreadStatus.Offline)
+  }
+
+  @Test
   fun onlyTheHostWithMatchingConfigReceivesQueuedWork() = runTest {
     val rig = CoreRig(this)
     val wrong = FakeHost(backgroundScope)
