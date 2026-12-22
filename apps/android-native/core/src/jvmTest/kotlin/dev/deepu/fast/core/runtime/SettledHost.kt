@@ -121,8 +121,9 @@ internal class SettledHost(private val host: FakeHost, private val recent: Int =
 
   private fun snapshot(asked: Boolean = true): JsonObject {
     val settled = settled()
-    val cut = if (omits && asked) settled.getOrNull(recent - 1)?.string("settledAt")?.takeIf { settled.size > recent } else null
-    val held = if (cut == null) emptySet() else settled.drop(recent).mapTo(HashSet()) { it.string("id")!! }
+    val cut = if (omits && asked) (settled.getOrNull(recent - 1) ?: settled.lastOrNull())?.string("settledAt") ?: isoInstant(NOW) else null
+    val parents = threads.values.map { it.obj("lineage")!! }.filter { it.string("relationshipToParent") == "subagent" || it.flag("sideChat") }.flatMapTo(HashSet()) { listOf(it.string("parentThreadId"), it.string("rootThreadId")) }
+    val held = if (cut == null) emptySet() else settled.filter { it.string("settledAt")!! < cut && !staysInList(it) && it.string("id") !in parents }.mapTo(HashSet()) { it.string("id")!! }
     val snapshot =
       mapOf(
         "snapshotSequence" to JsonPrimitive(sequence),
@@ -133,6 +134,13 @@ internal class SettledHost(private val host: FakeHost, private val recent: Int =
     val older = if (cut == null) emptyMap() else mapOf("olderSettled" to JsonObject(mapOf("before" to JsonPrimitive(cut), "asOfSequence" to JsonPrimitive(sequence), "counts" to counts(cut))))
     return JsonObject(mapOf("kind" to JsonPrimitive("snapshot"), "snapshot" to JsonObject(snapshot + older)))
   }
+
+  private fun staysInList(row: JsonObject): Boolean =
+    row.string("pinnedAt") != null ||
+      row.string("snoozedUntil").let { it != null && it > isoInstant(NOW) } ||
+      row.string("status") in LIVE ||
+      row.string("activityRunStatus") != null ||
+      row["pendingRuntimeRequest"] != JsonNull
 
   private fun counts(before: String): JsonArray {
     val count = settled().count { it.string("settledAt")!! < before }
@@ -158,6 +166,7 @@ internal class SettledHost(private val host: FakeHost, private val recent: Int =
     const val MINUTE = 60_000L
     const val SLOW_MS = 300L
     private const val CREATED_MINUTES_AGO = 2_000L
+    private val LIVE = setOf("preparing", "queued", "starting", "running", "waiting")
     private const val OLDER = "orchestration.getOlderSettledThreads"
     private val PROJECT =
       JsonObject(

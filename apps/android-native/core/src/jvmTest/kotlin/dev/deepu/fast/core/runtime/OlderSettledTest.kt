@@ -4,12 +4,15 @@ import dev.deepu.fast.core.EnvironmentId
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.fakehost.FakeHost
 import dev.deepu.fast.core.fakehost.FakeWorld
+import dev.deepu.fast.core.net.long
+import dev.deepu.fast.core.present.RowStatus
 import dev.deepu.fast.core.present.ThreadListModel
 import dev.deepu.fast.core.present.ThreadListSection
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -18,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -42,11 +46,12 @@ class OlderSettledTest {
   private fun TestScope.home(rig: CoreRig, seen: MutableList<ThreadListModel> = ArrayList()): Job =
     CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)).launch { rig.core.threads.collect { seen += it } }
 
-  private suspend fun TestScope.shown(older: IntRange = 6..65, omits: Boolean = true): Pair<CoreRig, SettledHost> {
+  private suspend fun TestScope.shown(older: IntRange = 6..65, omits: Boolean = true, prepare: SettledHost.() -> Unit = {}): Pair<CoreRig, SettledHost> {
     val rig = CoreRig(this)
     val host = SettledHost(rig.host, omits = omits)
     host.settle(1..older.last)
     host.put(host.row("active", null))
+    host.prepare()
     rig.start()
     rig.pair()
     home(rig)
@@ -136,6 +141,81 @@ class OlderSettledTest {
     restarted(rig)
     assertEquals(65, rig.list.total)
     assertEquals(0, host.countReads)
+    rig.assertQuiet()
+  }
+
+  private fun SettledHost.askingChildOf(parent: String) =
+    row(
+      "child",
+      null,
+      "status" to JsonPrimitive("waiting"),
+      "lineage" to JsonObject(mapOf("parentThreadId" to JsonPrimitive(parent), "relationshipToParent" to JsonPrimitive("subagent"), "rootThreadId" to JsonPrimitive(parent))),
+      "pendingRuntimeRequest" to JsonObject(mapOf("id" to JsonPrimitive("rq"), "kind" to JsonPrimitive("command"), "createdAt" to at(0))),
+    )
+
+  private fun CoreRig.assertResumed() = assertNotNull(host.requestsFor("orchestration.subscribeShell").last().payload.long("afterSequence"))
+
+  @Test
+  fun aRestartKeepsTheOlderThreadsTheHostSentAndDropsThoseOnlyAPageBrought() = runTest {
+    val (rig, host) = shown { put(row("s-40", 40, "snoozedAt" to at(30), "snoozedUntil" to at(-1))) }
+    rig.core.settledDemand(10)
+    rig.pass(700)
+    host.put(host.row("s-20", 20, "snoozedAt" to at(0), "snoozedUntil" to at(-60)))
+    rig.pass(700)
+    assertEquals(names(1..19) + names(21..30), rig.settled())
+    val pages = host.pageReads
+    restarted(rig)
+    rig.assertResumed()
+    assertEquals(listOf("s-40", "s-20"), rig.ids(ThreadListSection.Snoozed))
+    assertEquals(names(1..5), rig.settled())
+    assertEquals(63, rig.list.total)
+    rig.pass(60_000)
+    assertEquals(listOf("s-20"), rig.ids(ThreadListSection.Snoozed))
+    assertEquals(64, rig.list.total)
+    assertEquals(pages, host.pageReads)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRestartKeepsTheSettledParentOfASubagentThatAsks() = runTest {
+    val (rig, host) = shown(older = 6..6) { put(askingChildOf("s-6")) }
+    restarted(rig)
+    rig.assertResumed()
+    assertEquals(names(1..6), rig.settled())
+    assertEquals(RowStatus.Approval, rig.list.section(ThreadListSection.Settled).last().status)
+    assertEquals(6, rig.list.total)
+    assertEquals(0, host.pageReads)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aRestartKeepsAPagedParentWhoseSubagentAskedAfterwards() = runTest {
+    val (rig, host) = shown(older = 6..6)
+    rig.core.settledDemand(10)
+    rig.pass(700)
+    assertEquals(1, host.pageReads)
+    host.put(host.askingChildOf("s-6"))
+    rig.pass(700)
+    restarted(rig)
+    rig.assertResumed()
+    assertEquals(names(1..6), rig.settled())
+    assertEquals(RowStatus.Approval, rig.list.section(ThreadListSection.Settled).last().status)
+    assertEquals(1, host.pageReads)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun changesReplayedBeforeTheHostSaysWhatItIsAreCounted() = runTest {
+    val (rig, host) = shown()
+    rig.core.settledDemand(10)
+    rig.pass(700)
+    rig.host.faults.delay(400) { frame -> frame.requestId in rig.host.requestsFor("subscribeServerConfig").map { it.id } }
+    rig.host.killAll()
+    host.remove("s-20")
+    rig.pass(10_000)
+    rig.assertResumed()
+    assertEquals(names(1..19) + names(21..30), rig.settled())
+    assertEquals(64, rig.list.total)
     rig.assertQuiet()
   }
 
@@ -332,16 +412,17 @@ class OlderSettledTest {
     rig.assertQuiet()
   }
 
-  private suspend fun TestScope.twoHosts(): Triple<CoreRig, SettledHost, FakeHost> {
+  private suspend fun TestScope.twoHosts(first: Int = 60, second: Int = 65, recent: Int = 40): Triple<CoreRig, SettledHost, FakeHost> {
     val slow = FakeHost(backgroundScope)
     val world = FakeWorld(slow, backgroundScope, environment = "env-slow", origin = "http://slow.test:3773")
     val rig = CoreRig(this)
     val router = HostRouter(mapOf(FakeWorld.ORIGIN to rig.host, world.origin to slow))
     rig.sockets = router
     rig.http = router
-    SettledHost(rig.host, recent = 40).settle(1..60)
+    SettledHost(rig.host, recent = recent).settle(1..first)
     val behind = SettledHost(slow, recent = 5, prefix = "z")
-    behind.settle(1..65)
+    behind.slow = second == 0
+    behind.settle(1..second)
     rig.start()
     rig.pair()
     assertIs<PairResult.Paired>(rig.core.pair(world.pairingLink))
@@ -361,6 +442,20 @@ class OlderSettledTest {
     assertEquals(60, rig.settled().size)
     assertEquals(rig.list.section(ThreadListSection.Settled).sortedByDescending { it.settledAtEpochMs }, rig.list.section(ThreadListSection.Settled))
     assertEquals(125, rig.list.total)
+    rig.assertQuiet()
+  }
+
+  @Test
+  fun aHostWithNothingOlderHoldsNoOtherHostBackAndIsNeverAsked() = runTest {
+    val (rig, empty) = twoHosts(first = 25, second = 0, recent = 25)
+    rig.core.settledDemand(10)
+    rig.pass(50)
+    assertEquals(names(1..25), rig.settled())
+    assertEquals(25, rig.list.total)
+    rig.core.settledDemand(35)
+    rig.pass(2_000)
+    assertEquals(names(1..25), rig.settled())
+    assertEquals(0, empty.pageReads)
     rig.assertQuiet()
   }
 

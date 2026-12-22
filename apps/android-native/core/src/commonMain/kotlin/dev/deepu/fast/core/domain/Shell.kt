@@ -142,10 +142,16 @@ data class ShellState(
   }
 }
 
-/** The list as its snapshot held it: older settled rows read page by page are left to be read again. */
-fun ShellState.withoutPages(): ShellState {
+/** The list without the rows only a page brought in, which are left to be read again. A row above a hidden child stays. */
+fun ShellState.withoutPages(paged: Set<String>): ShellState {
   val older = olderSettled ?: return this
-  val paged = HashSet<String>()
-  threads.forEach { if (isOlderSettledThread(it, older.before)) paged += it.id.value }
-  return copy(threads = threads.removeAll(paged), olderSettled = older.copy(next = SettledCursor(older.before, null)))
+  val dropped = HashSet(paged)
+  if (dropped.isNotEmpty()) {
+    threads.forEach {
+      if (it.lineage.listed) return@forEach
+      it.lineage.parent?.let { parent -> dropped -= parent.value }
+      dropped -= it.lineage.root.value
+    }
+  }
+  return copy(threads = threads.removeAll(dropped), olderSettled = older.copy(next = SettledCursor(older.before, null)))
 }

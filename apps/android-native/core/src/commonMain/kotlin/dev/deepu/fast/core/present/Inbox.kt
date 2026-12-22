@@ -84,7 +84,10 @@ internal class Inbox private constructor(
   private val frontier: String?,
   val model: ThreadListModel,
 ) {
-  private class Seen(val host: HostThreads, val asks: ChildAsks, val olderHeld: Int)
+  private class Seen(val host: HostThreads, val asks: ChildAsks, val olderHeld: Int) {
+    val unloaded: Int = maxOf(0, (host.older?.countsByProject?.values?.sum() ?: 0) - olderHeld)
+    val frontier: String? = if (unloaded > 0) host.frontier else null
+  }
 
   /** When the next snooze ends, which changes its row with no word from the host. */
   val nextWakeAtMs: Long?
@@ -93,7 +96,7 @@ internal class Inbox private constructor(
   /** The hosts to read one more page from while the shelf lists fewer than [wanted] rows. */
   fun hostsToPage(wanted: Int): List<HostThreads> =
     if (frontier == null || model.section(ThreadListSection.Settled).size >= wanted) emptyList()
-    else hosts.mapNotNull { seen -> seen.host.takeIf { it.frontier == frontier && it.older?.load == LoadState.Idle } }
+    else hosts.mapNotNull { seen -> seen.host.takeIf { seen.frontier == frontier && it.older?.load == LoadState.Idle } }
 
   fun next(current: List<HostThreads>, nowMs: Long): Inbox {
     val ended = { row: ThreadListRow -> row.snoozedUntilEpochMs.let { it != null && it <= nowMs } }
@@ -111,11 +114,10 @@ internal class Inbox private constructor(
       val id = row.ref.threadId.value
       look.put(from.host.env, id, from.host.row(id, from.host.state?.threads?.get(id), from.asks, nowMs))
     }
-    val frontier = current.mapNotNull { it.frontier }.minOrNull()
+    val frontier = seen.mapNotNull { it.frontier }.minOrNull()
     val settled = look.sections[SETTLED]
     val complete = if (frontier == null) settled.size else -settled.binarySearch { if (it.sortKey <= frontier) -1 else 1 } - 1
-    val unloaded = seen.sumOf { maxOf(0, (it.host.older?.countsByProject?.values?.sum() ?: 0) - it.olderHeld) }
-    val shelf = SettledShelf(settled.size + unloaded, current.any { it.older?.load == LoadState.Loading }, current.any { it.older?.load is LoadState.Failed })
+    val shelf = SettledShelf(settled.size + seen.sumOf { it.unloaded }, current.any { it.older?.load == LoadState.Loading }, current.any { it.older?.load is LoadState.Failed })
     val unmoved = !look.moved && shelf == model.shelf && complete == model.section(ThreadListSection.Settled).size
     val shown = if (unmoved) model else ThreadListModel(Revisions.next(), look.sections.mapIndexed { at, rows -> if (at == SETTLED) rows.subList(0, complete) else rows }, shelf)
     return Inbox(seen, look.sections, frontier, shown)

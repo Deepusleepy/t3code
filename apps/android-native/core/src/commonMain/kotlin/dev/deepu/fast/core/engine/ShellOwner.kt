@@ -85,6 +85,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
   private var unsent: Set<String> = emptySet()
   private var patches: List<RowPatch> = emptyList()
   private var olderAsk: OlderAsk? = null
+  private val paged = HashSet<String>()
   private val touched = HashMap<String, ThreadSummary?>()
   private var countsStale = false
   private var countsAskedGen: Long? = null
@@ -238,6 +239,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
 
   private fun touch(held: ShellState, at: Seq, id: String, gone: Boolean) {
     if (gone) olderAsk?.left?.add(id)
+    paged -= id
     if (at > held.cursor && id !in touched) touched[id] = held.threads[id]
   }
 
@@ -263,15 +265,17 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       unwritten = false
       rowHasBasis = false
       rowCursor = Seq.None
+      paged.clear()
       parts.toEngine(EngineMessage.Write(CacheChange.ShellGone(parts.owner, parts.storage.cacheRevisions.next()), Seq.None))
     }
     val live = subscription.state
     if (changes.any(Changes.Replaced)) {
       olderAsk = null
       countsStale = countsBehind(live)
+      paged.clear()
       touched.clear()
     }
-    if (live != null) checkCounts(live)
+    if (live != null && subscription.isLive) checkCounts(live)
     if (live != null) {
       stored = null
       paint = null
@@ -325,7 +329,12 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
       return
     }
     var threads = state.threads
-    for (thread in page.threads) if (thread.id.value !in threads && thread.id.value !in ask.left) threads = threads.put(thread.id.value, thread)
+    for (thread in page.threads) {
+      val id = thread.id.value
+      if (id in threads || id in ask.left) continue
+      threads = threads.put(id, thread)
+      paged += id
+    }
     val last = page.threads.lastOrNull()?.takeIf { page.threads.size >= OLDER_PAGE && it.settledAt.isPresent }
     val next = older.copy(next = last?.let { SettledCursor(it.settledAt, it.id) }, load = LoadState.Idle)
     subscription.amend(ask.gen, state.copy(threads = threads, olderSettled = next), Changes.Amended)
@@ -380,7 +389,7 @@ internal class ShellOwner(parts: EngineParts, label: String?) : StreamActor<Shel
     rowHasBasis = basis != null
     rowCursor = state.cursor
     val revision = parts.storage.cacheRevisions.next()
-    val kept = state.withoutPages().let { if (countsStale || countsAskedGen == subscription.baseGen) it else it.copy(olderSettled = it.olderSettled?.copy(asOfSeq = it.cursor)) }
+    val kept = state.withoutPages(paged).let { if (countsStale || countsAskedGen == subscription.baseGen) it else it.copy(olderSettled = it.olderSettled?.copy(asOfSeq = it.cursor)) }
     handoff = parts.decodeScope.launch {
       try {
         parts.toEngine(EngineMessage.Write(CacheChange.Shell(parts.owner, revision, basis?.let(ModelBlobs.basis::encode), ModelBlobs.shell.encode(kept)), Seq.None))
