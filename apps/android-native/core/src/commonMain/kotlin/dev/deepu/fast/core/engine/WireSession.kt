@@ -1,6 +1,7 @@
 package dev.deepu.fast.core.engine
 
 import dev.deepu.fast.core.EnvironmentId
+import dev.deepu.fast.core.auth.WrongHost
 import dev.deepu.fast.core.lane.wire.DirectEndpoint
 import dev.deepu.fast.core.lane.wire.HostCapabilities
 import dev.deepu.fast.core.lane.wire.HostConfig
@@ -70,9 +71,12 @@ private constructor(
   private class Stream(val id: String, val sink: StreamSink) {
     val ackFrame = RpcFrames.ack(id)
     val received = AtomicInt(0)
+    @Volatile var caughtUp = false
   }
 
-  private class Call<T>(val tag: String, val reply: CompletableDeferred<T>, val parseSuccess: (JsonReader) -> T)
+  private class Call<T>(val tag: String, val reply: CompletableDeferred<T>, val holdsLoad: Boolean, val parseSuccess: (JsonReader) -> T)
+
+  private class Held(val requestId: String, val text: String, val start: Int, val end: Int, val exits: Boolean)
 
   private class Sent<T>(val id: String, val call: Call<T>)
 
@@ -82,24 +86,27 @@ private constructor(
   private val requestIds = AtomicLong(0)
   private val opened = CompletableDeferred<Unit>()
   private val loss = CompletableDeferred<SessionLoss>()
-  private val wakeLiveness = Channel<Unit>(Channel.CONFLATED)
   private val slicer = FrameSlicer()
   private val exitReader = JsonReader()
   private val configStarted = AtomicBoolean(false)
   @Volatile private var socketRef: WireSocket? = null
-  private var watch: Job? = null
+  private var configWatch: Job? = null
 
   @Volatile private var refusedWith: Int? = null
-  @Volatile private var background = false
-  @Volatile private var lastInboundMs = 0L
-  @Volatile private var firstPingMs = NO_PING
-  @Volatile private var lastPingMs = NO_PING
-  @Volatile private var configDeadlineMs = Long.MAX_VALUE
+  @Volatile private var configStream: String? = null
   @Volatile private var lateWindow: Job? = null
+  private var heldBack: ArrayList<Held>? = configMemory?.let { ArrayList() }
   private val later = Channel<ServerInfo>(Channel.UNLIMITED)
 
   override val ended: Deferred<SessionLoss>
     get() = loss
+
+  @Volatile
+  override var heardAtMs = nowMs()
+    private set
+
+  override val isLoading: Boolean
+    get() = streams.load().values.any { !it.caughtUp } || calls.load().values.any { it.holdsLoad }
 
   private val config = CompletableDeferred<ServerInfo>()
 
@@ -110,19 +117,18 @@ private constructor(
     get() = later.receiveAsFlow()
 
   override val commands: CommandPort = CommandPort { payload ->
-    val sent = write(CommandWire.DISPATCH, payload) { it.skipValue() } ?: return@CommandPort NOT_SENT
-    if (nowMs() - lastInboundMs >= liveness.actionProbeAfterMs) scope.launch { if (!probe(liveness.actionProbeMs)) stoppedAnswering() }
+    val sent = write(CommandWire.DISPATCH, payload, holdsLoad = false) { it.skipValue() } ?: return@CommandPort NOT_SENT
     scope.async(start = CoroutineStart.UNDISPATCHED) { dispatchOutcome { reply(sent) } }
   }
 
   companion object {
-    private const val NO_PING = -1L
     private val NOT_SENT = CompletableDeferred<DispatchOutcome>(DispatchOutcome.NotSent)
     const val MAX_ACK_WINDOW = 32
 
     /**
      * Opens the socket and asks the host about itself in the same breath. [ackWindow] above 1 must
-     * also be in [url] as `ackWindow`, and only for a host that advertises `wsAckWindow`.
+     * also be in [url] as `ackWindow`, and only for a host that advertises `wsAckWindow`. The session comes back as soon as
+     * the socket is open, with [info] still on its way.
      */
     suspend fun open(
       factory: WireSocketFactory,
@@ -159,11 +165,9 @@ private constructor(
         session.end(SessionLoss("open timed out"))
       }
       if (session.loss.isCompleted) {
-        val code = session.refusedWith
-        throw ConnectFailure(if (code == 401 || code == 403) ConnectFailureKind.Unauthorized else ConnectFailureKind.Unreachable)
+        throw ConnectFailure(ConnectFailureKind.of(session.refusedWith))
       }
       session.startConfig()
-      session.watch = scope.launch { session.watchLiveness() }
       return session
     }
 
@@ -371,7 +375,10 @@ private constructor(
   private fun startConfig() {
     if (!configStarted.compareAndSet(false, true)) return
     if (loss.isCompleted) return
-    configDeadlineMs = nowMs() + liveness.replyTimeoutMs
+    configWatch = scope.launch {
+      delay(liveness.configTimeoutMs)
+      failConfig(ReplyTimeout(SubscribeWire.CONFIG_STREAM))
+    }
     if (configMemory?.streamUnsupported == true) startLegacyConfig() else startConfigStream()
   }
 
@@ -379,7 +386,8 @@ private constructor(
     val memory = configMemory
     val offered = memory?.held()?.takeIf { it.cache.environmentId == memory.environmentId }
     val id = nextId()
-    put(streams, id, Stream(id, ConfigSink(id, offered)))
+    configStream = id
+    put(streams, id, Stream(id, ConfigSink(id, offered)).also { it.caughtUp = true })
     val sent = !loss.isCompleted && socketRef?.send(request(id, SubscribeWire.CONFIG_STREAM, SubscribeWire.config(offered?.cache?.digest))) == true
     if (!sent && take(streams, id) != null) failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
   }
@@ -398,8 +406,7 @@ private constructor(
             failConfig(fault)
             return
           }
-        configDeadlineMs = Long.MAX_VALUE
-        if (!config.complete(info)) {
+        if (!settle(info)) {
           stopConfigStream(id)
           return
         }
@@ -447,23 +454,49 @@ private constructor(
   }
 
   private fun failConfig(cause: Throwable) {
-    configDeadlineMs = Long.MAX_VALUE
+    configWatch?.cancel()
     config.completeExceptionally(cause)
     later.close()
   }
 
+  private fun settle(info: ServerInfo): Boolean {
+    if (configMemory != null && info.environmentId != configMemory.environmentId) {
+      failConfig(WrongHost())
+      return false
+    }
+    configWatch?.cancel()
+    return config.complete(info)
+  }
+
+  /** On the socket's thread, after the message that proved the host. */
+  private fun releaseHeldBack() {
+    val held = heldBack ?: return
+    if (!config.isCompleted) return
+    if (config.isCancelled) {
+      held.clear()
+      return
+    }
+    heldBack = null
+    for (frame in held) if (frame.exits) router.exit(frame.requestId, frame.text, frame.start, frame.end) else router.chunk(frame.requestId, frame.text, frame.start, frame.end)
+  }
+
+  private fun holdBack(requestId: String, text: String, start: Int, end: Int, exits: Boolean): Boolean {
+    val held = heldBack ?: return false
+    if (requestId == configStream || requestId !in streams.load()) return false
+    held += Held(requestId, text, start, end, exits)
+    return true
+  }
+
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun startLegacyConfig() {
-    val sent = write(SubscribeWire.CONFIG, "{}", ::readConfig)
+    val sent = write(SubscribeWire.CONFIG, "{}", holdsLoad = false, ::readConfig)
     if (sent == null) {
       failConfig(RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
       return
     }
     sent.call.reply.invokeOnCompletion { cause ->
       take(calls, sent.id)
-      configDeadlineMs = Long.MAX_VALUE
-      if (cause != null) config.completeExceptionally(cause)
-      else config.complete(sent.call.reply.getCompleted())
+      if (cause != null) failConfig(cause) else settle(sent.call.reply.getCompleted())
       later.close()
     }
   }
@@ -523,6 +556,10 @@ private constructor(
   private inner class Handle(private val stream: Stream) : StreamHandle {
     override fun ack() = acknowledge(stream)
 
+    override fun caughtUp() {
+      stream.caughtUp = true
+    }
+
     override fun cancel() {
       if (take(streams, stream.id) != null && !loss.isCompleted) socketRef?.send(RpcFrames.interrupt(stream.id))
     }
@@ -536,23 +573,15 @@ private constructor(
       if (shared != null) return withTimeoutOrNull(timeoutMs) { shared.await() } == true
       val mine = CompletableDeferred<Boolean>()
       if (!probe.compareAndSet(null, mine)) continue
-      val alive = socketRef?.send(RpcFrames.PING) == true && withTimeoutOrNull(timeoutMs) { mine.await() } == true
-      probe.compareAndSet(mine, null)
-      mine.complete(alive)
+      var alive = false
+      try {
+        alive = socketRef?.send(RpcFrames.PING) == true && withTimeoutOrNull(timeoutMs) { mine.await() } == true
+      } finally {
+        probe.compareAndSet(mine, null)
+        mine.complete(alive)
+      }
       return alive
     }
-  }
-
-  override fun setBackground(background: Boolean) {
-    if (this.background == background) return
-    this.background = background
-    if (background) {
-      firstPingMs = NO_PING
-      lastPingMs = NO_PING
-    } else {
-      lastInboundMs = nowMs()
-    }
-    wakeLiveness.trySend(Unit)
   }
 
   override fun close() {
@@ -560,12 +589,17 @@ private constructor(
     end(SessionLoss("closed by the client"))
   }
 
-  override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T =
-    reply(write(tag, payload, read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+  override fun abandon() {
+    socketRef?.cancel()
+    end(SessionLoss("the host stopped answering"))
+  }
 
-  private fun <T> write(tag: String, payload: String, parseSuccess: (JsonReader) -> T): Sent<T>? {
+  override suspend fun <T> call(tag: String, payload: String, read: (JsonReader) -> T): T =
+    reply(write(tag, payload, holdsLoad = true, read) ?: throw RequestNotSent(SessionEnd.Closed(TransportUnreachable("send refused"), null)))
+
+  private fun <T> write(tag: String, payload: String, holdsLoad: Boolean, parseSuccess: (JsonReader) -> T): Sent<T>? {
     val id = nextId()
-    val call = Call(tag, CompletableDeferred(), parseSuccess)
+    val call = Call(tag, CompletableDeferred(), holdsLoad, parseSuccess)
     put(calls, id, call)
     if (!loss.isCompleted && socketRef?.send(request(id, tag, payload)) == true) return Sent(id, call)
     take(calls, id)
@@ -580,21 +614,17 @@ private constructor(
     }
 
   override fun onOpen() {
-    lastInboundMs = nowMs()
+    heardAtMs = nowMs()
     if (socketRef != null) startConfig()
     opened.complete(Unit)
   }
 
   override fun onMessage(text: String) {
-    lastInboundMs = nowMs()
-    if (firstPingMs != NO_PING) {
-      firstPingMs = NO_PING
-      lastPingMs = NO_PING
-      wakeLiveness.trySend(Unit)
-    }
+    heardAtMs = nowMs()
     probe.exchange(null)?.complete(true)
     try {
       slicer.slice(text, router)
+      releaseHeldBack()
     } catch (fault: RuntimeException) {
       socketRef?.cancel()
       end(SessionLoss("unreadable frame: ${fault.message}"))
@@ -610,10 +640,12 @@ private constructor(
   private val router =
     object : FrameSink {
       override fun chunk(requestId: String, text: String, start: Int, end: Int) {
+        if (holdBack(requestId, text, start, end, exits = false)) return
         streams.load()[requestId]?.sink?.chunk(text, start, end)
       }
 
       override fun exit(requestId: String, text: String, start: Int, end: Int) {
+        if (holdBack(requestId, text, start, end, exits = true)) return
         val call = take(calls, requestId)
         val stream = if (call == null) take(streams, requestId) else null
         if (call == null && stream == null) return
@@ -677,55 +709,14 @@ private constructor(
 
   private fun end(reason: SessionLoss) {
     if (!loss.complete(reason)) return
-    watch?.cancel()
-    wakeLiveness.close()
+    configWatch?.cancel()
     probe.exchange(null)?.complete(false)
     val lost = ConnectionLost(SessionEnd.Closed(TransportUnreachable(reason.reason), null))
-    configDeadlineMs = Long.MAX_VALUE
     if (!config.isCompleted) config.completeExceptionally(lost)
     lateWindow?.cancel()
     later.close()
     for (call in calls.exchange(emptyMap()).values) call.reply.completeExceptionally(lost)
     for (stream in streams.exchange(emptyMap()).values) stream.sink.ended(StreamEnd.Lost)
-  }
-
-  private fun stoppedAnswering() {
-    if (loss.isCompleted) return
-    socketRef?.cancel()
-    end(SessionLoss("the host stopped answering"))
-  }
-
-  private suspend fun watchLiveness() {
-    while (!loss.isCompleted) {
-      val now = nowMs()
-      val configAt = configDeadlineMs
-      if (!config.isCompleted && now >= configAt) {
-        configDeadlineMs = Long.MAX_VALUE
-        config.completeExceptionally(ReplyTimeout(SubscribeWire.CONFIG_STREAM))
-      }
-      if (background) {
-        val waitBg = if (!config.isCompleted && configAt != Long.MAX_VALUE) (configAt - now).coerceAtLeast(10) else null
-        val closed = if (waitBg != null) withTimeoutOrNull(waitBg) { wakeLiveness.receiveCatching().isClosed } == true else wakeLiveness.receiveCatching().isClosed
-        if (closed) return
-        continue
-      }
-      val idle = now - lastInboundMs
-      if (idle >= liveness.idleBeforePingMs && (lastPingMs == NO_PING || now - lastPingMs >= liveness.pingEveryMs)) {
-        socketRef?.send(RpcFrames.PING)
-        if (firstPingMs == NO_PING) firstPingMs = now
-        lastPingMs = now
-      }
-      val firstPing = firstPingMs
-      if (firstPing != NO_PING && now >= maxOf(lastInboundMs + liveness.inboundTimeoutMs, firstPing + liveness.pongGraceMs)) {
-        stoppedAnswering()
-        return
-      }
-      val nextPing = if (lastPingMs == NO_PING) lastInboundMs + liveness.idleBeforePingMs else lastPingMs + liveness.pingEveryMs
-      val deadline = if (firstPing == NO_PING) Long.MAX_VALUE else maxOf(lastInboundMs + liveness.inboundTimeoutMs, firstPing + liveness.pongGraceMs)
-      val nextWake = minOf(minOf(nextPing, deadline), if (!config.isCompleted) configDeadlineMs else Long.MAX_VALUE)
-      val waitMs = (nextWake - nowMs()).coerceIn(10, liveness.idleBeforePingMs)
-      withTimeoutOrNull(waitMs) { wakeLiveness.receiveCatching() }
-    }
   }
 
   private fun nextId(): String = requestIds.incrementAndFetch().toString()

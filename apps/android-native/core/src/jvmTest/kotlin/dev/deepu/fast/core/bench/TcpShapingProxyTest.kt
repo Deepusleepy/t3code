@@ -1,40 +1,30 @@
 package dev.deepu.fast.core.bench
 
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
-import kotlin.concurrent.thread
 import kotlin.test.Test
-import kotlin.test.assertTrue
+import kotlin.test.assertEquals
 
 class TcpShapingProxyTest {
+  private fun ms(value: Long) = value * 1_000_000
+
   @Test
-  fun aNewConnectionPaysItsHandshakeOnceBeforeItsFirstAnswer() {
-    val network = NetworkProfile("test", oneWayDelayMs = 40, downMbps = 0.0, upMbps = 0.0)
-    ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { host ->
-      thread(isDaemon = true) {
-        while (true) {
-          val socket = runCatching { host.accept() }.getOrNull() ?: break
-          thread(isDaemon = true) { runCatching { socket.getInputStream().copyTo(socket.getOutputStream()) } }
-        }
-      }
-      for (handshakes in 1..2) {
-        TcpShapingProxy(host.localPort, network.copy(handshakeRoundTrips = handshakes)).use { proxy ->
-          val opened = System.nanoTime()
-          Socket("127.0.0.1", proxy.port).use { client ->
-            val first = echoed(client, opened)
-            val later = List(5) { echoed(client, System.nanoTime()) }.min()
-            assertTrue(first >= 80 * (handshakes + 1), "a first exchange after $handshakes handshake round trips took $first ms")
-            assertTrue(later in 80..<first, "an open connection took $later ms, its first exchange $first ms")
-          }
-        }
-      }
+  fun aNewConnectionPaysItsHandshakeUntilItsFirstAnswerAndNeverAgain() {
+    for (handshakes in 1..2) {
+      val network = NetworkProfile("test", oneWayDelayMs = 40, downMbps = 0.0, upMbps = 0.0, handshakeRoundTrips = handshakes)
+      val up = ShapedDirection(clientToServer = true, openedAtNs = 0)
+      val down = ShapedDirection(clientToServer = false, openedAtNs = 0)
+      val handshake = 80L * handshakes
+      assertEquals(ms(handshake + 40), up.deliverAtNs(network, sentAtNs = 0, bytes = 100, answered = false))
+      assertEquals(ms(handshake + 45), up.deliverAtNs(network, sentAtNs = ms(5), bytes = 100, answered = false))
+      assertEquals(ms(handshake + 80), down.deliverAtNs(network, sentAtNs = ms(handshake + 40), bytes = 100, answered = false))
+      assertEquals(ms(1_040), up.deliverAtNs(network, sentAtNs = ms(1_000), bytes = 100, answered = true))
     }
   }
 
-  private fun echoed(client: Socket, sinceNs: Long): Long {
-    client.getOutputStream().write(1)
-    client.getInputStream().read()
-    return (System.nanoTime() - sinceNs) / 1_000_000
+  @Test
+  fun bytesWaitForTheBytesBeforeThem() {
+    val network = NetworkProfile("test", oneWayDelayMs = 10, downMbps = 8.0, upMbps = 0.0)
+    val down = ShapedDirection(clientToServer = false, openedAtNs = 0)
+    assertEquals(ms(11), down.deliverAtNs(network, sentAtNs = 0, bytes = 1_000, answered = true))
+    assertEquals(ms(12), down.deliverAtNs(network, sentAtNs = 0, bytes = 1_000, answered = true))
   }
 }

@@ -338,6 +338,10 @@ internal class Registry(private val platform: CorePlatform) : T3Core {
     return stores.load()?.launcher?.open() ?: EndedNewThread()
   }
 
+  override fun touched() {
+    for (host in hosts.value.byEnv.values) host.engine?.touched()
+  }
+
   override fun prefetch(ref: ThreadRef) {
     if (startups.value !is Startup.Ready) return
     hosts.value.byEnv[ref.environmentId]?.engine?.prefetch(ref.threadId)

@@ -15,8 +15,11 @@ import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +48,7 @@ internal class SessionAuthority(
   private val lock = Mutex()
   private var current: Access? = null
   private val ticketRoutes = MutableStateFlow(emptySet<Origin>())
+  private val dialing = HttpTransport { platform.http.execute(it.copy(opensSession = true)) }
   private val pairedOrigin = registration.origin
   private val ref = registration.credential
   private val env = registration.owner.env
@@ -103,18 +107,9 @@ internal class SessionAuthority(
     private val renewal = Mutex()
     @Volatile private var identity = Identity.Unknown
 
-    private suspend fun confirmed(session: SessionPort): SessionPort {
-      try {
-        val info = session.info.await()
-        checkRoute()
-        if (info.environmentId != env.value) throw WrongHost()
-        identity = Identity.Session
-        return session
-      } catch (failure: Throwable) {
-        session.close()
-        if (failure is WireFault) throw WrongHost()
-        throw failure
-      }
+    private fun proving(session: SessionPort): SessionPort {
+      session.info.invokeOnCompletion { failure -> if (failure == null) identity = Identity.Session }
+      return session
     }
 
     suspend fun confirmIdentity() {
@@ -122,7 +117,7 @@ internal class SessionAuthority(
       checkRoute()
       val descriptor =
         try {
-          EnvironmentHttp(platform.http).discover(target)
+          EnvironmentHttp(dialing).discover(target)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: Exception) {
@@ -153,16 +148,28 @@ internal class SessionAuthority(
       return platform.http.execute(request)
     }
 
+    /** The exchange and the question which host answers it leave together, and nothing of the answer is used before the host is known. */
+    private suspend fun renewed(active: Access): HttpResponse = coroutineScope {
+      val exchange = exchangeRequest(target, active.credential.accessToken, active.proofs, pairing = false).copy(opensSession = true)
+      val answered = async(start = CoroutineStart.UNDISPATCHED) { send(exchange) }
+      val identified = async(start = CoroutineStart.UNDISPATCHED) { runCatching { confirmIdentity() } }
+      val response = answered.await()
+      if (response.code !in setOf(200, 401, 403)) {
+        identified.cancel()
+        throw ConnectFailure(ConnectFailureKind.of(response.code))
+      }
+      identified.await().getOrThrow()
+      response
+    }
+
     private suspend fun access(rejected: Access? = null): Access = renewal.withLock {
       val active = lock.withLock {
         if (refusal.isCompleted) throw ConnectFailure(ConnectFailureKind.Unauthorized)
         current ?: load()
       }
       if (active !== rejected && active.credential.expiresAtEpochMs - 60_000 > platform.nowMs()) return active
-      val response = send(exchangeRequest(target, active.credential.accessToken, active.proofs, pairing = false))
-      if (response.code == 401 || response.code == 403) refused(response.refusal(), renewalDenied = response.code == 401)
-      if (response.code != 200) throw ConnectFailure(ConnectFailureKind.Unreachable)
-      confirmIdentity()
+      val response = renewed(active)
+      if (response.code != 200) refused(response.refusal(), renewalDenied = response.code == 401)
       val next = try {
         response.credential(env, origin, ref.key, platform.nowMs())
       } catch (_: IllegalArgumentException) {
@@ -204,7 +211,7 @@ internal class SessionAuthority(
           try {
             val headers = active.headers("GET", url)
             checkRoute()
-            return confirmed(open(url, headers))
+            return proving(open(url, headers))
           } catch (failure: ConnectFailure) {
             if (failure.kind != ConnectFailureKind.Unauthorized) throw failure
             confirmIdentity()
@@ -219,7 +226,7 @@ internal class SessionAuthority(
         val proof = access().proofs.sign("GET", url, hash(ticket))
         val ticketUrl = url + "&wsTicket=" + PairingLinks.formEncode(ticket) + "&dpop=" + proof
         checkRoute()
-        return confirmed(open(ticketUrl, emptyList())).also {
+        return proving(open(ticketUrl, emptyList())).also {
           ticketRoutes.update { if (target in it) it else it + target }
         }
       } catch (_: ProofKeyLost) {

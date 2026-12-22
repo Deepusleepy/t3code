@@ -1,5 +1,6 @@
 package dev.deepu.fast.core.fakehost
 
+import dev.deepu.fast.core.engine.ConfigMemory
 import dev.deepu.fast.core.engine.StreamEnd
 import dev.deepu.fast.core.engine.StreamHandle
 import dev.deepu.fast.core.engine.StreamSink
@@ -91,6 +92,36 @@ class FakeHostTest {
     assertEquals(json("""{"id":4,"runId":2,"item":{"id":4,"messageId":5}}"""), (projection["turnItems"] as JsonArray)[0])
     assertEquals(HostWire.threadSynchronized, compact[1])
     session.close()
+  }
+
+  @Test
+  fun aStreamAskedForBeforeTheHostProvedItselfHandsOverOnlyWhatThePairedHostSaid() = runTest {
+    for (answering in listOf("paired", "other")) {
+      val host = FakeHost(backgroundScope)
+      host.onStream("subscribeServerConfig") { it.emit(json("""{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"$answering","serverVersion":"0.9.0"}}}""")) }
+      host.onStream("orchestration.subscribeShell") { stream -> for (n in 0 until 3) stream.emit(JsonPrimitive(n)) }
+      host.faults.delay(80) { it.text.contains("environmentId") }
+      val session = WireSession.open(host, "ws://host/ws", emptyList(), backgroundScope, { testScheduler.currentTime }, configMemory = ConfigMemory("paired", "app"))
+      val received = ArrayList<JsonElement>()
+      val sink =
+        object : StreamSink {
+          override fun chunk(text: String, start: Int, end: Int) {
+            received.addAll(WireJson.parseToJsonElement(text.substring(start, end)) as JsonArray)
+          }
+
+          override fun ended(end: StreamEnd) = Unit
+        }
+      session.subscribe("orchestration.subscribeShell", "{}", sink)
+      testScheduler.advanceTimeBy(60)
+      runCurrent()
+      assertEquals(1, host.sent.count { it.tag == "Chunk" && !it.text.contains("environmentId") }, "the stream was not answered before the config")
+      assertEquals(emptyList<JsonElement>(), received)
+      testScheduler.advanceTimeBy(60)
+      runCurrent()
+      if (answering == "paired") assertEquals<List<JsonElement>>(listOf(JsonPrimitive(0)), received) else assertEquals(emptyList<JsonElement>(), received)
+      assertEquals(answering == "paired", session.info.isCompleted && !session.info.isCancelled)
+      session.close()
+    }
   }
 
   @Test

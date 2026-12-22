@@ -382,13 +382,13 @@ class T3CoreTest {
     rig.pass(20)
     checkNotNull(rig.core.perform(rig.ref(2), ThreadCommand.Rename("private title")))
     rig.pass(40)
-    assertEquals(listOf("subscribeServerConfig"), wrong.requests.map { it.tag })
+    assertEquals(emptyList(), wrong.requestsFor("orchestration.dispatchCommand"))
     assertNull(routes.model.value.activeOrigin)
     rig.pass(500)
     assertEquals(RouteState.WrongHost, routes.model.value.routes.first().state)
     assertEquals(alternate, routes.model.value.activeOrigin)
     assertEquals(listOf("private message"), rig.world.ledger.texts())
-    assertEquals(listOf("subscribeServerConfig"), wrong.requests.map { it.tag })
+    assertEquals(emptyList(), wrong.requestsFor("orchestration.dispatchCommand"))
     assertFalse(wrong.connections.single().open)
     rig.restart()
     rig.pass()
@@ -647,6 +647,26 @@ class T3CoreTest {
     val next = rig.host.connections.last()
     assertTrue(next.headers.toMap()["Authorization"] != first.headers.toMap()["Authorization"])
     assertTrue("wsTicket" !in next.url)
+  }
+
+  @Test
+  fun aStartIsCurrentAfterTheUpgradeAndOneMoreRoundTripAndAnExpiredTokenAddsOnlyOne() = runTest {
+    val rig = paired()
+    val ref = rig.ref(1)
+    rig.screen(ref)
+    rig.pass(2_000)
+    val oneWayMs = 50L
+    rig.host.latencyMs = oneWayMs
+    for ((expired, trips) in listOf(false to 3, true to 5)) {
+      if (expired) rig.wallAheadMs += 3_600_000
+      rig.restart()
+      val from = testScheduler.currentTime
+      val screen = rig.screen(ref)
+      while (screen.model.status != ThreadStatus.Current && testScheduler.currentTime - from < 5_000) rig.pass(1)
+      val took = testScheduler.currentTime - from
+      assertTrue(took <= trips * oneWayMs + 20, "current after $took ms with an expired token: $expired")
+    }
+    rig.assertQuiet()
   }
 
   @Test

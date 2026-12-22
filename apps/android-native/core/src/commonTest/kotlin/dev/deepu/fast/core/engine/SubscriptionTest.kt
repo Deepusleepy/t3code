@@ -101,6 +101,8 @@ class SubscriptionTest {
       return object : StreamHandle {
         override fun ack() = Unit
 
+        override fun caughtUp() = Unit
+
         override fun cancel() {
           cancelled += attempt
         }

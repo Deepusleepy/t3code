@@ -448,8 +448,8 @@ internal class HeldDispatcher(private val inner: CoroutineDispatcher) : Coroutin
 }
 
 private class LoggedConnector(private val inner: SessionConnector, private val log: MutableList<Pair<String, Boolean>>) : SessionConnector {
-  override suspend fun connect(ackWindow: Int): SessionPort {
-    val port = inner.connect(ackWindow)
+  override suspend fun connect(ackWindow: Int, claim: () -> Boolean): SessionPort {
+    val port = inner.connect(ackWindow, claim)
     return object : SessionPort by port {
       override fun subscribe(tag: String, payload: String, sink: StreamSink): StreamHandle {
         log += tag to port.ended.isCompleted

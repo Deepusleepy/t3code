@@ -24,12 +24,15 @@ internal class WireConnector(
 ) : SessionConnector {
   override val unauthorized get() = authority?.unauthorized
 
-  override suspend fun connect(ackWindow: Int): SessionPort {
+  override suspend fun connect(ackWindow: Int, claim: () -> Boolean): SessionPort {
     val window = ackWindow.coerceIn(1, WireSession.MAX_ACK_WINDOW)
     val url = if (window > 1) webSocketUrl(origin) + "&ackWindow=$window" else webSocketUrl(origin)
     try {
       suspend fun open(target: String, headers: List<Pair<String, String>>) = WireSession.open(factory, target, headers, scope, nowMs, liveness, window, configMemory)
-      return authority?.upgrade(url, ::open) ?: open(url, emptyList())
+      val session = authority?.upgrade(url, ::open) ?: open(url, emptyList())
+      if (claim()) return session
+      session.close()
+      throw ConnectFailure(ConnectFailureKind.Unreachable)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (wrong: WrongHost) {

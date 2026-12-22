@@ -8,6 +8,7 @@ import dev.deepu.fast.core.domain.SettledCursor
 import dev.deepu.fast.core.domain.ThreadState
 import dev.deepu.fast.core.domain.isoInstant
 import dev.deepu.fast.core.engine.blob.ModelBlobs
+import dev.deepu.fast.core.outbox.CommandPort
 import dev.deepu.fast.core.outbox.CommandWire
 import dev.deepu.fast.core.outbox.DispatchOutcome
 import dev.deepu.fast.core.outbox.DispatchGate
@@ -250,8 +251,6 @@ private constructor(
 
     class HostSaid(val session: SessionPort, val info: ServerInfo) : Call
 
-    class Probed(val session: SessionPort, val alive: Boolean) : Call
-
     class GraceOver(val leftFrontAt: Long) : Call
 
     class Expired(val atMs: Long) : Call
@@ -306,7 +305,6 @@ private constructor(
   private val live = MutableStateFlow<SessionPort?>(null)
   private var epoch = NO_EPOCH
   private var info: ServerInfo? = null
-  private var probing: SessionPort? = null
   private var inFront = true
   private var frontEpoch = Long.MIN_VALUE
   private var leftFrontCount = 0L
@@ -337,6 +335,9 @@ private constructor(
 
   /** Asks the link to connect now instead of after its backoff. */
   internal fun hurry() = wire.hurry()
+
+  /** The user touched the screen, so a connection that went quiet is checked, and a lost one is dialled again. */
+  internal fun touched() = wire.touched()
 
   /** What this host puts into the thread list, with every unsent message even where the list has no thread. */
   internal val hostThreads: HostThreads
@@ -651,7 +652,6 @@ private constructor(
       is Call.SessionUp -> sessionUp(call.session)
       is Call.SessionDown -> sessionDown(call.session)
       is Call.HostSaid -> hostSaid(call.session, call.info)
-      is Call.Probed -> probed(call.session, call.alive)
       is Call.GraceOver -> if (!inFront && call.leftFrontAt == leftFrontCount) {
         grace = null
         wire.pause()
@@ -721,24 +721,17 @@ private constructor(
     }
   }
 
-  private fun reconcile(
-    trim: Boolean,
-    attachShellAfterLeased: Boolean = false,
-    probeAfterLeased: SessionPort? = null,
-  ) {
+  private fun reconcile(trim: Boolean, attachShellAfterLeased: Boolean = false) {
     if (closing) return
     val now = config.elapsedMs()
     for (entry in residents.values.filter { level(it) == null }) evict(entry.owner.thread)
     val plan = Demand.settle(config.owner, config.residents, now, bounds, ::held, ::evict)
     if (trim && plan.trim != null) residents[plan.trim]?.owner?.trim(plan.trimToBytes)
     scheduleExpiry(plan.nextExpiryAtMs)
+    wire.isWatched = residents.values.any { it.owner.isLeased }
     val session = session
     if (session != null && mirror.isLoaded) {
       for (entry in residents.values) if (entry.owner.isLeased) stream(entry, session)
-    }
-    if (probeAfterLeased != null && probing !== probeAfterLeased) {
-      probing = probeAfterLeased
-      offTurn { Call.Probed(probeAfterLeased, probeAfterLeased.probe(bounds.probeMs)) }
     }
     if (attachShellAfterLeased && inFront && session != null) {
       shellOwner.attach(session, epoch, info)
@@ -902,31 +895,25 @@ private constructor(
   private fun sessionUp(opened: SessionPort) {
     epoch++
     session = opened
-    live.value = opened
-    val ready = if (opened.info.isCompleted && !opened.info.isCancelled) runCatching { opened.info.getCompleted() }.getOrNull() else null
-    info = ready
-    if (ready != null) {
-      wire.ackWindow = lazyOf(ready.ackWindow ?: 1)
-      forms.host(ready.build)
-    }
-    opened.setBackground(!inFront)
-    outbox.connect(opened.commands, epoch)
+    info = null
+    val ready = if (opened.info.isCompleted && !opened.info.isCancelled) opened.info.getCompleted() else null
+    if (ready != null) proven(opened, ready)
     reconcile(trim = false, attachShellAfterLeased = true)
-    if (ready == null) {
-      offTurn({
-        opened.close()
-        null
-      }) {
-        Call.HostSaid(opened, opened.info.await())
-      }
-    }
+    if (ready == null) offTurn({ null }) { Call.HostSaid(opened, opened.info.await()) }
+  }
+
+  /** The session is on the paired host. Only now do commands and requests go to it. */
+  private fun proven(session: SessionPort, known: ServerInfo) {
+    info = known
+    wire.ackWindow = lazyOf(known.ackWindow ?: 1)
+    forms.host(known.build)
+    live.value = session
+    outbox.connect(CommandPort { payload -> session.commands.dispatch(payload).also { wire.checkAfterSend() } }, epoch)
   }
 
   private fun hostSaid(from: SessionPort, known: ServerInfo) {
     if (session !== from) return
-    info = known
-    wire.ackWindow = lazyOf(known.ackWindow ?: 1)
-    forms.host(known.build)
+    proven(from, known)
     shellOwner.serverInfo(epoch, known)
     for (entry in residents.values) if (entry.attachedEpoch == epoch) entry.owner.serverInfo(epoch, known)
   }
@@ -953,8 +940,8 @@ private constructor(
   private fun leftFront() {
     if (!inFront) return
     inFront = false
+    wire.inFront = false
     cancelPrefetch()
-    session?.setBackground(true)
     shellOwner.detach()
     shellOwner.flush()
     for (entry in residents.values) entry.owner.flush()
@@ -972,15 +959,11 @@ private constructor(
     val wasInFront = inFront
     if (!wasInFront && !closing) {
       inFront = true
+      wire.inFront = true
       grace?.cancel()
       grace = null
-      val held = session
-      held?.setBackground(false)
-      when {
-        !wire.isRunning -> wire.start()
-        held == null -> wire.hurry()
-      }
-      reconcile(trim = false, attachShellAfterLeased = held != null, probeAfterLeased = held)
+      reachHost()
+      reconcile(trim = false, attachShellAfterLeased = session != null)
     }
     if (interval != frontEpoch) {
       frontEpoch = interval
@@ -991,15 +974,14 @@ private constructor(
   private fun networkChangedOnTurn(available: Boolean) {
     if (closing) return
     wire.setNetwork(available)
-    if (!available || !inFront) return
-    val held = session
+    if (available && inFront) reachHost()
+  }
+
+  private fun reachHost() {
     when {
       !wire.isRunning -> wire.start()
-      held == null -> wire.hurry()
-      probing !== held -> {
-        probing = held
-        offTurn { Call.Probed(held, held.probe(bounds.probeMs)) }
-      }
+      session == null -> wire.hurry()
+      else -> wire.checkAfterAbsence()
     }
   }
 
@@ -1012,13 +994,6 @@ private constructor(
     for (index in 0 until dropCount) evict(retained[index].owner.thread)
     for (index in dropCount until retained.size) retained[index].owner.trimPresentation()
     reconcile(trim = false)
-  }
-
-  private fun probed(held: SessionPort, alive: Boolean) {
-    if (probing === held) probing = null
-    if (alive || session !== held) return
-    wire.hurry()
-    held.close()
   }
 
   private fun close(done: CompletableDeferred<Unit>, unwritten: Unwritten) {

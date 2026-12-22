@@ -642,6 +642,7 @@ internal class Subscription<S : Any, V>(
       }
     }
     current.phase = Phase.Live
+    current.handle.caughtUp()
     if (!current.faulted) whole = true
     restoredUnconfirmed = false
     completions++

@@ -234,6 +234,8 @@ class WarmHandlesTest {
 
     override fun prefetch(ref: ThreadRef) = Unit
 
+    override fun touched() = Unit
+
     override fun cancelPrefetch(ref: ThreadRef) = Unit
 
     override fun threadTitle(ref: ThreadRef) = error("not called")

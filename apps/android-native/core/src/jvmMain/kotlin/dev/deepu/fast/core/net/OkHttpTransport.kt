@@ -3,6 +3,7 @@ package dev.deepu.fast.core.net
 import java.io.IOException
 import java.net.InetAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import kotlin.coroutines.resume
@@ -10,8 +11,11 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -43,14 +47,47 @@ private fun defaultClient(): OkHttpClient.Builder =
     .readTimeout(60, TimeUnit.SECONDS)
     .pingInterval(0, TimeUnit.SECONDS)
 
+/**
+ * Requests that open a session and the socket itself go over [opening]: HTTP/1.1, the only protocol a socket can take over a
+ * connection from, and a pool that forgets a connection within seconds, so a socket never starts on one that died unnoticed.
+ * A host that is asleep swallows the connect, so an address gets only [QUICK_CONNECT_MS] and the next try knocks again. A host
+ * that stays out of reach gets one longer try in every [PATIENT_CYCLE_MS], because the network may just be that slow.
+ */
 class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : HttpTransport, WireSocketFactory {
+  private val patientlyOpening =
+    client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool(2, 5, TimeUnit.SECONDS)).connectTimeout(PATIENT_CONNECT_MS, TimeUnit.MILLISECONDS).build()
+  private val opening = patientlyOpening.newBuilder().connectTimeout(QUICK_CONNECT_MS, TimeUnit.MILLISECONDS).build()
+  private val unreachedSinceNs = ConcurrentHashMap<String, Long>()
+
   companion object {
     /** The transport of the sync engine: the default client with [NoDelaySocketFactory], so its socket and its fills share one pool. */
     fun noDelay(): OkHttpTransport = OkHttpTransport(defaultClient().socketFactory(NoDelaySocketFactory()).build())
+
+    const val QUICK_CONNECT_MS = 2_000L
+    const val PATIENT_CONNECT_MS = 10_000L
+    const val PATIENT_CYCLE_MS = 16_000L
   }
+
+  private fun openingTo(address: HttpUrl): OkHttpClient {
+    val since = unreachedSinceNs[address.hostAndPort] ?: return opening
+    val inCycleMs = (System.nanoTime() - since) / 1_000_000 % PATIENT_CYCLE_MS
+    return if (inCycleMs >= PATIENT_CYCLE_MS - PATIENT_CONNECT_MS) patientlyOpening else opening
+  }
+
+  private fun reached(address: HttpUrl) {
+    unreachedSinceNs.remove(address.hostAndPort)
+  }
+
+  private fun unreached(address: HttpUrl) {
+    unreachedSinceNs.putIfAbsent(address.hostAndPort, System.nanoTime())
+  }
+
+  private val HttpUrl.hostAndPort: String
+    get() = "$host:$port"
 
   fun evictIdleConnections() {
     client.connectionPool.evictAll()
+    opening.connectionPool.evictAll()
   }
 
   override suspend fun execute(request: HttpRequest): HttpResponse {
@@ -60,17 +97,21 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
       request.body?.toRequestBody((request.contentType ?: "application/json").toMediaType())
         ?: if (request.method == "POST") ByteArray(0).toRequestBody(null) else null
     builder.method(request.method, body)
-    val caller = request.connectTimeoutMs?.let { client.newBuilder().connectTimeout(it, TimeUnit.MILLISECONDS).build() } ?: client
-    val call = caller.newCall(builder.build())
+    val sent = builder.build()
+    val usual = if (request.opensSession) openingTo(sent.url) else client
+    val caller = request.connectTimeoutMs?.let { usual.newBuilder().connectTimeout(it, TimeUnit.MILLISECONDS).build() } ?: usual
+    val call = caller.newCall(sent)
     return suspendCancellableCoroutine { continuation ->
       continuation.invokeOnCancellation { call.cancel() }
       call.enqueue(
         object : Callback {
           override fun onFailure(call: Call, e: IOException) {
+            if (request.opensSession && !call.isCanceled()) unreached(sent.url)
             continuation.resumeWithException(TransportUnreachable(e.message ?: "request failed", e))
           }
 
           override fun onResponse(call: Call, response: Response) {
+            if (request.opensSession) reached(sent.url)
             val result =
               try {
                 response.use { HttpResponse(it.code, it.body?.string().orEmpty()) }
@@ -88,11 +129,18 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
   override fun open(url: String, headers: List<Pair<String, String>>, listener: WireListener): WireSocket {
     val builder = Request.Builder().url(url)
     for ((name, value) in headers) builder.addHeader(name, value)
+    val sent = builder.build()
     val socket =
-      client.newWebSocket(
-        builder.build(),
+      openingTo(sent.url).newWebSocket(
+        sent,
         object : WebSocketListener() {
-          override fun onOpen(webSocket: WebSocket, response: Response) = listener.onOpen()
+          private var opened = false
+
+          override fun onOpen(webSocket: WebSocket, response: Response) {
+            opened = true
+            reached(sent.url)
+            listener.onOpen()
+          }
 
           override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
 
@@ -104,8 +152,10 @@ class OkHttpTransport(val client: OkHttpClient = defaultClient().build()) : Http
 
           override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = listener.onClosed(null, null)
 
-          override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+          override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (response != null) reached(sent.url) else if (!opened) unreached(sent.url)
             listener.onClosed(t, response?.code)
+          }
         },
       )
     return object : WireSocket {

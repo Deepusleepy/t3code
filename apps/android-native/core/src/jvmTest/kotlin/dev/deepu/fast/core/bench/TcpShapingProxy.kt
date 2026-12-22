@@ -42,6 +42,20 @@ data class WireStats(
   val rxChunks: Long,
 )
 
+/** When the bytes of one direction of a connection arrive, given when they were sent. */
+class ShapedDirection(private val clientToServer: Boolean, openedAtNs: Long) {
+  var freeAtNs = openedAtNs
+    private set
+
+  fun deliverAtNs(profile: NetworkProfile, sentAtNs: Long, bytes: Int, answered: Boolean): Long {
+    val mbps = if (clientToServer) profile.upMbps else profile.downMbps
+    val txTimeNs = if (mbps > 0.0) ((bytes * 8.0) / (mbps * 1_000_000.0) * 1_000_000_000.0).toLong() else 0L
+    val handshakeNs = if (clientToServer && !answered) profile.handshakeNs else 0L
+    freeAtNs = maxOf(sentAtNs + handshakeNs, freeAtNs) + txTimeNs
+    return freeAtNs + profile.oneWayDelayMs * 1_000_000L
+  }
+}
+
 /**
  * Relays TCP with the delay and bandwidth of [profile]. The kernel completes the client's connect at
  * once, so a new connection's handshake is charged to everything the client sends before the first
@@ -112,7 +126,7 @@ class TcpShapingProxy(
     val eof = ByteArray(0)
     thread(isDaemon = true, name = "proxy-read-${if (clientToServer) "up" else "down"}") {
       val buf = ByteArray(16_384)
-      var nextAvailableNs = System.nanoTime()
+      val direction = ShapedDirection(clientToServer, System.nanoTime())
       try {
         val input: InputStream = src.getInputStream()
         while (running.get()) {
@@ -126,20 +140,11 @@ class TcpShapingProxy(
             rxWireBytes.addAndGet(n.toLong())
             rxChunks.incrementAndGet()
           }
-          val p = profile
-          val now = System.nanoTime()
-          val mbps = if (clientToServer) p.upMbps else p.downMbps
-          val txTimeNs = if (mbps > 0.0) ((n * 8.0) / (mbps * 1_000_000.0) * 1_000_000_000.0).toLong() else 0L
-          val handshakeNs = if (clientToServer && !connection.answered) p.handshakeNs else 0L
-          val wireStart = maxOf(now + handshakeNs, nextAvailableNs)
-          val wireEnd = wireStart + txTimeNs
-          nextAvailableNs = wireEnd
-          val deliverAt = wireEnd + p.oneWayDelayMs * 1_000_000L
-          queue.put(TimedChunk(deliverAt, copy))
+          queue.put(TimedChunk(direction.deliverAtNs(profile, System.nanoTime(), n, connection.answered), copy))
         }
       } catch (_: Exception) {
       } finally {
-        queue.put(TimedChunk(maxOf(System.nanoTime(), nextAvailableNs), eof))
+        queue.put(TimedChunk(maxOf(System.nanoTime(), direction.freeAtNs), eof))
       }
     }
     thread(isDaemon = true, name = "proxy-write-${if (clientToServer) "up" else "down"}") {

@@ -140,7 +140,6 @@ class EngineLiveTest {
   @Test
   fun aSubscribeThatNeverCompletesIsAskedAgainOnTheSameSocketWhilePongsKeepComing() = runTest {
     val rig = EngineRig(this)
-    rig.liveness = Liveness(idleBeforePingMs = 10_000)
     val thread = rig.thread(lifecycle, through = 60)
     thread.answers = false
     rig.start()

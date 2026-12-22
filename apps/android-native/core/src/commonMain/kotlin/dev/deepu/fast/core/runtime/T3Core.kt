@@ -122,6 +122,9 @@ interface T3Core {
 
   fun prefetch(ref: ThreadRef)
 
+  /** Main-safe and cheap. The user touched the screen, so a host that was not heard for a moment is checked now and a lost one is tried again. */
+  fun touched()
+
   fun cancelPrefetch(ref: ThreadRef)
 
   /** How many rows the Settled shelf currently wants to show, or 0 while collapsed. */

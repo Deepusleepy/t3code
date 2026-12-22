@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -97,6 +98,11 @@ class MainActivity : ComponentActivity() {
   override fun reportFullyDrawn() {
     super.reportFullyDrawn()
     window.decorView.post { (application as FastApp).firstFrame.complete(Unit) }
+  }
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    (application as FastApp).core.touched()
+    return super.dispatchTouchEvent(event)
   }
 
   override fun onSaveInstanceState(outState: Bundle) {

@@ -26,12 +26,28 @@ data class EngineBounds(
   val retainedMs: Long = 180_000,
   /** How long the socket outlives the app going to the background. */
   val backgroundGraceMs: Long = 10_000,
+  /** How long a check waits for the host before its session counts as dead. */
   val probeMs: Long = 1_500,
+  /** As [probeMs], for a session whose streams are still loading, where one large frame on a slow network holds back every answer. */
+  val loadingProbeMs: Long = 5_000,
+  /** An unanswered check dials a spare session after this, about as long as a phone's radio takes to wake. */
+  val spareAfterMs: Long = 150,
+  /** A touch checks a session the host was not heard on for this long. */
+  val touchQuietMs: Long = 1_000,
+  /** A session in front is checked after this silence. A live host says something every 20 s, so a healthy session costs no ping. */
+  val silentMs: Long = 25_000,
   /** The quiet stretch after which an idle thread is written to the cache. */
   val settleMs: Long = 500,
   val connectBaseMs: Long = 500,
+  /** The longest wait between tries behind the front, and in front between tries a host keeps answering with a no or a drop. */
   val connectMaxMs: Long = 15_000,
-  val healthyMs: Long = 60_000,
+  /** How far apart tries start in front while the host cannot be reached. */
+  val retryMs: Long = 1_000,
+  /** An outage this long is tried every [longOutageRetryMs] in front, unless one of the host's threads is on screen. */
+  val longOutageMs: Long = 300_000,
+  val longOutageRetryMs: Long = 5_000,
+  /** A session that lasted this long did not fail for being connected. */
+  val healthyMs: Long = 10_000,
   /** Decoded work one stream may have waiting for its owner before the host stops getting credit. */
   val softPendingChars: Long = 2L * 1024 * 1024,
   /** Past this the stream is recovered instead of buffered. */

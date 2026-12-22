@@ -16,6 +16,7 @@ import dev.deepu.fast.core.runtime.HostRoute
 import dev.deepu.fast.core.runtime.RouteEdit
 import dev.deepu.fast.core.runtime.RouteKind
 import dev.deepu.fast.core.runtime.RouteState
+import dev.deepu.fast.core.wire.WireFault
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
@@ -59,15 +60,18 @@ internal class HostRoutes(
 
   private class Attempt(val job: Job) {
     val winner = AtomicReference<Won?>(null)
-    @Volatile var fills: FillPort? = null
+    @Volatile var foundNobody = false
   }
 
-  private val current = AtomicReference<Attempt?>(null)
+  private val dialing = AtomicReference<Attempt?>(null)
+  private val held = AtomicReference<Won?>(null)
+
+  private fun isCurrent(attempt: Attempt) = dialing.load() === attempt || held.load()?.attempt === attempt
 
   override fun networkChanged() {
-    val old = current.exchange(null) ?: return
-    old.job.cancel()
-    old.winner.load()?.session?.close()
+    dialing.exchange(null)?.job?.cancel()
+    val old = held.exchange(null) ?: return
+    old.session.close()
     inactive()
   }
 
@@ -138,21 +142,33 @@ internal class HostRoutes(
   }
 
   override suspend fun history(thread: ThreadId, cursor: String, optIns: OptInSet): String {
-    val fills = current.load()?.fills ?: throw FillFailed("No verified route")
-    return fills.history(thread, cursor, optIns)
+    val won = held.load() ?: throw FillFailed("No route")
+    won.session.info.join()
+    if (won.session.info.isCancelled) throw FillFailed("No verified route")
+    return HttpFillPort(won.verified, won.origin).history(thread, cursor, optIns)
   }
 
-  override suspend fun connect(ackWindow: Int): SessionPort {
+  override suspend fun connect(ackWindow: Int, claim: () -> Boolean): SessionPort {
+    var attempt: Attempt? = null
     try {
-      return coroutineScope { open(Attempt(coroutineContext.job), ackWindow) }
+      return coroutineScope { open(Attempt(coroutineContext.job).also { attempt = it }, ackWindow, claim) }
     } catch (cancelled: CancellationException) {
+      attempt?.let(::giveUp)
       currentCoroutineContext().ensureActive()
       throw ConnectFailure(ConnectFailureKind.Unreachable)
     }
   }
 
-  private suspend fun open(attempt: Attempt, ackWindow: Int): SessionPort {
-    current.store(attempt)
+  private fun giveUp(attempt: Attempt) {
+    dialing.compareAndSet(attempt, null)
+    val won = attempt.winner.load() ?: return
+    won.session.close()
+    if (held.compareAndSet(won, null)) inactive()
+  }
+
+  /** Returns as soon as a route has a session. The route counts as the host's only once the session proved it, and one that failed that before has to prove it first. */
+  private suspend fun open(attempt: Attempt, ackWindow: Int, claim: () -> Boolean): SessionPort {
+    dialing.store(attempt)
     try {
       val first = preferred
       val saved = state.value.routes
@@ -161,24 +177,34 @@ internal class HostRoutes(
       } else {
         race(attempt, if (saved.first().origin == first) saved else saved.sortedBy { it.origin != first }, ackWindow)
       }
-      val won = attempt.winner.load() ?: throw ConnectFailure(ConnectFailureKind.Unreachable)
+      val won = attempt.winner.load() ?: throw ConnectFailure(if (attempt.foundNobody) ConnectFailureKind.Unreachable else ConnectFailureKind.Declined)
       currentCoroutineContext().ensureActive()
-      if (current.load() !== attempt || won.session.ended.isCompleted) throw ConnectFailure(ConnectFailureKind.Unreachable)
-      attempt.fills = HttpFillPort(won.verified, won.origin)
-      mark(won.origin.value, RouteState.Active)
+      if (dialing.load() !== attempt || won.session.ended.isCompleted || !claim()) throw ConnectFailure(ConnectFailureKind.Unreachable)
+      held.store(won)
+      dialing.compareAndSet(attempt, null)
       won.session.ended.invokeOnCompletion {
-        if (current.compareAndSet(attempt, null)) inactive()
+        if (held.compareAndSet(won, null)) inactive()
       }
-      remember(won.origin.value)
+      won.session.info.invokeOnCompletion { failure ->
+        when {
+          failure is WrongHost || failure is WireFault -> {
+            mark(won.origin.value, RouteState.WrongHost)
+            if (state.value.routes.size > 1) wake()
+          }
+          failure == null && held.load() === won -> {
+            mark(won.origin.value, RouteState.Active)
+            remember(won.origin.value)
+          }
+        }
+      }
       return won.session
     } catch (failure: Throwable) {
-      current.compareAndSet(attempt, null)
-      attempt.winner.load()?.session?.close()
+      giveUp(attempt)
       throw failure
     }
   }
 
-  private class Won(val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort)
+  private class Won(val attempt: Attempt, val origin: Origin, val verified: SessionAuthority.Verified, val session: SessionPort)
 
   private suspend fun race(attempt: Attempt, routes: List<HostRoute>, ackWindow: Int) = coroutineScope {
     val ready = CompletableDeferred<Unit>()
@@ -201,7 +227,7 @@ internal class HostRoutes(
           }
         }
       }
-      if (refused.load() && attempt.winner.load() == null && current.load() === attempt) auth.grantRefused()
+      if (refused.load() && attempt.winner.load() == null && isCurrent(attempt)) auth.grantRefused()
       ready.complete(Unit)
     }
     ready.await()
@@ -216,33 +242,42 @@ internal class HostRoutes(
         val won = withTimeoutOrNull(CONNECT_MS) {
           val verified = auth.route(origin, alternatives) {
             val winner = attempt.winner.load()
-            current.load() === attempt && (winner == null || winner.origin == origin) && state.value.routes.any { it.origin == route.origin }
+            isCurrent(attempt) && (winner == null || winner.origin == origin) && state.value.routes.any { it.origin == route.origin }
           }
-          val session = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, configMemory = configMemory).connect(ackWindow)
+          val session = WireConnector(platform.sockets, origin, verified, scope, platform.elapsedMs, configMemory = configMemory).connect(ackWindow) { true }
           pending = session
-          Won(origin, verified, session)
+          if (route.state == RouteState.WrongHost) session.info.await()
+          Won(attempt, origin, verified, session)
         }
         if (won != null) {
           if (won.session.ended.isCompleted || !attempt.winner.compareAndSet(null, won)) return false
           pending = null
           return true
         }
+        attempt.foundNobody = true
         RouteState.Unreachable
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: WrongHost) {
         RouteState.WrongHost
+      } catch (_: WireFault) {
+        RouteState.WrongHost
       } catch (_: Downgrade) {
         RouteState.Blocked
       } catch (failure: ConnectFailure) {
-        if (failure.kind != ConnectFailureKind.Unreachable) throw failure
+        when (failure.kind) {
+          ConnectFailureKind.Unreachable -> attempt.foundNobody = true
+          ConnectFailureKind.Declined -> Unit
+          ConnectFailureKind.RouteRefused, ConnectFailureKind.Unauthorized -> throw failure
+        }
         RouteState.Unreachable
       } catch (_: Exception) {
+        attempt.foundNobody = true
         RouteState.Unreachable
       } finally {
         pending?.close()
       }
-    mark(route.origin, failed)
+    if (held.load()?.origin != origin) mark(route.origin, failed)
     return false
   }
 
@@ -255,7 +290,14 @@ internal class HostRoutes(
   private fun mark(origin: String, status: RouteState) {
     state.update { model ->
       model.copy(
-        routes = model.routes.map { if (it.origin == origin) it.copy(state = status) else it },
+        routes =
+          model.routes.map {
+            when {
+              it.origin == origin -> it.copy(state = status)
+              status == RouteState.Active && it.state == RouteState.Active -> it.copy(state = RouteState.Standby)
+              else -> it
+            }
+          },
         activeOrigin = if (status == RouteState.Active) origin else model.activeOrigin,
       )
     }
